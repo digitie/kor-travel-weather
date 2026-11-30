@@ -158,7 +158,8 @@ def test_fail_closed_with_correctly_rehashed_mutations(source, kind):
     elif kind == "future":
         record["fetched_at"] -= timedelta(hours=1)
     elif kind == "old":
-        record["fetched_at"] += timedelta(hours=19)
+        # 수용 기간(MID_REVISION_ACCEPT_AGE 25시간, 하루 1회 18시 발표) 밖.
+        record["fetched_at"] += timedelta(hours=26)
     elif kind == "naive":
         record["fetched_at"] = FETCHED.replace(tzinfo=None)
     elif kind == "bad_issue":
@@ -170,6 +171,15 @@ def test_fail_closed_with_correctly_rehashed_mutations(source, kind):
         record["source_record_key"] = "sr_tampered"
     with pytest.raises(ExportArtifactError):
         prove_mid_source(descriptor, record)
+
+
+def test_a_daytime_retry_accepts_the_previous_evening_issuance():
+    # 2026-11-27부터 18시 1회 발표다. 다음 발표 직전(다음 날 18:05 KST)의 재시도·수동 실행은
+    # 전날 18시 회차를 받는다(약 24시간). 예전 18시간 수용 기간은 이 회차를 거절했다.
+    descriptor, record = _source(
+        "land", tm_fc="202611291800", fetched=datetime(2026, 11, 30, 9, 5, tzinfo=UTC),
+    )
+    assert prove_mid_source(descriptor, record).revision == datetime(2026, 11, 29, 9, tzinfo=UTC)
 
 
 @pytest.mark.parametrize("value", [True, "Infinity", "-Infinity", -999, 101])

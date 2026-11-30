@@ -98,6 +98,10 @@ def _revision(value: Any, *, operation: str, fetched: datetime) -> datetime:
     return issued.astimezone(UTC)
 
 
+#: 중기 응답의 발표 회차를 받아들이는 최대 나이. 2026-11-27부터 18시 1회 발표라 다음 발표
+#: 조회 직전(18:10)에 받은 회차가 약 24시간 10분이다(예전 06·18시 2회 때는 18시간).
+MID_REVISION_ACCEPT_AGE = timedelta(hours=25)
+
 #: KMA 중기 응답의 마지막 예보일과 반나절(오전/오후) 구간의 마지막 날.
 _MID_LAST_DAY = 10
 _MID_HALF_DAY_LAST = 7
@@ -271,7 +275,8 @@ def _prove_mid_source(descriptor: MidScopeDescriptor, record: Mapping[str, Any])
         ):
             raise ExportArtifactError("중기 지역·첫 페이지 요청 증거가 다릅니다.")
         revision = _revision(request["tmFc"], operation=operation, fetched=fetched)
-        if revision > fetched or fetched - revision > timedelta(hours=18):
+        # 하루 1회(18시) 발표라 낮 재시도는 전날 18시 회차를 받는다(최대 약 24시간 10분).
+        if revision > fetched or fetched - revision > MID_REVISION_ACCEPT_AGE:
             raise ExportArtifactError("중기 발표가 조회 이후이거나 수용 기간을 벗어납니다.")
         if (metadata.get("base_date") is not None or metadata.get("base_time") is not None) and (
             metadata.get("base_date") != request["tmFc"][:8]
