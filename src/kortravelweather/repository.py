@@ -584,6 +584,12 @@ class WeatherCurrentValueRow(Base):
             "target_at",
             "value_id",
         ),
+        # 야간 포인터 정리(``pointer_purge_sql``)의 keyset 순서. 만료 포인터만 범위로 읽는다.
+        Index(
+            "ix_weather_current_values_known_at_value",
+            "known_at",
+            "value_id",
+        ),
         Index(
             "ix_weather_current_values_location_style_target",
             "location_id",
@@ -1356,20 +1362,35 @@ def pointer_purge_sql(*, resume: bool) -> str:
     지운 뒤 그 일자 partition을 떼어낼 수 있다. 오래된 known_at이어도 최근 6시간·미래 valid_at의
     단기예보를 가리키는 포인터는 남긴다(그 partition도 보존된다). 수집 CAS가 batch 사이에 포인터를
     더 새 판으로 옮겼으면 DELETE의 known_at 조건을 다시 평가해 지우지 않는다.
+
+    후보는 ``(known_at, value_id)`` 순서로 ``HISTORY_PURGE_BATCH_ROWS``개다(``resume``이면
+    ``(:after_at, :after_key)`` 뒤부터). ``ix_weather_current_values_known_at_value``의 범위 읽기라
+    만료 포인터만 읽는다. 예전 ``value_id`` 순서는 ``known_at`` 색인이 없어 batch마다 표 전체(운영
+    약 700만 행)를 훑었다(2026-11-26~30 odroid batch 평균 6.1초 × 하루 약 690개, 실행 상한 7,200초
+    초과 2회). 결과 한 행은 (후보 수, 마지막 후보 known_at, 마지막 후보 value_id, 지운 수)다.
     """
-    return _keyset_purge_sql(
-        table="weather_current_values",
-        alias="cv",
-        key="value_id",
-        cutoff_column="known_at",
-        resume=resume,
-        delete_where=(
-            "DELETE FROM weather_current_values cv WHERE cv.known_at < :cutoff "
-            "AND NOT EXISTS (SELECT 1 FROM weather_values wv "
-            "WHERE wv.value_id = cv.value_id AND wv.known_at = cv.known_at AND "
-            + _QUALIFIED_SHORT_FORECAST_PREDICATE
-            + " AND wv.valid_at >= :short_cutoff)"
-        ),
+    after = " AND (c.known_at, c.value_id) > (:after_at, :after_key)" if resume else ""
+    return (
+        "WITH candidates AS MATERIALIZED ("
+        " SELECT c.known_at AS candidate_at, c.value_id AS candidate_key"
+        " FROM weather_current_values c"
+        f" WHERE c.known_at < :cutoff{after}"
+        f" ORDER BY c.known_at, c.value_id LIMIT {int(HISTORY_PURGE_BATCH_ROWS)}"
+        "), deleted AS ("
+        "DELETE FROM weather_current_values cv WHERE cv.known_at < :cutoff "
+        "AND NOT EXISTS (SELECT 1 FROM weather_values wv "
+        "WHERE wv.value_id = cv.value_id AND wv.known_at = cv.known_at AND "
+        + _QUALIFIED_SHORT_FORECAST_PREDICATE
+        + " AND wv.valid_at >= :short_cutoff)"
+        " AND cv.value_id = ANY(ARRAY(SELECT candidate_key FROM candidates))"
+        " RETURNING 1"
+        "), last_candidate AS ("
+        " SELECT candidate_at, candidate_key FROM candidates"
+        " ORDER BY candidate_at DESC, candidate_key DESC LIMIT 1"
+        ") SELECT (SELECT count(*) FROM candidates),"
+        " (SELECT candidate_at FROM last_candidate),"
+        " (SELECT candidate_key FROM last_candidate),"
+        " (SELECT count(*) FROM deleted)"
     )
 
 
@@ -1394,14 +1415,15 @@ class _HistoryPurgeProgress:
 
     ``complete``이면 끝까지 읽었고 ``resume_after``는 None이다. 아니면 예산이 다했거나
     (``deferred=False``) batch가 재시도 끝에도 상한에 졌다(``deferred=True``). 어느 쪽이든
-    ``resume_after``에서 다음 실행이 이어 읽는다(None이면 처음부터).
+    ``resume_after``에서 다음 실행이 이어 읽는다(None이면 처음부터). 위치는 단계의 keyset
+    모양 그대로다(원천은 ``source_record_key`` 문자열, 포인터는 ``(known_at, value_id)``).
     """
 
     deleted: int
     scanned: int
     complete: bool
     deferred: bool
-    resume_after: str | None
+    resume_after: Any
 
 #: Kept as one string because both schema paths must install it byte-identically
 #: -- ``create_schema`` here and the alembic revision -- and
@@ -5577,11 +5599,13 @@ class WeatherRepository:
         """
         short_cutoff = short_forecast_cutoff(kst_now())
 
-        def batch(session: Session, after: str | None) -> tuple[int, str | None, int]:
+        def batch(
+            session: Session, after: tuple[datetime, str] | None
+        ) -> tuple[int, tuple[datetime, str] | None, int]:
             params: dict[str, Any] = {"cutoff": cutoff, "short_cutoff": short_cutoff}
             if after is not None:
-                params["after"] = after
-            matched, last, removed = session.execute(
+                params["after_at"], params["after_key"] = after
+            matched, last_at, last_key, removed = session.execute(
                 text(pointer_purge_sql(resume=after is not None)), params
             ).one()
             return int(matched), last, int(removed)
@@ -5593,6 +5617,7 @@ class WeatherRepository:
         self, cutoff: datetime, *, after: str | None = None, budget_seconds: float | None = None
     ) -> _HistoryPurgeProgress:
         """아무것도 인용하지 않는 만료 원천 기록을 keyset batch로 지운다(``source_purge_sql``).
+            last = None if last_key is None else (last_at, last_key)
 
         ``after`` 뒤부터 읽고, ``budget_seconds``가 지나면 batch 경계에서 멈춰 다음 실행이 이어
         읽을 위치를 돌려준다(``HISTORY_SOURCE_PURGE_BUDGET_SECONDS``의 이유). 못 지운 나머지는
@@ -5634,9 +5659,9 @@ class WeatherRepository:
     def _run_history_purge_batches(
         self,
         step: str,
-        batch: Callable[[Session, str | None], tuple[int, str | None, int]],
+        batch: Callable[[Session, Any], tuple[int, Any, int]],
         *,
-        after: str | None = None,
+        after: Any = None,
         deadline: float | None = None,
     ) -> _HistoryPurgeProgress:
         """``batch``를 keyset 위치를 넘기며 batch마다 짧은 transaction으로 돌린다(L4).
@@ -5658,7 +5683,7 @@ class WeatherRepository:
         scanned = 0
         batches = 0
         while True:
-            outcome: tuple[int, str | None, int] | None = None
+            outcome: tuple[int, Any, int] | None = None
             statement_limit = f"{int(HISTORY_PURGE_STATEMENT_TIMEOUT_MS)}ms"
             lock_limit = f"{int(HISTORY_PURGE_LOCK_TIMEOUT_MS)}ms"
             for attempt in range(1, HISTORY_PURGE_BATCH_ATTEMPTS + 1):
