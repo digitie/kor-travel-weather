@@ -190,6 +190,39 @@ def test_actual_failed_native_intent_and_catalog_change_never_look_healthy(
     assert lost["meta"]["snapshot_id"] == first["meta"]["snapshot_id"]
 
 
+def _age_mid_approvals(collector, age):
+    from kortravelweather.export_inventory import export_inventory_table
+
+    table = export_inventory_table(collector.heads.metadata)
+    with collector.repository.engine.begin() as connection:
+        connection.execute(update(table).where(
+            table.c.dataset_key == "kma_mid_forecast",
+        ).values(source_collected_at=datetime.now(UTC) - age))
+
+
+def test_actual_daily_collection_finishing_later_than_yesterday_stays_fresh(
+    external_repository, tmp_path,
+):
+    """하루 1회 수집이 전날보다 조금 늦게 끝나도 stale이 아니다(소유자 2026-11-30).
+
+    2026-11-28 odroid: 전날 18:32 수집이 24시간 창을 벗어난 뒤 18:48에야 새로 수집해 약 17분
+    stale이었다. 중기예보 창은 자기 신선도 상한(30시간)이다. 수집이 통째로 빠져 그 상한을
+    넘기면 값은 계속 내되(만료 60시간 전) stale이다.
+    """
+    repo = external_repository
+    collector, _ = _collect(repo, tmp_path)
+    handle = _reader(repo, collector)
+    first, _ = handle.page(limit=1, cursor=None)
+    cursor = first["meta"]["next_cursor"]
+    _age_mid_approvals(collector, timedelta(hours=24, minutes=17))
+    late, _ = handle.page(limit=1, cursor=cursor)
+    assert late["meta"]["source_status"] == "ok"
+    _age_mid_approvals(collector, timedelta(hours=30, minutes=1))
+    missed, _ = handle.page(limit=1, cursor=cursor)
+    assert missed["meta"]["source_status"] == "stale"
+    assert missed["items"] == late["items"]
+
+
 def test_actual_incompatible_issue_and_ttl_are_fail_closed(external_repository, tmp_path):
     repo = external_repository
     collector, _ = _collect(repo, tmp_path)

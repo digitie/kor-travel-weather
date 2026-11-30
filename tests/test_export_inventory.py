@@ -494,6 +494,35 @@ def test_expiry_horizon_derives_from_freshness_and_spares_kma_rotation():
     assert all(source_expiry(dataset) >= 2 * rotation_refresh for dataset in kma)
 
 
+def test_only_the_once_daily_mid_forecast_widens_its_freshness_window():
+    """하루 1회 수집 원천만 창을 자기 신선도 상한까지 넓힌다(소유자 2026-11-30).
+
+    나머지는 2026-11-07 결정대로 24시간이다. SDK 신선도 상한(36시간)도 창을 넓히지 않는다.
+    """
+    from kortravelweather.export_inventory_selection import (
+        FRESHNESS_WINDOW,
+        counts_for_freshness,
+        freshness_window,
+        source_max_age,
+    )
+
+    assert timedelta(hours=24) == FRESHNESS_WINDOW
+    assert freshness_window("kma_mid_forecast") == source_max_age("kma_mid_forecast")
+    assert freshness_window("kma_mid_forecast") == timedelta(hours=30)
+    for dataset in (
+        "krforest_mountain_weather", "krex_restarea_weather", "khoa_beach_index",
+        "kma_short_forecast", "kma_ultra_short_nowcast", "open_meteo_current", None,
+    ):
+        assert freshness_window(dataset) == FRESHNESS_WINDOW, dataset
+    now = datetime.now(UTC)
+    # 2026-11-28 odroid: 전날(18:32)보다 16분 늦은 18:48 수집이었다.
+    late = now - timedelta(hours=24, minutes=17)
+    assert counts_for_freshness(late, now, dataset="kma_mid_forecast")
+    assert not counts_for_freshness(late, now, dataset="krforest_mountain_weather")
+    missed = now - timedelta(hours=30, minutes=1)
+    assert not counts_for_freshness(missed, now, dataset="kma_mid_forecast")
+
+
 def test_out_of_window_approval_is_served_but_not_counted_for_freshness(
     external_repository, tmp_path, monkeypatch,
 ):
@@ -519,8 +548,10 @@ def test_out_of_window_approval_is_served_but_not_counted_for_freshness(
     assert not selection.unconfirmed  # 다른 위치가 창 안이라 원천은 살아 있다
     now = datetime.now(UTC)
     fresh, old = now - timedelta(minutes=5), now - timedelta(hours=4)
-    assert freshness_min([old, fresh], now) == fresh
-    assert freshness_min([old], now) == old  # 창 안이 없으면 전체(나이 검사가 stale로 만든다)
+    dataset = "open_meteo_current"
+    assert freshness_min([old, fresh], now, dataset=dataset) == fresh
+    # 창 안이 없으면 전체(나이 검사가 stale로 만든다)
+    assert freshness_min([old], now, dataset=dataset) == old
     _age(repo, targets[0].location_id, timedelta(hours=4))
     assert _selection(repo).unconfirmed  # 원천 통째로 창 밖이면 미확인
 

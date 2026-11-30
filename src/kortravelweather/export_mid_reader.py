@@ -237,10 +237,14 @@ class FrozenMidForecastExports(FrozenForecastExports):
         ) or any(
             now - _at(scope[key]) > source_max_age(scope["dataset_key"])
             for scope in manifest["scopes"]
-            if counts_for_freshness(_at(scope["source_collected_at"]), now)
+            if counts_for_freshness(
+                _at(scope["source_collected_at"]), now, dataset=scope["dataset_key"],
+            )
             for key in ("source_collected_at", "data_revision_at")
         ) or not any(
-            counts_for_freshness(_at(scope["source_collected_at"]), now)
+            counts_for_freshness(
+                _at(scope["source_collected_at"]), now, dataset=scope["dataset_key"],
+            )
             for scope in manifest["scopes"]
         )
         with self.repository.engine.connect().execution_options(
