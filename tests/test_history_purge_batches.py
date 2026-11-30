@@ -108,7 +108,9 @@ def _statements(repository: WeatherRepository) -> tuple[list[str], object]:
 
 def test_batch_sql_resumes_after_the_last_candidate_and_inlines_the_limit() -> None:
     first, resumed = pointer_purge_sql(resume=False), pointer_purge_sql(resume=True)
-    assert ":after" not in first and "c.value_id > :after" in resumed
+    assert ":after" not in first
+    assert "(c.known_at, c.value_id) > (:after_at, :after_key)" in resumed
+    assert "ORDER BY c.known_at, c.value_id" in first
     assert f"LIMIT {module.HISTORY_PURGE_BATCH_ROWS}" in first
     assert ":batch_size" not in first
     sources = source_purge_sql(resume=True, held=" AND TRUE")
@@ -145,7 +147,8 @@ def test_pointers_and_sources_go_in_committed_keyset_batches(
     assert _count(repository, WeatherCurrentValueRow) == 1
 
     pointer_batches = [
-        i for i, sql in enumerate(seen) if "SELECT c.value_id AS candidate_key" in sql
+        i for i, sql in enumerate(seen)
+        if "SELECT c.known_at AS candidate_at, c.value_id AS candidate_key" in sql
     ]
     source_batches = [
         i for i, sql in enumerate(seen) if "SELECT c.source_record_key AS candidate_key" in sql
@@ -163,8 +166,50 @@ def test_pointers_and_sources_go_in_committed_keyset_batches(
             "SET LOCAL lock_timeout = '1000ms'",
         ]
     assert len(set(starts)) == len(starts)
-    assert "%(after)s" not in seen[pointer_batches[0]]
-    assert "c.value_id > %(after)s" in seen[pointer_batches[1]]
+    assert "%(after_at)s" not in seen[pointer_batches[0]]
+    assert "(c.known_at, c.value_id) > (%(after_at)s, %(after_key)s)" in seen[pointer_batches[1]]
+
+
+def test_pointer_keyset_breaks_known_at_ties_by_value_id(
+    repository: WeatherRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 같은 수집 batch의 포인터는 known_at이 같다. batch 경계가 동률 한가운데에 떨어져도 그 뒤
+    # 행을 건너뛰거나 다시 읽지 않는다.
+    monkeypatch.setattr(module, "HISTORY_PURGE_BATCH_ROWS", 2)
+    aged_at = datetime.now(KST) - timedelta(days=30)
+    for index in range(5):
+        _publish(repository, f"tie-{index}", aged_at)
+    with repository.engine.connect() as connection:
+        tied = connection.execute(text(
+            "SELECT count(DISTINCT known_at), count(*) FROM weather_current_values"
+        )).one()
+    assert tied == (1, 5), "시험 전제: 다섯 포인터가 같은 known_at이다"
+    report = repository.purge_expired_history(retention_days=2)
+    assert report.pointers_deleted == 5 and not report.pointers_deferred
+    assert _count(repository, WeatherCurrentValueRow) == 0
+
+
+def test_skipped_source_purge_reads_no_source_and_keeps_the_position(
+    repository: WeatherRepository,
+) -> None:
+    # 운영 보존 정리(``RETENTION_PURGE_SOURCES``)는 원천 단계를 건너뛴다. 포인터·파티션 정리는
+    # 그대로 하고, 앞 실행이 넘긴 위치는 다음에 다시 켰을 때 이어 읽도록 그대로 돌려준다.
+    now = datetime.now(KST)
+    aged = [_publish(repository, f"skip-{index}", now - timedelta(days=30)) for index in range(3)]
+    seen, listener = _statements(repository)
+    try:
+        report = repository.purge_expired_history(
+            retention_days=2, sources_after="sr_kept", purge_sources=False,
+        )
+    finally:
+        event.remove(repository.engine, "before_cursor_execute", listener)
+    assert report.pointers_deleted == 3
+    assert (report.sources_deleted, report.sources_scanned) == (0, 0)
+    assert not report.sources_deferred and report.sources_resume_after == "sr_kept"
+    assert not [sql for sql in seen if "FROM weather_source_records c" in sql]
+    with repository._session_factory() as session:
+        left = set(session.scalars(select(SourceRecordRow.source_record_key)))
+    assert set(aged) <= left
 
 
 def test_a_retained_short_forecast_candidate_does_not_stall_the_keyset(
@@ -351,36 +396,48 @@ def test_other_errors_still_fail_the_run(
 
 
 @pytest.mark.parametrize(
-    ("statement", "index", "params"),
+    ("statement", "index", "params", "position"),
     [
-        (pointer_purge_sql(resume=True), "weather_current_values_pkey", ("short_cutoff",)),
-        (source_purge_sql(resume=True), "weather_source_records_pkey", ()),
+        # 포인터는 ``(known_at, value_id)`` keyset이다. 만료 포인터만 범위로 읽는다(2026-11-30
+        # odroid: 예전 value_id 순서는 known_at 조건을 색인으로 거를 수 없어 batch마다 표 전체를
+        # 훑었다).
+        (
+            pointer_purge_sql(resume=True), "ix_weather_current_values_known_at_value",
+            {"short_cutoff": None, "after_at": None, "after_key": ""},
+            r"Index Cond: \(\(known_at < .*ROW\(known_at, value_id\) > ROW\(",
+        ),
+        (
+            source_purge_sql(resume=True), "weather_source_records_pkey", {"after": ""},
+            r"Index Cond: \(.*> ''",
+        ),
     ],
 )
-def test_the_candidate_scan_walks_the_primary_key(
-    repository: WeatherRepository, statement: str, index: str, params: tuple[str, ...]
+def test_the_candidate_scan_walks_its_keyset_index(
+    repository: WeatherRepository, statement: str, index: str, params: dict[str, object],
+    position: str,
 ) -> None:
-    """후보는 기본키 순서로 ``:after`` 뒤부터 읽는다. 정렬 없이 batch 크기에서 멈출 수 있다.
+    """후보는 keyset 색인 순서로 위치 뒤부터 읽는다. 정렬 없이 batch 크기에서 멈출 수 있다.
 
     시험 표는 작아 비용으로는 고를 수 없으므로 순차 읽기·정렬을 끄고 "그 인덱스로 할 수 있는가"를
     묻는다. 지우는 쪽의 ``= ANY(후보 배열)``은 빈 표의 통계로는 계획을 고정할 수 없어 SQL 문장으로만
     확인한다(``test_batch_sql_resumes_after_the_last_candidate_and_inlines_the_limit``).
     """
     now = datetime.now(KST)
+    bound = {key: now if value is None else value for key, value in params.items()}
     with repository.engine.connect() as connection:
         transaction = connection.begin()
         try:
             connection.execute(text("SET LOCAL enable_seqscan = off"))
             connection.execute(text("SET LOCAL enable_sort = off"))
+            connection.execute(text("SET LOCAL enable_bitmapscan = off"))
             plan = "\n".join(
                 line for (line,) in connection.execute(
-                    text("EXPLAIN " + statement),
-                    {"cutoff": now, "after": "", **dict.fromkeys(params, now)},
+                    text("EXPLAIN " + statement), {"cutoff": now, **bound},
                 )
             )
         finally:
             transaction.rollback()
     candidates = plan.split("CTE deleted")[0]
-    assert re.search(rf"Index Scan using {index} on \S+ c\b", candidates), plan
-    assert "Index Cond: (" in candidates and "> ''" in candidates, plan
+    assert re.search(rf"Index (Only )?Scan using {index} on \S+ c\b", candidates), plan
+    assert re.search(position, candidates), plan
     assert "Sort" not in candidates, plan

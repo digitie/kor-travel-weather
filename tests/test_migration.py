@@ -354,6 +354,7 @@ _PROJECTION_INDEXES = (
 _PURGE_LOOKUP_INDEXES = (
     "ix_weather_values_source_record_key",
     "ix_weather_sync_run_sources_source_record_key",
+    "ix_weather_current_values_known_at_value",
 )
 
 
