@@ -1886,9 +1886,10 @@ JOB_PRIORITIES: Mapping[str, int] = MappingProxyType({
     "kma_weather_alerts_job": PRIORITY_HOURLY,
     "kma_ultra_short_nowcast_job": PRIORITY_HOURLY,
     "airkorea_weather_job": PRIORITY_HOURLY,
-    # 5 — 단기예보 3시간(발표 8회/일), 중기예보 하루 1회(18시).
+    # 5 — 단기예보 3시간(발표 8회/일).
     "kma_short_forecast_job": PRIORITY_HOURLY,
-    "kma_mid_forecast_job": PRIORITY_HOURLY,
+    # 0 — 중기예보 하루 1회(18시, 2026-11-27부터 — 그 전 06/18 12시간 주기는 5). 하루 이상 주기다.
+    "kma_mid_forecast_job": PRIORITY_BATCH,
     # 5 — 지역 원천 넷, 12시간(05/17 정규 + 실패 때만 보충 tick).
     **{collection.job_name: PRIORITY_HOURLY for collection in REGIONAL_COLLECTIONS},
     # 외부 provider: schedule이 있는(sweep하는) 것은 3시간 → 5, schedule 없는 나머지는 관리자
