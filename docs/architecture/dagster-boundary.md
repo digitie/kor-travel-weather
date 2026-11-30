@@ -234,6 +234,49 @@ base**(`HH:00`, `HH:40`부터 조회 가능)를 받으므로 지금(`:20`, 직�
 `:20` 배치의 겹침이 남거나 신선도가 더 필요해지면 `:40`~`:59`와 AirKorea 위치를 함께 다시
 정한다(`test_nowcast_tick_fetches_the_published_base_the_top_of_hour_did`도 그때 바꾼다).
 
+## 놓친 정규 tick 보충
+
+Weather 배포(Manager service release)는 실행 전에 Weather schedule·sensor를 pause하고 run이
+끝나기를 기다린 뒤, 배포가 끝나면 원래 상태로 되돌린다. Dagster는 schedule을 다시 켤 때 시작
+시각을 그 순간으로 잡으므로 **멈춘 동안의 tick은 따라잡지 않는다**(Dagster 설계 동작). 2026-11-30
+odroid 두 배포(16:00–17:59, 19:47–20:16 KST)에서 schedule 상태의 시작 시각이 재개 시각으로
+바뀌었고, 그 사이 export 정리·초단기예보·특보 이벤트·단기 보존 정리 tick이 기록 없이 빠졌다.
+code server가 잠깐 닿지 않는 경우와는 다르다 — 그때는 Dagster가 놓친 tick 중 마지막 하나를
+늦게라도 실행한다.
+
+3시간 이상 주기 schedule은 하나가 빠지면 다음 정규 tick까지 갱신이 없다. 하루 1회인
+중기예보(18:30)는 다음 날 18:30까지다. 그래서 이 schedule마다 같은 job의 보충 schedule
+`<정규 이름>_catch_up`을 둔다(`schedule_catch_up`, `MISSED_TICK_CATCH_UPS`).
+
+| 정규 schedule | 정규 cron | `_catch_up` cron |
+|---|---|---|
+| `kma_short_forecast_publish_hours` | `15 2,5,8,11,14,17,20,23` | 정규 뒤 +1·+2시간(`15 0,1,3,4,…,21,22`) |
+| `kma_mid_forecast_publish_hours` | `30 18` | 19:30~00:30 매시(`30 0,19-23`) |
+| `daily_weather_retention` | `45 1` | 02:45~04:45 매시(`45 2,3,4`) |
+
+- **정규 schedule의 cron은 그대로 둔다.** Manager plane watchdog은 "k주기 동안 성공 없음"의 창을
+  cron 최대 간격 × 3 + 30분으로 잡는다(Manager `config/plane-watchdog.yml`). 정규 cron에 보충
+  시각을 섞으면 단기예보 창이 9.5시간에서 3.5시간으로 줄어 실패 한 번에 critical 경보가 난다.
+  /status의 다음 예정 시각도 정규 schedule만 기록한다(보충 schedule은 기록하지 않는다).
+- 보충 tick은 마지막 정규 tick 이후 그 job의 run이 **하나도 없을 때만** run을 만든다. 정규 tick
+  뒤에 만들어졌거나, 정규 tick 때 진행 중이다가(그래서 coalescing이 합쳤다) 그 뒤에 끝난 run이
+  있으면 실행한 것으로 본다. 오래전에 끝난 run에 tag만 나중에 붙은 경우는 세지 않는다.
+- 실패·취소 run도 실행한 것이다. 실패 재시도는 기존 경로(op 일시 네트워크 오류 재시도·인프라
+  재시도 sensor)의 몫이다. 지역 원천 네 schedule의 보충 tick은 이와 달리 SUCCESS 기준이라
+  실패도 다시 돌린다(`_regional_catch_up_gate`) — 그 schedule도 pause로 빠진 정규 tick을 3시간
+  안에 보충한다.
+- 진행·대기 중인 같은 job run이 있으면 그 전에 coalescing이 합친다.
+- **정규 schedule이 멈춰 있으면 보충하지 않는다**(이 location의 저장된 schedule 상태, 행이 없으면
+  code 기본값 RUNNING). 운영자가 정규 schedule만 끄고 보충을 남겨 두어도 끈 수집을 대신 돌리지
+  않는다. 상태 읽기 실패는 tick 실패로 올린다. 배포 pause는 둘 다 멈췄다가 함께 되돌린다.
+- 매시·더 잦은 schedule(초단기예보·초단기실황·특보·AirKorea·export 정리·사전 구성·특보 이벤트·
+  단기 보존 정리)은 넣지 않았다. 다음 tick이 한 시간 안에 오고, 지난 시각 실황·측정값은 늦게
+  돌려도 최신 발표분만 받으므로 되찾지 못한다. 외부 provider sweep(3시간)은 provider마다 하루
+  8회 예약을 유지하는 결정(`test_external_schedules_keep_volume_and_three_hour_freshness_across_month_boundary`)이
+  있어 넣지 않았다 — 빠지면 다음 3시간 sweep이 받는다.
+- pause가 보충 창(단기예보 2시간, 중기예보 6시간, 보존 정리 3시간)보다 길면 보충하지 않는다.
+  재개 뒤 필요한 job은 관리자 화면에서 수동 실행한다.
+
 ## 무료 quota가 수집 범위를 정한다
 
 외부 provider는 KMA의 보조 비교군이므로, 무료 한도를 넘겨가며 전 지점을 매시간
