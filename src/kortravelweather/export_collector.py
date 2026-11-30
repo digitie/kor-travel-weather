@@ -688,6 +688,13 @@ def retire_settled_attempts(
     기한에 묶이지 않는 정리 job(``export_maintenance``)만 쓴다. pending 수천 행의 소유권
     판정(JSON)은 CPU가 포화된 호스트에서 5초를 넘긴다(2026-11-21..23 odroid sensor 퇴역의
     54%가 statement_timeout).
+
+    후보 문장은 transaction 안에서만 merge join을 끈다(``SET LOCAL``). planner가 pending을
+    실제보다 크게 어림하면(2026-11-30 odroid: 추정 13.7만, 실제 1,846) generation 없음 판정을
+    ``weather_export_generations`` 고유 색인 전체(54만~91만 항목)를 읽는 Merge Anti Join으로
+    고르고, 그 한 문장이 정리 job의 30초 상한을 넘겨 퇴역이 한 건도 진행되지 않았다. 읽기 전용
+    실측에서 Nested Loop Anti Join(후보마다 색인 한 번)은 SUPERSEDED 11.5초→3.1초,
+    CONFIRMED_TERMINAL 17.4초→3.2초였다.
     """
     if not 1 <= limit <= 5000:
         raise ValueError("일괄 퇴역 상한이 올바르지 않습니다.")
@@ -708,6 +715,7 @@ def retire_settled_attempts(
                 session.execute(text(
                     f"SET LOCAL statement_timeout = '{int(statement_timeout_seconds * 1000)}ms'"
                 ))
+            session.execute(text("SET LOCAL enable_mergejoin = off"))
             ids = list(session.scalars(
                 select(attempts.c.attempt_id)
                 .where(*_pending(attempts), _no_generation(heads), condition)

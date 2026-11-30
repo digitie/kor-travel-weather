@@ -99,6 +99,36 @@ def test_retire_statement_timeout_override_is_validated(publisher_repository):
     }
 
 
+def test_retire_candidates_run_without_merge_join_only_inside_the_transaction(
+    publisher_repository,
+):
+    # pending을 크게 어림한 planner가 generation 고유 색인 전체를 읽는 Merge Anti Join을
+    # 고르면 정리 job의 30초 상한을 넘긴다(2026-11-30 odroid). 후보 문장마다 그 transaction
+    # 안에서만 merge join을 끈다.
+    from sqlalchemy import event
+
+    from kortravelweather.export_collector import retire_settled_attempts
+
+    repo = publisher_repository
+    seen = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        if "SKIP LOCKED" in statement:
+            seen.append(cursor.connection.execute("SHOW enable_mergejoin").fetchone()[0])
+
+    event.listen(repo.engine, "before_cursor_execute", record)
+    try:
+        assert retire_settled_attempts(repo, statement_timeout_seconds=30) == {
+            "SUPERSEDED": 0, "CONFIRMED_TERMINAL": 0,
+        }
+    finally:
+        event.remove(repo.engine, "before_cursor_execute", record)
+    assert seen == ["off", "off"]
+    # SET LOCAL이라 pool로 돌아간 연결에는 남지 않는다.
+    with repo.engine.connect() as connection:
+        assert connection.exec_driver_sql("SHOW enable_mergejoin").scalar() == "on"
+
+
 def test_gc_walks_every_page_in_one_run_and_deletes_old_orphans(
     publisher_repository, tmp_path, monkeypatch,
 ):

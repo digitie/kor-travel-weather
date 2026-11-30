@@ -96,7 +96,10 @@ rule·알람을 새 이름으로 함께 전환한다.
   job은 publisher sensor가 RUNNING이고 export가 켜진 곳에서만 run을 만들며, 일괄
   퇴역(CONFIRMED_TERMINAL·SUPERSEDED)도 같은 run이 한다. 퇴역과 GC는 서로 독립이라 한쪽이
   실패해도 다른 쪽은 돌고, 하나라도 실패하면 run이 실패로 끝난다(실패 사유는 단계와 분류만,
-  다른 단계의 진행은 실패 metadata에 남는다). GC는 참조 판정을 공유 guard에서 먼저 하고 지울
+  다른 단계의 진행은 실패 metadata에 남는다). 퇴역 후보 문장은 그 transaction 안에서만 merge
+  join을 끈다 — planner가 pending을 크게 어림해 generation 색인 전체를 읽는 Merge Anti Join을
+  고르면 첫 문장이 30초 상한을 넘겨 `retire_rounds: 0`으로 실패했다(2026-11-28~30 odroid 6회).
+  GC는 참조 판정을 공유 guard에서 먼저 하고 지울
   대상이 있는 batch만 배타 guard 안에서 다시 판정해 지운다. 배타 guard를 잡은 호출 뒤에는 그
   호출 시간 이상 쉬어 배타 점유가 GC 시간의 절반을 넘지 않는다. publisher sensor는 승격·일별
   집계만 하고, 단계 실패가 3 tick 연속이거나 DB 장애로 후보 처리가 멈추면 tick이 실패로
