@@ -93,9 +93,14 @@ def _period(cron: str) -> timedelta:
 
 def _schedule_periods() -> dict[str, timedelta]:
     regional = {c.job_name: c.regular_cron_schedule for c in definitions.REGIONAL_COLLECTIONS}
+    catch_ups = {schedule.name for schedule in definitions.missed_tick_catch_up_schedules}
     periods: dict[str, timedelta] = {}
     for schedule in definitions.defs.get_repository_def().schedule_defs:
         assert isinstance(schedule.cron_schedule, str), schedule.name
+        if schedule.name in catch_ups:
+            # 놓친 정규 tick 보충 schedule은 정규 tick이 빠졌을 때만 run을 만든다. 주기는 같은
+            # job의 정규 schedule이 정한다(그 job이 정규 schedule을 가졌는지는 아래 고정이 본다).
+            continue
         # 지역 원천의 보충 tick(+1h·+3h)은 정규 tick이 실패했을 때만 run을 만든다.
         # 주기는 정규 cron이다.
         cron = regional.get(schedule.job_name, schedule.cron_schedule)
