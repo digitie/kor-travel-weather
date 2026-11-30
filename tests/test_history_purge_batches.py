@@ -189,6 +189,27 @@ def test_pointer_keyset_breaks_known_at_ties_by_value_id(
     assert _count(repository, WeatherCurrentValueRow) == 0
 
 
+def test_skipped_source_purge_reads_no_source_and_keeps_the_position(
+    repository: WeatherRepository,
+) -> None:
+    # 운영 보존 정리(``RETENTION_PURGE_SOURCES``)는 원천 단계를 건너뛴다. 포인터·파티션 정리는
+    # 그대로 하고, 앞 실행이 넘긴 위치는 다음에 다시 켰을 때 이어 읽도록 그대로 돌려준다.
+    now = datetime.now(KST)
+    aged = [_publish(repository, f"skip-{index}", now - timedelta(days=30)) for index in range(3)]
+    seen, listener = _statements(repository)
+    try:
+        report = repository.purge_expired_history(
+            retention_days=2, sources_after="sr_kept", purge_sources=False,
+        )
+    finally:
+        event.remove(repository.engine, "before_cursor_execute", listener)
+    assert report.pointers_deleted == 3
+    assert (report.sources_deleted, report.sources_scanned) == (0, 0)
+    assert not report.sources_deferred and report.sources_resume_after == "sr_kept"
+    assert not [sql for sql in seen if "FROM weather_source_records c" in sql]
+    with repository._session_factory() as session:
+        left = set(session.scalars(select(SourceRecordRow.source_record_key)))
+    assert set(aged) <= left
 
 
 def test_a_retained_short_forecast_candidate_does_not_stall_the_keyset(

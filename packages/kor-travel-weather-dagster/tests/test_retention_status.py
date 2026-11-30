@@ -173,6 +173,26 @@ class _RecordingRepository:
         return self.reports.pop(0)
 
 
+def test_the_production_run_skips_the_source_purge_and_says_so() -> None:
+    # 수집 run에 연결된 원천은 지우지 않으므로 운영 원천 정리는 매일 읽기만 하고 0건이었다
+    # (2026-11-26~30 odroid 60만~70만 건, 30분). 정책이 생길 때까지 건너뛴다.
+    from kortravelweather_dagster.retention import RETENTION_PURGE_SOURCES
+
+    assert RETENTION_PURGE_SOURCES is False
+    repository = _RecordingRepository(_report(), _report())
+    result = run_weather_retention_purge(
+        repository=repository, retention_days=7, sources_after="sr_kept",
+    )
+    assert repository.calls[0]["purge_sources"] is False
+    assert repository.calls[0]["sources_after"] == "sr_kept"
+    assert result["sources_purge_skipped"] is True
+    enabled = run_weather_retention_purge(
+        repository=repository, retention_days=7, purge_sources=True,
+    )
+    assert repository.calls[1]["purge_sources"] is True
+    assert enabled["sources_purge_skipped"] is False
+
+
 def test_the_result_names_the_days_whose_mark_was_lost() -> None:
     repository = _RecordingRepository(
         _report(

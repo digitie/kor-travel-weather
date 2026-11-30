@@ -12,6 +12,12 @@ FORWARD_PARTITION_ALERT_DAYS = 3
 #: 원천 정리 batch가 이만큼 연속한 실행에서 연기되면 ``partial``이다. 연기된 실행은 진 batch의
 #: 위치를 다음 실행에 넘기므로, 같은 곳에서 거듭 지면 그 뒤 원천 정리가 멈춘 것이다.
 SOURCES_DEFERRED_PARTIAL_RUNS = 2
+#: 운영 보존 정리는 원천 정리 단계를 건너뛴다. 수집 run에 연결된 원천
+#: (``weather_sync_run_sources``)은 지우지 않고 그 연결 행을 지우는 정책도 없는데, Dagster
+#: 수집기는 모든 원천에 run을 붙인다. 그래서
+#: 이 단계는 2026-11-26~30 odroid에서 매일 30분 예산으로 60만~70만 건을 읽고 0건을 지웠다. run 연결
+#: 보존 정책이 생기면 다시 켠다(그때 앞 실행이 넘긴 ``sources_after`` 위치에서 이어 읽는다).
+RETENTION_PURGE_SOURCES = False
 
 RetentionStatus = Literal["ok", "deferred", "partial", "failed"]
 
@@ -24,6 +30,7 @@ class _PurgeableRepository(Protocol):
         ahead_days: int = ...,
         prior_unmarked: Sequence[str] = ...,
         sources_after: str | None = ...,
+        purge_sources: bool = ...,
     ) -> PurgeReport: ...
 
 
@@ -83,6 +90,7 @@ def run_weather_retention_purge(
     prior_unmarked: Sequence[str] = (),
     sources_after: str | None = None,
     prior_sources_deferred_runs: int = 0,
+    purge_sources: bool = RETENTION_PURGE_SOURCES,
 ) -> dict[str, Any]:
     """Drop the days past the window and describe what went.
 
@@ -95,12 +103,15 @@ def run_weather_retention_purge(
     missed whose table mark could not be written (see ``PurgeReport``).
     ``sources_after``·``prior_sources_deferred_runs``는 앞 실행의 ``sources_resume_after``와
     ``sources_deferred_runs``다. 원천 정리는 그 위치에서 이어 읽고, 연기가 이어진 횟수를 센다.
+    ``purge_sources``가 거짓이면(기본, ``RETENTION_PURGE_SOURCES``) 원천 정리를 건너뛰고 위치를
+    그대로 넘긴다.
     """
     report = repository.purge_expired_history(
         retention_days=retention_days,
         ahead_days=ahead_days,
         prior_unmarked=tuple(prior_unmarked),
         sources_after=sources_after,
+        purge_sources=purge_sources,
     )
     deferred_runs = sources_deferred_runs(report, prior_sources_deferred_runs)
     return {
@@ -123,6 +134,7 @@ def run_weather_retention_purge(
         "sources_deferred_runs": deferred_runs,
         "sources_scanned": report.sources_scanned,
         "sources_resume_after": report.sources_resume_after,
+        "sources_purge_skipped": not purge_sources,
         "rows_outside_any_partition": report.rows_outside_any_partition,
         "default_floor": report.default_floor.isoformat() if report.default_floor else None,
         "forward_partition_days": report.forward_partition_days,

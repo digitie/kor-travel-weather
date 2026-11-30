@@ -5473,6 +5473,7 @@ class WeatherRepository:
         prior_unmarked: Sequence[str] = (),
         sources_after: str | None = None,
         sources_budget_seconds: float | None = None,
+        purge_sources: bool = True,
     ) -> PurgeReport:
         """Drop the days that have fallen out of the window, and make new ones.
 
@@ -5524,6 +5525,8 @@ class WeatherRepository:
            ``sources_after`` 뒤부터 ``sources_budget_seconds``(기본
            ``HISTORY_SOURCE_PURGE_BUDGET_SECONDS``)만큼 읽고, 다음 실행이 이어 읽을 위치를
            ``sources_resume_after``로 돌려준다(끝까지 읽었으면 None).
+           ``purge_sources=False``면 이 단계를 읽지 않고 건너뛴다(지운·읽은 수 0, 위치는
+           ``sources_after`` 그대로).
 
         ``prior_unmarked`` is the previous run's ``partitions_unmarked``: days
         it missed but could not mark.  They count as marked, so a second miss
@@ -5562,8 +5565,14 @@ class WeatherRepository:
             from .alert_event_store import purge_alert_events
 
             alert_events_deleted = purge_alert_events(session, cutoff=cutoff)
-        sources = self._purge_unreferenced_sources(
-            cutoff, after=sources_after, budget_seconds=sources_budget_seconds
+        sources = (
+            self._purge_unreferenced_sources(
+                cutoff, after=sources_after, budget_seconds=sources_budget_seconds
+            )
+            if purge_sources
+            else _HistoryPurgeProgress(
+                deleted=0, scanned=0, complete=False, deferred=False, resume_after=sources_after,
+            )
         )
         with self.engine.connect() as connection:
             stranded = default_partition_rows(connection)
@@ -5608,6 +5617,7 @@ class WeatherRepository:
             matched, last_at, last_key, removed = session.execute(
                 text(pointer_purge_sql(resume=after is not None)), params
             ).one()
+            last = None if last_key is None else (last_at, last_key)
             return int(matched), last, int(removed)
 
         progress = self._run_history_purge_batches("pointers", batch)
@@ -5617,7 +5627,6 @@ class WeatherRepository:
         self, cutoff: datetime, *, after: str | None = None, budget_seconds: float | None = None
     ) -> _HistoryPurgeProgress:
         """아무것도 인용하지 않는 만료 원천 기록을 keyset batch로 지운다(``source_purge_sql``).
-            last = None if last_key is None else (last_at, last_key)
 
         ``after`` 뒤부터 읽고, ``budget_seconds``가 지나면 batch 경계에서 멈춰 다음 실행이 이어
         읽을 위치를 돌려준다(``HISTORY_SOURCE_PURGE_BUDGET_SECONDS``의 이유). 못 지운 나머지는
