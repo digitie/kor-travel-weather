@@ -5,7 +5,7 @@
 
 | # | 위치 | 전 | 후 |
 | --- | --- | --- | --- |
-| L4 | `purge_expired_history` 포인터·원천 정리 | 상한 없는 단일 DELETE 두 문장 | 기본키 keyset batch 1,000행, batch마다 commit·문장 10초·lock 1초. 원천은 실행당 1,800초 예산과 다음 실행 이어 읽기 |
+| L4 | `purge_expired_history` 포인터·원천 정리 | 상한 없는 단일 DELETE 두 문장 | keyset batch 1,000행(포인터 `(known_at, value_id)` 색인, 원천 기본키), batch마다 commit·문장 10초·lock 1초. 원천은 실행당 1,800초 예산과 다음 실행 이어 읽기 — 운영 job은 2026-11-30부터 원천 단계를 건너뛴다 |
 | L5 | 수집 writer transaction | lock 대기 상한만 | 문장 300초·문장 사이 유휴 60초를 그 transaction에만 |
 | L6 | 재수집 판정 조회 | 원천 원문 payload(최대 8MiB)까지 읽어 identity map에 보관 | `defer(SourceRecordRow.payload)` |
 | L7 | `alembic/env.py` | migration 기본 `lock_timeout` 없음 | 연결 시작 옵션 `-c lock_timeout=5s`, migration 자신의 설정이 우선 |
@@ -14,8 +14,11 @@
 
 `purge_expired_history`의 두 DELETE를 같은 틀(`_run_history_purge_batches`)로 나눈다.
 
-- **현재값 포인터**(`pointer_purge_sql`): `known_at < cutoff`인 포인터를 `value_id`(기본키) 순서로
-  1,000개 후보로 고르고, 그중 보존할 단기예보(최근 6시간·미래 `valid_at`)를 가리키지 않는 것만 지운다.
+- **현재값 포인터**(`pointer_purge_sql`): `known_at < cutoff`인 포인터를 `(known_at, value_id)`
+  순서(`ix_weather_current_values_known_at_value`, migration 0045)로 1,000개 후보로 고르고, 그중
+  보존할 단기예보(최근 6시간·미래 `valid_at`)를 가리키지 않는 것만 지운다. 다음 batch는 마지막 후보의
+  `(known_at, value_id)` 뒤에서 시작한다(같은 수집 batch의 포인터는 `known_at`이 같아 `value_id`로
+  동률을 끊는다).
 - **원천 기록**(`source_purge_sql`): `fetched_at < cutoff`인 원천을 `source_record_key`(기본키) 순서로
   1,000개 후보로 고르고, 기존 `PURGE_SOURCE_RECORDS_SQL`(fact·run 연결·특보 인용 세 `NOT EXISTS`)과
   떼어 두고 아직 못 지운 표의 인용 조건을 만족하는 것만 지운다. 그 표 목록은 batch마다 advisory lock
@@ -33,14 +36,15 @@
 대기까지 1초에 끊긴다. 1,000행은 단기예보 정리 batch와 같은 크기다. 그쪽 운영 실측은 약 3초/1,000행
 (`docs/architecture/shortterm-retention.md`)이라 10초 안에 든다. 이 두 DELETE의 운영 batch 시간은 재지 않았다.
 
-**keyset을 기본키로 고른 이유.** 두 표 모두 `known_at`·`fetched_at` 단독 인덱스가 없다. 새 인덱스는
-큰 표의 `CREATE INDEX CONCURRENTLY` migration이 필요해 이 범위에 넣지 않았다. 두 표에서 후보 비율은
-다르다(운영 분포는 둘 다 재지 않았다).
+**keyset 순서.** 처음(2026-11-24)에는 새 색인 없이 두 표 모두 기본키 순서로 읽었다.
 
-- **포인터**는 논리 지점(`target_at` 포함)마다 한 행이라 지난 `target_at`의 포인터가 함께 쌓인다.
-  운영 보존 7일이면 평소 밤의 만료 행은 표의 약 1/8로 추정하고, 그러면 기본키 순서로 1,000개를 찾는
-  데 약 8,000개 항목과 그 heap을 읽는다. 밀린 뒤 첫 실행은 만료 행 비율이 높아 batch당 읽는 양이
-  오히려 준다.
+- **포인터**는 그 추정이 틀렸다. 기본키 순서로 1,000개를 찾는 데 약 8,000개 항목을 읽으리라 봤지만,
+  planner는 `known_at` 조건을 거를 색인이 없어 batch마다 표 전체를 Parallel Seq Scan으로 훑었다.
+  2026-11-26~30 odroid에서 표는 약 700만 행, batch 평균 6.1초 × 하루 약 690개로 포인터 단계만 약
+  70분이었고, 원천 단계 30분과 합쳐 `weather_retention_job`이 7,200초 상한을 두 번 넘겼다(11-28·11-30).
+  그래서 `(known_at, value_id)` 색인(0045, `CREATE INDEX CONCURRENTLY`)을 두고 그 순서로 읽는다.
+  batch는 만료 포인터만 범위로 읽는다. `known_at` 단독 색인은 같은 `known_at` 묶음(표본 최대 약
+  1.2만 행)마다 `value_id` 정렬이 batch마다 다시 들어가 고르지 않았다.
 - **원천**은 이 추정이 맞지 않는다. `PURGE_SOURCE_RECORDS_SQL`은 수집 run에 연결된 원천
   (`weather_sync_run_sources`)을 지우지 않고, 그 연결 행이나 `weather_sync_runs`를 지우는 코드는
   없다. Dagster 수집기(KMA·AirKorea·외부·지역 원천)는 모든 원천에 `run_id`를 붙이므로
@@ -60,6 +64,13 @@
 진행이다(`sources_scanned`가 그 실행이 읽은 후보 수다). 1,800초는 재지 않은 값이며, 운영 원천 수와
 batch 시간을 재면 다시 정한다. 후보를 줄이는 근본 방법(오래된 run 연결의 보존 정책, 또는 run 연결
 원천을 후보에서 미리 빼는 조회)은 이 PR 범위 밖이다.
+
+**운영 job은 원천 단계를 건너뛴다(2026-11-30).** 위 예상대로 2026-11-26~30 odroid 원천 단계는 매일
+30분 예산으로 60만~70만 건을 읽고 0건을 지웠다. 그래서 `weather_retention_job`은
+`RETENTION_PURGE_SOURCES = False`로 이 단계를 읽지 않는다(`purge_expired_history(purge_sources=False)`,
+실행 기록 `sources_purge_skipped: true`). 앞 실행이 넘긴 `sources_after`는 그대로 다음 실행에 넘겨,
+run 연결 보존 정책이 생겨 다시 켜면 그 위치에서 이어 읽는다. `weather_source_records`는 지금처럼 계속
+늘어난다. repository 기본값(`purge_sources=True`)은 그대로라 직접 호출은 예전처럼 원천을 정리한다.
 
 **재시도와 연기.** lock/문장 상한·deadlock(57014·55P03·40P01)에 진 batch는 rollback되고 같은
 위치에서 2·4·8초 뒤 다시 시도한다(모두 4회, 위치 하나에 최대 약 54초). 57014도 재시도하는 이유:

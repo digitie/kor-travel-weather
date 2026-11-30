@@ -347,7 +347,8 @@ p95·lock 대기)은 아직 재지 않았다.
 **포인터·원천 정리의 batch(2026-11-24, Map 호출 검토 L4).** 만료 일자를 가리키는 현재값 포인터와
 아무것도 인용하지 않는 만료 원천 기록은 예전에 각각 상한 없는 DELETE 한 문장이었다. 밀린 뒤 첫
 실행이면 수백만 행의 WAL·bloat가 한 transaction에 몰리고, 그동안 같은 포인터 행을 쓰는 수집
-CAS가 그 행 lock 뒤에 섰다. 지금은 기본키 순서의 keyset batch(1,000행)마다 commit하고, batch마다
+CAS가 그 행 lock 뒤에 섰다. 지금은 keyset batch(1,000행, 포인터는 2026-11-30부터 `(known_at,
+value_id)` 색인 순서, 원천은 기본키 순서 — 운영 job은 원천 단계를 건너뛴다)마다 commit하고, batch마다
 `weather_history_purge` advisory lock을 먼저 기다려 잡은 뒤 문장 10초·lock 1초 상한을 건다. 지우는
 대상은 그대로다(보존할 최근6시간·미래 단기예보 포인터, 떼어 두고 아직 못 지운 표가 인용하는 원천은
 남긴다). batch가 lock/문장 상한·deadlock에 지면 같은 위치에서 세 번 더(2·4·8초 뒤) 시도하고, 그래도
