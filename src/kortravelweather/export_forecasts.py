@@ -42,11 +42,17 @@ MAX_PAGE_INPUT_BYTES = MAX_ARTIFACT_READ_BYTES
 
 
 def _freshness(heads, now):
-    """snapshot meta의 수집·revision 시각. 신선도 창 안 승인만 센다(없으면 전체)."""
+    """snapshot meta의 수집·revision 시각. 신선도 창 안 승인만 센다(없으면 전체).
+
+    승인 inventory head는 ``dataset_key``로 원천별 창을 쓴다. 예전 head 경로는 원천을 싣지 않아
+    공통 창이다.
+    """
     from .export_inventory_selection import counts_for_freshness
 
     heads = list(heads)
-    fresh = [h for h in heads if counts_for_freshness(h.source_collected_at, now)] or heads
+    fresh = [h for h in heads if counts_for_freshness(
+        h.source_collected_at, now, dataset=getattr(h, "dataset_key", None),
+    )] or heads
     return {
         "source_collected_at": min(h.source_collected_at for h in fresh),
         "data_revision_at": min(h.data_revision_at for h in fresh),
@@ -700,10 +706,16 @@ class FrozenForecastExports(FrozenCurrentExports):
         stale |= any(
             now - datetime.fromisoformat(scope[key]) > source_max_age(scope["dataset_key"])
             for scope in manifest["scopes"]
-            if counts_for_freshness(datetime.fromisoformat(scope["source_collected_at"]), now)
+            if counts_for_freshness(
+                datetime.fromisoformat(scope["source_collected_at"]), now,
+                dataset=scope["dataset_key"],
+            )
             for key in ("source_collected_at", "data_revision_at")
         ) or not any(
-            counts_for_freshness(datetime.fromisoformat(scope["source_collected_at"]), now)
+            counts_for_freshness(
+                datetime.fromisoformat(scope["source_collected_at"]), now,
+                dataset=scope["dataset_key"],
+            )
             for scope in manifest["scopes"]
         )
         with (

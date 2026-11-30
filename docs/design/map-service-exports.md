@@ -309,8 +309,10 @@ header를 반환한다. source failure나 stale threshold 경과는 health valid
 > 않으므로 304는 "이미 가진 본문의 항목·상태·수집 시각이 지금과 같다"는 뜻이며 새 snapshot_id·
 > cursor를 주지 않는다. 이어서 순회하려면 조건 없이 첫 페이지를 다시 받는다(Map은 304면 순회하지
 > 않고 지금 세대의 `checked_at`만 갱신한다). 같은 manifest digest면 고정 artifact ref가 같아 항목도
-> 같다. `source_collected_at`은 같은 manifest라도 신선도 창(24시간) 경계에 따라 handle마다 다를 수
-> 있어 상태 token에 넣었다. 새 승인 세대·catalog 변경·실패/stale 전환은 digest나 상태가 바뀌어
+> 같다. `source_collected_at`은 같은 manifest라도 신선도 창 경계에 따라 handle마다 다를 수
+> 있어 상태 token에 넣었다. 신선도 창은 원천 공통 24시간이고, 하루 1회 수집하는 중기예보만 자기
+> 신선도 상한인 30시간이다(`freshness_window`, 2026-11-30: 수집 간격과 창이 같아 그날 수집이
+> 전날보다 몇 분만 늦어도 stale이 됐다). 새 승인 세대·catalog 변경·실패/stale 전환은 digest나 상태가 바뀌어
 > 200을 낸다.
 >
 > ETag가 handle과 무관해졌으므로 HTTP 캐시가 200 본문을 저장해 두었다가 재검증 304로 다시 쓰면

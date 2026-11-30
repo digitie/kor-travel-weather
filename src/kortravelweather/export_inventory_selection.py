@@ -103,18 +103,30 @@ SOURCE_EXPIRY_FACTOR = 2
 #: 72시간 동안 current·daily meta를 붙잡았다). 만료 하한과 같은 값에서 파생한다.
 FRESHNESS_WINDOW = SOURCE_EXPIRY_FLOOR
 #: 그래서 신선도 창 안 승인이 하나도 없는 원천은 stale이다 — SDK(신선도 상한 36시간)도 통째로 24시간
-#: 침묵하면 stale이 된다(실효 상한 = min(source_max_age, FRESHNESS_WINDOW)).
+#: 침묵하면 stale이 된다(실효 상한 = min(source_max_age, freshness_window)).
+#: 하루 1회만 수집하는 원천. 수집 간격이 창(24시간)과 같아 그날 수집이 전날보다 몇 분만 늦게 끝나도
+#: 그동안 stale이 된다(2026-11-28 odroid 중기예보: 전날 18:32 수집이 창을 벗어난 뒤 18:48에야
+#: 새로 수집해 약 17분 stale). 이 원천의 창은 자기 신선도 상한(수집 대기 여유 포함)까지 넓힌다.
+#: 수집이 통째로 빠지면 그 상한을 넘겨 여전히 stale이다(소유자 2026-11-30).
+DAILY_COLLECTION_DATASETS = frozenset({"kma_mid_forecast"})
 
 
-def counts_for_freshness(collected_at, now):
+def freshness_window(dataset):
+    """이 원천의 승인을 신선도에 세는 나이 상한. ``dataset``이 없으면(원천 미상) 공통 창이다."""
+    if dataset in DAILY_COLLECTION_DATASETS:
+        return max(FRESHNESS_WINDOW, source_max_age(dataset))
+    return FRESHNESS_WINDOW
+
+
+def counts_for_freshness(collected_at, now, *, dataset):
     """이 승인이 신선도(meta·stale)에 들어가는가. 값 제공 여부(만료)와는 별개다."""
-    return now - collected_at <= FRESHNESS_WINDOW
+    return now - collected_at <= freshness_window(dataset)
 
 
-def freshness_min(values, now):
+def freshness_min(values, now, *, dataset):
     """신선도에 드는 값의 최솟값. 하나도 없으면 전체 최솟값(그때는 나이 검사가 stale로 만든다)."""
     values = [value for value in values if value is not None]
-    fresh = [value for value in values if counts_for_freshness(value, now)]
+    fresh = [value for value in values if counts_for_freshness(value, now, dataset=dataset)]
     return min(fresh or values, default=None)
 
 
@@ -507,7 +519,7 @@ def approved_source_selection(
     health_rows = [
         r for r in valid.values()
         if (health_keys is None or r["location_id"] in health_keys)
-        and counts_for_freshness(r["source_collected_at"], now)
+        and counts_for_freshness(r["source_collected_at"], now, dataset=r["dataset_key"])
     ]
     # 승인은 있지만 신선도 창 안 승인이 하나도 없는 원천(통째로 침묵)은 미확인이다.
     fresh_sources = {(row["provider"], row["dataset_key"]) for row in health_rows}
@@ -597,7 +609,7 @@ def approved_source_selection(
                 if approved is None and (*source, key, part) in expired_parts:
                     continue  # 만료 = 이 원천이 내지 않는 위치(공백). 이번 실패의 미확인이 아니다.
                 if approved is not None and not counts_for_freshness(
-                    approved["source_collected_at"], now,
+                    approved["source_collected_at"], now, dataset=approved["dataset_key"],
                 ):
                     continue  # 신선도 창 밖 승인은 값만 낸다(미확인 판정에서 뺀다)
                 if approved is None or (
@@ -635,7 +647,7 @@ def approved_source_selection(
             for row in valid.values()
             for boundary in (
                 row["source_collected_at"] + source_expiry(row["dataset_key"]),
-                row["source_collected_at"] + FRESHNESS_WINDOW,
+                row["source_collected_at"] + freshness_window(row["dataset_key"]),
                 row["source_collected_at"] + source_max_age(row["dataset_key"]),
                 row["data_revision_at"] + source_max_age(row["dataset_key"]),
             )
