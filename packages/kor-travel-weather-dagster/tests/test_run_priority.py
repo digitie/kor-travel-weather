@@ -138,7 +138,9 @@ def test_priority_follows_the_scheduled_period() -> None:
     assert seen["weather_retention_job"] == (timedelta(days=1), 0)
     assert seen["weather_short_forecast_retention_job"] == (timedelta(minutes=10), 0)
     assert seen["weather_export_maintenance_job"] == (timedelta(hours=1), 0)
-    assert seen["kma_mid_forecast_job"] == (timedelta(hours=12), 5)
+    # 중기예보는 2026-11-27부터 하루 1회(18시)라 0이다. 12시간 경계는 지역 원천이 고정한다.
+    assert seen["kma_mid_forecast_job"] == (timedelta(days=1), 0)
+    assert seen["krforest_mountain_job"] == (timedelta(hours=12), 5)
     # :23·:38 사이 가장 긴 간격은 45분이다. 값은 주기가 아니라 소유자 예외에서 온다.
     assert seen["weather_export_prebuild_job"] == (timedelta(minutes=45), 10)
     # schedule이 없는 외부 provider는 관리자 수동 실행 전용이다. 지금은 여섯이 있다 — 모두

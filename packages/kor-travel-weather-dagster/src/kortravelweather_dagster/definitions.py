@@ -700,7 +700,7 @@ kma_short_forecast_sync = _make_kma_dataset_asset(
 kma_mid_forecast_sync = _make_kma_dataset_asset(
     name="kma_mid_forecast_sync",
     dataset_key="kma_mid_forecast",
-    description="KMA 중기예보(3~10일)를 발표시각(06/18시)마다 publish한다.",
+    description="KMA 중기예보(3~10일)를 발표시각(18시)마다 publish한다.",
     base_datasets=None,
     include_base=False,
     include_mid=True,
@@ -1886,9 +1886,10 @@ JOB_PRIORITIES: Mapping[str, int] = MappingProxyType({
     "kma_weather_alerts_job": PRIORITY_HOURLY,
     "kma_ultra_short_nowcast_job": PRIORITY_HOURLY,
     "airkorea_weather_job": PRIORITY_HOURLY,
-    # 5 — 단기예보 3시간(발표 8회/일), 중기예보 12시간(06/18).
+    # 5 — 단기예보 3시간(발표 8회/일).
     "kma_short_forecast_job": PRIORITY_HOURLY,
-    "kma_mid_forecast_job": PRIORITY_HOURLY,
+    # 0 — 중기예보 하루 1회(18시, 2026-11-27부터 — 그 전 06/18 12시간 주기는 5). 하루 이상 주기다.
+    "kma_mid_forecast_job": PRIORITY_BATCH,
     # 5 — 지역 원천 넷, 12시간(05/17 정규 + 실패 때만 보충 tick).
     **{collection.job_name: PRIORITY_HOURLY for collection in REGIONAL_COLLECTIONS},
     # 외부 provider: schedule이 있는(sweep하는) 것은 3시간 → 5, schedule 없는 나머지는 관리자
@@ -2119,13 +2120,15 @@ kma_short_forecast_schedule = _weather_schedule(
     default_status=DefaultScheduleStatus.RUNNING,
 )
 
-# python-kma-api's MID_FCST_PUBLISH_HOURS: 중기예보 publishes twice a day
-# (KST 06/18). Until some target carries mid region codes (env TARGETS or
-# admin metadata) the run records a skip with that reason rather than failing
-# -- kept scheduled so configuring a region later needs no code change.
+# python-kma-api's MID_FCST_PUBLISH_HOURS: 중기예보 publishes once a day at
+# 18 KST since 2026-11-27 (06/18 until 2026-11-26; data.go.kr: "2026.11.26. 이후
+# 18시 1회 발표" -- the 06:30 run then fetched an empty 06 issuance).  Until
+# some target carries mid region codes (env TARGETS or admin metadata) the run
+# records a skip with that reason rather than failing -- kept scheduled so
+# configuring a region later needs no code change.
 kma_mid_forecast_schedule = _weather_schedule(
     name="kma_mid_forecast_publish_hours",
-    cron_schedule="30 6,18 * * *",
+    cron_schedule="30 18 * * *",
     job=kma_mid_forecast_job,
     execution_timezone="Asia/Seoul",
     default_status=DefaultScheduleStatus.RUNNING,
@@ -2154,7 +2157,7 @@ regional_alert_events_schedule = build_regional_alert_events_schedule(
 # fresher than the old :10: AirKorea posts a station's HH:00 reading somewhere
 # around HH:10-HH:13, and on 2026-10-11..12 a :10-:11 fetch got the previous
 # hour for about half the sampled stations while a :13-:14 fetch got the
-# current hour for all of them.  Of the :30 jobs, the mid forecast (06/18)
+# current hour for all of them.  Of the :30 jobs, the mid forecast (18)
 # took at most 1.4 min and the regional sweep (05/17) writes its own
 # khoa-/krforest-/krex- anchors, not stations.
 hourly_airkorea_weather_schedule = _weather_schedule(

@@ -162,7 +162,8 @@ is published as `Envelope_list_WeatherMarkerCompactOut__` and referenced from th
 KMA runs one schedule per dataset, each in Asia/Seoul: `hourly_kma_ultra_short_forecast`
 (`0 * * * *`), `hourly_kma_ultra_short_nowcast` (`20 * * * *`),
 `kma_short_forecast_publish_hours` (`15 2,5,8,11,14,17,20,23 * * *`, matching KMA's
-real 단기예보 publish times), `kma_mid_forecast_publish_hours` (`30 6,18 * * *`), and
+real 단기예보 publish times), `kma_mid_forecast_publish_hours` (`30 18 * * *` — 중기예보 is
+issued once a day at 18 KST since 2026-11-27; data.go.kr "2026.11.26. 이후 18시 1회 발표"), and
 `hourly_kma_weather_alerts` (`5 * * * *`). `hourly_airkorea_weather` refreshes
 AirKorea's station catalog and measurements independently at `35 * * * *`. The
 ultra-short forecast, nowcast and AirKorea take turns because they lock the same

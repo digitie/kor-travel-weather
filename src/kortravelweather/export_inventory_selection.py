@@ -82,7 +82,9 @@ def source_max_age(dataset):
     if dataset in SDK_NETWORKS:
         return timedelta(hours=36)
     if dataset == "kma_mid_forecast":
-        return timedelta(hours=18)
+        # 2026-11-27부터 하루 1회(18시) 발표다(python-kma-api `mid_fcst_publish_hours`). 18:30 수집
+        # 사이 24시간에 수집 대기 여유 6시간을 더한다(예전 06·18시 2회 때는 18시간).
+        return timedelta(hours=30)
     if dataset == "kma_short_forecast" or dataset.endswith("_forecast"):
         return timedelta(hours=6)
     return timedelta(hours=3)

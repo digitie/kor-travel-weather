@@ -483,7 +483,7 @@ def test_expiry_horizon_derives_from_freshness_and_spares_kma_rotation():
 
     expected_hours = {
         "kma_ultra_short_nowcast": 24, "kma_ultra_short_forecast": 24, "kma_short_forecast": 24,
-        "kma_mid_forecast": 36, "airkorea_realtime_measurement": 24, "open_meteo_current": 24,
+        "kma_mid_forecast": 60, "airkorea_realtime_measurement": 24, "open_meteo_current": 24,
         "weatherapi_forecast": 24, "krforest_mountain_weather": 72, "krex_restarea_weather": 72,
     }
     for dataset, hours in expected_hours.items():

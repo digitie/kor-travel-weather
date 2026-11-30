@@ -178,9 +178,12 @@ def test_short_forecast_follows_kmas_real_publish_hours() -> None:
 
 
 def test_mid_forecast_follows_kmas_publish_hours() -> None:
-    # python-kma-api's MID_FCST_PUBLISH_HOURS: 06/18 KST.
+    # python-kma-api's MID_FCST_PUBLISH_HOURS: 18 KST once a day since 2026-11-27.
+    from kma.time_utils import MID_FCST_PUBLISH_HOURS
+
+    assert MID_FCST_PUBLISH_HOURS == (18,)
     schedule = _schedule("kma_mid_forecast_publish_hours")
-    assert schedule.cron_schedule == "30 6,18 * * *"
+    assert schedule.cron_schedule == "30 18 * * *"
     assert schedule.job_name == "kma_mid_forecast_job"
 
 

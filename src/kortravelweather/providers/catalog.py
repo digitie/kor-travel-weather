@@ -65,7 +65,7 @@ PROVIDER_CATALOG: tuple[ProviderSpec, ...] = (
                 "중기예보",
                 "3–10일 지역 예보",
                 "KMA",
-                "하루 2회(06,18시) 발표",
+                "하루 1회(18시) 발표",
                 True,
             ),
         ),
