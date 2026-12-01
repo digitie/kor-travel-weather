@@ -188,8 +188,10 @@ def test_catch_up_tick_runs_when_the_regular_tick_left_no_run() -> None:
     assert _gate()(context) is True
     [(filters, limit)] = instance.calls
     assert filters.job_name == "kma_mid_forecast_job"
-    # run storage는 tzinfo를 떼고 UTC 열과 비교하므로 UTC로 넘겨야 한다.
-    assert filters.updated_after == REGULAR and filters.updated_after.tzinfo == UTC
+    # 정규 tick 뒤에 만들어진 run만 본다. run storage는 tzinfo를 떼고 UTC 열과 비교하므로 UTC로
+    # 넘겨야 한다.
+    assert filters.created_after == REGULAR and filters.created_after.tzinfo == UTC
+    assert filters.updated_after is None
     # 상태로 거르지 않는다 — 실패·취소도 실행한 것이다(아래 실제 저장소 시험의 FAILURE run).
     assert filters.statuses == [] and limit == COVERING_RUN_LOOKUP_LIMIT
     assert logs and "kma_mid_forecast_job" in logs[0]
@@ -205,7 +207,7 @@ def test_manual_evaluation_without_a_tick_time_checks_the_latest_regular_tick() 
     context = _NoTime(instance=instance, log=SimpleNamespace(info=lambda *args: None))
     assert _gate()(context) is True
     [(filters, _)] = instance.calls
-    assert filters.updated_after == MID.last_regular_tick(datetime.now(UTC))
+    assert filters.created_after == MID.last_regular_tick(datetime.now(UTC))
 
 
 def test_run_created_after_the_regular_tick_counts_as_ran() -> None:
@@ -216,21 +218,23 @@ def test_run_created_after_the_regular_tick_counts_as_ran() -> None:
     assert logs == []
 
 
-def test_run_still_going_at_the_regular_tick_counts_as_ran() -> None:
-    # 정규 tick 때 앞 run이 돌고 있어 coalescing이 합쳤고, 그 run이 정규 tick 뒤에 끝났다.
-    started = REGULAR - timedelta(hours=1)
-    instance = _Records([_record(started, REGULAR + timedelta(minutes=10))])
-    context, _ = _context(instance, CATCH_UP)
-    assert _gate()(context) is False
-
-
-def test_old_run_touched_after_the_regular_tick_does_not_count() -> None:
-    # 오래전에 끝난 run에 tag만 나중에 붙으면 updated_after에 걸리지만 정규 tick을 덮지 않는다.
-    old = REGULAR - timedelta(days=1)
-    record = _record(old, old + timedelta(minutes=5))
-    assert covers_regular_tick(record, REGULAR.timestamp()) is False
-    context, _ = _context(_Records([record]), CATCH_UP)
-    assert _gate()(context) is True
+def test_run_still_going_at_the_regular_tick_does_not_count() -> None:
+    # 2026-12-01 odroid: 배포 pause로 11:15 정규 tick이 빠져 12:15 보충 run이 돈다. 단기예보 run은
+    # 2시간 안팎이라 14:15 정규 tick 때도 돌고 있으면 coalescing이 그 tick을 합친다. 그 run은 11시
+    # 발표분만 받았으므로 15:15 보충이 14시 발표분을 받아야 한다(아니면 17:15 정규 tick까지 없다).
+    gate = missed_tick_gate(
+        SHORT, "kma_short_forecast_job", regular_schedule_name="kma_short_forecast_publish_hours",
+        location_name=LOCATION, regular_default_running=True,
+    )
+    catch_up_run = _record(_at(12, 15), _at(14, 27))
+    assert covers_regular_tick(catch_up_run, _at(14, 15).timestamp()) is False
+    context, logs = _context(_Records([catch_up_run]), _at(15, 15))
+    assert gate(context) is True
+    assert logs
+    # 같은 run은 자기가 보충한 11:15 정규 tick은 덮는다(13:15 보충은 run을 만들지 않는다).
+    context, logs = _context(_Records([catch_up_run]), _at(13, 15))
+    assert gate(context) is False
+    assert logs == []
 
 
 def test_naive_run_timestamps_are_read_as_utc() -> None:
@@ -278,7 +282,7 @@ def _catch_up_tick_after(catch_up: CatchUpCron, now: datetime) -> datetime:
 
 
 def test_gate_reads_real_run_storage() -> None:
-    """RunsFilter(updated_after=UTC)와 생성 시각 비교가 실제 run storage에서 맞다."""
+    """RunsFilter(created_after=UTC)와 생성 시각 비교가 실제 run storage에서 맞다."""
     gate = _gate()
     scheduled = _catch_up_tick_after(MID, datetime.now(UTC))
     # ephemeral에는 schedule storage가 없다. 운영 instance처럼 둘 다 있는 임시 instance를 쓴다.
