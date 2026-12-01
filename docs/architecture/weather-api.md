@@ -168,6 +168,10 @@ issued once a day at 18 KST since 2026-11-27; data.go.kr "2026.11.26. 이후 18�
 AirKorea's station catalog and measurements independently at `35 * * * *`. The
 ultra-short forecast, nowcast and AirKorea take turns because they lock the same
 station anchors; see [Dagster boundary](dagster-boundary.md#매시-station-lock-job의-시간-분리).
+The short and mid forecast schedules and the daily retention each have a `<name>_catch_up`
+schedule on the same job: it ticks between the regular times and creates a run only when the
+regular tick left no run at all (for example while a deploy paused the Weather schedules). See
+[Dagster boundary](dagster-boundary.md#놓친-정규-tick-보충).
 A `three_hourly_<provider>_<part>_weather`
 schedule per sweeping external provider (Open-Meteo, OpenWeatherMap, WeatherAPI; current and
 forecast each) then collects from the latest enabled AirKorea station anchors. An AirKorea

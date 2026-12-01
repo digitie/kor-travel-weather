@@ -1,3 +1,23 @@
+## 2026-12-01 — 배포 pause로 놓친 정규 tick 보충(단기·중기예보·보존 정리)
+
+2026-11-30 odroid 배포 두 번(16:00–17:59, 19:47–20:16 KST) 동안 weather schedule tick이 기록 없이 빠지고 재개
+뒤에도 실행되지 않았다. 처음에는 code server 재시작 중 연결 실패로 보았으나, Dagster `instigators` 행(10월 생성)의
+`start_timestamp`가 모두 재개 시각(20:16:07, transport는 21:52)으로 바뀌어 있었다. 배포 절차의 Weather
+schedule·sensor pause → 재개가 원인이고, Dagster는 다시 켠 schedule의 멈춘 동안 tick을 따라잡지 않는다(설계 동작).
+데몬의 schedule 평가는 19:47:50에 멈췄고 code server 연결 실패 로그(19:58–20:06)보다 앞선다.
+
+단기예보·중기예보·보존 정리 schedule마다 같은 job의 보충 schedule `<정규 이름>_catch_up`을 더했다
+(`schedule_catch_up`, `definitions.MISSED_TICK_CATCH_UPS`). 보충 tick은 마지막 정규 tick 뒤 그 job의 run이 하나도
+없을 때만 run을 만든다. 실패·취소 run은 실행한 것으로 보고(지역 원천의 SUCCESS 기준 보충과 다르다), 정규 schedule이
+멈춰 있으면 보충하지 않는다(운영자가 일부러 끈 수집을 대신 돌리지 않게). 정규 cron에
+보충 시각을 섞지 않은 것은 Manager plane watchdog의 "k주기 동안 성공 없음" 창(cron 최대 간격 × 3 + 30분)이 단기예보에서
+9.5→3.5시간으로 줄기 때문이다. 매시·더 잦은 schedule과 외부 provider sweep은 넣지 않았다. 규칙·제외 이유는
+[Dagster boundary](architecture/dagster-boundary.md#놓친-정규-tick-보충).
+
+시험: `test_schedule_catch_up.py`(보충 schedule 정의·정규 cron 불변·모호한 보충 거부·자정 넘는 정규 tick·gate의
+생성/종료/tag 갱신 판정·정규 schedule 정지 존중·실제 run/schedule storage·실제 보충 schedule 평가), 우선순위 주기 계산
+(`test_run_priority.py`)은 보충 schedule을 건너뛴다. 이 변경을 배포하면 새 schedule 세 개가 기본 RUNNING으로 켜진다.
+
 ## 2026-11-28 — export 사전 구성 용량: Manager가 odroid weather 4·전역 6 반영(W-EXPORT-PREBUILT-CAPACITY)
 
 소유자가 odroid 공용 Dagster의 weather `dagster/code_location` 상한 3→4와 `max_concurrent_runs` 5→6을 승인했다.

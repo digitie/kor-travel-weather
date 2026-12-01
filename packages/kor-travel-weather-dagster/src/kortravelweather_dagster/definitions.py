@@ -104,6 +104,7 @@ from .resources import (
     WeatherRepositoryResource,
 )
 from .retention import FORWARD_PARTITION_ALERT_DAYS, run_weather_retention_purge
+from .schedule_catch_up import CatchUpCron, catch_up_schedule
 from .sync_recovery import terminal_worker, weather_sync_recovery_sensor
 from .transient_retry import retries_transient_network
 
@@ -2237,6 +2238,39 @@ daily_weather_retention_schedule = _weather_schedule(
 )
 
 
+# 놓친 정규 tick 보충(``schedule_catch_up``). 배포 중 Weather schedule pause처럼 정규 tick이
+# 아예 평가되지 않았을 때만 보충 schedule이 run을 만든다. 정규 schedule의 cron은 그대로 둔다 —
+# Manager plane watchdog이 "k주기 동안 성공 없음"의 창을 cron 최대 간격으로 잡으므로, 단기예보
+# cron에 보충 시각을 섞으면 그 창이 9.5시간에서 3.5시간으로 줄어 실패 한 번에 경보가 난다.
+# 3시간 이상 주기 schedule만 둔다. 매시·더 잦은 schedule은 다음 tick이 한 시간 안에 오고, 지난
+# 시각 실황은 늦게 돌려도 되찾지 못한다. 외부 provider sweep(3시간)은 provider마다 하루 8회
+# 예약을 유지하는 결정이 있어 넣지 않았다. 보충 시각은 다음 정규 tick 전까지다: 단기예보는 3시간
+# 간격이라 +1·+2시간, 하루 1회인 중기예보는 빠지면 다음 날 18:30까지 갱신이 없어 19:30~00:30 매시,
+# 보존 정리는 저부하 시간대 안인 02:45~04:45 매시.
+MISSED_TICK_CATCH_UPS = {
+    schedule.name: CatchUpCron.from_regular(
+        schedule.cron_schedule, delays, timezone=schedule.execution_timezone
+    )
+    for schedule, delays in (
+        (kma_short_forecast_schedule, (1, 2)),
+        (kma_mid_forecast_schedule, (1, 2, 3, 4, 5, 6)),
+        (daily_weather_retention_schedule, (1, 2, 3)),
+    )
+}
+missed_tick_catch_up_schedules = [
+    catch_up_schedule(
+        regular=schedule,
+        catch_up=MISSED_TICK_CATCH_UPS[schedule.name],
+        project="weather",
+        location_name="kortravelweather_dagster.definitions",
+        default_status=DefaultScheduleStatus.RUNNING,
+    )
+    for schedule in (
+        kma_short_forecast_schedule, kma_mid_forecast_schedule, daily_weather_retention_schedule,
+    )
+]
+
+
 short_forecast_retention_schedule = _weather_schedule(
     name="short_forecast_retention_every_ten_minutes",
     cron_schedule="*/10 * * * *",
@@ -2279,6 +2313,7 @@ defs = Definitions(
         daily_weather_retention_schedule,
         short_forecast_retention_schedule,
         weather_export_maintenance_schedule,
+        *missed_tick_catch_up_schedules,
     ],
     resources=_resources,
     executor=_BOUNDED_MULTIPROCESS_EXECUTOR,
