@@ -258,9 +258,14 @@ code server가 잠깐 닿지 않는 경우와는 다르다 — 그때는 Dagster
   cron 최대 간격 × 3 + 30분으로 잡는다(Manager `config/plane-watchdog.yml`). 정규 cron에 보충
   시각을 섞으면 단기예보 창이 9.5시간에서 3.5시간으로 줄어 실패 한 번에 critical 경보가 난다.
   /status의 다음 예정 시각도 정규 schedule만 기록한다(보충 schedule은 기록하지 않는다).
-- 보충 tick은 마지막 정규 tick 이후 그 job의 run이 **하나도 없을 때만** run을 만든다. 정규 tick
-  뒤에 만들어졌거나, 정규 tick 때 진행 중이다가(그래서 coalescing이 합쳤다) 그 뒤에 끝난 run이
-  있으면 실행한 것으로 본다. 오래전에 끝난 run에 tag만 나중에 붙은 경우는 세지 않는다.
+- 보충 tick은 마지막 정규 tick 뒤에 **만들어진** 그 job의 run이 하나도 없을 때만 run을 만든다
+  (`RunsFilter(created_after=)`, UTC로 넘긴다).
+- **정규 tick 때 진행 중이던 run은 그 tick을 실행한 것으로 보지 않는다.** coalescing이 그 tick을
+  합쳤으므로 그 시각 발표분을 받은 run이 없다. 단기예보 run은 2시간 안팎(2026-12-01 odroid 1시간
+  43분~2시간 12분)이라, 12:15 보충 run이 14:15 정규 tick까지 돌면 14:15가 합쳐진다. 그 run을
+  실행한 것으로 보면 14시 발표분은 17:15 정규 tick까지 없고, 지금은 15:15 보충이 받는다(1시간 늦음).
+  정규 run이 3시간 상한 근처까지 가 다음 정규 tick이 합쳐진 경우도 +1시간에 보충한다. 정규 tick마다
+  run은 여전히 하나이므로 부하는 정규 주기와 같다.
 - 실패·취소 run도 실행한 것이다. 실패 재시도는 기존 경로(op 일시 네트워크 오류 재시도·인프라
   재시도 sensor)의 몫이다. 지역 원천 네 schedule의 보충 tick은 이와 달리 SUCCESS 기준이라
   실패도 다시 돌린다(`_regional_catch_up_gate`) — 그 schedule도 pause로 빠진 정규 tick을 3시간
