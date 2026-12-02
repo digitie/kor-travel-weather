@@ -88,7 +88,7 @@ writer 잠금은 `SET NX EX 1500`이다. 잠금을 못 잡으면 남은 TTL로 �
 읽기는 포인터를 한 번 읽고 그 세대 키만 읽으므로 섞여 보이지 않는다. 포인터를 읽은 뒤 세대가 사라진
 드문 경우(grace 120초 초과 지연)는 한 번 다시 읽는다.
 
-## 4. 메모리 추정(운영 실측 전)
+## 4. 메모리 추정과 Odroid 운영 실측
 
 운영 수치(2026-10~11): 활성 위치 약 1,450곳, 단기예보 위치 약 340~375곳, 중기 21곳, 외부 예보는
 open_meteo 380·openweathermap 350·weatherapi 150곳 상한.
@@ -105,7 +105,24 @@ open_meteo 380·openweathermap 350·weatherapi 150곳 상한.
 
 값 합계 약 35~45 MB. 교체는 데이터셋 하나씩이라 최고점은 합계 + 가장 큰 데이터셋 하나(물러난 세대
 120초) ≈ 60 MB. 권장 `maxmemory 256mb`, 컨테이너 `mem_limit 384m`(4배 여유). writer run metadata의
-`{dataset}.bytes`·`.items`로 배포 뒤 실측해 이 표를 고친다.
+`{dataset}.bytes`·`.items`로 직렬화된 값의 크기와 항목 수를 측정한다.
+
+### Odroid 실측(2026-12-02)
+
+`46e67fc` 배포 직후 수동 writer 두 회차의 출력 메타데이터다.
+
+| 데이터셋 | 결과 | 항목 수 | 값 크기(bytes) |
+| --- | --- | ---: | ---: |
+| `locations` | `swapped` | 1,453 | 304,855 |
+| `current` | `swapped` | 1,453 | 5,102,904 |
+| `forecast_ultra_short` | `swapped` | 1,299 | 659,425 |
+| `forecast_short` | `swapped` | 1,453 | 8,434,045 |
+| `forecast_mid` | `swapped` | 21 | 14,470 |
+| `forecast_external` | `swapped` | 390 | 1,453,199 |
+| `daily_summaries` | `swapped` | 1,453 | 16,506,857 |
+
+두 회차 뒤 값 크기 합계는 32,475,755 bytes였다. Valkey `used_memory_human`은 `35.90M`(37,648,552 bytes), `ktw:detail:*` 키는 23개였다.
+상태 API는 `valkey: ok`와 데이터셋 7개의 `loaded: true`, `lagging: false`를 반환했다.
 
 ## 5. 장애와 동작
 
