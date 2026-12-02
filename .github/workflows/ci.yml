@@ -47,8 +47,20 @@ jobs:
       KOR_TRAVEL_WEATHER_ENV: development
       KOR_TRAVEL_WEATHER_DATABASE_URL: postgresql+psycopg://weather:weather@127.0.0.1:5432/weather_test
       KOR_TRAVEL_WEATHER_TEST_DATABASE_URL: postgresql+psycopg://weather:weather@127.0.0.1:5432/weather_test
+      # ADR-107 상세 상태 저장소 시험. 시험이 이 DB(15)를 비운다.
+      KOR_TRAVEL_WEATHER_TEST_VALKEY_URL: redis://127.0.0.1:6379/15
       PGPASSWORD: weather
     services:
+      valkey:
+        # 운영 odroid와 같은 이미지(Map Valkey와 같은 digest).
+        image: valkey/valkey:9.0-alpine@sha256:187679e3bd4036959631e3f03983ab2ba503ab21e6fd0454d508e909db2ee989
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "valkey-cli -e ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
       postgres:
         image: postgres:16
         ports:
