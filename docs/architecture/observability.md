@@ -76,6 +76,13 @@ rule·알람을 새 이름으로 함께 전환한다.
   provider(`python-khoa-api`·`python-krforest-api`·`python-krex-api`)와 그 dataset은 label
   allow-list에 들어 있다(전에는 모두 `other`였다)
 - `ktw_provider_request_duration_seconds{provider,dataset}`
+- `ktw_sync_failing{provider,dataset,cause}`(API, 매 scrape `weather_sync_runs` 최근 48시간에서 계산) — provider/
+  dataset의 가장 최근에 끝난 run이 failed·partial이면 1, 성공이면 0(`cause="none"`). `cause`는 run 오류 앞의 원인
+  서명(`[예외클래스:failure_kind|code]`; 서명 없는 failed는 `unclassified`, partial은 `partial`). 상태 경보
+  `KorTravelWeatherSyncFailed`(`== 1`, `for: 5m`)는 같은 원인이 이어지면 한 번 울려 머물고, 원인이 바뀌면 새로
+  울리고, 성공하면 풀린다. 조회 실패로 이 sample과 `ktw_sync_state_pairs`가 빠지면
+  `KorTravelWeatherSyncStateUnknown`(30분, `ktw_metrics_errors_total{operation="sync_state"}`). 예전 규칙
+  (`ktw_sync_runs_finished_total` 15분 증가)은 매시 실패마다 울렸다 풀렸다 했다.
 - `ktw_provider_schema_drift_total{provider,dataset}` — 원천 응답 형식 변경(선언 필드가 응답의 모든 행에서
   키째 사라짐, 응답 단위 변경)을 볼 때마다 1 증가한다. 격리된 한 위치·격자, run 실패, warn 모드 게시를 가리지
   않고 센다. 요청은 성공했는데 weather 쪽 검사(KMA 중기·특보)에서 걸린 것도 여기 센다. 경보

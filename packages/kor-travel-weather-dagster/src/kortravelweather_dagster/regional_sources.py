@@ -22,9 +22,9 @@ from datetime import UTC, datetime
 from functools import wraps
 from typing import Any
 
-from kortravelweather.metrics import provider_request
+from kortravelweather.metrics import observe_schema_drift, provider_request
 from kortravelweather.models import WeatherLocation, WeatherValue
-from kortravelweather.providers import redact_secrets
+from kortravelweather.providers import is_schema_drift, redact_secrets
 from kortravelweather.providers.khoa import (
     KHOA_BEACH_INDEX_DATASET,
     KHOA_PROVIDER,
@@ -66,11 +66,17 @@ from kortravelweather.providers.krforest_dust import (
 )
 from kortravelweather.repository import WeatherRepository
 from kortravelweather.settings import WeatherSettings
+from kortravelweather.sync_failure import error_with_signature, failure_signature, signature_of
 
 from . import chunked_publish
 from .transient_retry import FINAL_TRANSIENT_ATTEMPT, is_transient_network_error
 
 logger = logging.getLogger(__name__)
+
+def _failed_run_error(exc: BaseException) -> str:
+    """failed run의 ``error``: ``[원인 서명] 가린 메시지``(1000자 상한)."""
+    return error_with_signature(exc, str(redact_secrets(str(exc))))[:1000]
+
 
 def _record_fetch_failure(
     repository: WeatherRepository, provider: str, dataset: str, exc: BaseException
@@ -84,13 +90,19 @@ def _record_fetch_failure(
     원래 오류를 가리지 않게 한다. DNS·연결·timeout 같은 일시 오류는 Dagster가 다시 시도하므로
     (``transient_retry``) 마지막 시도에서만 남긴다.
 
-    같은 원인이 이어지는 동안(차단·인증·할당량처럼 tick마다 같은 실패)에는 직전 run이 이미 같은
-    오류로 failed면 다시 남기지 않는다 — 원인이 바뀌거나 성공 run이 끼면 다시 남긴다.
+    같은 원인이 이어지는 동안(차단·인증·할당량·형식 변경처럼 tick마다 같은 실패)에는 직전 run이 이미
+    같은 원인 서명(:mod:`kortravelweather.sync_failure`)으로 failed면 다시 남기지 않는다 — 메시지
+    문자열이 아니라 서명으로 비교한다(krforest envelope 메시지처럼 행 수·page가 매번 달라도 같은
+    원인이다). 원인이 바뀌거나 성공 run이 끼면 다시 남긴다.
     """
-    error = str(redact_secrets(str(exc)))[:1000]
+    error = _failed_run_error(exc)
     try:
         previous = repository.list_sync_runs(limit=1, provider=provider, dataset_key=dataset)
-        if previous and previous[0].status == "failed" and previous[0].error == error:
+        if (
+            previous
+            and previous[0].status == "failed"
+            and signature_of(previous[0].error) == failure_signature(exc)
+        ):
             return
         run = repository.start_sync_run(provider=provider, dataset_key=dataset)
         repository.finish_sync_run(run.run_id, status="failed", error=error)
@@ -102,61 +114,80 @@ def _record_fetch_failure(
 
 
 def _regional_source_attempt(provider: str, dataset: str):
-    """W4 opt-in일 때 bulk fetch 실패도 원래 native 수집 시도로 남긴다."""
+    """W4 opt-in일 때 bulk fetch 실패도 원래 native 수집 시도로 남긴다.
+
+    라이브러리 형식 변경(``*SchemaDriftError``, krex ``ENVELOPE_DRIFT`` 포함)으로 실패하면
+    ``ktw_provider_schema_drift_total``도 센다. 라이브러리 검사는 weather의
+    ``report_schema_drift``를 거치지 않아 이 자리에서 세지 않으면 경보가 울리지 않는다.
+    """
     def decorate(function):
+        attempt = _attempt(function, provider, dataset)
+
         @wraps(function)
         def execute(*args, **kwargs):
-            repository = kwargs["repository"]
-            settings = kwargs.get("settings") or WeatherSettings()
-            exports = settings.service_exports_enabled and settings.service_export_artifact_root
-            # 실제 repository의 명시 opt-in만 사용한다. 기본 OFF 시험/호출에서
-            # duck-typed repository의 __getattr__까지 호출하지 않는다.
-            if (
-                not isinstance(repository, WeatherRepository)
-                or not (repository.export_status_enabled or exports)
-                or provider not in settings.enabled_providers
-            ):
-                try:
-                    return function(*args, **kwargs)
-                except Exception as exc:
-                    if (
-                        isinstance(repository, WeatherRepository)
-                        and provider in settings.enabled_providers
-                        and not getattr(exc, "weather_sync_run_recorded", False)
-                        and (
-                            not is_transient_network_error(exc)
-                            or FINAL_TRANSIENT_ATTEMPT.get()
-                        )
-                    ):
-                        _record_fetch_failure(repository, provider, dataset, exc)
-                    raise
-            run = repository.start_sync_run(
-                provider=provider, dataset_key=dataset,
-                **({"export_cohort_required": True} if exports else {}),
-            )
             try:
-                extra = {}
-                if exports:
-                    from kortravelweather.export_sdk_collection import prepare_sdk_collection
-
-                    extra["_source_export"] = prepare_sdk_collection(
-                        repository, run_id=run.run_id, provider=provider, dataset_key=dataset,
-                        artifact_root=settings.service_export_artifact_root,
-                    )
-                result = function(*args, **kwargs, _status_run=run, **extra)
-                if result.get("skipped"):
-                    repository.finish_sync_run(
-                        run.run_id, status="failed",
-                        error="원천 수집이 자료 확보 없이 생략되었습니다.",
-                    )
-                return result
+                return attempt(*args, **kwargs)
             except Exception as exc:
-                repository.finish_sync_run(
-                    run.run_id, status="failed", error=str(redact_secrets(str(exc)))[:1000],
-                )
+                if is_schema_drift(exc):
+                    observe_schema_drift(provider, dataset)
                 raise
         return execute
     return decorate
+
+
+def _attempt(function, provider: str, dataset: str):
+    """수집 시도 본체: run 행을 만들고, 실패하면 failed로 닫는다."""
+    def execute(*args, **kwargs):
+        repository = kwargs["repository"]
+        settings = kwargs.get("settings") or WeatherSettings()
+        exports = settings.service_exports_enabled and settings.service_export_artifact_root
+        # 실제 repository의 명시 opt-in만 사용한다. 기본 OFF 시험/호출에서
+        # duck-typed repository의 __getattr__까지 호출하지 않는다.
+        if (
+            not isinstance(repository, WeatherRepository)
+            or not (repository.export_status_enabled or exports)
+            or provider not in settings.enabled_providers
+        ):
+            try:
+                return function(*args, **kwargs)
+            except Exception as exc:
+                if (
+                    isinstance(repository, WeatherRepository)
+                    and provider in settings.enabled_providers
+                    and not getattr(exc, "weather_sync_run_recorded", False)
+                    and (
+                        not is_transient_network_error(exc)
+                        or FINAL_TRANSIENT_ATTEMPT.get()
+                    )
+                ):
+                    _record_fetch_failure(repository, provider, dataset, exc)
+                raise
+        run = repository.start_sync_run(
+            provider=provider, dataset_key=dataset,
+            **({"export_cohort_required": True} if exports else {}),
+        )
+        try:
+            extra = {}
+            if exports:
+                from kortravelweather.export_sdk_collection import prepare_sdk_collection
+
+                extra["_source_export"] = prepare_sdk_collection(
+                    repository, run_id=run.run_id, provider=provider, dataset_key=dataset,
+                    artifact_root=settings.service_export_artifact_root,
+                )
+            result = function(*args, **kwargs, _status_run=run, **extra)
+            if result.get("skipped"):
+                repository.finish_sync_run(
+                    run.run_id, status="failed",
+                    error="원천 수집이 자료 확보 없이 생략되었습니다.",
+                )
+            return result
+        except Exception as exc:
+            repository.finish_sync_run(
+                run.run_id, status="failed", error=_failed_run_error(exc),
+            )
+            raise
+    return execute
 
 
 def skipped_when_disabled(provider: str, settings: WeatherSettings) -> dict[str, Any] | None:
@@ -355,7 +386,7 @@ def publish_regional_records(
             raise RuntimeError(f"{provider} run ownership을 잃었습니다.")
     except Exception as exc:
         repository.finish_sync_run(
-            run.run_id, status="failed", error=str(redact_secrets(str(exc)))[:1000]
+            run.run_id, status="failed", error=_failed_run_error(exc)
         )
         # 바깥 ``_regional_source_attempt``가 같은 실패를 run 행으로 두 번 남기지 않게 한다.
         exc.weather_sync_run_recorded = True

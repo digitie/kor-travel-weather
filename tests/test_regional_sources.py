@@ -789,17 +789,22 @@ def test_the_mountain_fetch_names_an_observation_time() -> None:
     )
 
 
-@pytest.mark.parametrize("mode", ["raise", "warn"])
-def test_the_forest_clients_take_the_schema_drift_switch(monkeypatch, mode: str) -> None:
+@pytest.mark.parametrize("mode", ["raise", "warn", None])
+def test_the_forest_clients_take_the_schema_drift_switch(monkeypatch, mode: str | None) -> None:
     """``KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE`` reaches python-krforest-api's own check.
 
-    Both forest sources (mountain weather and 청정넷 dust) build their own
-    ``ForestClient``; without the argument the library would always raise and
-    the emergency ``warn`` switch would not cover them.
+    Both forest sources build their own ``ForestClient``.  Mountain weather
+    follows the emergency switch (default ``raise``); 청정넷 dust always passes
+    ``warn`` because its value keys vanish when a reading is empty and the
+    fetch reads the newest, possibly short, last page.
     """
     from kortravelweather.providers import krforest, krforest_dust
 
-    monkeypatch.setenv("KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE", mode)
+    # None = 변수 없음: 기본은 raise다.
+    if mode is None:
+        monkeypatch.delenv("KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE", raising=False)
+    else:
+        monkeypatch.setenv("KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE", mode)
     seen: list[dict[str, Any]] = []
 
     class _Stop(Exception):
@@ -816,7 +821,8 @@ def test_the_forest_clients_take_the_schema_drift_switch(monkeypatch, mode: str)
         krforest.fetch_mountain_weather(api_key="k", now=now)
     with pytest.raises(_Stop):
         krforest_dust.fetch_dust(api_key="k", now=now)
-    assert [kwargs["schema_drift"] for kwargs in seen] == [mode, mode]
+    # 산악기상은 끄개를 따르고(기본 raise), 청정넷은 늘 warn이다(krforest_dust 주석).
+    assert [kwargs["schema_drift"] for kwargs in seen] == [mode or "raise", "warn"]
 
 
 def test_the_mountain_fetch_walks_back_past_marks_with_no_readings() -> None:
@@ -1245,3 +1251,87 @@ def test_fetch_failure_before_the_run_row_is_still_a_failed_run(
     assert all(run.status == "failed" for run in runs)
     if kind == "drift":
         assert "tm2m" in (runs[0].error or "")
+
+
+def test_a_persistent_cause_alerts_once_a_new_cause_again_and_success_clears(
+    monkeypatch,
+) -> None:
+    """같은 원인 서명이 이어지면 failed run을 한 번만 남기고, 상태 gauge는 1에 머문다.
+
+    krforest envelope 메시지는 ``totalCount``·page가 매 run 달라 문자열 비교로는 매시 새
+    failed run이 남고 경보가 울렸다 풀렸다 했다. 원인이 바뀌면 새 run·새 cause, 성공하면 0.
+    라이브러리 형식 변경(krex ``ENVELOPE_DRIFT`` 포함)은 ``ktw_provider_schema_drift_total``도 센다.
+    """
+    from kortravelweather_dagster import regional_sources
+    from krex.exceptions import KrexSchemaDriftError
+    from krforest.exceptions import ForestParseError
+
+    from kortravelweather.metrics import sync_failing_exposition
+
+    repository = WeatherRepository(TEST_DATABASE_URL)
+    repository.create_schema()
+    settings = WeatherSettings.model_construct(
+        enabled_providers=[krforest.KRFOREST_PROVIDER],
+        service_exports_enabled=False,
+        service_export_artifact_root=None,
+    )
+    counted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        regional_sources, "observe_schema_drift", lambda p, d: counted.append((p, d))
+    )
+    failures = iter([
+        ForestParseError("envelope: totalCount=40 page 1 empty", failure_kind="envelope"),
+        ForestParseError("envelope: totalCount=41 page 1 empty", failure_kind="envelope"),
+        KrexSchemaDriftError(
+            "count=187 but page 1 has no rows", endpoint="/x",
+            missing_fields={"items": ("list",)}, code="ENVELOPE_DRIFT",
+        ),
+        KrexSchemaDriftError(
+            "count=190 but page 1 has no rows", endpoint="/x",
+            missing_fields={"items": ("list",)}, code="ENVELOPE_DRIFT",
+        ),
+    ])
+
+    def _failing_fetch(**_: Any) -> Any:
+        raise next(failures)
+
+    def _states() -> dict[str, float]:
+        """cause → 값(산악기상 series만)."""
+        exposition = sync_failing_exposition(repository.latest_sync_states()).decode()
+        states: dict[str, float] = {}
+        for line in exposition.splitlines():
+            if line.startswith("ktw_sync_failing{") and "krforest_mountain_weather" in line:
+                labels, value = line.rsplit(" ", 1)
+                cause = labels.split('cause="', 1)[1].split('"', 1)[0]
+                states[cause] = float(value)
+        return states
+
+    monkeypatch.setattr(regional_sources, "fetch_mountain_weather", _failing_fetch)
+    for _ in range(2):
+        with pytest.raises(ForestParseError):
+            regional_sources.run_krforest_mountain_sync(
+                repository=repository, api_key="k", max_records=10, max_values=10,
+                settings=settings,
+            )
+    runs = repository.list_sync_runs(limit=10, provider=krforest.KRFOREST_PROVIDER)
+    assert len(runs) == 1, "the same cause left a second failed run"
+    assert (runs[0].error or "").startswith("[ForestParseError:envelope] ")
+    assert _states() == {"ForestParseError:envelope": 1.0}
+    assert counted == [], "an envelope ForestParseError is not schema drift"
+
+    for _ in range(2):
+        with pytest.raises(KrexSchemaDriftError):
+            regional_sources.run_krforest_mountain_sync(
+                repository=repository, api_key="k", max_records=10, max_values=10,
+                settings=settings,
+            )
+    runs = repository.list_sync_runs(limit=10, provider=krforest.KRFOREST_PROVIDER)
+    assert len(runs) == 2, "a new cause must leave a new failed run"
+    assert _states() == {"KrexSchemaDriftError:ENVELOPE_DRIFT": 1.0}
+    assert counted == [(krforest.KRFOREST_PROVIDER, krforest.KRFOREST_MOUNTAIN_DATASET)] * 2
+
+    run = repository.start_sync_run(
+        provider=krforest.KRFOREST_PROVIDER, dataset_key=krforest.KRFOREST_MOUNTAIN_DATASET
+    )
+    repository.finish_sync_run(run.run_id, status="success")
+    assert _states() == {"none": 0.0}

@@ -94,22 +94,117 @@ tests:
         alertname: KorTravelWeatherSyncFailed
         exp_alerts: []
 
-  # Positive control for the silence above: a partial run does page.
+  # Positive control for the silence above: a partial run does page.  The
+  # API reports the latest finished run's state (ktw_sync_failing); 1 from 2h.
   - interval: 30s
     input_series:
-      - series: 'ktw_sync_runs_finished_total{job="kor-travel-weather-dagster",provider="python-kma-api",dataset="kma_ultra_short_nowcast",status="success"}'
-        values: '0x599'
-      - series: 'ktw_sync_runs_finished_total{job="kor-travel-weather-dagster",provider="python-kma-api",dataset="kma_ultra_short_nowcast",status="partial"}'
-        values: '1x239 2x359'
+      - series: 'ktw_sync_failing{job="kor-travel-weather-api",provider="python-kma-api",dataset="kma_ultra_short_nowcast",cause="partial"}'
+        values: '0x239 1x359'
+      - series: 'ktw_sync_state_pairs{job="kor-travel-weather-api"}'
+        values: '1x599'
     alert_rule_test:
       - eval_time: 2h10m
         alertname: KorTravelWeatherSyncFailed
         exp_alerts:
           - exp_labels:
               severity: warning
+              provider: python-kma-api
+              dataset: kma_ultra_short_nowcast
+              cause: partial
             exp_annotations:
               summary: "A weather sync run failed or was partial"
-              description: "Inspect the sync-run catalog and provider coverage before the next hourly run."
+              description: "The latest python-kma-api/kma_ultra_short_nowcast sync run ended failed or partial (cause partial) and no run has succeeded since. Inspect weather_sync_runs.error and provider coverage."
+
+  # 같은 원인으로 매시 실패가 이어져도(산악기상 형식 변경, :30마다 failed run) 상태는 1에
+  # 머물러 경보가 한 번 울리고 꺼지지 않는다. 원인 서명이 바뀌면(3h) 옛 경보는 풀리고 새
+  # cause로 다시 울린다. 성공 run(5h, 값 0·cause none)이 끝나면 모두 풀린다. 형식 변경
+  # 상태 동안은 KorTravelWeatherProviderSchemaDrift도 counter 창(30분)과 무관하게 켜져 있다.
+  - interval: 1m
+    input_series:
+      - series: 'ktw_sync_failing{job="kor-travel-weather-api",provider="python-krforest-api",dataset="krforest_mountain_weather",cause="ForestSchemaDriftError:schema_drift"}'
+        values: '1x179 _x180'
+      - series: 'ktw_sync_failing{job="kor-travel-weather-api",provider="python-krforest-api",dataset="krforest_mountain_weather",cause="ForestParseError:envelope"}'
+        values: '_x180 1x119 _x60'
+      - series: 'ktw_sync_failing{job="kor-travel-weather-api",provider="python-krforest-api",dataset="krforest_mountain_weather",cause="none"}'
+        values: '_x300 0x60'
+      - series: 'ktw_sync_state_pairs{job="kor-travel-weather-api"}'
+        values: '1x360'
+      # 라이브러리 형식 변경은 매 실패 run마다 한 번 센다(:30 → 1h마다 +1).
+      - series: 'ktw_provider_schema_drift_total{job="kor-travel-weather-dagster",provider="python-krforest-api",dataset="krforest_mountain_weather"}'
+        values: '1x59 2x59 3x240'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: KorTravelWeatherSyncFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              provider: python-krforest-api
+              dataset: krforest_mountain_weather
+              cause: "ForestSchemaDriftError:schema_drift"
+            exp_annotations:
+              summary: "A weather sync run failed or was partial"
+              description: "The latest python-krforest-api/krforest_mountain_weather sync run ended failed or partial (cause ForestSchemaDriftError:schema_drift) and no run has succeeded since. Inspect weather_sync_runs.error and provider coverage."
+      # 두 시간 반이 지나도 같은 경보 하나가 그대로 켜져 있다.
+      - eval_time: 2h50m
+        alertname: KorTravelWeatherSyncFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              provider: python-krforest-api
+              dataset: krforest_mountain_weather
+              cause: "ForestSchemaDriftError:schema_drift"
+            exp_annotations:
+              summary: "A weather sync run failed or was partial"
+              description: "The latest python-krforest-api/krforest_mountain_weather sync run ended failed or partial (cause ForestSchemaDriftError:schema_drift) and no run has succeeded since. Inspect weather_sync_runs.error and provider coverage."
+      - eval_time: 2h50m
+        alertname: KorTravelWeatherProviderSchemaDrift
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              provider: python-krforest-api
+              dataset: krforest_mountain_weather
+            exp_annotations:
+              summary: "Weather provider response format changed (schema drift)"
+              description: "python-krforest-api/krforest_mountain_weather returned responses whose declared fields vanished from every row. See weather_sync_runs.error and docs/architecture/provider-contract.md."
+      # 원인이 바뀌었다: 새 cause로 다시 울린다(5분 for 뒤).
+      - eval_time: 3h10m
+        alertname: KorTravelWeatherSyncFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              provider: python-krforest-api
+              dataset: krforest_mountain_weather
+              cause: "ForestParseError:envelope"
+            exp_annotations:
+              summary: "A weather sync run failed or was partial"
+              description: "The latest python-krforest-api/krforest_mountain_weather sync run ended failed or partial (cause ForestParseError:envelope) and no run has succeeded since. Inspect weather_sync_runs.error and provider coverage."
+      # envelope 실패는 형식 변경 클래스가 아니다: drift 경보는 counter 창이 지나면 풀린다.
+      - eval_time: 3h40m
+        alertname: KorTravelWeatherProviderSchemaDrift
+        exp_alerts: []
+      # 성공 run 뒤에는 풀린다.
+      - eval_time: 5h30m
+        alertname: KorTravelWeatherSyncFailed
+        exp_alerts: []
+
+  # 상태 조회가 빠진 채 30분이 지나면 알린다(조회 실패가 SyncFailed를 가리지 않게).
+  - interval: 1m
+    input_series:
+      - series: 'ktw_sync_state_pairs{job="kor-travel-weather-api"}'
+        values: '3x10'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: KorTravelWeatherSyncStateUnknown
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: KorTravelWeatherSyncStateUnknown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: kor-travel-weather-api
+            exp_annotations:
+              summary: "The API has not reported weather sync run states"
+              description: "The API omits ktw_sync_failing and ktw_sync_state_pairs when its sync-run read fails (see ktw_metrics_errors_total{operation=\"sync_state\"}), which would silence KorTravelWeatherSyncFailed."
 
   # An invalid value pages at once.  The children start at 0 (the KMA
   # worker creates them on import), so the first one is counted too.

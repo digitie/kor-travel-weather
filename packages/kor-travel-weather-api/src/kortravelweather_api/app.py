@@ -35,6 +35,7 @@ from kortravelweather.metrics import (
     observe_http_request,
     observe_metric_error,
     oldest_partition_age_exposition,
+    sync_failing_exposition,
 )
 from kortravelweather.read_performance import ReadTrace, read_trace
 from kortravelweather.repository import WeatherRepository, repository_from_settings
@@ -405,6 +406,15 @@ def create_app(
                 # gap and this counter says why.
                 observe_metric_error("forward_partitions")
                 logger.warning("forward partition gauge refresh failed", exc_info=True)
+        sync_states = getattr(runtime_repository, "latest_sync_states", None)
+        if callable(sync_states):
+            # 상태 경보(KorTravelWeatherSyncFailed)의 원천: 최근 run 행에서 매 scrape 계산한다.
+            # 조회가 실패하면 두 sample이 모두 빠지고 KorTravelWeatherSyncStateUnknown이 잡는다.
+            try:
+                forward_sample += sync_failing_exposition(await run_in_threadpool(sync_states))
+            except Exception:
+                observe_metric_error("sync_state")
+                logger.warning("sync state gauge refresh failed", exc_info=True)
         try:
             # mmap 병합/정리가 느려져도 생존·일반 API의 이벤트 루프를 막지 않는다.
             payload = (

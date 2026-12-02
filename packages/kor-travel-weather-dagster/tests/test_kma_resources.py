@@ -30,14 +30,18 @@ def test_kma_default_request_limit_is_twenty_per_second(monkeypatch):
     assert WeatherSettings(_env_file=None).kma_max_rps == 20.0
 
 
-@pytest.mark.parametrize("mode", ["raise", "warn"])
+@pytest.mark.parametrize("mode", ["raise", "warn", None])
 def test_krex_client_takes_the_schema_drift_switch(monkeypatch, mode):
     """python-krex-api의 형식 검사도 KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE 비상 끄개를 따른다."""
     from kortravelweather_dagster.resources import KrexResource
 
     monkeypatch.setenv("KOR_TRAVEL_WEATHER_KREX_API_KEY", "fixture-key")
-    monkeypatch.setenv("KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE", mode)
+    # None = 변수 없음: 기본은 raise다.
+    if mode is None:
+        monkeypatch.delenv("KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE", raising=False)
+    else:
+        monkeypatch.setenv("KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE", mode)
 
     client = KrexResource().create_client(settings=WeatherSettings(_env_file=None))
 
-    assert client.schema_drift == mode
+    assert client.schema_drift == (mode or "raise")

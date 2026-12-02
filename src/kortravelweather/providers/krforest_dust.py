@@ -35,10 +35,11 @@ from kortravelweather.providers.base import (
     jsonable,
     make_source_record,
     safe_location_suffix,
-    schema_drift_mode,
 )
 
 KRFOREST_PROVIDER = "python-krforest-api"
+#: 청정넷 client의 형식 검사 모드. 이유는 ``_fetch_dust`` 주석.
+DUST_SCHEMA_DRIFT_MODE = "warn"
 KRFOREST_DUST_DATASET = "krforest_dust"
 
 #: The station catalog this source cannot work without.
@@ -186,9 +187,15 @@ async def _fetch_dust(
     client_timeout: float | None,
     now: datetime,
 ) -> tuple[dict[str, ForestDustStation], list[ForestDustMeasurement]]:
-    # KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE(비상 끄개)를 라이브러리 형식 검사에도 적용한다.
+    # 청정넷은 라이브러리 형식 검사를 늘 warn으로 둔다(KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE와 무관).
+    # 측정값 key는 값이 비면 key째 빠지는데(라이브러리 표 주석, 1행 page 실측), 검증 표본은 page 1
+    # 20행뿐이다. 이 fetch는 가장 최근 시각만 담긴 마지막 page(행 수 1~page_size)부터 읽으므로,
+    # 그 page의 3행 이상이 모두 같은 측정값(pm01·avoc_* 등)을 비우면 raise에선 run 전체가 실패한다.
+    # 원천 형식 변경은 krforest logger WARNING으로 남고, 사라진 값은 게시되지 않는다
+    # (None은 값 없음).
+    # 라이브러리가 측정값 key를 미검증으로 내리면 다시 schema_drift_mode()로 되돌린다.
     async with ForestClient(
-        api_key=api_key, timeout=client_timeout, schema_drift=schema_drift_mode()
+        api_key=api_key, timeout=client_timeout, schema_drift=DUST_SCHEMA_DRIFT_MODE
     ) as client:
         try:
             stations = await _fetch_stations(client, page_size=page_size)

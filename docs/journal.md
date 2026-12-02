@@ -1,22 +1,43 @@
-## 2026-12-03 — python-krforest-api·python-krex-api pin을 형식 변경 감지판으로
+## 2026-12-03 — krforest·krex pin 형식 변경 감지판, sync 실패 경보를 상태 경보로
 
 모든 python-*-api에 형식 변경(schema drift) 감지가 들어갔다(필드→원천 키 표, `verified` 표시, 모든 행에서 키가
 사라질 때만 실패, 미검증 필드는 경고만, `schema_drift="raise"|"warn"` 기본 raise, `retryable=False`). weather가 쓰는
 다섯 라이브러리 중 kma `666ad76`·airkorea `62f9b31`·khoa `008f65e`는 이미 감지판 main이고, 남은 둘을 올렸다.
 
-- python-krforest-api `70814c9` → `b9435e0`(#16): 산악기상·청정넷 측정·관측소 표는 2026-12-02 실측 검증(`live`).
-  `totalCount>0`인데 그 page 범위가 비면 `ForestParseError(failure_kind="envelope")`(산악기상 `obsid` 단건 quirk만 경고).
-  apis.data.go.kr URL https화. weather가 쓰는 API의 깨는 변경은 없다.
-- python-krex-api `989dfeb` → `c5b3160`(#22·#23): 휴게소 날씨(0508 `restWeatherList`) 표 187행 실측 검증.
-  성공 코드·양수 건수인데 선언 범위 page가 비면 모드와 무관하게 `KrexSchemaDriftError(code="ENVELOPE_DRIFT")`.
-  #22(휴게소 표준데이터 새 필드 이름)는 weather가 쓰지 않는다.
-- 두 client에 `schema_drift=`를 넘겨 비상 끄개 `KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE`가 라이브러리 검사에도 닿게 했다
-  (`ForestClient` 2곳 — 산악기상·청정넷, dagster `KrexResource`). 기본은 raise 그대로다: weather가 쓰는 세 endpoint의 표가
-  모두 실측 검증이고, 미검증 필드는 라이브러리가 이미 경고로만 다룬다. 라이브러리 drift 예외는 이름 접미사
-  (`*SchemaDriftError`)로 `is_schema_drift`에 걸려 그 run을 failed로 닫는다.
+- python-krforest-api `70814c9` → `b9435e0`(#16): 산악기상·청정넷 측정·관측소 표는 2026-12-02 page 1 실측 검증(`live`).
+  `totalCount>0`인데 그 page 범위가 비면 `ForestParseError(failure_kind="envelope")` — warn 모드에선 경고로 낮아진다
+  (산악기상 `obsid` 단건 quirk는 늘 경고). apis.data.go.kr URL https화. weather가 쓰는 API의 깨는 변경은 없다.
+- python-krex-api `989dfeb` → `c5b3160`(#22·#23): 휴게소 날씨(0508) 표 187행 실측 검증. 성공 코드·양수 건수인데
+  선언 범위 page가 비면 `KrexSchemaDriftError(code="ENVELOPE_DRIFT")`이고 **warn 모드에서도 예외다** — 비상 끄개가
+  덮지 못한다. #22(휴게소 표준데이터 새 필드 이름)는 weather가 쓰지 않는다.
+- 산악기상 `ForestClient`와 dagster `KrexResource`는 비상 끄개 `KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE`(기본 raise)를
+  `schema_drift=`로 넘긴다. **청정넷 `ForestClient`는 늘 warn**이다: 측정값 key는 값이 비면 key째 빠지는데(라이브러리
+  표 주석) 검증 표본은 page 1 20행뿐이고, weather는 가장 최근 시각만 담긴 마지막 page(1~1000행)부터 읽는다. 그 page의
+  3행 이상이 모두 같은 값(pm01·avoc_* 등)을 비우면 raise에선 run 전체가 실패한다. 청정넷은 선택 원천이라 거짓 실패보다
+  경고 쪽이 덜 위험하다. 라이브러리가 측정값 key를 미검증으로 내리면(별도 라이브러리 PR) 끄개를 따르게 되돌린다.
+- 실패 경로: 지역 원천은 `is_schema_drift`로 분기하지 않는다(그건 kma·airkorea 격리용). 어떤 예외든 run을 failed로
+  닫고, 네트워크 계열만 Dagster가 재시도한다(`transient_retry`). 시험이 drift·envelope 예외가 일시 오류가 아님을 고정한다.
+- `ktw_provider_schema_drift_total`은 원래 weather 자체 검사(`report_schema_drift`)만 셌다. 이제 지역 원천 수집 시도
+  (`_regional_source_attempt`)가 라이브러리 형식 변경(`*SchemaDriftError`, krex `ENVELOPE_DRIFT` 포함)으로 실패할 때도
+  센다. krforest envelope(`ForestParseError`)은 형식 변경으로 보지 않는다 — AirKorea envelope(`AirKoreaParseError`)과 같은
+  규칙(게이트웨이 오류 페이지일 수 있다). warn 모드의 라이브러리 drift는 여전히 metric에 안 잡히고 logger 경고뿐이다.
+- **sync 실패 경보를 상태 경보로**(소유자 결정, 리뷰 2 item 4): 예전 `KorTravelWeatherSyncFailed`는
+  `increase(ktw_sync_runs_finished_total{status=~"failed|partial"}[15m])`라, 같은 원인이 이어져도 매시 실패 run마다
+  울렸다 풀렸다 했다. 이제 API가 매 scrape `weather_sync_runs`(최근 48시간)에서 provider/dataset별 가장 최근에 끝난 run을
+  읽어 `ktw_sync_failing{provider,dataset,cause}`(failed·partial이면 1, 성공이면 0)를 내고 경보는 그 값 1을 본다. `cause`는
+  run 오류 앞에 붙인 원인 서명 `[예외클래스:failure_kind|code]`(`kortravelweather.sync_failure`)라, 원인이 바뀌면 새 경보,
+  성공하면 풀린다. 서명은 지역 원천 실패에만 붙이고(그 밖은 `unclassified`, partial은 `partial`), 조회가 실패해 sample이
+  빠지면 `KorTravelWeatherSyncStateUnknown`(30분)이 잡는다. `KorTravelWeatherProviderSchemaDrift`에도 "cause가
+  `*SchemaDriftError`인 실패 상태" 갈래를 더해 지역 원천의 이어지는 형식 변경이 매시 울렸다 풀리지 않게 했다.
+- 지역 원천 fetch 실패 기록(W4 off 경로)의 중복 제거를 오류 문자열 대신 원인 서명으로 비교한다(krforest envelope
+  메시지는 행 수·page가 매번 다르다). W4 경로는 run 행을 먼저 만들므로 failed run은 계속 남는다(감사 기록) — 중복 경보는
+  상태 경보가 막는다.
 - 공용 정책 ref `73761c5d` → `b9971a00`(registry에 krex `c5b31609`가 있다; transport #324와 같은 방식). vworld는
-  common이 쓰는 `3b174abe` 그대로. 로컬 `check_versions.py --strict-python-application` failing=0.
-- 배포 뒤 확인: 산악기상·청정넷·휴게소 날씨 writer run이 success인지, `ktw_provider_schema_drift_total`이 0인지.
+  common이 쓰는 `3b174abe` 그대로. 로컬 `check_versions.py --strict-python-application` failing=0, promtool test 통과.
+- 배포 뒤 확인: `krforest_mountain_job`·`krforest_dust_job`·`krex_restarea_job`을 한 번씩 수동 실행해 각 dataset의 최신
+  `weather_sync_runs.status`가 success인지, `ktw_provider_schema_drift_total`이 0인지, Dagster 로그에 `krforest`·`krex`
+  logger의 drift WARNING이 없는지 본다(청정넷은 warn이라 WARNING만 남는다). API `/metrics`에 `ktw_sync_failing`·
+  `ktw_sync_state_pairs`가 나오는지도 본다.
 
 ## 2026-12-02 — provider 응답 형식 변경(schema drift) 감지
 
