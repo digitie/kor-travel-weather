@@ -1,3 +1,20 @@
+## 2026-12-02 — 소비자 상세 상태 Valkey(ADR-107) 후속
+
+코드·문서는 `feat/valkey-detail-service-api`에 있다(설계 [`weather-detail-state-cache.md`](design/weather-detail-state-cache.md),
+운영 [`detail-state-valkey.md`](runbooks/detail-state-valkey.md)).
+
+- [ ] **W-DETAIL-VALKEY-DEPLOY-20261202 / P1 (odroid, Codex)** — `/opt/kor-travel-odroid/compose.yml`에
+  `kor-travel-weather-valkey`(`127.0.0.1:12204`, runbook §2 snippet) 추가, API·code-server에
+  `KOR_TRAVEL_WEATHER_VALKEY_URL`·`_VALKEY_PASSWORD`, API에 `KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN` 주입, 두 writer
+  job 수동 1회, `/v1/service/weather/status`가 `valkey: ok`·전 데이터셋 `loaded`. Manager `docs/ports.md`에 `12204` 등록.
+- [ ] **W-DETAIL-VALKEY-MEASURE-20261202 / P2** — 배포 뒤 writer run metadata `{dataset}.bytes`·`.seconds`와
+  `info memory` 최고점으로 설계 문서 §4 메모리 표와 `maxmemory 256mb`를 고친다. batch(50곳)·resolve p95를 Valkey/DB
+  경로별로 잰다.
+- [ ] **W-DETAIL-PINVI-20261202 / P1 (PinVi 저장소)** — PinVi 서버 상세 경로를 Map `/v1/service/weather/*`에서 weather
+  `/v1/service/weather/*`로(Map 묶음 parser의 `feature_id` 선택화, 읽기 token, `source_location_ids` 재해석). 계약은
+  [`weather-api.md`](architecture/weather-api.md) "소비자 상세 읽기".
+- [ ] **W-DETAIL-ALERT-CACHE-20261202 / P3** — 특보 부분은 지금 요청 때 DB에서 읽는다. 운영 지연을 보고 데이터셋으로 올릴지 정한다.
+
 ## 2026-11-24 — Map 호출 검토 이행 후속
 
 코드 항목은 모두 머지됐다([검토 문서 §9](reports/2026-11-24-map-call-performance-review.md)). 아래는 남은 일이다.

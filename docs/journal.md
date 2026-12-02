@@ -1,3 +1,24 @@
+## 2026-12-02 — 소비자 상세 상태 Valkey와 `/v1/service/weather/*`(ADR-107)
+
+소유자 결정(2026-12-02): PinVi 상세 날씨는 PinVi 서버가 weather에서 직접 읽고(Map ADR-135, PinVi ADR-086), weather가
+그 읽기를 위한 자기 Valkey를 갖는다. Map `weather.daily_summaries`는 Map에서 퇴역한다.
+
+- writer(`detail_builder`)는 API와 같은 export reader(`export_reader_factory.build_export_reader`로 라우터에서 떼어냈다)로
+  W1·W2·W3(네 style)·W5(14일)를 끝까지 읽어 위치별 JSON을 데이터셋 세대로 쓴다. Lua 하나로 포인터를 바꾸고 지금·직전 밖의
+  세대 키를 `UNLINK`한다(Map 세대 누수 대응). 값 digest가 같으면 `checked_at`만 바꾼다. 채워진 세대를 빈 집합으로 바꾸면
+  거부한다(외부 예보 제외).
+- API는 데이터셋마다 Valkey(writer 지연 3시간 이내)→DB(`detail_fallback`)→늦은 Valkey 순으로 고르고 `served_from`을 싣는다.
+  응답은 Map W7 묶음에서 `feature_id`만 뺀 모양이다. 특보는 요청할 때만 DB에서 읽는다.
+- 인증은 새 `KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN`(header `x-kor-travel-weather-service-token`), admin token 불가,
+  production 미설정 404. Dagster job 둘(:18·:48, priority 5)은 Valkey·export가 설정된 곳에서만 run을 만든다.
+- 새 schema 이름은 모두 `Detail` 접두다(기존 `LocationOut`과 겹치면 FastAPI가 기존 component 이름을 바꾼다). OpenAPI는
+  경로 셋·schema 추가만이다.
+
+시험: `tests/test_detail_state.py`(순수 규칙·DB 경로 변환·token 규칙), `tests/test_detail_store.py`(실제 Valkey: 세대 교체·
+sweep·unchanged·refused·잠금·CAS 충돌·옛 버전 정리), API `test_service_weather_detail.py`(token·DB 경로·writer→Valkey 왕복에서
+export W2·DB 경로와 값 대조·W5 세 구간 대조·writer 지연/Valkey 장애 시 DB·resolve·ETag 304·OpenAPI), Dagster
+`test_detail_state_job.py`. CI python job에 Valkey service(Map과 같은 digest)를 더했다. 운영 Valkey 기동·메모리 실측은 남았다.
+
 ## 2026-12-01 — 보충 gate는 정규 tick 뒤에 만들어진 run만 센다(단기예보 보충 run이 다음 정규 tick을 합침)
 
 #322 배포(odroid, pause 약 11:01–11:25 KST)로 단기예보 11:15 정규 tick이 기록 없이 빠졌다. 08:15 run은 10:27에

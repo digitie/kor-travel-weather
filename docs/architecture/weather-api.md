@@ -58,6 +58,15 @@ OpenAPI의 `AdminToken` api-key security scheme(`x-admin-token`)로 생성 clien
 
 admin에도 DELETE는 없다. 운영 설정에서 token이 없으면 app startup이 실패한다.
 오류는 `application/problem+json`의 `status`, `code`, `request_id`를 사용한다.
+
+### Service detail (PinVi 서버 전용, ADR-107)
+
+`x-kor-travel-weather-service-token`(전용 읽기 token, OpenAPI `ServiceReadToken`). admin token으로는
+열리지 않는다. 아래 [소비자 상세 읽기](#소비자-상세-읽기-adr-107) 절이 계약이다.
+
+- `POST /v1/service/weather/locations/batch`
+- `GET /v1/service/weather/resolve?lat=&lon=&radius_m=`
+- `GET /v1/service/weather/status`
 ## Base URL and authentication
 
 The public API is served under `/v1/weather` by `weather-api`. Public reads do
@@ -428,6 +437,120 @@ feature identity와 좌표를 유지하고, `/resolve`로 가장 가까운 AirKo
 all-source bundle을 받는다. PinVi도 같은 adapter를 사용한다. 지도 전용
 `/v1/features/*` 경로는 이 source가 소유하지 않지만, KMA 특보는 `alerts`와
 지도 marker 상태로 제공한다.
+
+## 소비자 상세 읽기 (ADR-107)
+
+PinVi 서버가 상세 화면(예보 팝업·"+N" 펼침·지난 날의 아침/점심/저녁·관리 weather-values)을 위해
+부르는 표면이다(Map ADR-135, PinVi ADR-086). 기본 화면(지도 마커·배지·날짜 칩)은 계속 Map을 읽는다.
+값은 Dagster writer가 서비스 export 승인 집합을 Valkey 세대로 옮긴 것이고, 데이터셋마다 Valkey가
+없거나 writer가 늦으면 DB에서 같은 모양을 만든다. 저장 구조·장애 동작은
+[`../design/weather-detail-state-cache.md`](../design/weather-detail-state-cache.md)가 정본이다.
+
+**인증.** `x-kor-travel-weather-service-token: <KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN>`. 없거나 다르면 401,
+production에서 token이 설정되지 않았으면 404. admin token은 401이다. server-to-server 전용이다
+(브라우저에 token을 주지 않는다).
+
+**응답 모양.** Map `/v1/service/weather/*`(Map ADR-114 W7) 묶음과 같고 Map 전용 `feature_id`만 없다 —
+`location.feature_id`·`source.feature_id`를 읽던 PinVi Map 묶음 parser는 그 두 필드를 선택으로 바꾸면
+그대로 쓴다. 부분(`current`·`forecasts.<style>`·`daily_summaries`)마다 `status`
+(`ok`·`not_loaded`·`unavailable`·`no_data`)·`source`·`freshness`가 따로 있다. `unavailable`·`not_loaded`는
+"모른다"이지 "없다"가 아니다. `freshness`:
+
+| 필드 | valkey | database |
+| --- | --- | --- |
+| `served_from` | `valkey` | `database` |
+| `generation`·`checked_at`·`writer_lag_seconds`·`item_count` | 세대 값 | null |
+| `source_collected_at`·`source_status` | export 집합의 값(위치 목록은 null) | null(알 수 없음) |
+| `loaded_at` | 세대 교체 시각 | 이 요청이 DB를 읽은 시각 |
+| `stale` | `age_seconds > max_age_seconds` | false |
+
+`meta`에는 `served_from`(`valkey`·`database`·`mixed`)과 이 요청의 `valkey`(`ok`·`not_configured`·
+`unavailable`)가 있고 header `x-weather-detail-source`·`x-weather-detail-valkey`도 같은 값이다.
+
+### `POST /v1/service/weather/locations/batch`
+
+```json
+{
+  "location_ids": ["kma:60:127", "airkorea:111123"],
+  "sections": ["current", "forecasts", "daily_summaries", "alerts"],
+  "forecast_styles": ["ultra_short", "short"],
+  "forecast_from": "2026-12-02T09:00:00+09:00",
+  "forecast_to": "2026-12-04T00:00:00+09:00",
+  "daily_days": 3
+}
+```
+
+- `location_ids` 1~50개, 중복 금지, weather `location_id` 형식. 활성 위치가 아니면 `data.missing`에 넣는다
+  (위치를 Valkey에서 읽었으면 그 세대 기준이라 새로 켠 위치는 다음 writer run까지 missing일 수 있다).
+- `sections` 기본은 `current`·`forecasts`·`daily_summaries`다. `alerts`는 요청할 때만 DB에서 읽는다
+  (`/markers`와 같은 "지금 유효한 특보" 투영, 캐시하지 않음).
+- `forecast_styles` 기본 네 가지. `forecast_from`은 지금보다 이르면 지금이다. `forecast_to`는 과거·
+  지금부터 15일 뒤는 422. 잘린 시각의 값은 같은 자리에서 뗀다.
+- `daily_days` 1~14(기본 14, 오늘 포함). 구간마다 읽는 시각 기준 `partial`과, 둘 다 끝난 구간끼리만
+  `vs_previous_day`를 싣는다. 표본이 하나도 없으면 `no_data`다.
+
+```json
+{
+  "data": {
+    "items": [{
+      "location": {"location_id": "kma:60:127", "name": "서울 종로구", "coord": {"lon": 126.98, "lat": 37.57},
+                   "address": {"sido_name": "서울특별시", "sigungu_name": "종로구", "bjd_code": "1111010100"},
+                   "distance_m": null},
+      "location_freshness": {"dataset": "locations", "served_from": "valkey", "...": "..."},
+      "current": {"status": "ok", "source": {"location_id": "kma:60:127", "distance_m": null},
+                  "freshness": {"dataset": "current", "served_from": "valkey", "stale": false, "...": "..."},
+                  "observations": [{"provider": "python-kma-api", "metric_key": "T1H", "value": 3.1,
+                                    "unit": "deg_c", "target_at": "...", "known_at": "...",
+                                    "forecast_style": "nowcast"}]},
+      "forecasts": {"ultra_short": {"status": "ok", "groups": [{"provider": "python-kma-api",
+                     "known_at": "...", "published_at": "...", "target_at": ["..."],
+                     "metrics": {"T1H": [3.0]}}], "...": "..."},
+                    "short": {"status": "no_data", "source": null, "...": "..."}, "mid": null, "external": null},
+      "daily_summaries": {"status": "ok", "slots": [{"date": "2026-12-01", "slot": "morning", "partial": false,
+                          "vs_previous_day": null, "...": "..."}], "...": "..."},
+      "alerts": {"status": "ok", "served_from": "database", "alert_scope_unverified": false, "items": []}
+    }],
+    "missing": [{"location_id": "airkorea:111123"}]
+  },
+  "meta": {"request_id": "...", "generated_at": "...", "duration_ms": 4, "served_from": "valkey",
+           "valkey": "ok"}
+}
+```
+
+위치를 Valkey·DB 어느 쪽에서도 못 읽으면 503 `DETAIL_UNAVAILABLE`(`retry-after: 5`). 부분 하나의 실패는
+그 부분 `unavailable`로만 나타난다.
+
+### `GET /v1/service/weather/resolve`
+
+좌표(`lat` 33~43, `lon` 124~132) 반경 `radius_m`(기본 20 km, 최대 100 km) 안의 가장 가까운 활성 위치
+(`anchor`)와, 부분마다 **값이 실제로 있는** 가장 가까운 위치를 고른다(관측·세 구간 요약은 가까운 10곳,
+예보는 50곳까지 — Map `/nearest`와 같은 규칙). 공개 `/v1/weather/resolve`(AirKorea 측정소 기준·전체
+값 묶음)를 상세용으로 대신한다.
+
+```json
+{"data": {
+  "requested": {"latitude": 37.57, "longitude": 126.98, "radius_m": 20000},
+  "anchor": {"location_id": "airkorea:111123", "distance_m": 412.3, "...": "..."},
+  "current": {"status": "ok", "source": {"location_id": "airkorea:111123", "distance_m": 412.3}, "freshness": {"...": "..."}},
+  "forecasts": {"ultra_short": {"status": "ok", "source": {"location_id": "kma:60:127", "distance_m": 1180.0}},
+                "short": {"...": "..."}, "mid": {"status": "no_data", "source": null}, "external": {"...": "..."}},
+  "daily_summaries": {"status": "ok", "source": {"location_id": "kma:60:127", "distance_m": 1180.0}},
+  "source_location_ids": ["airkorea:111123", "kma:60:127"]
+}, "meta": {"...": "..."}}
+```
+
+PinVi는 `source_location_ids`를 장소별로 보관하고 `POST /locations/batch`에 그대로 넣는다. 반경 안에
+위치가 없으면 404. 약한 `ETag`를 주고 `If-None-Match`가 맞으면 304다(나이 필드와 DB 경로의 읽은 시각은
+ETag에서 뺀다).
+
+### `GET /v1/service/weather/status`
+
+Valkey 연결과 데이터셋별 세대(`loaded`·`lagging`·`freshness`). DB는 읽지 않는다.
+
+**캐시·시간 상한.** 응답은 `cache-control: private, no-cache`와 약한 `ETag`다(batch는 POST라 304가 없고
+ETag만 준다). Valkey 왕복은 `KOR_TRAVEL_WEATHER_VALKEY_TIMEOUT_SECONDS`(기본 0.5초)를 넘으면 그 요청은 DB로
+간다. DB 경로는 공개 읽기 마감(`KOR_TRAVEL_WEATHER_PUBLIC_READ_TIMEOUT_SECONDS`, 기본 15초)을 쓴다.
+PinVi 쪽 권장 timeout은 connect 2초·read 20초다.
 
 ## current·daily·forecasts export의 검증 완료 결과 재사용
 
