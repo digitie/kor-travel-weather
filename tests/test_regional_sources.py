@@ -1159,3 +1159,48 @@ def test_regional_missing_values_are_distinct_from_missing_coordinates() -> None
     assert result["source_records"] == 1
     assert result["values_loaded"] > 0
     assert result["produced_nothing"] is False
+
+
+@pytest.mark.parametrize("recorded", [True, False], ids=["drift", "network"])
+def test_fetch_failure_before_the_run_row_is_still_a_failed_run(recorded: bool) -> None:
+    """W4 opt-in이 꺼진 배포에서도 전국 fetch의 결정적 실패(형식 변경 등)는 failed run 행으로 남는다.
+
+    예전에는 run 행을 게시 단계에서야 만들어 fetch 실패가 Dagster에만 남았다. 일시 네트워크
+    오류는 Dagster가 다시 시도하므로 시도마다 failed run 경보를 만들지 않는다.
+    """
+    from kortravelweather_dagster import regional_sources
+
+    class ForestSchemaDriftError(ValueError):
+        pass
+
+    error = (
+        ForestSchemaDriftError("mountListSearch: tm2m 없음") if recorded
+        else ConnectionResetError("reset")
+    )
+
+    def _exploding_fetch(**_: Any) -> Any:
+        raise error
+
+    repository = WeatherRepository(TEST_DATABASE_URL)
+    repository.create_schema()
+    settings = WeatherSettings.model_construct(
+        enabled_providers=[krforest.KRFOREST_PROVIDER],
+        service_exports_enabled=False,
+        service_export_artifact_root=None,
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(regional_sources, "fetch_mountain_weather", _exploding_fetch)
+        with pytest.raises(type(error)):
+            regional_sources.run_krforest_mountain_sync(
+                repository=repository, api_key="k", max_records=10, max_values=10,
+                settings=settings,
+            )
+    runs = [
+        run for run in repository.list_sync_runs(limit=10)
+        if run.provider == krforest.KRFOREST_PROVIDER
+    ]
+    if recorded:
+        assert len(runs) == 1 and runs[0].status == "failed"
+        assert "tm2m" in (runs[0].error or "")
+    else:
+        assert runs == []

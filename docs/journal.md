@@ -9,17 +9,24 @@
   기상특보 행도 같다.
 - 실제 응답 표본 10개를 `tests/fixtures/provider_responses/`에 남겼다(open_meteo·openweathermap·weatherapi·
   visual_crossing·wttr_in, KMA getMidLandFcst/getMidTa). 키가 있는 provider만, 읽기 전용 GET 한두 번.
+- KMA 중기예보 18시 발표가 5일부터인 것(`wf5Am`~`wf10`, `taMin5`~`taMin10`)은 공백이 아니라 설계다
+  (`export_mid._mid_first_day`). 실측(2026-12-02, 격자 60,127): 단기 17·20시 발표는 시간별 D+4 24시까지,
+  TMN/TMX D+1~D+4, 05시 발표는 D+3 24시까지. 그래서 중기 형식 검사는 날짜별 키가 아니라 키 묶음 단위다.
+  새 범위 키 `taMin5Low/High`·`taMax5Low/High`는 `TMN_LOW`/`TMN_HIGH`/`TMX_LOW`/`TMX_HIGH` fact로 읽는다(export
+  증명 포함·필수 아님, Map 중기 reader는 TMN/TMX만).
 - 표본 대조로 찾은, 이미 어긋나 있던 해석을 고쳤다.
-  - KMA 중기예보: 2026-11-27 이후 18시 발표는 5일부터다(`wf5Am`~`wf10`, `taMin5`~`taMin10`). 3·4일 키가 없어
-    그 4개 기간·2일은 조용히 값이 없었다(잘못된 값은 아님). 그래서 중기 형식 검사는 날짜별 키가 아니라 키 묶음
-    (`wf*`·`rnSt*`·`taMin*`·`taMax*`) 단위다. `taMin5Low/High` 범위 키는 새로 생겼으나 읽지 않는다.
   - wttr.in·weatherstack: `observation_time`은 UTC인데 지역 시각(Asia/Seoul)으로 읽어 현재 관측 시각이 9시간
     이르게 찍혔다. wttr.in j1에는 `localObsDateTime`도 `nearest_area[].timezone`도 없다. 둘 다 운영 schedule 밖.
   - OpenWeatherMap 현재 날씨: 강수는 `rain.1h`인데 예보의 `rain.3h`를 읽어 PRECIP가 붙은 적이 없었다.
   - AccuWeather 시간별 예보: `Temperature.Value` 모양인데 현재 관측 경로(`Temperature.Metric.Value`)만 읽어
     기온·체감·풍속이 없었고, details=true가 없어 바람·습도도 오지 않았다. key가 없어 실측은 못 했다(문서 기준).
-- 실패 경로: 외부 provider는 첫 위치에서 dataset run failed, KMA는 격자 격리 대신 run failed, AirKorea는 측정소별
-  `request_error` 대신 run failed. 다른 provider·job은 계속한다.
+- 실패 경로: 외부 provider는 첫 위치에서 dataset run failed, KMA는 격자 격리 대신 run failed, AirKorea는 형식
+  변경·envelope 해석 실패(`AirKoreaParseError`)를 측정소별 `request_error` 대신 run failed. 지역 원천은 W4가 꺼진
+  배포에서도 run 행 생성 전 fetch의 결정적 실패를 failed run 행으로 남긴다(일시 네트워크 오류 제외). 다른
+  provider·job은 계속한다.
+- **동작 변경**: KMA 초단기·단기의 모르는 category는 run 실패가 아니라 `unknown_category`로 세고 건너뛴다.
+- python-kma-api pin `8995d87` → `666ad76`(#35 형식 변경 감지). `KmaSchemaDriftError`는 `failure_kind="parse"`라
+  격자 격리 전에 `is_schema_drift()`로 run을 실패시킨다.
 
 ## 2026-12-02 — `python-airkorea-api` 복사본을 걷어내고 외부 라이브러리 SHA pin으로
 

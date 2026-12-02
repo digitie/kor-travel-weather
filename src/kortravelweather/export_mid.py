@@ -23,6 +23,7 @@ from .export_artifacts import ExportArtifactError
 from .export_receipts import source_scope_key
 from .models import KST, WeatherValue
 from .providers.kma import (
+    MID_TEMPERATURE_RANGE_METRICS,
     mid_land_forecast_to_weather_values,
     mid_temperature_to_weather_values,
 )
@@ -177,6 +178,25 @@ def _checked_values(descriptor, item, record, revision):
         slots = {key: set() for key in expected}
         for value in values:
             identity = (value.metric_key, value.target_at)
+            if (
+                descriptor.source_part == "temperature"
+                and value.metric_key in MID_TEMPERATURE_RANGE_METRICS
+            ):
+                # 범위 키(taMin5Low 등)는 2026-12부터 생긴 선택 정보다. 필수 구간 템플릿에는
+                # 넣지 않고 시각·identity·숫자 범위만 같은 규칙으로 증명한다. Map 중기 reader는
+                # TMN/TMX만 읽으므로 공개 계약은 바뀌지 않는다.
+                number = value.value_number
+                if (
+                    identity in identities
+                    or value.issued_at.astimezone(UTC) != revision
+                    or value.target_at <= value.issued_at
+                    or number is None
+                    or not number.is_finite()
+                    or not -90 <= number <= 65
+                ):
+                    raise ExportArtifactError("중기 기온 범위의 시각·identity·숫자가 다릅니다.")
+                identities.add(identity)
+                continue
             if (
                 value.metric_key not in metrics
                 or identity in identities

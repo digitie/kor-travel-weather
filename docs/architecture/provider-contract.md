@@ -38,12 +38,22 @@ client 복사본을 두지 않는다 — client 수정은 그 라이브러리 PR
 강수량은 `mm`, 습도·확률은 `%`, 풍향은 `deg`로 저장한다.
 
 camelCase와 snake_case fixture를 모두 허용하되 필수 필드 누락은 명시적으로 실패한다.
-지원하지 않는 category는 quarantine/실패하고, `"1mm 미만"`은 숫자 0과 원문 qualifier를
+표에 없는 category(초단기실황·초단기·단기)는 그 metric만 건너뛰고
+`"{dataset}:unknown_category:{code}"`로 세며 경고 로그를 남긴다(run 결과의
+`values_skipped_by_reason`). 2026-12-02 이전에는 `ValueError`로 run 전체가 실패했다 — 원천이 코드를
+더한 것만으로는 실패하지 않는다는 형식 변경 규칙과 python-kma-api#35에 맞췄다. 코드 체계가 통째로
+바뀌면 라이브러리가 `KmaSchemaDriftError`로 잡는다. `"1mm 미만"`은 숫자 0과 원문 qualifier를
 함께 보존한다. 중기 육상(`wf3Am`, `rnSt3Am`)과 기온(`taMin3`, `taMax3`)은 day/period
-window로 fan-out한다. 2026-11-27부터 중기예보는 18시 1회 발표이고 그 발표는 5일 뒤
-(`wf5Am`·`taMin5`)부터만 싣는다 — 3·4일 키는 옛 raw 재생을 위해 읽기만 한다. 중기예보 형식
-검사는 날짜별 키가 아니라 키 묶음(`wf*`·`rnSt*`·`taMin*`·`taMax*`) 단위다(날짜 범위 변경은 형식
-변경이 아니다).
+window로 fan-out한다. 기온 범위 키(`taMin5Low`/`taMin5High`/`taMax5Low`/`taMax5High`, 2026-12 실측)는
+같은 날의 `TMN_LOW`/`TMN_HIGH`/`TMX_LOW`/`TMX_HIGH` fact로 함께 저장한다(TMN/TMX fact는 그대로).
+중기 export는 이를 증명 대상에 포함하되 필수 구간으로 요구하지 않고, Map 중기 reader는 TMN/TMX만 낸다.
+
+중기예보의 첫 예보일은 발표 시각에 따라 다르다(`export_mid._mid_first_day`): 18시 발표는 5일 뒤,
+06시 발표는 4일 뒤부터다. 그 앞은 단기예보가 덮으므로 사용자 타임라인의 공백이 아니다 — 2026-12-02
+실측(격자 60,127): 단기 17시·20시 발표는 시간별 값이 D+4 24시(다음 날 00시)까지, TMN/TMX는 D+1~D+4,
+05시 발표는 D+3 24시까지 있었다. 그래서 파서의 3·4일 키는 옛 발표·raw 재생에서만 값을 낸다. 중기예보
+형식 검사는 날짜별 키가 아니라 키 묶음(`wf*`·`rnSt*`·`taMin*`·`taMax*`) 단위다(날짜 범위 변경은
+형식 변경이 아니다).
 
 ## 형식 변경 감지 (schema drift)
 
@@ -68,10 +78,14 @@ window로 fan-out한다. 2026-11-27부터 중기예보는 18시 1회 발표이�
 실패 경로: 외부 provider는 `schema_drift`가 위치 격리 대상(`client`·`schema`·`server`·`network`)이
 아니라 첫 위치에서 sweep을 멈추고 그 dataset run을 failed로 닫는다(받은 응답은 게시). provider
 asset은 다음 dataset을 계속하고, 모두 실패하면 그 provider run만 실패한다. KMA는 격자 하나의 parse
-실패로 미루지 않고 그 dataset run(중기·특보·초단기 등 job별)을 failed로 닫는다. AirKorea는 측정소별
-`request_error`(일시 오류)로 세지 않고 측정 run을 failed로 닫는다. 어느 경우든 `weather_sync_runs.error`
-에 사라진 필드가 남고 `ktw_provider_requests_total{outcome="error"}`·
-`ktw_sync_runs_finished_total{status="failed"}`와 그 경보로 드러난다. 다른 provider·job은 영향받지 않는다.
+실패로 미루지 않고 그 dataset run(중기·특보·초단기 등 job별)을 failed로 닫는다. AirKorea는 형식 변경과
+envelope·행 해석 실패(`AirKoreaParseError`: body·items 없음, `totalCount>0`인데 items 없음 등)를
+측정소별 `request_error`(일시 오류)로 세지 않고 측정 run을 failed로 닫는다. 지역 원천(khoa·krex·krforest)은
+W4 opt-in이 꺼진 배포에서 run 행을 게시 단계에서야 만들므로, 그 앞 전국 fetch의 결정적 실패(형식 변경
+포함)는 `_record_fetch_failure`가 failed run 행을 따로 남긴다(DNS·연결·timeout 같은 일시 오류는 Dagster가
+다시 시도하므로 남기지 않는다). 어느 경우든 `weather_sync_runs.error`에 원인이 남고
+`ktw_provider_requests_total{outcome="error"}`·`ktw_sync_runs_finished_total{status="failed"}`와 그 경보로
+드러난다. 다른 provider·job은 영향받지 않는다.
 
 실제 응답 표본(`tests/fixtures/provider_responses/`, 2026-12-02 읽기 전용 GET, 목록 앞 3개만)이 지금
 키 집합으로 drift 없이 정규화되는지 시험이 고정한다.

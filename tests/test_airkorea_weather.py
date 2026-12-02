@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from airkorea.client import parse_measurement
+from airkorea.exceptions import AirKoreaParseError
 from airkorea.models import Station
 from kortravelweather_dagster import airkorea_weather
 
@@ -769,15 +770,25 @@ def test_unresolved_merged_anchor_requires_one_sido(
     assert result["station_failure_reasons"] == expected_reasons
 
 
-def test_library_schema_drift_fails_the_measurement_run(monkeypatch) -> None:
-    """라이브러리의 형식 변경 예외는 측정소별 일시 오류(request_error)로 세지 않는다.
+class AirKoreaSchemaDriftError(ValueError):
+    """python-airkorea-api#12의 예외와 이름만 같은 대역(판정은 이름 접미사)."""
+
+
+@pytest.mark.parametrize(
+    "drift",
+    [
+        AirKoreaSchemaDriftError("getCtprvnRltmMesureDnsty: pm10Value 없음"),
+        # envelope 형식 문제(body·items 없음)도 일시 오류가 아니다.
+        AirKoreaParseError("response.body.items must be an object or list; pm10Value"),
+    ],
+    ids=["schema_drift", "envelope"],
+)
+def test_library_format_errors_fail_the_measurement_run(monkeypatch, drift) -> None:
+    """라이브러리의 형식 문제 예외는 측정소별 일시 오류(request_error)로 세지 않는다.
 
     모든 시도 묶음이 같은 이유로 실패하므로 측정소마다 세면 native success·값 0의 "부분"
-    run으로 보인다. run을 failed로 닫고 사라진 필드를 오류로 남긴다.
+    run으로 보인다. run을 failed로 닫고 원인을 오류로 남긴다.
     """
-
-    class AirKoreaSchemaDriftError(ValueError):
-        pass
 
     finished: list[dict] = []
 
@@ -786,8 +797,7 @@ def test_library_schema_drift_fails_the_measurement_run(monkeypatch) -> None:
             finished.append(kwargs)
 
     locations = [_anchor(0, "종로구", "서울 종로구 종로35가길 19")]
-    drift = AirKoreaSchemaDriftError("getCtprvnRltmMesureDnsty: pm10Value 없음")
-    with pytest.raises(AirKoreaSchemaDriftError):
+    with pytest.raises(type(drift)):
         catalog = [(locations[0], {
             "source_record_key": "catalog-0", "provider": "python-airkorea-api",
             "dataset_key": "airkorea_station_catalog", "source_entity_type": "airkorea_station",

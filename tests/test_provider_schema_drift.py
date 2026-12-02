@@ -312,6 +312,14 @@ def test_mid_forecast_samples_from_day_five_parse_without_drift() -> None:
     assert {value.source_metric_key for value in land} >= {"wf5Am", "rnSt10"}
     temperature = mid_temperature_to_weather_values(_mid_rows("kma_getMidTa"), location_id="g")
     assert {value.source_metric_key for value in temperature} >= {"taMin5", "taMax10"}
+    # 2026-12 새 범위 키(taMin5Low 등)도 읽는다 — 버리지 않는다.
+    ranges = {
+        (value.metric_key, value.source_metric_key)
+        for value in temperature
+        if value.metric_key.endswith(("_LOW", "_HIGH"))
+    }
+    assert ("TMN_LOW", "taMin5Low") in ranges and ("TMX_HIGH", "taMax10High") in ranges
+    assert len(ranges) == 4 * 6  # 5~10일 × 네 범위 키
 
 
 def test_mid_forecast_renamed_keys_are_drift() -> None:

@@ -9,6 +9,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
 
+from airkorea.exceptions import AirKoreaParseError
+
 from kortravelweather.metrics import provider_request
 from kortravelweather.models import WeatherValue
 from kortravelweather.providers.airkorea import (
@@ -45,13 +47,23 @@ TRANSIENT_REASONS = frozenset({REQUEST_ERROR})
 FAILED_SAMPLE_SIZE = 20
 
 
-def _fail_on_schema_drift(
+def _is_format_error(exc: BaseException) -> bool:
+    """원천 형식 문제인가: 형식 변경(``*SchemaDriftError``) 또는 envelope·행 해석 실패.
+
+    ``AirKoreaParseError``는 python-airkorea-api가 응답 구조를 읽지 못했을 때 낸다(body·items
+    없음, ``totalCount>0``인데 items 없음, JSON 아님, 행 해석 실패). 네트워크·서버·인증 오류와
+    달리 같은 원천이면 다음 요청도 같으므로 일시 오류가 아니다.
+    """
+    return is_schema_drift(exc) or isinstance(exc, AirKoreaParseError)
+
+
+def _fail_on_format_error(
     repository: WeatherRepository, run_id: str, request_count: int, exc: BaseException
 ) -> NoReturn:
-    """원천 형식 변경은 측정소별 일시 오류(``request_error``)가 아니다 — run을 failed로 닫는다.
+    """원천 형식 문제는 측정소별 일시 오류(``request_error``)가 아니다 — run을 failed로 닫는다.
 
     모든 시도 묶음이 같은 이유로 실패하므로 측정소마다 재시도 대상으로 세면 "부분 성공"
-    (native success·값 0)으로 보인다. 오류 문자열에 사라진 필드가 남는다.
+    (native success·값 0)으로 보인다. 오류 문자열에 원인(사라진 필드 등)이 남는다.
     """
     repository.finish_sync_run(
         run_id,
@@ -285,8 +297,8 @@ async def _run_airkorea_weather_sync(
                 request_count += 1
             except Exception as exc:
                 request_count += 1
-                if is_schema_drift(exc):
-                    _fail_on_schema_drift(repository, measurement_run.run_id, request_count, exc)
+                if _is_format_error(exc):
+                    _fail_on_format_error(repository, measurement_run.run_id, request_count, exc)
                 failed_sidos.add(sido)
                 for candidates in locations_by_name.values():
                     for location in candidates:
@@ -389,8 +401,8 @@ async def _run_airkorea_weather_sync(
                 continue
             except Exception as exc:
                 request_count += 1
-                if is_schema_drift(exc):
-                    _fail_on_schema_drift(repository, measurement_run.run_id, request_count, exc)
+                if _is_format_error(exc):
+                    _fail_on_format_error(repository, measurement_run.run_id, request_count, exc)
                 fail(location.location_id, REQUEST_ERROR, exc)
                 continue
             if response is None:

@@ -153,11 +153,25 @@ def test_skips_are_logged_even_without_a_counter(
     assert "missing" in messages and "invalid" in messages and "(35,106)" in messages
 
 
+def test_unknown_category_is_counted_and_skipped_not_fatal(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 2026-12-02부터: 원천이 새 category 코드를 더한 것만으로는 run을 실패시키지 않는다
+    # (새 키만으로는 실패하지 않는다는 형식 변경 규칙, python-kma-api#35와 같다). 코드 체계가
+    # 통째로 바뀌면 라이브러리가 KmaSchemaDriftError로 잡는다.
+    monkeypatch.setattr(logging.getLogger("kortravelweather.providers.kma"), "disabled", False)
+    skipped: Counter[str] = Counter()
+    with caplog.at_level("WARNING", logger="kortravelweather.providers.kma"):
+        values = ultra_short_nowcast_to_weather_values(
+            [_nowcast("XYZ", "1"), _nowcast("REH", "40")], location_id="x", skipped=skipped
+        )
+    assert [value.metric_key for value in values] == ["REH"]
+    assert skipped == Counter({"kma_ultra_short_nowcast:unknown_category:XYZ": 1})
+    assert "unknown_category XYZ" in " ".join(record.getMessage() for record in caplog.records)
+
+
 def test_structural_row_errors_still_fail_loudly() -> None:
-    # Only value-level problems are skipped; an unknown category or a broken
-    # timestamp is a contract change and must still stop the run.
-    with pytest.raises(ValueError, match="지원하지 않는 KMA category"):
-        ultra_short_nowcast_to_weather_values([_nowcast("XYZ", "1")], location_id="x")
+    # A broken timestamp is a contract change and must still stop the run.
     with pytest.raises(ValueError, match="datetime"):
         ultra_short_nowcast_to_weather_values(
             [{**_nowcast("REH", "40"), "baseTime": "4"}], location_id="x"

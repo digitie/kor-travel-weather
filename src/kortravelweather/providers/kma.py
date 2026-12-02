@@ -43,6 +43,10 @@ KMA_PROVIDER_NAME = "python-kma-api"
 # 통과해 버리는 T1H/UUU/VVV(-999 °C 등)도 같다. 판정 정본은 python-kma-api의
 # ``kma.is_missing``이다(빈 값·공백 포함, NaN/Infinity는 센티널이 아니다).
 
+#: 초단기·단기 행에서 읽는 category와 단위. 표에 없는 새 category는 실패가 아니라 그 metric만
+#: ``"{dataset}:unknown_category:{code}"``로 세고 경고 로그를 남긴 뒤 건너뛴다(2026-12-02부터,
+#: 이전에는 ValueError로 run 전체 실패). 코드 체계가 통째로 바뀌는 것은 python-kma-api가 형식
+#: 변경(``KmaSchemaDriftError``)으로 잡는다.
 KMA_METRIC_UNITS: dict[str, str] = {
     "T1H": "deg_c",
     "TMP": "deg_c",
@@ -69,6 +73,10 @@ KMA_METRIC_NAMES: dict[str, str] = {
     "TMP": "기온",
     "TMN": "일 최저기온",
     "TMX": "일 최고기온",
+    "TMN_LOW": "일 최저기온 범위 하한",
+    "TMN_HIGH": "일 최저기온 범위 상한",
+    "TMX_LOW": "일 최고기온 범위 하한",
+    "TMX_HIGH": "일 최고기온 범위 상한",
     "T3H": "3시간 기온",
     "REH": "상대습도",
     "WSD": "풍속",
@@ -314,7 +322,11 @@ def _forecast_value(
     skipped: Counter[str] | None = None,
 ) -> WeatherValue | None:
     if row.category not in KMA_METRIC_UNITS:
-        raise ValueError(f"지원하지 않는 KMA category: {row.category}")
+        _skip(
+            skipped, dataset_key=dataset_key, reason="unknown_category", row=row,
+            raw_value=row.fcst_value,
+        )
+        return None
     issued = _parse_datetime(row.base_date, row.base_time)
     valid = _parse_datetime(row.fcst_date, row.fcst_time)
     # NaN/Infinity are not sentinels (is_missing is False); value_range_error
@@ -373,7 +385,11 @@ def _nowcast_value(
     skipped: Counter[str] | None = None,
 ) -> WeatherValue | None:
     if row.category not in KMA_METRIC_UNITS:
-        raise ValueError(f"지원하지 않는 KMA category: {row.category}")
+        _skip(
+            skipped, dataset_key="kma_ultra_short_nowcast", reason="unknown_category", row=row,
+            raw_value=row.obsr_value,
+        )
+        return None
     observed = _parse_datetime(row.base_date, row.base_time)
     if is_missing(row.obsr_value):
         _skip(
@@ -520,6 +536,8 @@ _MID_LAND_PERIODS: tuple[tuple[int, str | None, int, int], ...] = (
     (10, None, 0, 24),
 )
 _MID_TEMP_DAYS = (3, 4, 5, 6, 7, 8, 9, 10)
+#: getMidTa 범위 키(2026-12 실측 ``taMin5Low`` 등)에서 나오는 metric. 중기 export 증명 대상은 아니다.
+MID_TEMPERATURE_RANGE_METRICS = frozenset({"TMN_LOW", "TMN_HIGH", "TMX_LOW", "TMX_HIGH"})
 
 #: 중기예보 형식 검사는 날짜별 키가 아니라 **키 묶음**(``wf*``·``rnSt*``·``taMin*``·``taMax*``)
 #: 단위다. 원천이 싣는 날짜 범위는 발표 체계에 따라 바뀐다 — 2026-11-27부터 18시 1회 발표이고
@@ -719,7 +737,9 @@ def mid_temperature_to_weather_values(
 ) -> list[WeatherValue]:
     """``getMidTa``의 ``taMin3``/``taMax3``를 일별 TMN/TMX로 fan-out.
 
-    ``taMin5Low``/``taMin5High``(범위) 키는 읽지 않는다 — 형식 검사의 "처음 보는 키"에만 나온다.
+    범위 키(``taMin5Low``/``taMin5High``/``taMax5Low``/``taMax5High``)가 있으면 같은 날의
+    ``TMN_LOW``/``TMN_HIGH``/``TMX_LOW``/``TMX_HIGH`` fact로 함께 낸다(없는 옛 응답은 건너뛴다).
+    TMN/TMX fact 자체(payload 포함)는 바뀌지 않는다 — 같은 응답 재수집의 immutable 충돌을 피한다.
     """
     items = list(items)
     _check_kma_schema(
@@ -738,6 +758,10 @@ def mid_temperature_to_weather_values(
             for metric, camel, snake in (
                 ("TMN", f"taMin{day}", f"ta_min_{day}"),
                 ("TMX", f"taMax{day}", f"ta_max_{day}"),
+                ("TMN_LOW", f"taMin{day}Low", f"ta_min_{day}_low"),
+                ("TMN_HIGH", f"taMin{day}High", f"ta_min_{day}_high"),
+                ("TMX_LOW", f"taMax{day}Low", f"ta_max_{day}_low"),
+                ("TMX_HIGH", f"taMax{day}High", f"ta_max_{day}_high"),
             ):
                 raw_value = _field(item, snake, camel)
                 if raw_value is None or str(raw_value).strip() == "":

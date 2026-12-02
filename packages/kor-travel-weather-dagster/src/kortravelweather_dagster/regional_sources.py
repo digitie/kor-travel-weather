@@ -16,6 +16,7 @@ more accurate by being asked every hour.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from functools import wraps
@@ -67,6 +68,32 @@ from kortravelweather.repository import WeatherRepository
 from kortravelweather.settings import WeatherSettings
 
 from . import chunked_publish
+from .transient_retry import is_transient_network_error
+
+logger = logging.getLogger(__name__)
+
+def _record_fetch_failure(
+    repository: WeatherRepository, provider: str, dataset: str, exc: BaseException
+) -> None:
+    """sync run 행을 만들기 전(전국 bulk fetch)에 실패한 수집도 failed run으로 남긴다.
+
+    W4 opt-in이 꺼진 배포에서는 run 행을 게시 단계(``publish_regional_records``)에서야 만든다.
+    그 앞의 fetch에서 원천 형식 변경(``*SchemaDriftError``)·해석 실패·네트워크 오류가 나면 예전에는
+    Dagster 실패와 provider 요청 metric에만 남고 ``weather_sync_runs``·
+    ``ktw_sync_runs_finished_total{status="failed"}``·그 경보에는 드러나지 않았다. 기록 실패가
+    원래 오류를 가리지 않게 한다. DNS·연결·timeout 같은 일시 오류는 Dagster가 다시 시도하므로
+    (``transient_retry``) 시도마다 failed run 경보를 만들지 않도록 기록하지 않는다.
+    """
+    try:
+        run = repository.start_sync_run(provider=provider, dataset_key=dataset)
+        repository.finish_sync_run(
+            run.run_id, status="failed", error=str(redact_secrets(str(exc)))[:1000]
+        )
+    except Exception as record_error:
+        logger.warning(
+            "regional_fetch_failure_record_failed provider=%s dataset=%s error=%s",
+            provider, dataset, type(record_error).__name__,
+        )
 
 
 def _regional_source_attempt(provider: str, dataset: str):
@@ -84,7 +111,17 @@ def _regional_source_attempt(provider: str, dataset: str):
                 or not (repository.export_status_enabled or exports)
                 or provider not in settings.enabled_providers
             ):
-                return function(*args, **kwargs)
+                try:
+                    return function(*args, **kwargs)
+                except Exception as exc:
+                    if (
+                        isinstance(repository, WeatherRepository)
+                        and provider in settings.enabled_providers
+                        and not getattr(exc, "weather_sync_run_recorded", False)
+                        and not is_transient_network_error(exc)
+                    ):
+                        _record_fetch_failure(repository, provider, dataset, exc)
+                    raise
             run = repository.start_sync_run(
                 provider=provider, dataset_key=dataset,
                 **({"export_cohort_required": True} if exports else {}),
@@ -312,6 +349,8 @@ def publish_regional_records(
         repository.finish_sync_run(
             run.run_id, status="failed", error=str(redact_secrets(str(exc)))[:1000]
         )
+        # 바깥 ``_regional_source_attempt``가 같은 실패를 run 행으로 두 번 남기지 않게 한다.
+        exc.weather_sync_run_recorded = True
         raise
     return {
         "provider": provider,
