@@ -1163,7 +1163,7 @@ def test_regional_missing_values_are_distinct_from_missing_coordinates() -> None
 
 @pytest.mark.parametrize("recorded", [True, False], ids=["drift", "network"])
 def test_fetch_failure_before_the_run_row_is_still_a_failed_run(recorded: bool) -> None:
-    """W4 opt-in이 꺼진 배포에서도 전국 fetch의 결정적 실패(형식 변경 등)는 failed run 행으로 남는다.
+    """W4 opt-in이 꺼진 배포에서도 전국 fetch의 결정적 실패(형식 변경 등)는 failed run으로 남는다.
 
     예전에는 run 행을 게시 단계에서야 만들어 fetch 실패가 Dagster에만 남았다. 일시 네트워크
     오류는 Dagster가 다시 시도하므로 시도마다 failed run 경보를 만들지 않는다.

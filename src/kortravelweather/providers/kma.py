@@ -536,7 +536,8 @@ _MID_LAND_PERIODS: tuple[tuple[int, str | None, int, int], ...] = (
     (10, None, 0, 24),
 )
 _MID_TEMP_DAYS = (3, 4, 5, 6, 7, 8, 9, 10)
-#: getMidTa 범위 키(2026-12 실측 ``taMin5Low`` 등)에서 나오는 metric. 중기 export 증명 대상은 아니다.
+#: getMidTa 범위 키(2026-12 실측 ``taMin5Low`` 등)의 metric.
+#: 중기 export는 증명하되 필수 구간으로 요구하지 않는다.
 MID_TEMPERATURE_RANGE_METRICS = frozenset({"TMN_LOW", "TMN_HIGH", "TMX_LOW", "TMX_HIGH"})
 
 #: 중기예보 형식 검사는 날짜별 키가 아니라 **키 묶음**(``wf*``·``rnSt*``·``taMin*``·``taMax*``)
