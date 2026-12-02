@@ -1,3 +1,22 @@
+## 2026-12-02 — `python-airkorea-api` 복사본을 걷어내고 외부 라이브러리 SHA pin으로
+
+소유자 결정(2026-12-02): weather는 `packages/python-airkorea-api` 복사본 대신 다른 provider client와 같이
+<https://github.com/digitie/python-airkorea-api>를 git SHA로 고정한다.
+
+- 복사본은 최초 구축(`dc267532`) 때 들어와 `6b5580ec`(upstream `fc5c009`)·`39a4781b`(upstream `8a43798`, PR #11)로
+  손으로 두 번 갱신됐다. 동기 절차는 문서에 없었고, `README.md`는 옛 커밋(`9b00dd6`)을 가리키고 있었다.
+- 갈라짐 확인: `src/airkorea` 15개 파일은 upstream `origin/main`(`8a43798`)과 줄 끝만 다르고 내용이 같다.
+  복사본에만 있던 것은 `tests/__init__.py`(weather pytest가 그 tests를 수집하지 않으므로 불필요)와
+  `WEATHER_VENDOR.md`, 그리고 upstream보다 오래된 문서 4개뿐이다. upstream으로 옮길 코드는 없었다.
+- pin은 `62f9b316c68060ead7ba6ee30f53d04ef6d25aef`(upstream main, python-airkorea-api#12 형식 변경 감지 포함).
+  import 이름 `airkorea`는 그대로라 adapter 코드는 바뀌지 않는다. `deploy/Dockerfile.python`의 복사본 COPY와
+  `[tool.uv.sources]` path 항목을 지웠다.
+- #12의 호환성 변화 확인: `unhealthy_stations()` 반환 모델 변경 — weather는 호출하지 않는다. raw `call()`/`iter_pages()`
+  envelope 엄격화 — weather는 이 둘을 직접 쓰지 않고 `stations`·`sido_measurements`·`latest_station_measurement`·
+  `parse_measurement`만 쓴다. 이 경로의 새 예외(`AirKoreaSchemaDriftError`, envelope `AirKoreaParseError`)는 지금
+  `airkorea_weather`에서 시도 묶음·측정소 단위 `request_error`로 잡힌다. drift를 run 실패로 올리는 처리는 별도
+  형식 변경 감지 PR(`fix/provider-schema-drift`)에 있다.
+
 ## 2026-12-02 — ADR-107 PR #324 리뷰 반영
 
 - `/resolve`가 공개 `/v1/weather/resolve`와 같은 원천 집합(가장 가까운 측정소 + `max(5 km, d+5 km)` 안 격자)을

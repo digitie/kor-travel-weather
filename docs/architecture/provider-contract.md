@@ -5,6 +5,12 @@ provider adapter는 외부 client의 응답 shape만 정규화하며, 공통 tra
 기록하지 않고, `ProviderResponse(source_record, values)`를 반환한다. KMA의 기존
 `python-kma-api` 경로와 `WeatherValue`/source lineage 저장 계약은 그대로 유지한다.
 
+국내 공공 API client(`python-kma-api`·`python-airkorea-api`·`python-khoa-api`·`python-krforest-api`·
+`python-krex-api`)는 모두 외부 저장소를 `pyproject.toml`에서 git SHA로 고정해 쓴다. 이 저장소 안에
+client 복사본을 두지 않는다 — client 수정은 그 라이브러리 PR로 하고, 여기서는 pin만 올린다.
+`python-airkorea-api`는 2026-12까지 `packages/python-airkorea-api`에 복사본을 두었으나 upstream과
+동기 절차가 없어 외부 pin으로 바꿨다.
+
 | dataset | client call | normalized styles | 주요 metric |
 | --- | --- | --- | --- |
 | `kma_ultra_short_nowcast` | `KmaClient.now` | nowcast | T1H, REH, WSD, VEC, RN1, PTY, SKY |

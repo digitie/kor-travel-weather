@@ -20,7 +20,7 @@ AIRKOREA_STATION_DATASET = "airkorea_station_catalog"
 AIRKOREA_MEASUREMENT_DATASET = "airkorea_realtime_measurement"
 
 # ``python-airkorea-api`` validates these exact short SIDO names.  Keep the
-# aliases here instead of depending on the vendored enum so persisted station
+# aliases here instead of depending on the library enum so persisted station
 # metadata remains stable if the library is upgraded.
 _SIDO_ALIASES: tuple[tuple[str, str], ...] = (
     ("서울특별시", "서울"),

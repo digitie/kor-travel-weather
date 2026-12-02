@@ -122,16 +122,15 @@ src/kortravelweather/                 공용 도메인·설정·repository
 packages/kor-travel-weather-api/      FastAPI/OpenAPI REST backend
 packages/kor-travel-weather-dagster/  KMA asset·resource·hourly schedule
 packages/kor-travel-weather-admin/    Next.js 운영 UI와 server-side API proxy
-packages/python-airkorea-api/         python-airkorea-api 0.4 provider client snapshot
 alembic/                               schema migration
 docs/                                 architecture, ADR, ETL, runbook, integration 계약
 tests/                                unit/API/Dagster 계약 테스트
 ```
 
-대기질 공급자가 필요한 소비자는 [`packages/python-airkorea-api`](packages/python-airkorea-api)
-에 함께 보존한 `airkorea` 패키지를 독립적으로 설치·사용할 수 있다. 이 snapshot은
-`python-airkorea-api` 커밋 `9b00dd654f248821798688a1e4afb6edbfd4779f`에서 복사했으며,
-weather fact 저장소와는 결합하지 않는다.
+provider client는 모두 외부 라이브러리를 git SHA로 고정해 쓴다(`pyproject.toml`).
+`python-airkorea-api`(import 이름 `airkorea`)도 2026-12부터 저장소 안 복사본 대신
+<https://github.com/digitie/python-airkorea-api>를 같은 방식으로 고정한다. 대기질 client가
+필요한 소비자는 이 저장소가 아니라 그 라이브러리를 직접 설치한다.
 
 ## 소비자 계약
 
