@@ -21,6 +21,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from kortravelweather.detail_store import DetailStateStore, DetailStoreError
+from kortravelweather.detail_store import make_client as make_detail_client
 from kortravelweather.export_cancellation import install_export_cancellation
 from kortravelweather.export_page_cache import ExportPageCache
 from kortravelweather.export_read_cache import SnapshotMetadataCache
@@ -39,6 +41,7 @@ from kortravelweather.repository import WeatherRepository, repository_from_setti
 from kortravelweather.settings import WeatherSettings, get_settings
 
 from . import __version__
+from .auth import SERVICE_READ_TOKEN_HEADER
 from .db_errors import driver_error_name, is_connection_loss, sqlstate
 from .prewarm import ApiPrewarm, PrewarmState, ReadinessOut, RequestActivity, stop_prewarm
 from .read_limits import (
@@ -50,6 +53,7 @@ from .read_limits import (
 from .response import Problem, request_id
 from .routers.alert_events import router as alert_event_router
 from .routers.service_exports import router as service_export_router
+from .routers.service_weather import router as service_weather_router
 from .routers.weather import add_marker_compact_schema, admin_router, router
 
 logger = logging.getLogger(__name__)
@@ -166,6 +170,19 @@ def _problem(
     return JSONResponse(status_code=status, content=body, media_type="application/problem+json")
 
 
+def _detail_store(settings: WeatherSettings) -> DetailStateStore | None:
+    """ADR-107 상세 상태 Valkey store. 미설정·URL 오류면 None(그 표면은 DB에서 읽는다).
+
+    연결은 첫 요청 때 맺으므로 Valkey가 죽어 있어도 API 기동은 막지 않는다.
+    """
+    try:
+        client = make_detail_client(settings)
+    except DetailStoreError as exc:
+        logger.warning("weather_detail_store_disabled reason=%s", exc.failure_kind)
+        return None
+    return DetailStateStore(client) if client is not None else None
+
+
 def create_app(
     settings: WeatherSettings | None = None,
     repository: WeatherRepository | None = None,
@@ -176,7 +193,9 @@ def create_app(
         # starts an unauthenticated admin surface.
         runtime_settings.require_admin_token()
         runtime_settings.require_metrics_token()
+        runtime_settings.require_service_read_token()
     runtime_repository = repository or repository_from_settings(runtime_settings)
+    detail_store = _detail_store(runtime_settings)
     prewarm_state = PrewarmState()
     request_activity = RequestActivity()
     # 실제 repository에서만 켠다. repository double을 넘기는 시험·하위 통합에는 DB가 없다.
@@ -226,6 +245,11 @@ def create_app(
     )
     # 인증 조회는 긴 일반 조회가 모두 worker를 사용해도 별도로 처리한다.
     api.state.auth_limiter = CapacityLimiter(2)
+    # ADR-107 상세 읽기. Valkey 단계(밀리초)와 DB 경로(초)의 자리를 나눠 DB 경로가 길어져도
+    # Valkey 응답이 그 뒤에 줄 서지 않게 한다.
+    api.state.detail_store = detail_store
+    api.state.service_weather_limiter = CapacityLimiter(8)
+    api.state.service_weather_db_limiter = CapacityLimiter(2)
     # 수집 버퍼는 하나만 만들고 대기는 일반 API의 worker 슬롯을 쓰지 않는다.
     metrics_limiter = CapacityLimiter(1)
     if not runtime_settings.is_production:
@@ -409,6 +433,7 @@ def create_app(
     api.include_router(router)
     api.include_router(admin_router)
     api.include_router(service_export_router)
+    api.include_router(service_weather_router)
     api.include_router(alert_event_router)
 
     def custom_openapi() -> dict[str, object]:
@@ -428,7 +453,17 @@ def create_app(
                 "in": "header",
                 "name": "x-admin-token",
                 "description": "관리자 API token (server-side only)",
-            }
+            },
+            "ServiceReadToken": {
+                "type": "apiKey",
+                "in": "header",
+                "name": SERVICE_READ_TOKEN_HEADER,
+                "description": (
+                    "ADR-107 상세 읽기 전용 token(server-side only). "
+                    "admin token으로는 열리지 않는다. "
+                    "production에서 설정되지 않았으면 이 표면은 404다."
+                ),
+            },
         }
         schemas["Problem"] = Problem.model_json_schema(ref_template="#/components/schemas/{model}")
         add_marker_compact_schema(schema)
@@ -449,10 +484,22 @@ def create_app(
                     continue
                 responses = operation.setdefault("responses", {})
                 responses["422"] = problem_response("Request validation failed")
-                if path.startswith(("/v1/admin/", "/v1/service/")):
+                detail_read = path.startswith("/v1/service/weather/")
+                if detail_read:
+                    operation["security"] = [{"ServiceReadToken": []}]
+                    responses["401"] = problem_response("Service read authentication required")
+                    responses.setdefault("404", problem_response(
+                        "production에서 service read token이 설정되지 않음(표면 꺼짐)",
+                    ))
+                    for code in ("404", "503"):
+                        if code in responses:
+                            responses[code]["content"] = {"application/problem+json": {
+                                "schema": {"$ref": "#/components/schemas/Problem"},
+                            }}
+                elif path.startswith(("/v1/admin/", "/v1/service/")):
                     operation["security"] = [{"AdminToken": []}]
                     responses["401"] = problem_response("Admin authentication required")
-                if path.startswith("/v1/service/") and "503" in responses:
+                if path.startswith("/v1/service/") and not detail_read and "503" in responses:
                     response = responses["503"]
                     response["content"] = {"application/problem+json": {
                         "schema": {"$ref": "#/components/schemas/ExportUnavailable"},
