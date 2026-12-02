@@ -1,3 +1,9 @@
+## 2026-12-03 — krforest·krex pin 형식 변경 감지판, 배포 대기
+
+python-krforest-api `b9435e0`·python-krex-api `c5b3160`으로 올리고 두 client에 비상 끄개(`schema_drift`)를 넘겼다(기본
+raise). 공용 정책 ref는 `b9971a00`. 다음 한 작업: weather Dagster 배포 뒤 산악기상·청정넷·휴게소 날씨 run 성공과
+`ktw_provider_schema_drift_total`=0 확인. [상세](journal.md)
+
 ## 2026-12-02 — 소비자 상세 상태 Valkey(ADR-107) 구현, odroid Valkey 기동 대기
 
 PinVi 서버 상세 읽기용 `/v1/service/weather/{locations/batch,resolve,status}`(전용 읽기 token)와 weather 자체

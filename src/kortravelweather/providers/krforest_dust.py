@@ -35,6 +35,7 @@ from kortravelweather.providers.base import (
     jsonable,
     make_source_record,
     safe_location_suffix,
+    schema_drift_mode,
 )
 
 KRFOREST_PROVIDER = "python-krforest-api"
@@ -185,7 +186,10 @@ async def _fetch_dust(
     client_timeout: float | None,
     now: datetime,
 ) -> tuple[dict[str, ForestDustStation], list[ForestDustMeasurement]]:
-    async with ForestClient(api_key=api_key, timeout=client_timeout) as client:
+    # KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE(비상 끄개)를 라이브러리 형식 검사에도 적용한다.
+    async with ForestClient(
+        api_key=api_key, timeout=client_timeout, schema_drift=schema_drift_mode()
+    ) as client:
         try:
             stations = await _fetch_stations(client, page_size=page_size)
         except ForestAuthError as exc:

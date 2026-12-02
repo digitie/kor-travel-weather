@@ -1,3 +1,23 @@
+## 2026-12-03 — python-krforest-api·python-krex-api pin을 형식 변경 감지판으로
+
+모든 python-*-api에 형식 변경(schema drift) 감지가 들어갔다(필드→원천 키 표, `verified` 표시, 모든 행에서 키가
+사라질 때만 실패, 미검증 필드는 경고만, `schema_drift="raise"|"warn"` 기본 raise, `retryable=False`). weather가 쓰는
+다섯 라이브러리 중 kma `666ad76`·airkorea `62f9b31`·khoa `008f65e`는 이미 감지판 main이고, 남은 둘을 올렸다.
+
+- python-krforest-api `70814c9` → `b9435e0`(#16): 산악기상·청정넷 측정·관측소 표는 2026-12-02 실측 검증(`live`).
+  `totalCount>0`인데 그 page 범위가 비면 `ForestParseError(failure_kind="envelope")`(산악기상 `obsid` 단건 quirk만 경고).
+  apis.data.go.kr URL https화. weather가 쓰는 API의 깨는 변경은 없다.
+- python-krex-api `989dfeb` → `c5b3160`(#22·#23): 휴게소 날씨(0508 `restWeatherList`) 표 187행 실측 검증.
+  성공 코드·양수 건수인데 선언 범위 page가 비면 모드와 무관하게 `KrexSchemaDriftError(code="ENVELOPE_DRIFT")`.
+  #22(휴게소 표준데이터 새 필드 이름)는 weather가 쓰지 않는다.
+- 두 client에 `schema_drift=`를 넘겨 비상 끄개 `KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE`가 라이브러리 검사에도 닿게 했다
+  (`ForestClient` 2곳 — 산악기상·청정넷, dagster `KrexResource`). 기본은 raise 그대로다: weather가 쓰는 세 endpoint의 표가
+  모두 실측 검증이고, 미검증 필드는 라이브러리가 이미 경고로만 다룬다. 라이브러리 drift 예외는 이름 접미사
+  (`*SchemaDriftError`)로 `is_schema_drift`에 걸려 그 run을 failed로 닫는다.
+- 공용 정책 ref `73761c5d` → `b9971a00`(registry에 krex `c5b31609`가 있다; transport #324와 같은 방식). vworld는
+  common이 쓰는 `3b174abe` 그대로. 로컬 `check_versions.py --strict-python-application` failing=0.
+- 배포 뒤 확인: 산악기상·청정넷·휴게소 날씨 writer run이 success인지, `ktw_provider_schema_drift_total`이 0인지.
+
 ## 2026-12-02 — provider 응답 형식 변경(schema drift) 감지
 
 배경: 휴게소 표준데이터가 필드 이름을 바꿨는데 python-krex-api가 옛 이름만 읽어 6주간 노선·방향이 None이었다

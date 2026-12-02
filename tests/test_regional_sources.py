@@ -789,6 +789,36 @@ def test_the_mountain_fetch_names_an_observation_time() -> None:
     )
 
 
+@pytest.mark.parametrize("mode", ["raise", "warn"])
+def test_the_forest_clients_take_the_schema_drift_switch(monkeypatch, mode: str) -> None:
+    """``KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE`` reaches python-krforest-api's own check.
+
+    Both forest sources (mountain weather and 청정넷 dust) build their own
+    ``ForestClient``; without the argument the library would always raise and
+    the emergency ``warn`` switch would not cover them.
+    """
+    from kortravelweather.providers import krforest, krforest_dust
+
+    monkeypatch.setenv("KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE", mode)
+    seen: list[dict[str, Any]] = []
+
+    class _Stop(Exception):
+        pass
+
+    def _client(**kwargs: Any) -> Any:
+        seen.append(kwargs)
+        raise _Stop
+
+    monkeypatch.setattr(krforest, "ForestClient", _client)
+    monkeypatch.setattr(krforest_dust, "ForestClient", _client)
+    now = datetime(2026, 9, 10, 9, 4, tzinfo=UTC)
+    with pytest.raises(_Stop):
+        krforest.fetch_mountain_weather(api_key="k", now=now)
+    with pytest.raises(_Stop):
+        krforest_dust.fetch_dust(api_key="k", now=now)
+    assert [kwargs["schema_drift"] for kwargs in seen] == [mode, mode]
+
+
 def test_the_mountain_fetch_walks_back_past_marks_with_no_readings() -> None:
     """A mark that exists but carries no readings is the same as no mark.
 
