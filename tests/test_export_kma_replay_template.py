@@ -193,7 +193,24 @@ def test_locations_are_consumed_lazily_in_order():
     assert events == ["first", "second"]
 
 
-@pytest.mark.parametrize("fault", ["category", "date", "grid_type", "value_type"])
+def test_unknown_category_is_skipped_the_same_way_as_naive():
+    """2026-12-02부터 모르는 category는 실패가 아니라 그 metric만 건너뛰고 센다(형식 변경 규칙)."""
+    desc, source = descriptor(), record()
+    source["payload"]["rows"][2]["category"] = "UNSUPPORTED"
+    results, counters = [], []
+    for function in (naive, _normalize):
+        skipped = Counter({"prior": 7})
+        results.append([
+            (v.location_id, v.metric_key, v.target_at, v.value_number)
+            for v in function(desc, source, desc.location_ids, skipped=skipped)
+        ])
+        counters.append(skipped)
+    assert results[0] == results[1]
+    assert counters[0] == counters[1]
+    assert any(":unknown_category:UNSUPPORTED" in key for key in counters[1])
+
+
+@pytest.mark.parametrize("fault", ["date", "grid_type", "value_type"])
 def test_invalid_source_exception_and_partial_skip_counts_match_naive(fault):
     desc, source = descriptor(), record()
     source["payload"]["rows"][0]["fcstValue"] = "-999"
