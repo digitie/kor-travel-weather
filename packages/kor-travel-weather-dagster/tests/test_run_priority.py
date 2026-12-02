@@ -68,9 +68,9 @@ def _jobs():
 def _expected(name: str, period: timedelta | None, *, maintenance: bool) -> int:
     """규칙 그대로: 주기가 없으면(수동 전용) 0.
 
-    1시간 미만 주기는 현황이면 10, 예보처럼 현황이 아니면 5다. weather의 1시간 미만 주기 수집은
-    특보 발표 관측(현황) 하나뿐이라 주기만으로 판정한다 — 1시간 미만 예보 job이 생기면
-    여기를 고친다.
+    1시간 미만 주기는 현황이면 10, 예보처럼 현황이 아니면 5다. weather의 1시간 미만 주기 job은
+    특보 발표 관측(현황)과 상세 상태 관측 묶음 적재(현황 상태 적재, ADR-107)뿐이라 주기만으로
+    판정한다 — 1시간 미만 예보 job이 생기면 여기를 고친다.
     """
     if name in OWNER_EXCEPTIONS:
         return OWNER_EXCEPTIONS[name]
@@ -153,7 +153,7 @@ def test_priority_follows_the_scheduled_period() -> None:
     assert seen["krforest_mountain_job"] == (timedelta(hours=12), 5)
     # :23·:38 사이 가장 긴 간격은 45분이다. 값은 주기가 아니라 소유자 예외에서 온다.
     assert seen["weather_export_prebuild_job"] == (timedelta(minutes=45), 10)
-    assert seen["weather_detail_state_current_job"] == (timedelta(hours=1), 5)
+    assert seen["weather_detail_state_current_job"] == (timedelta(minutes=45), 10)
     assert seen["weather_detail_state_forecast_job"] == (timedelta(hours=1), 5)
     # schedule이 없는 외부 provider는 관리자 수동 실행 전용이다. 지금은 여섯이 있다 — 모두
     # slow 집합으로 옮기면 이 고정을 함께 지운다.
@@ -171,6 +171,8 @@ def test_only_the_five_minute_collection_and_the_owner_exception_are_on_top() ->
     values = definitions.JOB_PRIORITIES
     assert {name for name, value in values.items() if value == 10} == {
         "kma_regional_alert_events_job",
+        # 규칙상 10(1시간 미만 상태 적재, ADR-107 — Map W2 1분 뒤 :26·:41). 예외가 아니다.
+        "weather_detail_state_current_job",
         *(name for name, value in OWNER_EXCEPTIONS.items() if value == 10),
     }
     # 예외는 정리 job 목록과 겹치지 않는다(둘 다 있으면 어느 쪽이 값인지 흐려진다).

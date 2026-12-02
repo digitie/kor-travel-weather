@@ -1922,9 +1922,11 @@ JOB_PRIORITIES: Mapping[str, int] = MappingProxyType({
     # 첫 페이지보다 늦으면 쓸모가 없고 run은 1분 안팎·시간당 2개다. tag는 export_prebuild가 job
     # 정의에 직접 단다(정리 job과 같은 이유).
     weather_export_prebuild_job.name: PRIORITY_REALTIME,
-    # 5 — 상세 상태 Valkey 적재(ADR-107), 매시(:18 예보·:48 위치/관측/요약). 상태 적재지만 주기가
-    # 1시간이라 공통 규칙대로 5다. tag는 detail_state가 job 정의에 직접 단다.
-    **{job.name: PRIORITY_HOURLY for job in DETAIL_STATE_JOBS},
+    # 상세 상태 Valkey 적재(ADR-107). tag는 detail_state가 job 정의에 직접 단다.
+    # 10 — 위치·관측·요약(:26·:41, Map W2 1분 뒤): 1시간 미만 주기 상태 적재(공통 규칙).
+    "weather_detail_state_current_job": PRIORITY_REALTIME,
+    # 5 — 예보(매시 :18).
+    "weather_detail_state_forecast_job": PRIORITY_HOURLY,
     # 0 — 6개월 주소 갱신(10분 sensor가 대상 유무만 본다). job·sensor는 common
     # ``address_refresh_definitions``가 만들어 여기서 tag를 달 수 없다 — tag 생략 = 0이다.
     "address_refresh_job": PRIORITY_BATCH,

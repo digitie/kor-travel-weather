@@ -30,6 +30,7 @@ from .detail_state import (
     DetailDataset,
     ForecastGrouper,
     earliest_or_none,
+    is_station,
     location_state,
 )
 from .detail_store import DetailStateStore, DetailStoreError
@@ -188,22 +189,37 @@ def _encode(states: Mapping[str, Any]) -> dict[str, bytes]:
     return {key: state.model_dump_json().encode() for key, state in states.items()}
 
 
+def station_ids(repository: Any, ids: Iterable[str]) -> set[str]:
+    """catalog의 측정소 위치(공개 /resolve 기준점 규칙). W1에는 이 표지가 없다."""
+    wanted = list(dict.fromkeys(ids))
+    out: set[str] = set()
+    for start in range(0, len(wanted), 1000):
+        for row in repository.get_locations_by_ids(wanted[start:start + 1000]):
+            if is_station(row.metadata):
+                out.add(row.location_id)
+    return out
+
+
 def build_dataset_items(
-    dataset: DetailDataset, items: Iterable[Mapping[str, Any]],
-) -> tuple[dict[str, bytes], dict[str, tuple[float, float]] | None, int]:
-    """export 행 → ``(값, GEO 좌표, 중복 수)``."""
+    dataset: DetailDataset, items: Iterable[Mapping[str, Any]], *,
+    stations: set[str] | None = None,
+) -> tuple[dict[str, bytes], dict[str, dict[str, tuple[float, float]]] | None, int]:
+    """export 행 → ``(값, GEO 키별 좌표, 중복 수)``."""
     if dataset is DATASET_LOCATIONS:
         states = {}
-        geo: dict[str, tuple[float, float]] = {}
+        geo: dict[str, dict[str, tuple[float, float]]] = {"geo": {}, "geo_station": {}}
         duplicates = 0
         for item in items:
-            state = location_state(item)
+            state = location_state(item, station=str(item["location_id"]) in (stations or set()))
             if state.location_id in states:
                 duplicates += 1
                 continue
             states[state.location_id] = state
             if state.coord is not None:
-                geo[state.location_id] = (state.coord.lon, state.coord.lat)
+                point = (state.coord.lon, state.coord.lat)
+                geo["geo"][state.location_id] = point
+                if state.station:
+                    geo["geo_station"][state.location_id] = point
         return _encode(states), geo, duplicates
     grouper: Any
     if dataset is DATASET_CURRENT:
@@ -233,7 +249,11 @@ def refresh_dataset(
         logger.info("weather_detail_not_ready dataset=%s reason=%s", dataset.name,
                     type(exc.__cause__).__name__ if exc.__cause__ else "export")
         return {**report, "outcome": "not_ready"}
-    values, geo, duplicates = build_dataset_items(dataset, traversal.items)
+    stations = (
+        station_ids(repository, (str(i["location_id"]) for i in traversal.items))
+        if dataset is DATASET_LOCATIONS else None
+    )
+    values, geo, duplicates = build_dataset_items(dataset, traversal.items, stations=stations)
     result = store.write_generation(
         dataset, values,
         source_collected_at=traversal.source_collected_at,

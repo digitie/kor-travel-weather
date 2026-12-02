@@ -126,6 +126,23 @@ class DetailLocation(_State):
     name: str
     coord: DetailCoordinate | None
     address: DetailAddress
+    station: bool = Field(
+        default=False,
+        description=(
+            "측정소 위치(``metadata.measurement_point.station_name``이 비어 있지 않음, "
+            "AirKorea 등). "
+            "공개 ``/v1/weather/resolve``의 기준 위치 규칙과 같은 판정이다."
+        ),
+    )
+
+
+def is_station(metadata: Mapping[str, Any] | None) -> bool:
+    """공개 ``measurement_point_out``·``repository.resolve_locations``와 같은 측정소 판정."""
+    point = (metadata or {}).get("measurement_point")
+    if not isinstance(point, Mapping):
+        return False
+    name = point.get("station_name")
+    return isinstance(name, str) and bool(name.strip())
 
 
 class DetailObservation(_State):
@@ -185,11 +202,12 @@ class DetailDailySummary(_State):
 # -- export 행 → 상태 ----------------------------------------------------------
 
 
-def location_state(item: Mapping[str, Any]) -> DetailLocation:
-    """W1 ``ExportLocation`` 한 행."""
+def location_state(item: Mapping[str, Any], *, station: bool = False) -> DetailLocation:
+    """W1 ``ExportLocation`` 한 행. W1에는 측정소 여부가 없어 writer가 catalog에서 채운다."""
     lat, lon = item.get("latitude"), item.get("longitude")
     location_id = str(item["location_id"])
     return DetailLocation(
+        station=station,
         location_id=location_id,
         name=(str(item.get("name") or "").strip() or location_id),
         coord=DetailCoordinate(lon=lon, lat=lat) if lat is not None and lon is not None else None,
