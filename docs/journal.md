@@ -634,6 +634,10 @@ Open-Meteo 두 일정과 제공처를 비활성화하고 배포 종료 뒤 원�
 원 일정·Manager·최초 부모 종료·잔여0·실제 API 응답을 확인했다.
 [실제 결과와 참조 검산](reports/2026-11-11-kma-open-meteo-release.md).
 
+## 2026-11-10 — 당시 main ea7fda1 세 역할 이미지 배포 완료
+
+main ea7fda1(PR208/212~217)을 API0a27c0e2·수집기456a1478·웹a7048330에 반영했다. API/수집기 healthy·웹 running, schema0039/migration0·원27 상태·설정/키·다른 서비스 보존·Manager healthy·최초 배포 부모0/done/Main0/cgroup부재/자식85종료를 확인했다. Weather만 공식 취소17건·old worker0 뒤 교체했고 이미 저장된 대상 run 카운터는 동일하다. 기존 정확 main CI 성공과 운영6HTTP200·PC 화면을 확인했다. 모바일375도 지도 준비 뒤 목록·서울 위치 상세·내일 상태·시간별 그래프를 확인했다. 브라우저 오류·가로 넘침0, logout200, 소유 브라우저 자식 종료를 확인했다. [실제 근거·실패 이력·한계](reports/2026-11-10-latest-main-image-release.md).
+
 ## 2026-11-10 — main3bcda7e1·역할별 복호 캐시 실제 반영
 
 PR219/220의 API4c9741b6·수집기40ad395f를 반영했다. API64MiB/8192·Dagster4MiB/1024의 실제 모듈/환경 일치, healthy·원27 복원·Manager·두 첫 부모0/자식 종료·6HTTP200을 확인했다. 웹/DB/다른 서비스·설정은 보존했으며 전체 export 성능 달성으로 확대하지 않는다. [정본과 한계](reports/2026-11-10-decode-cache-release.md).

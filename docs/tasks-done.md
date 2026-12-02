@@ -30,6 +30,10 @@ Weather 상세의 정보·갱신·위치·접기·닫기와 정보 팝업 닫기
 
 - [x] KMA 호출 상한 2배·PR208 포함 이미지·Open-Meteo 중지와 기존 자료 삭제를 실제 수용했다.
 
+## 2026-11-10 — 최신 main 이미지 반영
+
+- [x] **W-LATEST-IMAGE-20261110** — PR217까지 포함한 API·수집기·웹 이미지 실제 반영, 원27 복원·Manager·부모0/자식 종료·HTTP 수용 완료. 화면은 보고서의 실제 관측 범위만 인정한다. 기존 조회/원천 한계와 모바일 실패 이력은 별도다. [근거](reports/2026-11-10-latest-main-image-release.md).
+
 ## 2026-11-10 — 역할별 복호 캐시 배포
 
 - [x] **W-DECODE-CACHE-20261110** — main3bcda7e1 API/CS 실제 배포와 역할별 캐시·일정/Manager·HTTP 수용 완료. [근거](reports/2026-11-10-decode-cache-release.md).
