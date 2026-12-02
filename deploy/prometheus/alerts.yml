@@ -42,6 +42,8 @@ groups:
           (sum by (provider, dataset) (increase(ktw_provider_schema_drift_total[30m])) > 0)
           or
           (max by (provider, dataset) (ktw_sync_failing{job="kor-travel-weather-api",cause=~".*SchemaDriftError.*"}) == 1)
+        # scrape 하나가 빠져도(상태 조회 5초 timeout, API 재시작) 풀렸다 다시 울리지 않게 한다.
+        keep_firing_for: 15m
         labels:
           severity: warning
         annotations:
@@ -95,6 +97,10 @@ groups:
         expr: |
           max by (provider, dataset, cause) (ktw_sync_failing{job="kor-travel-weather-api"}) == 1
         for: 5m
+        # scrape 하나가 빠져 series가 잠깐 없어도(상태 조회 5초 timeout, API 재시작) 풀렸다 다시
+        # 울리지 않는다. 대가: 성공·원인 변경 뒤 옛 경보가 15분 더 켜져 있다. Prometheus ≥2.42
+        # (운영 Manager 2.53.1·3.5.0).
+        keep_firing_for: 15m
         labels:
           severity: warning
         annotations:

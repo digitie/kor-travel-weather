@@ -6,8 +6,9 @@ envelope 메시지 등). 서명은 ``예외 클래스 이름`` + (있으면) ``:
 ``result_code`` 하나다. 값·키·URL은 싣지 않는다.
 
 서명은 ``weather_sync_runs.error`` 앞에 ``[서명] 메시지``로 붙여 둔다(열을 더하지 않는다).
-API metrics scrape가 이것을 읽어 ``ktw_sync_failing{provider,dataset,cause}``의 ``cause``로 쓰고,
-지역 원천의 fetch 실패 기록은 같은 서명이 이어지는 동안 failed run을 다시 남기지 않는다.
+API metrics scrape가 이것을 읽어 ``ktw_sync_failing{provider,dataset,cause}``의 ``cause``로 쓴다.
+failed run 행은 실패마다 남기고(감사 기록, 마지막 메시지가 보인다), 같은 원인이 다시 울리지 않게
+하는 것은 그 상태 경보다.
 """
 
 from __future__ import annotations

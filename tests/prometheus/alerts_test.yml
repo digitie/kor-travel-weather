@@ -166,8 +166,9 @@ tests:
             exp_annotations:
               summary: "Weather provider response format changed (schema drift)"
               description: "python-krforest-api/krforest_mountain_weather returned responses whose declared fields vanished from every row. See weather_sync_runs.error and docs/architecture/provider-contract.md."
-      # 원인이 바뀌었다: 새 cause로 다시 울린다(5분 for 뒤).
-      - eval_time: 3h10m
+      # 원인이 바뀌었다: 새 cause로 다시 울린다(5분 for 뒤). 옛 cause는 keep_firing_for 15분
+      # 뒤 풀린다.
+      - eval_time: 3h20m
         alertname: KorTravelWeatherSyncFailed
         exp_alerts:
           - exp_labels:
@@ -186,6 +187,37 @@ tests:
       - eval_time: 5h30m
         alertname: KorTravelWeatherSyncFailed
         exp_alerts: []
+
+  # scrape가 8분 빠져(상태 조회 timeout·API 재시작) series가 stale이 되어도 경보는 그대로
+  # 켜져 있다(keep_firing_for 15m). 빠짐이 15분을 넘으면 그때 풀린다.
+  - interval: 1m
+    input_series:
+      - series: 'ktw_sync_failing{job="kor-travel-weather-api",provider="python-krex-api",dataset="krex_restarea_weather",cause="KrexSchemaDriftError:ENVELOPE_DRIFT"}'
+        values: '1x30 _x8 1x30'
+      - series: 'ktw_sync_state_pairs{job="kor-travel-weather-api"}'
+        values: '1x30 _x8 1x30'
+    alert_rule_test:
+      - eval_time: 37m
+        alertname: KorTravelWeatherSyncFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              provider: python-krex-api
+              dataset: krex_restarea_weather
+              cause: "KrexSchemaDriftError:ENVELOPE_DRIFT"
+            exp_annotations:
+              summary: "A weather sync run failed or was partial"
+              description: "The latest python-krex-api/krex_restarea_weather sync run ended failed or partial (cause KrexSchemaDriftError:ENVELOPE_DRIFT) and no run has succeeded since. Inspect weather_sync_runs.error and provider coverage."
+      - eval_time: 37m
+        alertname: KorTravelWeatherProviderSchemaDrift
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              provider: python-krex-api
+              dataset: krex_restarea_weather
+            exp_annotations:
+              summary: "Weather provider response format changed (schema drift)"
+              description: "python-krex-api/krex_restarea_weather returned responses whose declared fields vanished from every row. See weather_sync_runs.error and docs/architecture/provider-contract.md."
 
   # 상태 조회가 빠진 채 30분이 지나면 알린다(조회 실패가 SyncFailed를 가리지 않게).
   - interval: 1m

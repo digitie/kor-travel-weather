@@ -64,6 +64,18 @@ class DustCatalogUnavailable(RuntimeError):
     """
 
 
+class DustPageEmpty(RuntimeError):
+    """청정넷 응답이 있어야 할 행 없이 비었다 — run을 실패시킨다.
+
+    client를 warn으로 두면 라이브러리의 빈 page(envelope) 검사도 경고로 낮아진다. 그래서 이 fetch가
+    직접 본다: 관측소 목록이 비었거나, 이어지는 page가 비었거나, ``totalCount>0``인데 측정 page가
+    비었으면 조용히 빈 결과로 끝내지 않는다(빈 결과는 success·게시 0건으로 보였다 — krforest 513개
+    관측소가 좌표 없이 success였던 사고와 같은 모양). ``failure_kind``는 원인 서명에 쓰인다.
+    """
+
+    failure_kind = "empty_page"
+
+
 def station_location(station: ForestDustStation) -> WeatherLocation | None:
     """Convert a 청정넷 station into an anchor, or ``None`` without coordinates."""
     if station.latitude is None or station.longitude is None:
@@ -230,7 +242,10 @@ async def _fetch_stations(
         page = await client.safety.dust_stations(page_no=page_no, num_of_rows=page_size)
         items = list(page.items)
         if not items:
-            break
+            # 첫 page가 비었거나, 앞 page가 다음 page가 있다고 했는데 비었다.
+            raise DustPageEmpty(
+                f"청정넷 운영현황({STATION_DATASET_ID}) page {page_no}가 비었습니다."
+            )
         for station in items:
             code = (station.station_code or "").strip()
             if code:
@@ -277,7 +292,10 @@ async def _fetch_measurements(
         )
         items = list(page.items)
         if not items:
-            break
+            # totalCount 안의 page가 비면 더 오래된 시각을 조용히 잘라 먹지 않는다(중간 page 포함).
+            raise DustPageEmpty(
+                f"청정넷 측정 page {page_no}(totalCount={total})가 비었습니다."
+            )
         collected.extend(items)
         page_no -= 1
     return collected[:max_records]

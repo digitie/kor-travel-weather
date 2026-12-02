@@ -66,7 +66,7 @@ from kortravelweather.providers.krforest_dust import (
 )
 from kortravelweather.repository import WeatherRepository
 from kortravelweather.settings import WeatherSettings
-from kortravelweather.sync_failure import error_with_signature, failure_signature, signature_of
+from kortravelweather.sync_failure import error_with_signature
 
 from . import chunked_publish
 from .transient_retry import FINAL_TRANSIENT_ATTEMPT, is_transient_network_error
@@ -90,20 +90,13 @@ def _record_fetch_failure(
     원래 오류를 가리지 않게 한다. DNS·연결·timeout 같은 일시 오류는 Dagster가 다시 시도하므로
     (``transient_retry``) 마지막 시도에서만 남긴다.
 
-    같은 원인이 이어지는 동안(차단·인증·할당량·형식 변경처럼 tick마다 같은 실패)에는 직전 run이 이미
-    같은 원인 서명(:mod:`kortravelweather.sync_failure`)으로 failed면 다시 남기지 않는다 — 메시지
-    문자열이 아니라 서명으로 비교한다(krforest envelope 메시지처럼 행 수·page가 매번 달라도 같은
-    원인이다). 원인이 바뀌거나 성공 run이 끼면 다시 남긴다.
+    실패마다 failed run을 하나씩 남긴다(감사 기록). 같은 원인이 이어져도 다시 울리지 않게 하는 것은
+    상태 경보(``ktw_sync_failing``, API가 최신 run에서 계산)의 몫이다 — 여기서 같은 원인을 건너뛰면
+    최근 48시간 창 밖으로 마지막 failed run이 밀려나 성공 없이 경보가 풀린다. 오류는
+    ``[원인 서명] 가린 메시지``로 남는다(:mod:`kortravelweather.sync_failure`).
     """
     error = _failed_run_error(exc)
     try:
-        previous = repository.list_sync_runs(limit=1, provider=provider, dataset_key=dataset)
-        if (
-            previous
-            and previous[0].status == "failed"
-            and signature_of(previous[0].error) == failure_signature(exc)
-        ):
-            return
         run = repository.start_sync_run(provider=provider, dataset_key=dataset)
         repository.finish_sync_run(run.run_id, status="failed", error=error)
     except Exception as record_error:
@@ -214,6 +207,15 @@ def skipped_when_disabled(provider: str, settings: WeatherSettings) -> dict[str,
     }
 
 
+class NothingPublished(RuntimeError):
+    """수집이 값을 하나도 게시하지 못했다(``fail_if_nothing``).
+
+    원인 서명의 종류는 ``nothing_published``다.
+    """
+
+    failure_kind = "nothing_published"
+
+
 def publish_regional_records(
     *,
     repository: WeatherRepository,
@@ -226,8 +228,13 @@ def publish_regional_records(
     max_values: int,
     sync_run: Any | None = None,
     source_export: Any | None = None,
+    fail_if_nothing: bool = False,
 ) -> dict[str, Any]:
     """Create any missing anchors, then publish one run's worth of values.
+
+    ``fail_if_nothing``: 게시한 값이 하나도 없으면 run을 success 대신 failed로 닫는다
+    (:class:`NothingPublished`). 청정넷처럼 원천 검사를 warn으로 둔 수집이 빈 결과를 성공으로
+    보고하지 않게 한다.
 
     Anchors are insert-only, matching the AirKorea catalog path: an
     administrator may disable or annotate a station without the next collection
@@ -372,6 +379,10 @@ def publish_regional_records(
         # 늦은 원천 변환/게시 실패 뒤에도 이전 chunk와 그 저장량은 남는다.
         # 모든 source는 위에서 facts와 함께 게시했으므로 finish에는 빈 묶음만 전달한다.
         flush()
+        if fail_if_nothing and value_count == 0:
+            raise NothingPublished(
+                f"{provider}/{dataset_key}: {len(records)}건을 받았지만 게시한 값이 없습니다."
+            )
         if source_export is not None:
             source_export.finish()
         loaded, finished = repository.publish_and_finish(
@@ -545,6 +556,8 @@ def run_krforest_dust_sync(
         max_values=max_values,
         sync_run=_status_run,
         source_export=_source_export,
+        # 청정넷 client는 형식 검사를 warn으로 두므로, 아무것도 게시하지 못한 run은 실패로 닫는다.
+        fail_if_nothing=True,
     )
 
 

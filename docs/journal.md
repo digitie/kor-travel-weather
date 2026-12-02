@@ -29,9 +29,22 @@
   성공하면 풀린다. 서명은 지역 원천 실패에만 붙이고(그 밖은 `unclassified`, partial은 `partial`), 조회가 실패해 sample이
   빠지면 `KorTravelWeatherSyncStateUnknown`(30분)이 잡는다. `KorTravelWeatherProviderSchemaDrift`에도 "cause가
   `*SchemaDriftError`인 실패 상태" 갈래를 더해 지역 원천의 이어지는 형식 변경이 매시 울렸다 풀리지 않게 했다.
-- 지역 원천 fetch 실패 기록(W4 off 경로)의 중복 제거를 오류 문자열 대신 원인 서명으로 비교한다(krforest envelope
-  메시지는 행 수·page가 매번 다르다). W4 경로는 run 행을 먼저 만들므로 failed run은 계속 남는다(감사 기록) — 중복 경보는
-  상태 경보가 막는다.
+- 지역 원천 fetch 실패 기록(W4 off 경로)의 중복 제거(같은 오류 문자열이면 건너뜀)를 없앴다. 실패마다 failed run을
+  남긴다(감사 기록, 마지막 메시지가 보인다) — W4 경로와 같다. 건너뛰면 마지막 failed run이 48시간 창 밖으로 밀려나
+  성공 없이 상태 경보가 풀린다(델타 리뷰 High, 49시간 회귀 시험). 같은 원인의 재경보는 상태 경보가 막는다.
+- `KorTravelWeatherSyncFailed`·`KorTravelWeatherProviderSchemaDrift`에 `keep_firing_for: 15m`: scrape 하나가 빠져도
+  (상태 조회 5초 timeout, API 재시작) 풀렸다 다시 울리지 않는다. 운영 Prometheus는 Manager 2.53.1·3.5.0(≥2.42 지원),
+  둘 다 `promtool check rules` 통과. 대가는 성공·원인 변경 뒤 옛 경보가 15분 더 켜지는 것.
+- 청정넷 warn이 라이브러리의 빈 page(envelope) 검사까지 경고로 낮추므로(운영 리뷰 F2) weather가 직접 막는다:
+  관측소 목록이 비거나 이어지는 page가 비면, `totalCount` 안의 측정 page가 비면(가장 최근·중간 page 모두 — 오래된
+  시각이 조용히 잘리지 않게) `DustPageEmpty`(`failure_kind="empty_page"`)로 실패한다. 게시한 값이 0건인 청정넷 run은
+  `NothingPublished`로 failed다(예전엔 success + `produced_nothing` 로그 경고뿐 — 513개 관측소 사고와 같은 모양).
+- 받아들인 공백: 청정넷 측정값 key 하나(pm01 등)가 원천에서 사라져도 다른 값이 게시되면 run은 success이고 그
+  값만 빠진다. 잡는 경보가 없다(`ValuesMissing`·`ValuesInvalid`는 KMA 전용) — krforest logger의 drift WARNING이
+  유일한 신호다.
+- 배포 직후 예상 동작: 최근 48시간 안의 마지막 run이 failed·partial인 provider/dataset(끈 provider 포함)은 곧바로
+  `cause="unclassified"`(서명 이전 run) 또는 `partial`로 `KorTravelWeatherSyncFailed`가 울린다 — 정상이다. 다음
+  성공 run이나 48시간 경과로 풀린다.
 - 공용 정책 ref `73761c5d` → `b9971a00`(registry에 krex `c5b31609`가 있다; transport #324와 같은 방식). vworld는
   common이 쓰는 `3b174abe` 그대로. 로컬 `check_versions.py --strict-python-application` failing=0, promtool test 통과.
 - 배포 뒤 확인: `krforest_mountain_job`·`krforest_dust_job`·`krex_restarea_job`을 한 번씩 수동 실행해 각 dataset의 최신

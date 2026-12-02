@@ -6218,8 +6218,10 @@ class WeatherRepository:
 
         ``ktw_sync_failing`` 상태 gauge의 원천이다. metrics scrape마다 읽으므로 최근
         ``window_hours`` 안에 시작한 run만 본다(``ix_weather_sync_runs_started``) — 그보다 오래
-        run이 없는 dataset은 빠진다(수집 공백은 coverage 경보가 맡는다). 5초 안에 못 끝내면
-        취소하고, 호출부가 실패를 센다.
+        run이 없는 dataset은 빠진다. 수집이 아예 멈춘 것(run이 생기지 않음)을 잡는 경보는 지금
+        없다. 지역 원천은 실패마다 failed run을 남기므로, 실패가 이어지는 동안은 창 밖으로 밀려나지
+        않는다.
+        5초 안에 못 끝내면 취소하고, 호출부가 실패를 센다.
         """
         since = kst_now() - timedelta(hours=window_hours)
         with self.engine.begin() as connection:
