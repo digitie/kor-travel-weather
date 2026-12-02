@@ -304,7 +304,8 @@ def test_current_response_starts_where_kma_publishes_for_that_issue(part, issue,
     descriptor, record = _source(part, tm_fc=tm_fc, first=first, fetched=fetched)
     proof = prove_mid_source(descriptor, record)
     days = 11 - first
-    per_location = 2 * (days + (8 - first)) if part == "land" else 2 * days
+    # 기온은 TMN/TMX에 범위 키 네 개(TMN_LOW/HIGH·TMX_LOW/HIGH, fixture는 범위가 정상)가 더해진다.
+    per_location = 2 * (days + (8 - first)) if part == "land" else (2 + 4) * days
     assert len(proof.values) == per_location * len(descriptor.location_ids)
     assert {v.payload["day_offset"] for v in proof.values} == set(range(first, 11))
     issued = proof.revision.astimezone(KST).date()
