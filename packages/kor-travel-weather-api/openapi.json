@@ -2366,7 +2366,7 @@
         "tags": [
           "service weather detail"
         ],
-        "summary": "좌표 → 가장 가까운 위치와 부분(관측·예보 style·세 구간 요약)별 위치 id",
+        "summary": "좌표 → 공개 /resolve와 같은 원천 위치 집합과 부분별 위치 id",
         "operationId": "resolve_v1_service_weather_resolve_get",
         "parameters": [
           {
@@ -2957,6 +2957,11 @@
           "location_id": {
             "type": "string",
             "title": "Location Id"
+          },
+          "feature_id": {
+            "type": "null",
+            "title": "Feature Id",
+            "description": "언제나 null. Map 묶음 parser(MapWeatherBatchMissing) 호환용 자리다."
           }
         },
         "additionalProperties": false,
@@ -2992,7 +2997,8 @@
                     "alerts"
                   ]
                 },
-                "type": "array"
+                "type": "array",
+                "minItems": 1
               },
               {
                 "type": "null"
@@ -3013,14 +3019,15 @@
                     "external"
                   ]
                 },
-                "type": "array"
+                "type": "array",
+                "minItems": 1
               },
               {
                 "type": "null"
               }
             ],
             "title": "Forecast Styles",
-            "description": "담을 예보 style. 없으면 네 가지 전부."
+            "description": "담을 예보 style. 생략하면 네 가지 전부(빈 목록은 422)."
           },
           "forecast_from": {
             "anyOf": [
@@ -3033,7 +3040,7 @@
               }
             ],
             "title": "Forecast From",
-            "description": "예보 target_at 하한(지금보다 이르면 지금)."
+            "description": "예보 target_at 하한(지금보다 이르면 지금, 지금부터 15일 이내)."
           },
           "forecast_to": {
             "anyOf": [
@@ -3635,7 +3642,7 @@
               }
             ],
             "title": "Source Collected At",
-            "description": "export 원천 수집 시각(페이지 중 가장 이른 값). database·위치 목록은 null."
+            "description": "valkey: export 원천 수집 시각(페이지 중 가장 이른 값). database: 이 위치 값의 가장 늦은 known_at(일별 요약은 사전 계산 checkpoint). 위치 목록은 null."
           },
           "source_status": {
             "anyOf": [
@@ -3687,7 +3694,7 @@
           "age_seconds": {
             "type": "integer",
             "title": "Age Seconds",
-            "description": "source_collected_at(없으면 checked_at·loaded_at)부터 지금까지."
+            "description": "source_collected_at(없으면 checked_at·loaded_at)부터 지금까지. database는 이 위치 값의 가장 늦은 known_at(일별 요약은 사전 계산 checkpoint)부터."
           },
           "max_age_seconds": {
             "type": "integer",
@@ -3751,6 +3758,12 @@
           },
           "address": {
             "$ref": "#/components/schemas/DetailAddress"
+          },
+          "station": {
+            "type": "boolean",
+            "title": "Station",
+            "description": "측정소 위치(``metadata.measurement_point.station_name``이 비어 있지 않음, AirKorea 등). 공개 ``/v1/weather/resolve``의 기준 위치 규칙과 같은 판정이다.",
+            "default": false
           },
           "distance_m": {
             "anyOf": [
@@ -3895,13 +3908,22 @@
           },
           "anchor": {
             "$ref": "#/components/schemas/DetailLocationOut",
-            "description": "반경 안 가장 가까운 활성 위치."
+            "description": "공개 /resolve와 같은 기준: 반경 안 가장 가까운 측정소(없으면 가장 가까운 위치)."
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/DetailSectionSource"
+            },
+            "type": "array",
+            "title": "Sources",
+            "description": "공개 /resolve의 source_locations와 같은 원천 집합: anchor + 요청 좌표에서 max(5 km, anchor 거리 + 5 km) 안의 측정소가 아닌 위치(거리·id 순)."
           },
           "location_freshness": {
             "$ref": "#/components/schemas/DetailFreshness"
           },
           "current": {
-            "$ref": "#/components/schemas/DetailResolvePick"
+            "$ref": "#/components/schemas/DetailResolvePick",
+            "description": "관측이 있는 가장 가까운 위치(가까운 10곳). 측정소 값은 sources에도 있다."
           },
           "forecasts": {
             "$ref": "#/components/schemas/DetailResolveForecastPicks"
@@ -3915,7 +3937,7 @@
             },
             "type": "array",
             "title": "Source Location Ids",
-            "description": "anchor와 부분별 위치를 순서 보존 dedupe한 목록. POST /locations/batch에 그대로 넣는다."
+            "description": "sources(anchor 먼저)와 부분별 위치를 순서 보존 dedupe한 목록. POST /locations/batch에 그대로 넣고 provider별로 합친다."
           }
         },
         "additionalProperties": false,
@@ -3923,6 +3945,7 @@
         "required": [
           "requested",
           "anchor",
+          "sources",
           "location_freshness",
           "current",
           "forecasts",

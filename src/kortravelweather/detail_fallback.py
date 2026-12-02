@@ -8,6 +8,8 @@ Valkey 값(서비스 export의 승인 집합)과의 차이는 설계 문서 "DB 
 - 예보는 위치×style×provider 묶음 하나로 모으며, 지금 projection이라 서로 다른 발표의 값이
   한 묶음에 섞일 수 있다. ``known_at``·``published_at``은 묶음 안의 가장 늦은 값이다.
 - 일별 요약은 export W5와 같은 사전 계산 표를 읽는다.
+- 관측·예보는 ``enabled``(활성 provider)로 export 선택(``select_export_sources``)과
+  같은 범위만 낸다.
 
 모든 함수는 동기이며 API가 worker thread에서 공개 읽기 마감 안에서 부른다.
 """
@@ -36,6 +38,7 @@ from .detail_state import (
     DetailObservation,
     ForecastStyle,
     daily_window,
+    is_station,
 )
 from .export_source_registry import CURRENT, FORECASTS
 from .models import WeatherLocation, WeatherValue
@@ -45,13 +48,30 @@ CURRENT_ROWS_PER_LOCATION = 300
 #: 위치 하나의 예보 행 상한. 가까운 시각부터 읽어 넘치면 먼 미래부터 빠진다.
 FORECAST_ROWS_PER_LOCATION = 4000
 
-_CURRENT_SOURCES = {(p, d) for p, datasets in CURRENT.items() for d in datasets}
-_FORECAST_SOURCES: dict[tuple[str, str], ForecastStyle] = {
-    (provider, dataset): style  # type: ignore[misc]
-    for style, providers in FORECASTS.items()
-    for provider, datasets in providers.items()
-    for dataset in datasets
-}
+def current_sources(enabled: Iterable[str] | None = None) -> set[tuple[str, str]]:
+    """W2 범위의 ``(provider, dataset)``. ``enabled``가 있으면 그 provider만(export 선택과 같다)."""
+    allowed = None if enabled is None else set(enabled)
+    return {
+        (p, d) for p, datasets in CURRENT.items() for d in datasets
+        if allowed is None or p in allowed
+    }
+
+
+def forecast_sources(
+    enabled: Iterable[str] | None = None,
+) -> dict[tuple[str, str], ForecastStyle]:
+    """W3 범위의 ``(provider, dataset) → style``. ``enabled``가 있으면 그 provider만.
+
+    ``select_export_sources``처럼 비활성 provider는 범위에서 빼고, KMA 전용 style은 KMA만 남는다.
+    """
+    allowed = None if enabled is None else set(enabled)
+    return {
+        (provider, dataset): style  # type: ignore[misc]
+        for style, providers in FORECASTS.items()
+        for provider, datasets in providers.items()
+        for dataset in datasets
+        if allowed is None or provider in allowed
+    }
 
 
 def _number(value: WeatherValue) -> float | str | None:
@@ -109,6 +129,7 @@ def location_states(
             location_id=row.location_id,
             name=row.name.strip() or row.location_id,
             coord=DetailCoordinate(lon=row.longitude, lat=row.latitude),
+            station=is_station(row.metadata),
             address=DetailAddress(
                 sido_name=address.get("sido"), sigungu_name=address.get("sigungu"),
                 bjd_code=code if isinstance(code, str) and re.fullmatch(r"[0-9]{10}", code)
@@ -132,13 +153,14 @@ def fallback_nearest(
 
 
 def current_states(
-    values_by_location: dict[str, list[WeatherValue]],
+    values_by_location: dict[str, list[WeatherValue]], *, enabled: Iterable[str] | None = None,
 ) -> dict[str, DetailCurrent]:
+    sources = current_sources(enabled)
     out: dict[str, DetailCurrent] = {}
     for location_id, rows in values_by_location.items():
         chosen: dict[tuple[str, str], tuple[datetime, DetailObservation]] = {}
         for row in rows:
-            if (row.provider, row.dataset_key) not in _CURRENT_SOURCES or _is_alert(row):
+            if (row.provider, row.dataset_key) not in sources or _is_alert(row):
                 continue
             if row.forecast_style.value not in {"observed", "nowcast"}:
                 continue
@@ -166,21 +188,24 @@ def current_states(
 
 def fallback_current(
     repository: Any, ids: Sequence[str], *, rows_per_location: int = CURRENT_ROWS_PER_LOCATION,
+    enabled: Iterable[str] | None = None,
 ) -> dict[str, DetailCurrent]:
     if not ids:
         return {}
     return current_states(
-        repository.latest_values_many(list(ids), limit_per_location=rows_per_location)
+        repository.latest_values_many(list(ids), limit_per_location=rows_per_location),
+        enabled=enabled,
     )
 
 
 def forecast_states(
-    values_by_location: dict[str, list[WeatherValue]],
+    values_by_location: dict[str, list[WeatherValue]], *, enabled: Iterable[str] | None = None,
 ) -> dict[ForecastStyle, dict[str, DetailForecast]]:
+    sources = forecast_sources(enabled)
     grouped: dict[tuple[ForecastStyle, str, str], list[WeatherValue]] = defaultdict(list)
     for location_id, rows in values_by_location.items():
         for row in rows:
-            style = _FORECAST_SOURCES.get((row.provider, row.dataset_key))
+            style = sources.get((row.provider, row.dataset_key))
             if style is None or _is_alert(row):
                 continue
             if row.forecast_style.value not in {"ultra_short", "short", "mid"}:
@@ -212,13 +237,13 @@ def forecast_states(
 
 def fallback_forecasts(
     repository: Any, ids: Sequence[str], *, since: datetime,
-    rows_per_location: int = FORECAST_ROWS_PER_LOCATION,
+    rows_per_location: int = FORECAST_ROWS_PER_LOCATION, enabled: Iterable[str] | None = None,
 ) -> dict[ForecastStyle, dict[str, DetailForecast]]:
     if not ids:
         return {}
     return forecast_states(repository.forecast_many(
         list(ids), from_at=since, limit_per_location=rows_per_location,
-    ))
+    ), enabled=enabled)
 
 
 def _daily_tables() -> Any:
@@ -275,3 +300,16 @@ def fallback_daily(
             table.c.location_id.in_(list(ids)), table.c.date >= first, table.c.date <= last,
         )).all()
     return daily_states(((r[0], r[1], r[2], r[3]) for r in rows), ids, days=days, now=now)
+
+
+def daily_progress_at(repository: Any) -> datetime | None:
+    """일별 요약 사전 계산 checkpoint의 원천 수집 시각(export W5의 신선도 기준과 같은 행)."""
+    from .export_daily_store import daily_summary_tables
+    from .read_scope import read_connection
+
+    progress = daily_summary_tables(MetaData())[1]
+    with read_connection(repository.engine) as connection:
+        value = connection.execute(
+            select(progress.c.source_collected_at).limit(1)
+        ).scalar_one_or_none()
+    return value if isinstance(value, datetime) else None

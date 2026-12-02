@@ -176,3 +176,26 @@ def test_service_read_token_rules():
                         admin_token="a" * 32).require_service_read_token()
     assert WeatherSettings(environment="production", service_read_token="r" * 32,
                            admin_token="a" * 32).require_service_read_token() == "r" * 32
+
+
+def test_database_path_uses_the_same_provider_scope_as_the_export_selection():
+    from kortravelweather.detail_fallback import current_sources, forecast_sources
+    from kortravelweather.export_source_registry import select_export_sources
+
+    enabled = ["python-kma-api", "open_meteo"]
+    current = select_export_sources(enabled, resource="current")
+    assert current_sources(enabled) == set(current.expected)
+    for style in ("ultra_short", "short", "mid", "external"):
+        selection = select_export_sources(enabled, resource="forecasts", style=style)
+        assert {k for k, s in forecast_sources(enabled).items() if s == style} == set(
+            selection.expected,
+        )
+    at = datetime(2026, 12, 2, 3, tzinfo=UTC)
+    rows = [
+        _value(),
+        _value(provider="open_meteo", dataset_key="open_meteo_forecast",
+               forecast_style=ForecastStyle.SHORT, metric_key="TEMP", target_at=at),
+    ]
+    assert current_states({"a": rows}, enabled=["open_meteo"]) == {}
+    assert forecast_states({"a": rows}, enabled=["python-kma-api"]) == {}
+    assert set(forecast_states({"a": rows}, enabled=["open_meteo"])) == {"external"}

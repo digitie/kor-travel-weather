@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -28,11 +28,12 @@ VALKEY_URL = os.environ.get("KOR_TRAVEL_WEATHER_TEST_VALKEY_URL")
 
 
 def _settings(tmp_path, **overrides):
-    return WeatherSettings(
-        environment="development", admin_token=ADMIN, service_read_token=READ,
-        enabled_providers=["python-kma-api"], service_exports_enabled=True,
-        service_export_artifact_root=tmp_path, **overrides,
-    )
+    values = {
+        "environment": "development", "admin_token": ADMIN, "service_read_token": READ,
+        "enabled_providers": ["python-kma-api"], "service_exports_enabled": True,
+        "service_export_artifact_root": tmp_path, **overrides,
+    }
+    return WeatherSettings(**values)
 
 
 def _client(repository, tmp_path, store=None, **overrides):
@@ -86,6 +87,9 @@ def test_production_without_read_token_hides_the_surface(repository, tmp_path):
     {"location_ids": ["a"], "forecast_to": "2020-01-01T00:00:00+09:00"},
     {"location_ids": ["a"], "daily_days": 15},
     {"location_ids": ["a|b"]},
+    {"location_ids": ["a"], "sections": []},
+    {"location_ids": ["a"], "forecast_styles": []},
+    {"location_ids": ["a"], "forecast_from": "2099-01-01T00:00:00+09:00"},
 ])
 def test_batch_request_bounds(repository, tmp_path, body):
     assert _client(repository, tmp_path).post(BATCH, json=body, headers=HEADERS).status_code == 422
@@ -108,7 +112,8 @@ def test_database_path_serves_the_bundle_without_valkey(repository, tmp_path):
     assert body["meta"]["served_from"] == "database"
     assert body["meta"]["valkey"] == "not_configured"
     assert response.headers["x-weather-detail-source"] == "database"
-    assert body["data"]["missing"] == [{"location_id": "zz"}]
+    # feature_id: null은 Map 묶음 parser(MapWeatherBatchMissing) 호환 자리다.
+    assert body["data"]["missing"] == [{"location_id": "zz", "feature_id": None}]
     first = body["data"]["items"][0]
     assert first["location"]["location_id"] == "a"
     assert first["location_freshness"]["served_from"] == "database"
@@ -224,8 +229,8 @@ def test_resolve_picks_a_location_per_section_and_supports_etag(
     assert data["source_location_ids"][0] == "a"
     served = "valkey" if cached else "database"
     assert data["current"]["freshness"]["served_from"] == served
-    # 단기·중기 세대가 없어 그 부분은 DB에서 판정했다.
-    assert data["forecasts"]["mid"]["freshness"]["served_from"] == "database"
+    # 단기·중기 세대가 없어 그 부분은 DB에서 판정했고, 값이 없어 신선도를 꾸미지 않는다(null).
+    assert data["forecasts"]["mid"]["freshness"] is None
     assert response.headers["x-weather-detail-source"] == ("mixed" if cached else "database")
     again = client.get(url, params=params,
                        headers={**HEADERS, "if-none-match": response.headers["etag"]})
@@ -256,3 +261,100 @@ def test_status_reports_generations_and_lag(repository, tmp_path, store):
     assert by_name["current"]["loaded"] and not by_name["current"]["lagging"]
     assert by_name["current"]["freshness"]["writer_lag_seconds"] < 60
     assert not by_name["forecast_mid"]["loaded"] and by_name["forecast_mid"]["lagging"]
+
+
+def _station_catalog(repository):
+    """KMA 격자가 AirKorea 측정소보다 가까운 좌표(리뷰 지적 재현)."""
+    from kortravelweather.models import WeatherLocation
+
+    repository.create_location(WeatherLocation(
+        location_id="grid-near", name="가까운 격자", latitude=37.5, longitude=127.0, nx=60, ny=127,
+    ))
+    repository.create_location(WeatherLocation(
+        location_id="air-station", name="종로구 측정소", latitude=37.51, longitude=127.0,
+        metadata={"measurement_point": {"provider": "python-airkorea-api",
+                                        "station_name": "종로구"}},
+    ))
+    # 원천 반경 max(5 km, 1.1 km + 5 km) 밖의 격자. 공개 /resolve 집합에 없다.
+    repository.create_location(WeatherLocation(
+        location_id="grid-far", name="먼 격자", latitude=37.57, longitude=127.0, nx=60, ny=128,
+    ))
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_resolve_keeps_the_public_station_set_when_a_grid_point_is_nearer(
+    repository, tmp_path, cached, request,
+):
+    from kortravelweather.detail_state import DATASET_LOCATIONS
+
+    _station_catalog(repository)
+    store = None
+    if cached:
+        store = request.getfixturevalue("store")
+        (report,) = refresh_detail_state(
+            repository, _settings(tmp_path), store, (DATASET_LOCATIONS,),
+            sleep=lambda seconds: None,
+        )
+        assert report["outcome"] == "swapped"
+    client = _client(repository, tmp_path, store)
+    params = {"lat": 37.5, "lon": 127.0}
+    data = client.get("/v1/service/weather/resolve", params=params,
+                      headers=HEADERS).json()["data"]
+    public = client.get("/v1/weather/resolve",
+                        params={**params, "radius_km": 20}).json()["data"]
+    public_ids = [loc["location_id"] for loc in public["source_locations"]]
+    assert public_ids == ["air-station", "grid-near"]
+    assert data["anchor"]["location_id"] == "air-station" and data["anchor"]["station"] is True
+    assert [s["location_id"] for s in data["sources"]] == public_ids
+    assert data["source_location_ids"][:2] == public_ids
+    assert "grid-far" not in data["source_location_ids"]
+    assert data["location_freshness"]["served_from"] == ("valkey" if cached else "database")
+
+
+def test_database_path_freshness_is_real_and_scoped_to_enabled_providers(repository, tmp_path):
+    _collect(repository, tmp_path)
+    body = _batch(_client(repository, tmp_path), sections=["current"]).json()
+    current = body["data"]["items"][0]["current"]
+    freshness = current["freshness"]
+    newest = max(datetime.fromisoformat(o["known_at"]) for o in current["observations"])
+    assert freshness["served_from"] == "database"
+    assert datetime.fromisoformat(freshness["source_collected_at"]) == newest
+    assert freshness["stale"] is (freshness["age_seconds"] > freshness["max_age_seconds"])
+    assert {o["provider"] for o in current["observations"]} <= {"python-kma-api"}
+    # 활성 provider에서 KMA를 빼면 KMA 관측도 내지 않는다(export 선택과 같다).
+    other = _client(repository, tmp_path, enabled_providers=["python-airkorea-api"])
+    gone = _batch(other, sections=["current"]).json()["data"]["items"][0]["current"]
+    assert gone["status"] == "no_data" and gone["observations"] == []
+    assert gone["freshness"] is None
+
+
+def test_resolve_falls_back_to_the_database_when_valkey_exceeds_its_budget(
+    repository, tmp_path, store, monkeypatch,
+):
+    from kortravelweather_api.routers import service_weather
+
+    _collect(repository, tmp_path)
+    _write_state(repository, tmp_path, store)
+    monkeypatch.setattr(service_weather, "RESOLVE_VALKEY_BUDGET_SECONDS", -1.0)
+    response = _client(repository, tmp_path, store).get(
+        "/v1/service/weather/resolve", params={"lat": 37.5, "lon": 127.0}, headers=HEADERS,
+    )
+    assert response.status_code == 200
+    assert response.json()["meta"]["valkey"] == "unavailable"
+    assert response.json()["data"]["location_freshness"]["served_from"] == "database"
+
+
+def test_corrupt_meta_does_not_break_status_or_resolve(repository, tmp_path, store):
+    _collect(repository, tmp_path)
+    _write_state(repository, tmp_path, store)
+    meta = store.current_meta(["locations"])["locations"]
+    store.client.set(store.gen_key("locations", meta.generation, "meta"), "{broken")
+    client = _client(repository, tmp_path, store)
+    status = client.get("/v1/service/weather/status", headers=HEADERS)
+    assert status.status_code == 200
+    by_name = {d["dataset"]: d for d in status.json()["data"]["datasets"]}
+    assert by_name["locations"]["loaded"] is False
+    resolved = client.get("/v1/service/weather/resolve", params={"lat": 37.5, "lon": 127.0},
+                          headers=HEADERS)
+    assert resolved.status_code == 200
+    assert resolved.json()["data"]["location_freshness"]["served_from"] == "database"
