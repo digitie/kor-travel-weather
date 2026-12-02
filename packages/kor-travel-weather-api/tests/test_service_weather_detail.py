@@ -1,0 +1,360 @@
+"""ADR-107 ``/v1/service/weather/*`` — 읽기 token, Valkey 세대 읽기, DB 경로, writer 왕복.
+
+Valkey 시험은 ``KOR_TRAVEL_WEATHER_TEST_VALKEY_URL``(시험 전용 DB, 시험이 비운다)이 있을 때만 돈다.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from datetime import datetime, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+from kortravelweather_api.app import create_app
+from redis import Redis
+from test_frozen_service_exports import _collect, _collect_forecast
+
+from kortravelweather.detail_builder import CURRENT_GROUP, FORECAST_GROUP, refresh_detail_state
+from kortravelweather.detail_state import DATASET_CURRENT
+from kortravelweather.detail_store import DetailStateStore
+from kortravelweather.settings import WeatherSettings
+
+ADMIN = "private-service-token"
+READ = "detail-read-token-0123456789"
+HEADERS = {"x-kor-travel-weather-service-token": READ}
+BATCH = "/v1/service/weather/locations/batch"
+VALKEY_URL = os.environ.get("KOR_TRAVEL_WEATHER_TEST_VALKEY_URL")
+
+
+def _settings(tmp_path, **overrides):
+    values = {
+        "environment": "development", "admin_token": ADMIN, "service_read_token": READ,
+        "enabled_providers": ["python-kma-api"], "service_exports_enabled": True,
+        "service_export_artifact_root": tmp_path, **overrides,
+    }
+    return WeatherSettings(**values)
+
+
+def _client(repository, tmp_path, store=None, **overrides):
+    app = create_app(_settings(tmp_path, **overrides), repository)
+    app.state.detail_store = store
+    return TestClient(app)
+
+
+@pytest.fixture
+def store():
+    if not VALKEY_URL:
+        pytest.skip("KOR_TRAVEL_WEATHER_TEST_VALKEY_URL이 없어 Valkey 시험을 건너뛴다.")
+    client = Redis.from_url(VALKEY_URL)
+    client.flushdb()
+    try:
+        yield DetailStateStore(client)
+    finally:
+        client.flushdb()
+        client.close()
+
+
+def test_read_token_is_required_and_admin_token_does_not_open_it(repository, tmp_path):
+    client = _client(repository, tmp_path)
+    url = "/v1/service/weather/status"
+    assert client.get(url).status_code == 401
+    assert client.get(url, headers={"x-admin-token": ADMIN}).status_code == 401
+    assert client.get(url, headers={"x-kor-travel-weather-service-token": ADMIN}).status_code == 401
+    body = client.get(url, headers=HEADERS).json()
+    assert body["data"]["valkey"] == "not_configured"
+    assert {d["dataset"] for d in body["data"]["datasets"]} >= {"locations", "current"}
+
+
+def test_production_without_read_token_hides_the_surface(repository, tmp_path):
+    settings = WeatherSettings(
+        environment="production", admin_token="a" * 32, metrics_token="m" * 32,
+    )
+    client = TestClient(create_app(settings, repository))
+    assert client.get("/v1/service/weather/status").status_code == 404
+    weak = WeatherSettings(
+        environment="production", admin_token="a" * 32, metrics_token="m" * 32,
+        service_read_token="a" * 32,
+    )
+    with pytest.raises(RuntimeError, match="SERVICE_READ_TOKEN"):
+        create_app(weak, repository)
+
+
+@pytest.mark.parametrize("body", [
+    {"location_ids": ["a", "a"]},
+    {"location_ids": [f"l{i}" for i in range(51)]},
+    {"location_ids": []},
+    {"location_ids": ["a"], "forecast_to": "2020-01-01T00:00:00+09:00"},
+    {"location_ids": ["a"], "daily_days": 15},
+    {"location_ids": ["a|b"]},
+    {"location_ids": ["a"], "sections": []},
+    {"location_ids": ["a"], "forecast_styles": []},
+    {"location_ids": ["a"], "forecast_from": "2099-01-01T00:00:00+09:00"},
+])
+def test_batch_request_bounds(repository, tmp_path, body):
+    assert _client(repository, tmp_path).post(BATCH, json=body, headers=HEADERS).status_code == 422
+
+
+def _batch(client, **body):
+    response = client.post(BATCH, json={"location_ids": ["a", "b", "zz"], **body},
+                           headers=HEADERS)
+    assert response.status_code == 200, response.text
+    return response
+
+
+def test_database_path_serves_the_bundle_without_valkey(repository, tmp_path):
+    _collect(repository, tmp_path)
+    _collect_forecast(repository, tmp_path)
+    client = _client(repository, tmp_path)
+    response = _batch(client, sections=["current", "forecasts", "alerts"],
+                      forecast_styles=["ultra_short"])
+    body = response.json()
+    assert body["meta"]["served_from"] == "database"
+    assert body["meta"]["valkey"] == "not_configured"
+    assert response.headers["x-weather-detail-source"] == "database"
+    # feature_id: null은 Map 묶음 parser(MapWeatherBatchMissing) 호환 자리다.
+    assert body["data"]["missing"] == [{"location_id": "zz", "feature_id": None}]
+    first = body["data"]["items"][0]
+    assert first["location"]["location_id"] == "a"
+    assert first["location_freshness"]["served_from"] == "database"
+    current = first["current"]
+    assert current["status"] == "ok" and current["freshness"]["served_from"] == "database"
+    assert {(o["metric_key"], o["value"]) for o in current["observations"]} >= {("T1H", 18.4)}
+    forecast = first["forecasts"]["ultra_short"]
+    assert forecast["status"] == "ok" and forecast["groups"][0]["provider"] == "python-kma-api"
+    assert first["forecasts"]["short"] is None and first["daily_summaries"] is None
+    assert first["alerts"]["status"] == "ok" and first["alerts"]["items"] == []
+    assert response.headers["etag"].startswith('W/"')
+
+
+def _write_state(repository, tmp_path, store):
+    reports = refresh_detail_state(
+        repository, _settings(tmp_path), store, (*CURRENT_GROUP, *FORECAST_GROUP),
+        sleep=lambda seconds: None,
+    )
+    return {r["dataset"]: r for r in reports}
+
+
+def test_writer_copies_the_export_and_api_reads_it_from_valkey(repository, tmp_path, store):
+    from kortravelweather.export_daily_store import refresh_daily_summaries
+    from kortravelweather.export_database_artifacts import export_artifact_store
+
+    _collect(repository, tmp_path)
+    _collect_forecast(repository, tmp_path)
+    # publisher sensor가 하는 일별 요약 사전 계산.
+    refresh_daily_summaries(repository, export_artifact_store(repository, tmp_path))
+    reports = _write_state(repository, tmp_path, store)
+    assert reports["locations"]["outcome"] == "swapped" and reports["locations"]["items"] == 3
+    assert reports["current"]["outcome"] == "swapped"
+    assert reports["forecast_ultra_short"]["outcome"] == "swapped"
+    assert reports["daily_summaries"]["outcome"] == "swapped", reports["daily_summaries"]
+    assert all(r["outcome"] in {"swapped", "not_ready"} for r in reports.values()), reports
+
+    client = _client(repository, tmp_path, store)
+    daily = _batch(client, sections=["daily_summaries"], daily_days=2).json()
+    section = daily["data"]["items"][0]["daily_summaries"]
+    assert section["freshness"]["served_from"] == "valkey"
+    database_daily = _batch(_client(repository, tmp_path), sections=["daily_summaries"],
+                            daily_days=2).json()["data"]["items"][0]["daily_summaries"]
+    assert section["status"] == database_daily["status"]
+    assert section["slots"] == database_daily["slots"]
+    cached = _batch(client, sections=["current", "forecasts"], forecast_styles=["ultra_short"])
+    body = cached.json()
+    assert body["meta"]["valkey"] == "ok"
+    first = body["data"]["items"][0]
+    assert first["location_freshness"]["served_from"] == "valkey"
+    assert first["current"]["freshness"]["served_from"] == "valkey"
+    assert first["current"]["freshness"]["generation"] == reports["current"]["generation"]
+    assert first["forecasts"]["ultra_short"]["freshness"]["served_from"] == "valkey"
+    # Valkey 값은 Map이 받는 W2 export와 같다.
+    export = client.get("/v1/service/exports/current", params={"limit": 5000},
+                        headers={"x-admin-token": ADMIN}).json()["items"]
+    exported = {(r["metric_key"], r["value"]) for r in export if r["location_id"] == "a"}
+    assert {(o["metric_key"], o["value"]) for o in first["current"]["observations"]} == exported
+    # DB 경로도 같은 관측을 낸다(출처만 다르다).
+    database = _batch(_client(repository, tmp_path), sections=["current"]).json()
+    assert ({(o["metric_key"], o["value"]) for o in
+             database["data"]["items"][0]["current"]["observations"]} == exported)
+
+    # 같은 입력으로 다시 돌리면 새 세대를 만들지 않고 확인 시각만 바꾼다.
+    again = _write_state(repository, tmp_path, store)
+    assert again["current"]["outcome"] == "unchanged"
+    assert again["current"]["generation"] == reports["current"]["generation"]
+
+
+def test_lagging_writer_and_unreachable_valkey_fall_back_to_the_database(
+    repository, tmp_path, store,
+):
+    _collect(repository, tmp_path)
+    _write_state(repository, tmp_path, store)
+    meta = store.current_meta([DATASET_CURRENT.name])[DATASET_CURRENT.name]
+    old = meta.checked_at - DATASET_CURRENT.max_lag - timedelta(minutes=1)
+    store.client.set(
+        store.gen_key(DATASET_CURRENT.name, meta.generation, "meta"),
+        json.dumps({**json.loads(meta.dumps()), "checked_at": old.isoformat()}),
+    )
+    body = _batch(_client(repository, tmp_path, store), sections=["current"]).json()
+    first = body["data"]["items"][0]
+    assert first["current"]["freshness"]["served_from"] == "database"
+    assert first["location_freshness"]["served_from"] == "valkey"
+    assert body["meta"]["served_from"] == "mixed"
+
+    dead = DetailStateStore(Redis(host="127.0.0.1", port=1, socket_connect_timeout=0.2,
+                                  socket_timeout=0.2))
+    body = _batch(_client(repository, tmp_path, dead), sections=["current"]).json()
+    assert body["meta"]["valkey"] == "unavailable" and body["meta"]["served_from"] == "database"
+    assert body["data"]["items"][0]["current"]["status"] == "ok"
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_resolve_picks_a_location_per_section_and_supports_etag(
+    repository, tmp_path, cached, request,
+):
+    _collect(repository, tmp_path)
+    _collect_forecast(repository, tmp_path)
+    store = None
+    if cached:
+        store = request.getfixturevalue("store")
+        _write_state(repository, tmp_path, store)
+    client = _client(repository, tmp_path, store)
+    url = "/v1/service/weather/resolve"
+    params = {"lat": 37.5, "lon": 127.0}
+    response = client.get(url, params=params, headers=HEADERS)
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["anchor"]["location_id"] == "a" and data["anchor"]["distance_m"] < 1
+    assert data["current"]["status"] == "ok"
+    assert data["forecasts"]["ultra_short"]["status"] == "ok"
+    assert data["forecasts"]["mid"]["status"] in {"no_data", "not_loaded"}
+    assert data["source_location_ids"][0] == "a"
+    served = "valkey" if cached else "database"
+    assert data["current"]["freshness"]["served_from"] == served
+    # 단기·중기 세대가 없어 그 부분은 DB에서 판정했고, 값이 없어 신선도를 꾸미지 않는다(null).
+    assert data["forecasts"]["mid"]["freshness"] is None
+    assert response.headers["x-weather-detail-source"] == ("mixed" if cached else "database")
+    again = client.get(url, params=params,
+                       headers={**HEADERS, "if-none-match": response.headers["etag"]})
+    assert again.status_code == 304
+    far = client.get(url, params={"lat": 33.2, "lon": 131.9, "radius_m": 1000}, headers=HEADERS)
+    assert far.status_code == 404
+
+
+def test_openapi_documents_the_read_token_and_not_the_admin_token(repository, tmp_path):
+    document = _client(repository, tmp_path).get("/openapi.json").json()
+    operation = document["paths"][BATCH]["post"]
+    assert operation["security"] == [{"ServiceReadToken": []}]
+    scheme = document["components"]["securitySchemes"]["ServiceReadToken"]
+    assert scheme["name"] == "x-kor-travel-weather-service-token"
+    assert operation["responses"]["503"]["content"]["application/problem+json"]["schema"] == {
+        "$ref": "#/components/schemas/Problem",
+    }
+
+
+def test_status_reports_generations_and_lag(repository, tmp_path, store):
+    _collect(repository, tmp_path)
+    _write_state(repository, tmp_path, store)
+    body = _client(repository, tmp_path, store).get(
+        "/v1/service/weather/status", headers=HEADERS,
+    ).json()["data"]
+    by_name = {d["dataset"]: d for d in body["datasets"]}
+    assert body["valkey"] == "ok"
+    assert by_name["current"]["loaded"] and not by_name["current"]["lagging"]
+    assert by_name["current"]["freshness"]["writer_lag_seconds"] < 60
+    assert not by_name["forecast_mid"]["loaded"] and by_name["forecast_mid"]["lagging"]
+
+
+def _station_catalog(repository):
+    """KMA 격자가 AirKorea 측정소보다 가까운 좌표(리뷰 지적 재현)."""
+    from kortravelweather.models import WeatherLocation
+
+    repository.create_location(WeatherLocation(
+        location_id="grid-near", name="가까운 격자", latitude=37.5, longitude=127.0, nx=60, ny=127,
+    ))
+    repository.create_location(WeatherLocation(
+        location_id="air-station", name="종로구 측정소", latitude=37.51, longitude=127.0,
+        metadata={"measurement_point": {"provider": "python-airkorea-api",
+                                        "station_name": "종로구"}},
+    ))
+    # 원천 반경 max(5 km, 1.1 km + 5 km) 밖의 격자. 공개 /resolve 집합에 없다.
+    repository.create_location(WeatherLocation(
+        location_id="grid-far", name="먼 격자", latitude=37.57, longitude=127.0, nx=60, ny=128,
+    ))
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_resolve_keeps_the_public_station_set_when_a_grid_point_is_nearer(
+    repository, tmp_path, cached, request,
+):
+    from kortravelweather.detail_state import DATASET_LOCATIONS
+
+    _station_catalog(repository)
+    store = None
+    if cached:
+        store = request.getfixturevalue("store")
+        (report,) = refresh_detail_state(
+            repository, _settings(tmp_path), store, (DATASET_LOCATIONS,),
+            sleep=lambda seconds: None,
+        )
+        assert report["outcome"] == "swapped"
+    client = _client(repository, tmp_path, store)
+    params = {"lat": 37.5, "lon": 127.0}
+    data = client.get("/v1/service/weather/resolve", params=params,
+                      headers=HEADERS).json()["data"]
+    public = client.get("/v1/weather/resolve",
+                        params={**params, "radius_km": 20}).json()["data"]
+    public_ids = [loc["location_id"] for loc in public["source_locations"]]
+    assert public_ids == ["air-station", "grid-near"]
+    assert data["anchor"]["location_id"] == "air-station" and data["anchor"]["station"] is True
+    assert [s["location_id"] for s in data["sources"]] == public_ids
+    assert data["source_location_ids"][:2] == public_ids
+    assert "grid-far" not in data["source_location_ids"]
+    assert data["location_freshness"]["served_from"] == ("valkey" if cached else "database")
+
+
+def test_database_path_freshness_is_real_and_scoped_to_enabled_providers(repository, tmp_path):
+    _collect(repository, tmp_path)
+    body = _batch(_client(repository, tmp_path), sections=["current"]).json()
+    current = body["data"]["items"][0]["current"]
+    freshness = current["freshness"]
+    newest = max(datetime.fromisoformat(o["known_at"]) for o in current["observations"])
+    assert freshness["served_from"] == "database"
+    assert datetime.fromisoformat(freshness["source_collected_at"]) == newest
+    assert freshness["stale"] is (freshness["age_seconds"] > freshness["max_age_seconds"])
+    assert {o["provider"] for o in current["observations"]} <= {"python-kma-api"}
+    # 활성 provider에서 KMA를 빼면 KMA 관측도 내지 않는다(export 선택과 같다).
+    other = _client(repository, tmp_path, enabled_providers=["python-airkorea-api"])
+    gone = _batch(other, sections=["current"]).json()["data"]["items"][0]["current"]
+    assert gone["status"] == "no_data" and gone["observations"] == []
+    assert gone["freshness"] is None
+
+
+def test_resolve_falls_back_to_the_database_when_valkey_exceeds_its_budget(
+    repository, tmp_path, store, monkeypatch,
+):
+    from kortravelweather_api.routers import service_weather
+
+    _collect(repository, tmp_path)
+    _write_state(repository, tmp_path, store)
+    monkeypatch.setattr(service_weather, "RESOLVE_VALKEY_BUDGET_SECONDS", -1.0)
+    response = _client(repository, tmp_path, store).get(
+        "/v1/service/weather/resolve", params={"lat": 37.5, "lon": 127.0}, headers=HEADERS,
+    )
+    assert response.status_code == 200
+    assert response.json()["meta"]["valkey"] == "unavailable"
+    assert response.json()["data"]["location_freshness"]["served_from"] == "database"
+
+
+def test_corrupt_meta_does_not_break_status_or_resolve(repository, tmp_path, store):
+    _collect(repository, tmp_path)
+    _write_state(repository, tmp_path, store)
+    meta = store.current_meta(["locations"])["locations"]
+    store.client.set(store.gen_key("locations", meta.generation, "meta"), "{broken")
+    client = _client(repository, tmp_path, store)
+    status = client.get("/v1/service/weather/status", headers=HEADERS)
+    assert status.status_code == 200
+    by_name = {d["dataset"]: d for d in status.json()["data"]["datasets"]}
+    assert by_name["locations"]["loaded"] is False
+    resolved = client.get("/v1/service/weather/resolve", params={"lat": 37.5, "lon": 127.0},
+                          headers=HEADERS)
+    assert resolved.status_code == 200
+    assert resolved.json()["data"]["location_freshness"]["served_from"] == "database"

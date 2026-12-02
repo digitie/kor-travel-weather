@@ -1,5 +1,6 @@
-import type { DagsterSnapshot } from "@kor-travel/ui/dagster-model";
-export type { DagsterSchedule, DagsterRepository, DagsterRun, DagsterSnapshot } from "@kor-travel/ui/dagster-model";
+import type { DagsterSnapshot as CommonDagsterSnapshot } from "@kor-travel/ui/dagster-model";
+export type { DagsterSchedule, DagsterRepository, DagsterRun } from "@kor-travel/ui/dagster-model";
+export type DagsterSnapshot = Omit<CommonDagsterSnapshot, "runs"> & { runs: Array<CommonDagsterSnapshot["runs"][number] & { tags?: Array<{ key:string; value:string }> }> };
 export { runStatusLabel, runElapsedSeconds, STALLED_RUN_THRESHOLD_SECONDS, isStalledRun, formatElapsed, describeCron } from "@kor-travel/ui/dagster-model";
 
 import type { DagsterOperationName, DagsterOperationRequest } from "@/lib/dagster-scope";
@@ -45,9 +46,17 @@ const JOB_LABELS: Record<string, string> = {
   kma_short_forecast_job: "기상청 단기예보 수집",
   kma_mid_forecast_job: "기상청 중기예보 수집",
   kma_weather_alerts_job: "기상청 특보 수집",
+  kma_regional_alert_events_job: "기상청 지역별 특보 발표 수집",
+  weather_short_forecast_retention_job: "단기예보 보존 기간 정리",
   airkorea_weather_job: "에어코리아 대기질 수집",
   weather_retention_job: "보존 기간 만료 데이터 정리",
-  regional_weather_job: "지역별(해수욕장·산·고속도로) 날씨 수집",
+  // 지역 원천은 원천마다 job 하나다(한 원천의 실패가 나머지의 승격을 막지 않게).
+  // 분리 전 run 이력이 남아 있으므로 옛 묶음 job의 이름도 계속 번역한다.
+  khoa_beach_index_job: "해수욕장 지수 수집",
+  krforest_mountain_job: "산악 날씨 수집",
+  krforest_dust_job: "청정넷 미세먼지 수집",
+  krex_restarea_job: "고속도로 휴게소 날씨 수집",
+  regional_weather_job: "지역별(해수욕장·산·고속도로) 날씨 수집(분리 전)",
   ...externalLabels("_weather_job"),
   ...externalPartLabels("job"),
 };
@@ -58,6 +67,8 @@ const STEP_LABELS: Record<string, string> = {
   kma_short_forecast_sync: "기상청 단기예보 수집",
   kma_mid_forecast_sync: "기상청 중기예보 수집",
   kma_weather_alerts_sync: "기상청 특보 수집",
+  kma_regional_alert_events_sync: "기상청 지역별 특보 발표 수집",
+  weather_short_forecast_retention: "단기예보 보존 기간 정리",
   airkorea_weather_sync: "에어코리아 대기질 수집",
   weather_retention_purge: "보존 기간 만료 데이터 정리",
   khoa_beach_index_sync: "해수욕장 지수 수집",
@@ -83,13 +94,14 @@ type GraphqlResponse = {
   data?: {
     repositoryOrError?: { __typename: string; name?: string; location?: { name: string }; schedules?: Array<{ name: string; cronSchedule: string | null; pipelineName: string; scheduleState: { status: string } }>; jobs?: Array<{ name: string }>; assetNodes?: Array<{ assetKey: { path: string[] } }>; message?: string };
     runsOrError?: { __typename: string; results?: Array<{ runId: string; status: string; jobName: string; startTime: number | null; endTime: number | null; tags?: Array<{ key: string; value: string }> }>; message?: string };
+    activeRuns?: { __typename: string; results?: Array<{ runId: string; status: string; jobName: string; startTime: number | null; endTime: number | null; tags?: Array<{ key: string; value: string }> }>; message?: string };
   };
   errors?: Array<{ message?: string }>;
 };
 
 type RunEvent =
   | { __typename: "RunFailureEvent"; message: string }
-  | { __typename: "ExecutionStepFailureEvent"; stepKey: string | null; message: string }
+  | { __typename: "ExecutionStepFailureEvent"; stepKey: string | null; message: string; diagnostic?: boolean }
   | { __typename: string };
 
 type RunEventsResponse = {
@@ -155,7 +167,6 @@ export async function getDagsterRunFailure(runId: string, signal?: AbortSignal):
       (event): event is Extract<RunEvent, { __typename: "RunFailureEvent" }> =>
         event.__typename === "RunFailureEvent",
     );
-    if (runFailure) return { message: runFailure.message, complete: true };
     // No run-level message (e.g. still CANCELING when read): fall back to the
     // last step that actually raised, which is more useful than nothing.
     const stepFailures = events.filter(
@@ -163,6 +174,7 @@ export async function getDagsterRunFailure(runId: string, signal?: AbortSignal):
         event.__typename === "ExecutionStepFailureEvent",
     );
     lastStepFailure = stepFailures.at(-1) ?? lastStepFailure;
+    if (runFailure) return { message: lastStepFailure?.diagnostic ? message() : runFailure.message, complete: true };
     if (!connection.hasMore) return { message: message(), complete: true };
     if (!connection.cursor || connection.cursor === cursor) throw new Error("실행 로그의 다음 페이지를 확인하지 못했습니다.");
     cursor = connection.cursor;
@@ -190,7 +202,10 @@ export async function getDagsterSnapshot(limit = 12, signal?: AbortSignal): Prom
   // it as an empty list would show a broken run query as "no runs yet".
   const runs = payload.data?.runsOrError;
   if (!runs || runs.__typename !== "Runs") throw new Error(runs?.message ?? "Dagster 실행 기록을 읽지 못했습니다.");
-  const results = runs.results ?? [];
+  const active = payload.data?.activeRuns;
+  if (active && active.__typename !== "Runs") throw new Error("진행 중인 실행을 확인하지 못했습니다.");
+  // 최근 이력 밖에서 오래 진행 중인 실행도 상세를 선택할 수 있다.
+  const results = [...new Map([...(runs.results ?? []), ...(active?.results ?? [])].map(run => [run.runId,run])).values()];
   return {
     checkedAt: new Date().toISOString(),
     repositories: [
@@ -210,6 +225,7 @@ export async function getDagsterSnapshot(limit = 12, signal?: AbortSignal): Prom
       endTime: run.endTime,
       // null은 아직 상세 미조회다. UI에서 조회 실패와 구별해 표시한다.
       errorMessage: null,
+      tags: (run.tags ?? []).filter(tag => tag.key === "kortravel/collection-outcome" && ["partial","deferred"].includes(tag.value)),
       ...(runtimeLimit(run.tags) !== undefined ? { maxRuntimeSeconds: runtimeLimit(run.tags) } : {}),
     })),
   };

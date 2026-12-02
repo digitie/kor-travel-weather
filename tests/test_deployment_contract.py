@@ -638,6 +638,167 @@ def test_web_public_dagster_url_is_baked_before_next_build() -> None:
     public_url = web["environment"]["NEXT_PUBLIC_DAGSTER_URL"]
     assert web["build"]["args"]["NEXT_PUBLIC_DAGSTER_URL"] == public_url
     source = (REPO_ROOT / "deploy" / "Dockerfile.web").read_text()
-    assert source.index("ARG NEXT_PUBLIC_DAGSTER_URL=") < source.index(
+    instructions = re.sub(r"\\\r?\n", " ", source)
+    build = re.search(
+        r"(?m)^[ \t]*RUN[ \t]+(?:--mount=\S+[ \t]+)*npm[ \t]+run[ \t]+build[ \t]*$",
+        instructions,
+    )
+    assert build is not None, "Next build RUN instruction is missing"
+    assert instructions.index("ARG NEXT_PUBLIC_DAGSTER_URL=") < instructions.index(
         "ENV NEXT_PUBLIC_DAGSTER_URL=$NEXT_PUBLIC_DAGSTER_URL"
-    ) < source.index("RUN npm run build")
+    ) < build.start()
+
+
+def _ready_check(
+    statuses: list[str], body: str = '{"warm":"stub"}',
+) -> subprocess.CompletedProcess[str]:
+    """deploy.sh의 /ready 확인 구간을 가짜 curl·date·sleep으로 돌린다.
+
+    ``$(...)`` subshell에서도 호출 순서를 세도록 bash 안에서 만든 임시 파일에 상태를 둔다.
+    가짜 시계는 date 호출마다 30초씩 간다(첫 호출이 마감 기준). ``body``는 작은따옴표 없는 JSON.
+    """
+    script = (REPO_ROOT / "deploy" / "deploy.sh").read_text(encoding="utf-8")
+    block = script[script.index("ready_deadline="):script.index(_PREBUILD_MARKER)]
+    prelude = "\n".join([
+        "set -euo pipefail",
+        "probe=127.0.0.1:14101",
+        'STATE="$(mktemp)"',
+        'echo "0 0" > "$STATE"',
+        f"STATUSES=({' '.join(statuses)})",
+        f"BODY='{body}'",
+        "curl() {",
+        '    read -r calls ticks < "$STATE"',
+        '    echo "$((calls + 1)) $ticks" > "$STATE"',
+        """    printf '%s\\n%s' "$BODY" "${STATUSES[$calls]}" """,
+        "}",
+        "date() {",
+        '    read -r calls ticks < "$STATE"',
+        '    echo "$calls $((ticks + 1))" > "$STATE"',
+        "    echo $((1000 + 30 * ticks))",
+        "}",
+        "sleep() { :; }",
+        "",
+    ])
+    return subprocess.run(
+        ["bash", "-s"], input=prelude + block, capture_output=True, text=True,
+        encoding="utf-8", check=False,
+    )
+
+
+def test_the_deploy_script_reports_ready_once_warmup_finishes() -> None:
+    result = _ready_check(["503", "200"])
+    assert result.returncode == 0, result.stderr
+    assert 'ready: {"warm":"stub"}' in result.stdout
+    assert "warning" not in result.stderr
+
+
+@pytest.mark.parametrize("body", [
+    # 첫 연결부터 실패해 나머지를 생략한 경우(app.py JSONResponse는 공백 없는 JSON이다).
+    '{"ready":true,"warm":"skipped","reason":"error","elapsed_ms":40,"steps":'
+    '[{"name":"connections","outcome":"failed","elapsed_ms":40}]}',
+    # 모든 단계를 시도했지만 일부가 실패한 경우.
+    '{"ready":true,"warm":"done","reason":null,"elapsed_ms":900,"steps":'
+    '[{"name":"connections","outcome":"ok","elapsed_ms":40},'
+    '{"name":"regions","outcome":"failed","elapsed_ms":500}]}',
+])
+def test_the_deploy_script_warns_when_ready_reports_a_failed_step(body: str) -> None:
+    """DB에 닿지 못한 새 배포도 /ready는 200이다. 신호를 stderr 경고로 남기고 배포는 성공이다."""
+    result = _ready_check(["200"], body)
+    assert result.returncode == 0, result.stderr
+    assert f"ready: {body}" in result.stdout
+    assert "warning: /ready reports a failed startup warmup step" in result.stderr
+
+
+def test_the_deploy_script_does_not_warn_about_a_clean_or_skipped_warmup() -> None:
+    body = (
+        '{"ready":true,"warm":"skipped","reason":"budget","elapsed_ms":30000,"steps":'
+        '[{"name":"connections","outcome":"ok","elapsed_ms":40},'
+        '{"name":"markers","outcome":"skipped","elapsed_ms":0}]}'
+    )
+    result = _ready_check(["200"], body)
+    assert result.returncode == 0, result.stderr
+    assert "warning" not in result.stderr
+
+
+@pytest.mark.parametrize("statuses", [["503", "503", "503"], ["000", "000", "000"]])
+def test_the_deploy_script_only_warns_when_ready_stays_unavailable(
+    statuses: list[str],
+) -> None:
+    """warmup은 첫 요청을 빠르게 할 뿐이다. 60초 안에 끝나지 않아도 배포를 실패로 만들지 않는다."""
+    result = _ready_check(statuses)
+    assert result.returncode == 0, result.stderr
+    assert f"/ready did not answer 200 within 60s (last status {statuses[0]})" in result.stderr
+    assert "ready:" not in result.stdout
+
+
+#: deploy.sh에서 /ready 확인 뒤 사전 구성 hook이 시작하는 줄(호출 검토 A3).
+_PREBUILD_MARKER = "# Map 표준 프로필(current limit 2000) export 페이지 사전 구성"
+
+
+def _prebuild_hook(code: int, output: str) -> subprocess.CompletedProcess[str]:
+    """deploy.sh의 사전 구성 hook을 가짜 timeout·docker로 돌린다(실제 compose를 부르지 않는다)."""
+    script = (REPO_ROOT / "deploy" / "deploy.sh").read_text(encoding="utf-8")
+    block = script[script.index(_PREBUILD_MARKER):]
+    prelude = "\n".join([
+        "set -euo pipefail",
+        "timeout() { shift; \"$@\"; }",
+        f"docker() {{ echo 'ignored'; echo '{output}'; return {code}; }}",
+        "",
+    ])
+    return subprocess.run(
+        ["bash", "-s"], input=prelude + block, capture_output=True, text=True,
+        encoding="utf-8", check=False,
+    )
+
+
+def test_the_deploy_script_runs_the_export_prebuild_once_in_the_api_container() -> None:
+    script = (REPO_ROOT / "deploy" / "deploy.sh").read_text(encoding="utf-8")
+    hook = script[script.index(_PREBUILD_MARKER):]
+    # /ready 확인 뒤, 새 API와 같은 설정을 가진 api 컨테이너에서 한 번만 돈다.
+    assert script.index("ready_deadline=") < script.index(_PREBUILD_MARKER)
+    assert "docker compose exec -T api" in hook
+    assert "python -m kortravelweather.export_prebuilt" in hook
+    assert "timeout 300" in hook
+    # 호스트 timeout은 exec client만 끝낸다. 컨테이너 안 프로세스도 그보다 짧게 끊고,
+    # builder 예산은 다시 그보다 짧다(끊긴 builder가 Dagster run과 겹치지 않게).
+    inner = re.search(r"exec -T api\s*\\?\s*timeout (\d+) python -m "
+                      r"kortravelweather\.export_prebuilt --budget-seconds (\d+)", hook)
+    assert inner is not None, hook
+    assert int(inner.group(2)) < int(inner.group(1)) < 300
+    result = _prebuild_hook(0, '{"outcome":"unchanged"}')
+    assert result.returncode == 0, result.stderr
+    assert 'export prebuild: {"outcome":"unchanged"}' in result.stdout
+    assert "warning" not in result.stderr
+
+
+def test_a_failed_export_prebuild_only_warns() -> None:
+    """사전 구성은 Map 첫 페이지를 빠르게 할 뿐이다. 실패해도 배포를 실패로 만들지 않는다."""
+    result = _prebuild_hook(1, '{"outcome":"failed","reason":"OperationalError"}')
+    assert result.returncode == 0, result.stderr
+    assert "warning: export prebuild did not finish" in result.stderr
+    assert '"reason":"OperationalError"' in result.stderr
+
+
+def test_the_prebuild_switch_reaches_the_api_and_the_builder_alike() -> None:
+    """끄기 설정이 .env에서 두 실행 표면 모두에 닿아야 한다(retention_days와 같은 누락 방지).
+
+    API 요청 경로와 dagster-code-server builder가 다른 값을 받으면 한쪽만 꺼진다.
+    """
+    name = "KOR_TRAVEL_WEATHER_SERVICE_EXPORT_PREBUILD_ENABLED"
+    services = _load(BASE_COMPOSE)["services"]
+    values = {
+        service: (services[service].get("environment") or {}).get(name)
+        for service in ("api", "dagster-code-server")
+    }
+    assert values == dict.fromkeys(values, f"${{{name}:-true}}"), values
+    example = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
+    assert re.search(rf"(?m)^{name}=true$", example)
+
+
+def test_the_api_service_enables_the_startup_warmup() -> None:
+    api = _load(BASE_COMPOSE)["services"]["api"]
+    assert api["environment"]["KOR_TRAVEL_WEATHER_API_PREWARM_ENABLED"] == (
+        "${KOR_TRAVEL_WEATHER_API_PREWARM_ENABLED:-true}"
+    )
+    # /health는 그대로 생존 확인만 한다. warmup 중(/ready 503)이라고 컨테이너를 내리지 않는다.
+    assert "/health" in api["healthcheck"]["test"]

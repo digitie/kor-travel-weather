@@ -26,17 +26,22 @@ for (const width of [375, 1440]) test.describe(`${width}px 입력 환경`, () =>
   await page.locator('input[name="password"]').fill(process.env.E2E_UI_PASSWORD!);
   await page.getByRole("button", { name: "로그인", exact: true }).click();
   await expect(page).toHaveURL(/\/weather$/, { timeout: 30_000 });
-  const pageInfo = page.getByRole("button", { name: "날씨 지도 안내", exact: true });
+  // AdminShell help는 공용 HelpTip(`도움말: {title}`)을 쓴다: 24px 가시 버튼 + before:-inset-2 히트 영역.
+  const pageInfo = page.getByRole("button", { name: "도움말: 날씨 지도", exact: true });
   await expect(pageInfo).toBeVisible();
   expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(width === 375);
-  await expect(pageInfo).toHaveCSS("width", width === 375 ? "44px" : "28px");
-  await expect(pageInfo.locator("svg")).toHaveAttribute("width", "15");
-  await expect(page.locator(".page-header")).toHaveCSS("border-top-width", "0px");
-  await expect(page.locator(".page-header")).toHaveCSS("padding-top", "0px");
-  await expect(page.locator(".page-header .description")).toHaveCount(0);
+  await expect(pageInfo).toHaveCSS("width", "24px");
+  await expect(pageInfo.locator("svg")).toHaveAttribute("width", "24");
+  // 공용 AdminShell(@kor-travel/ui 0.2.5) 상단 바: 한 줄(약 48px)에 "날씨 - 날씨 지도"와 작은 설명만 둔다.
+  const topBar = page.locator('[data-slot="admin-shell-header"]');
+  await expect(topBar).toHaveCSS("border-top-width", "0px");
+  await expect(topBar.getByRole("heading", { level: 1 })).toHaveText("날씨 - 날씨 지도");
+  await expect(topBar.locator('[data-slot="admin-shell-description"]')).toHaveText("활성 위치 카탈로그 1곳");
+  expect((await topBar.boundingBox())!.height).toBeLessThanOrEqual(56);
   await pageInfo.focus();
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("dialog", { name: "날씨 지도", exact: true })).toContainText("종류와 데이터 출처");
+  // Radix PopoverContent(role=dialog)는 접근성 이름이 없으므로 본문으로 찾는다.
+  await expect(page.getByRole("dialog").filter({ hasText: "종류와 데이터 출처" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(pageInfo).toBeFocused();
 
@@ -44,21 +49,21 @@ for (const width of [375, 1440]) test.describe(`${width}px 입력 환경`, () =>
   await page.locator(".location-list").getByRole("button", { name: /날씨 상세 시험 위치/ }).click();
   const detail = page.getByRole("complementary", { name: "선택한 위치 상세" });
   await expect(detail).toBeVisible();
-  await expect(detail.locator(".metric-card.primary").getByText("20 °C", { exact: true })).toBeVisible();
+  await expect(detail.getByRole("region", { name: "현재 날씨", exact: true }).getByText("20°", { exact: true })).toBeVisible();
   await expect(detail.getByText("오래됨", { exact: true })).toBeVisible();
   await expect(detail.locator(".inspector-freshness")).toContainText("수집");
   await expect(detail.getByText("기상특보", { exact: true })).toBeVisible();
   await expect(detail.getByText("호우주의보 · 주의", { exact: true })).toBeVisible();
-  await expect(detail.locator(".inspector-section").filter({ hasText: "최근 측정값" }).getByText("32개", { exact: true })).toBeVisible();
+  await expect(detail.locator(".weather-source-details summary")).toHaveText("측정 자료 32개 · 출처 보기");
   await expect(detail.locator(".inspector-heading")).not.toContainText(location.location_id);
   await expect(page.getByText(sourceKey, { exact: true })).toHaveCount(0);
 
   for (const theme of ["light", "dark"]) {
     await page.evaluate((dark) => document.documentElement.classList.toggle("dark", dark), theme === "dark");
-    const info = detail.getByRole("button", { name: "위치·데이터 출처 안내", exact: true });
+    const info = detail.getByRole("button", { name: "도움말: 위치·데이터 출처", exact: true });
     await info.focus();
     await page.keyboard.press("Enter");
-    const popup = page.getByRole("dialog", { name: "위치·데이터 출처", exact: true });
+    const popup = page.getByRole("dialog").filter({ has: page.locator("dl.info-metadata") });
     await expect(popup).toBeVisible();
     await expect(popup).toContainText(location.location_id);
     await expect(popup).toContainText("36.2000, 127.8000");
@@ -82,14 +87,16 @@ for (const width of [375, 1440]) test.describe(`${width}px 입력 환경`, () =>
       const color = (variable: string) => { probe.style.color = `var(${variable})`; return getComputedStyle(probe).color; };
       const names = ["surface-card", "surface-subtle", "text-primary", "text-secondary", "brand", "brand-tint", "focus", "warning", "destructive"];
       const local = ["card", "surface-subtle", "text-primary", "text-secondary", "brand", "brand-tint", "focus", "warning", "destructive"];
+      const colors = names.map((name, index) => [color(`--kt-${name}`), color(`--${local[index]}`)]);
       const matches = names.map((name, index) => color(`--kt-${name}`) === color(`--${local[index]}`));
-      const popupBackground = getComputedStyle(document.querySelector(".info-popup")!).backgroundColor;
+      const popupEl = document.querySelector<HTMLElement>('[role="dialog"]')!;
+      const popupBackground = getComputedStyle(popupEl).backgroundColor;
       const expectedPopup = color("--popover");
-      const popupOverflow = getComputedStyle(document.querySelector(".info-popup")!).overflowY;
+      const popupOverflow = getComputedStyle(popupEl).overflowY;
       probe.remove();
-      return { matches, popupBackground, expectedPopup, popupOverflow };
+      return { colors, matches, popupBackground, expectedPopup, popupOverflow };
     });
-    expect(tone.matches.every(Boolean)).toBe(true);
+    expect(tone.matches.every(Boolean), JSON.stringify(tone)).toBe(true);
     expect(tone.popupBackground).toBe(tone.expectedPopup);
     expect(tone.popupOverflow).toBe("auto");
     const scrollBefore = await page.evaluate(() => window.scrollY);

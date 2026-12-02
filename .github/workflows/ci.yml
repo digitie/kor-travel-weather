@@ -9,14 +9,58 @@ permissions:
   contents: read
 
 jobs:
+  common-policy:
+    uses: digitie/kor-travel-common/.github/workflows/frontend-consumer-guard.yml@73761c5d0a14e3df409e5b1c86f954eb219dae66
+    with:
+      common-ref: 73761c5d0a14e3df409e5b1c86f954eb219dae66
+      frontends: >-
+        [{"package":"packages/kor-travel-weather-admin/frontend/package.json","lock":"packages/kor-travel-weather-admin/frontend/package-lock.json","workspace":"","profile":"web"}]
+      toolchain-manifests: '[]'
+      node-dockerfiles: >-
+        ["deploy/Dockerfile.web"]
+
+  backend-dependency-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: consumer
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: digitie/kor-travel-common
+          ref: 73761c5d0a14e3df409e5b1c86f954eb219dae66
+          path: common-policy
+          persist-credentials: false
+      - name: Check used shared backend source and lock
+        run: |
+          test "$(git -C common-policy rev-parse HEAD)" = 73761c5d0a14e3df409e5b1c86f954eb219dae66
+          python3 -B common-policy/tools/check_versions.py "$GITHUB_WORKSPACE/consumer" \
+            --registry "$GITHUB_WORKSPACE/common-policy/versions.json" \
+            --repo kor-travel-weather --strict-python-application \
+            --json "$RUNNER_TEMP/weather-backend-policy.json" --no-step-summary
+
   python:
     runs-on: ubuntu-latest
     env:
       KOR_TRAVEL_WEATHER_ENV: development
       KOR_TRAVEL_WEATHER_DATABASE_URL: postgresql+psycopg://weather:weather@127.0.0.1:5432/weather_test
       KOR_TRAVEL_WEATHER_TEST_DATABASE_URL: postgresql+psycopg://weather:weather@127.0.0.1:5432/weather_test
+      # ADR-107 상세 상태 저장소 시험. 시험이 이 DB(15)를 비운다.
+      KOR_TRAVEL_WEATHER_TEST_VALKEY_URL: redis://127.0.0.1:6379/15
       PGPASSWORD: weather
     services:
+      valkey:
+        # 운영 odroid와 같은 이미지(Map Valkey와 같은 digest).
+        image: valkey/valkey:9.0-alpine@sha256:187679e3bd4036959631e3f03983ab2ba503ab21e6fd0454d508e909db2ee989
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "valkey-cli -e ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
       postgres:
         image: postgres:16
         ports:
@@ -39,10 +83,6 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked --extra dev --extra dagster
-      - name: Migrate PostgreSQL test database
-        run: uv run --locked alembic upgrade head
-      - name: Test
-        run: TMPDIR=/tmp uv run --locked --extra dev --extra dagster pytest -q
       - name: Lint
         run: uv run --locked ruff check .
       - name: Check Prometheus configuration
@@ -64,14 +104,19 @@ jobs:
             -v "$PWD/tests/prometheus:/tests:ro" \
             prom/prometheus:v3.5.0 \
             test rules /tests/alerts_test.yml
+      - name: Migrate PostgreSQL test database
+        run: uv run --locked alembic upgrade head
       - name: Check OpenAPI is exported
         run: |
           export KOR_TRAVEL_WEATHER_ENV=development
           PYTHONPATH=src:packages/kor-travel-weather-api/src \
             uv run --locked python packages/kor-travel-weather-api/scripts/export_openapi.py
           git diff --exit-code -- packages/kor-travel-weather-api/openapi.json
+      - name: Test
+        run: TMPDIR=/tmp uv run --locked --extra dev --extra dagster pytest -q
 
   frontend:
+    needs: common-policy
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -80,12 +125,21 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "22.23.1"
+          node-version: "26.13.1"
           cache: npm
           cache-dependency-path: packages/kor-travel-weather-admin/frontend/package-lock.json
-      - run: npx --yes npm@12.0.1 ci --ignore-scripts --no-audit --no-fund
+      - run: |
+          npm install --global npm@12.0.1
+          node --version
+          npm --version
+          npm ci --engine-strict --ignore-scripts --no-audit --no-fund
+      - run: npm run check:dependencies
       - run: npm run lint
+      - run: npm run doctor
       - run: npm run type-check
       # `vitest run`, not watch mode: the script exits with the suite's result.
       - run: npm test
       - run: npm run build
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npm run test:e2e:fixtures
+      - run: npm run test:e2e:tiles

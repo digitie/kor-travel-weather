@@ -1,4 +1,18 @@
-"""공개 SDK의 getPwnCd 페이지를 완결 검사한 뒤 짧은 transaction으로 게시한다."""
+"""공개 SDK의 getPwnCd 응답을 완결 검사한 뒤 짧은 transaction으로 게시한다.
+
+한 번의 요청(pageNo=1, numOfRows=``PAGE_SIZE``)으로 요청 구간 전체를 받는다.
+2026-11-24 실측: getPwnCd는 같은 발표 시각(tmFc) 행 사이의 순서가 요청마다 고정되지 않아
+100행 페이지로 나누면 페이지 경계의 행이 다음 페이지에 다시 나오고 그만큼 다른 행이 빠졌다
+(381행 중 33행 반복·33행 누락). numOfRows=1000 한 페이지 요청은 같은 구간에서 381행을
+중복 없이 모두 돌려줬다. 페이지 경계 반복을 병합만 하면 누락이 숨으므로 페이지 분할 자체를
+하지 않는다.
+
+``PAGE_SIZE``는 실측한 1000이다. 원천이 더 큰 numOfRows(예: 10000)를 받아들이는지는 측정하지
+않았다. data.go.kr 서비스는 numOfRows에 상한을 두거나 줄여 돌려주기도 하므로, 측정하지 않은
+값으로 요청하면 행이 몇 건이든 모든 run이 메타데이터 검사에서 실패할 수 있다. 요청 구간이
+1000행을 넘으면 두 번째 페이지를 요청하지 않고 ``ALERT_TOO_MANY_ROWS``로 실패한다(누락을
+숨기지 않는다). 게시 상한 ``ALERT_MAX_ROWS``와는 별개다.
+"""
 
 from __future__ import annotations
 
@@ -20,15 +34,21 @@ from kortravelweather.alert_events import (
     ALERT_SAFE_ERROR_CODES,
     ALERT_VERSION,
     canonical_hash,
-    normalize_alert,
+    quarantine_limit,
+    reconcile_alert_rows,
 )
-from kortravelweather.metrics import observe_alert_cleanup_failure
+from kortravelweather.metrics import observe_alert_cleanup_failure, observe_alert_rows_reconciled
 from kortravelweather.models import KST, kst_now
 from kortravelweather.repository import SyncRunAlreadyActive, WeatherRepository
 
-PAGE_SIZE = 100
-MAX_PAGES = 100
+#: 한 요청의 numOfRows. 요청 구간 전체가 한 페이지에 들어와야 한다(모듈 설명).
+#: 실측한 값만 쓴다(fixture ``kma_getpwncd_20261120_20261123.json``의 ``single_page``).
+#: 한 요청으로 받은 행은 그대로 게시 대상이 되므로 게시 상한(``ALERT_MAX_ROWS``) 안이어야 한다.
+PAGE_SIZE = 1000
 MAX_BYTES = 8 * 1024 * 1024
+#: 격리한 특보구역 코드를 metadata에 남길 때의 상한(관리자 화면용 요약).
+QUARANTINE_AREA_SAMPLE = 20
+_AREA_CODE = re.compile(r"[LS][0-9]{7}")
 COLLECTION_TIMEOUT_SECONDS = 180
 CLEANUP_TIMEOUT_SECONDS = 5
 TERMINAL_TIMEOUT_MS = 5000
@@ -36,10 +56,32 @@ logger = logging.getLogger(__name__)
 
 
 class AlertCollectionError(RuntimeError):
-    def __init__(self, code: str):
+    def __init__(self, code: str, *, diagnostics: Mapping[str, Any] | None = None):
         if code not in ALERT_SAFE_ERROR_CODES:
             raise ValueError("알 수 없는 특보 오류 분류")
         self.code = code
+        # 제공기관 원문/예외 문자열은 받지 않는다. 관리자 진단도 고정 식별자와
+        # 개수/상태 코드만 전달하여 Dagster metadata에 credential이 섞이지 않게 한다.
+        choices = {
+            "stage": {"run_start", "page_request", "page_validation", "publication"},
+            "metadata_field": {"totalCount", "pageNo", "numOfRows"},
+            "metadata_type": {"null", "boolean", "integer", "number", "string", "object", "array"},
+            "rate_limit_scope": {"daily", "per_second"},
+            "recovery_hint": {"WAIT_QUOTA_RESET", "RETRY_AFTER_BACKOFF"},
+        }
+        numeric = {
+            "requested_page", "returned_page", "page_size", "total_count",
+            "expected_rows", "returned_rows", "requests_fetched", "http_status",
+            "quarantined_rows", "quarantine_limit",
+        }
+        self.diagnostics: dict[str, str | int | bool] = {"error_code": code}
+        for key, value in (diagnostics or {}).items():
+            if (
+                key in choices and isinstance(value, str) and value in choices[key]
+                or key in numeric and type(value) is int and 0 <= value <= 10_000_000
+                or key == "retryable" and type(value) is bool
+            ):
+                self.diagnostics[key] = value
         super().__init__(code)
 
 
@@ -49,23 +91,53 @@ class AlertCollection:
     requests_fetched: int
     observations: int
     unknown_observations: int
+    duplicates_merged: int = 0
+    quarantined_events: int = 0
+    quarantined_rows: int = 0
+    quarantined_area_codes: tuple[str, ...] = ()
 
 
-def _integer(raw: object) -> int:
+def _integer(raw: object, *, field: str) -> int:
     if isinstance(raw, bool) or not re.fullmatch(r"[0-9]{1,10}", str(raw)):
-        raise AlertCollectionError("ALERT_PAGE_METADATA")
+        kind = (
+            "null" if raw is None else "boolean" if isinstance(raw, bool)
+            else "integer" if isinstance(raw, int) else "number" if isinstance(raw, float)
+            else "string" if isinstance(raw, str) else "array" if isinstance(raw, list)
+            else "object"
+        )
+        raise AlertCollectionError("ALERT_PAGE_METADATA", diagnostics={
+            "stage": "page_validation", "metadata_field": field, "metadata_type": kind,
+        })
     return int(str(raw))
 
 
 def _page(body: Mapping[str, Any], page_no: int) -> tuple[list[dict[str, Any]], int]:
-    total = _integer(body.get("totalCount"))
-    returned_page = _integer(body.get("pageNo"))
-    size = _integer(body.get("numOfRows"))
-    if returned_page != page_no or size != PAGE_SIZE and not (total == 0 and size == 0):
-        raise AlertCollectionError("ALERT_PAGE_METADATA")
-    if total > PAGE_SIZE * MAX_PAGES:
-        raise AlertCollectionError("ALERT_TOO_MANY_ROWS")
+    total = _integer(body.get("totalCount"), field="totalCount")
     items = body.get("items")
+    # SDK는 정상 NO_DATA(03)를 이 모양으로 정규화하며 원문에 없는 pageNo/
+    # numOfRows를 만들지 않는다. 첫 빈 결과만 수용하고 누락된 비어 있지 않은
+    # 페이지나 자료/개수 불일치는 아래의 기존 완결 검증에서 계속 거절한다.
+    if (
+        total == 0
+        and page_no == 1
+        and body.get("pageNo") is None
+        and body.get("numOfRows") is None
+        and isinstance(items, Mapping)
+        and items.get("item") == []
+    ):
+        return [], 0
+    returned_page = _integer(body.get("pageNo"), field="pageNo")
+    size = _integer(body.get("numOfRows"), field="numOfRows")
+    metadata = {
+        "stage": "page_validation", "requested_page": page_no,
+        "returned_page": returned_page, "page_size": size, "total_count": total,
+    }
+    if returned_page != page_no or size != PAGE_SIZE and not (total == 0 and size == 0):
+        raise AlertCollectionError("ALERT_PAGE_METADATA", diagnostics=metadata)
+    if total > PAGE_SIZE:
+        # 두 번째 페이지는 요청하지 않는다. 원천 순서가 고정되지 않아 페이지를 나누면
+        # 행이 반복·누락된다(모듈 설명). 상한을 넘으면 일부만 게시하지 않고 실패한다.
+        raise AlertCollectionError("ALERT_TOO_MANY_ROWS", diagnostics=metadata)
     raw = items.get("item") if isinstance(items, Mapping) else None
     if raw in (None, "") or raw == {}:
         rows = []
@@ -74,10 +146,11 @@ def _page(body: Mapping[str, Any], page_no: int) -> tuple[list[dict[str, Any]], 
     elif isinstance(raw, list) and all(isinstance(row, Mapping) for row in raw):
         rows = [dict(row) for row in raw]
     else:
-        raise AlertCollectionError("ALERT_PAGE_ROWS")
-    expected = min(PAGE_SIZE, max(0, total - (page_no - 1) * PAGE_SIZE))
-    if len(rows) != expected:
-        raise AlertCollectionError("ALERT_PAGE_ROWS")
+        raise AlertCollectionError("ALERT_PAGE_ROWS", diagnostics=metadata)
+    if len(rows) != total:
+        raise AlertCollectionError("ALERT_PAGE_ROWS", diagnostics={
+            **metadata, "expected_rows": total, "returned_rows": len(rows),
+        })
     return rows, total
 
 
@@ -96,64 +169,9 @@ async def collect_alert_pages(
         "fromTmFc": (when - timedelta(days=3)).strftime("%Y%m%d"),
         "toTmFc": when.strftime("%Y%m%d"),
     }
-    records = []
-    first_fingerprint = None
-    expected_total = None
-    seen = set()
-    bytes_seen = 0
-    unknown = 0
-    requests = 0
-    for page_no in range(1, MAX_PAGES + 1):
-        if heartbeat:
-            await heartbeat()
-        body, _metadata = await client.request_with_metadata(
-            "WthrWrnInfoService",
-            "getPwnCd",
-            query,
-            page_no=page_no,
-            num_of_rows=PAGE_SIZE,
-        )
-        requests += 1
-        rows, total = _page(body, page_no)
-        if expected_total is not None and total != expected_total:
-            raise AlertCollectionError("ALERT_PAGE_TOTAL_CHANGED")
-        expected_total = total
-        fingerprint = sorted(canonical_hash(row) for row in rows)
-        if page_no == 1:
-            first_fingerprint = fingerprint
-        payload = {
-            "rows": rows,
-            "request": {**query, "pageNo": page_no, "numOfRows": PAGE_SIZE},
-            "pagination": {"totalCount": total, "pageNo": page_no, "numOfRows": PAGE_SIZE},
-            "normalization_version": ALERT_VERSION,
-        }
-        bytes_seen += len(json.dumps(payload, ensure_ascii=False, allow_nan=False).encode())
-        if bytes_seen > MAX_BYTES:
-            raise AlertCollectionError("ALERT_RESPONSE_TOO_LARGE")
-        for raw in rows:
-            event = normalize_alert(raw)
-            if event.event_id in seen:
-                raise AlertCollectionError("ALERT_PAGE_DUPLICATE")
-            seen.add(event.event_id)
-            unknown += event.action == "unknown"
-        records.append(
-            {
-                "source_record_key": "was_" + canonical_hash(payload),
-                "provider": ALERT_PROVIDER,
-                "dataset_key": ALERT_DATASET,
-                "source_entity_type": "weather_response",
-                "source_entity_id": "getPwnCd:108",
-                "payload": payload,
-                "fetched_at": kst_now(),
-            }
-        )
-        if len(seen) == total:
-            break
-    else:
-        raise AlertCollectionError("ALERT_TOO_MANY_ROWS")
-    if len(records) > 1:
-        if heartbeat:
-            await heartbeat()
+    if heartbeat:
+        await heartbeat()
+    try:
         body, _metadata = await client.request_with_metadata(
             "WthrWrnInfoService",
             "getPwnCd",
@@ -161,14 +179,64 @@ async def collect_alert_pages(
             page_no=1,
             num_of_rows=PAGE_SIZE,
         )
-        requests += 1
+    except KmaError as exc:
+        raise AlertCollectionError(safe_collection_error(exc), diagnostics={
+            "stage": "page_request", "requested_page": 1, "requests_fetched": 0,
+            **({"http_status": exc.status_code} if type(exc.status_code) is int else {}),
+            **_rate_limit_diagnostics(exc),
+        }) from None
+    progress = {"stage": "page_validation", "requested_page": 1, "requests_fetched": 1}
+    try:
         rows, total = _page(body, 1)
-        if (
-            total != expected_total
-            or sorted(canonical_hash(row) for row in rows) != first_fingerprint
-        ):
-            raise AlertCollectionError("ALERT_FIRST_PAGE_CHANGED")
-    return AlertCollection(records, requests, len(seen), unknown)
+    except AlertCollectionError as exc:
+        raise AlertCollectionError(exc.code, diagnostics={
+            **exc.diagnostics, "requested_page": 1, "requests_fetched": 1,
+        }) from None
+    reconciled = reconcile_alert_rows(rows)
+    limit = quarantine_limit(len(rows))
+    if reconciled.quarantined_rows > limit:
+        # 일부 격리는 정상 진행하지만, 이만큼 충돌하면 원천 응답 자체를 믿을 수 없다.
+        raise AlertCollectionError("ALERT_QUARANTINE_LIMIT", diagnostics={
+            **progress, "total_count": total, "returned_rows": len(rows),
+            "quarantined_rows": reconciled.quarantined_rows, "quarantine_limit": limit,
+        })
+    payload = {
+        "rows": reconciled.accepted,
+        # 게시하지 않은 원천 행을 그대로 남긴다(격리 기록). 게시는 ``rows``만 읽는다.
+        "quarantined": [
+            {"event_id": group.event_id, "rows": list(group.rows)}
+            for group in reconciled.quarantined
+        ],
+        "duplicates_merged": reconciled.duplicates_merged,
+        "request": {**query, "pageNo": 1, "numOfRows": PAGE_SIZE},
+        "pagination": {"totalCount": total, "pageNo": 1, "numOfRows": PAGE_SIZE},
+        "normalization_version": ALERT_VERSION,
+    }
+    if len(json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()) > MAX_BYTES:
+        raise AlertCollectionError("ALERT_RESPONSE_TOO_LARGE", diagnostics=progress)
+    record = {
+        "source_record_key": "was_" + canonical_hash(payload),
+        "provider": ALERT_PROVIDER,
+        "dataset_key": ALERT_DATASET,
+        "source_entity_type": "weather_response",
+        "source_entity_id": "getPwnCd:108",
+        "payload": payload,
+        "fetched_at": kst_now(),
+    }
+    areas = sorted({
+        group.area_code for group in reconciled.quarantined
+        if _AREA_CODE.fullmatch(group.area_code)
+    })
+    return AlertCollection(
+        [record],
+        1,
+        len(reconciled.events),
+        sum(event.action == "unknown" for event in reconciled.events),
+        duplicates_merged=reconciled.duplicates_merged,
+        quarantined_events=len(reconciled.quarantined),
+        quarantined_rows=reconciled.quarantined_rows,
+        quarantined_area_codes=tuple(areas[:QUARANTINE_AREA_SAMPLE]),
+    )
 
 
 def safe_collection_error(exc: Exception) -> str:
@@ -185,6 +253,34 @@ def safe_collection_error(exc: Exception) -> str:
     if isinstance(exc, ValueError) and str(exc) == "ALERT_RUN_OWNERSHIP_LOST":
         return "ALERT_RUN_OWNERSHIP_LOST"
     return "ALERT_COLLECTION_FAILED"
+
+
+def _rate_limit_diagnostics(exc: KmaError) -> dict[str, str | bool]:
+    """SDK 분류만 사용한다. resultCode·메시지·URL을 앱에서 재해석하지 않는다."""
+    if safe_collection_error(exc) != "ALERT_PROVIDER_RATE_LIMIT":
+        return {}
+    daily = exc.failure_kind == "quota"
+    return {
+        "rate_limit_scope": "daily" if daily else "per_second",
+        "retryable": not daily,
+        "recovery_hint": "WAIT_QUOTA_RESET" if daily else "RETRY_AFTER_BACKOFF",
+    }
+
+
+def _report_reconciliation(collected: AlertCollection) -> None:
+    """게시가 커밋된 뒤의 관측만 남긴다. 실패해도 커밋된 성공을 뒤집지 않는다."""
+    with suppress(Exception):
+        observe_alert_rows_reconciled(
+            merged=collected.duplicates_merged, quarantined=collected.quarantined_rows,
+        )
+    if collected.quarantined_rows:
+        with suppress(Exception):
+            logger.warning(
+                "ALERT_ROWS_QUARANTINED events=%d rows=%d areas=%s",
+                collected.quarantined_events,
+                collected.quarantined_rows,
+                ",".join(collected.quarantined_area_codes),
+            )
 
 
 def _cleanup_notice(stage: str) -> None:
@@ -231,6 +327,7 @@ async def run_alert_event_sync_async(
 ) -> dict[str, object]:
     run = None
     start_task = None
+    stage = "run_start"
     try:
         start_task = asyncio.create_task(
             asyncio.to_thread(
@@ -248,13 +345,16 @@ async def run_alert_event_sync_async(
                 raise AlertCollectionError("ALERT_RUN_OWNERSHIP_LOST")
 
         async with asyncio.timeout(COLLECTION_TIMEOUT_SECONDS):
+            stage = "page_request"
             collected = await collect_alert_pages(client, heartbeat=heartbeat)
+        stage = "publication"
         loaded, finished = await asyncio.to_thread(
             repository.publish_alert_events,
             run_id=run.run_id,
             source_records=collected.records,
             requests_fetched=collected.requests_fetched,
         )
+        _report_reconciliation(collected)
         return {
             "status": finished.status,
             "run_id": finished.run_id,
@@ -263,6 +363,14 @@ async def run_alert_event_sync_async(
             "unknown_observations": collected.unknown_observations,
             "requests_fetched": collected.requests_fetched,
             "pages_complete": True,
+            "duplicates_merged": collected.duplicates_merged,
+            "quarantined_events": collected.quarantined_events,
+            "quarantined_rows": collected.quarantined_rows,
+            # 고정 형식의 특보구역 코드만 남긴다(원천 지역명·원문 없음).
+            "quarantined_area_codes": ",".join(collected.quarantined_area_codes),
+            "collection_warning": (
+                "ALERT_ROWS_QUARANTINED" if collected.quarantined_rows else ""
+            ),
         }
     except asyncio.CancelledError:
         # DB 시작 thread는 task 취소로 중단되지 않는다. 결과 회수 뒤 실행을 봉인한다.
@@ -284,7 +392,14 @@ async def run_alert_event_sync_async(
         if run is not None:
             await _safe_terminalize(repository, run.run_id, status="failed", error=code)
         # 원문 KMA 오류가 가진 URL·credential은 Dagster 예외 chain에도 남기지 않는다.
-        raise AlertCollectionError(code) from None
+        diagnostics = (
+            exc.diagnostics if isinstance(exc, AlertCollectionError) else {"stage": stage}
+        )
+        if isinstance(exc, KmaError) and type(exc.status_code) is int:
+            diagnostics = {**diagnostics, "http_status": exc.status_code}
+        if isinstance(exc, KmaError):
+            diagnostics = {**diagnostics, **_rate_limit_diagnostics(exc)}
+        raise AlertCollectionError(code, diagnostics=diagnostics) from None
     finally:
         await _safe_close(client)
 

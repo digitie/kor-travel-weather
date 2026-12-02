@@ -77,6 +77,23 @@ _WEAK_ADMIN_TOKENS = {
 class WeatherSettings(BaseSettings):
     """kor-travel-weather 런타임 설정."""
 
+    # 공개 읽기의 SQL/checkout 잔여 시간. 수집·관리자 설정은 변경하지 않는다.
+    public_read_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
+    # API 시작 직후 한 번 도는 읽기 전용 warmup(``kortravelweather_api.prewarm``). 비워 두면
+    # production 프로필에서만 켠다(운영 Manager compose가 따로 넘기지 않아도 동작). 시험·로컬
+    # development는 시작 때 DB를 따로 읽지 않도록 꺼진다. true/false로 명시하면 그 값을 쓴다.
+    # 판정은 ``api_prewarm_active``가 한다.
+    api_prewarm_enabled: bool | None = Field(
+        default=None, validation_alias="KOR_TRAVEL_WEATHER_API_PREWARM_ENABLED",
+    )
+
+    @field_validator("api_prewarm_enabled", mode="before")
+    @classmethod
+    def _empty_prewarm_is_default(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
     # 성공 projection/비용 gate 수용 전에는 운영에서 켜지 않는다.
     service_exports_enabled: bool = False
     service_export_artifact_root: Path | None = None
@@ -86,13 +103,21 @@ class WeatherSettings(BaseSettings):
     # 경고와 함께 보정한다(상한 초과는 상한, 0 이하·숫자 아님은 기본값).
     service_export_publisher_budget_seconds: float = SERVICE_EXPORT_PUBLISHER_BUDGET_MAX
     # 참조 없는 artifact 정리. dry_run은 대상 byte만 세고 off는 아무것도 하지 않는다.
-    # 첫 배포는 지우지 않는 dry_run으로 시작해 reclaimable 지표를 본 뒤 delete로 켠다.
+    # 활성 publisher는 검증된 비참조 파일을 실제 정리한다. 명시 dry_run/off는 유지한다.
     # 알 수 없는 값도 dry_run으로 둔다.
-    service_export_artifact_gc: Literal["off", "dry_run", "delete"] = "dry_run"
+    service_export_artifact_gc: Literal["off", "dry_run", "delete"] = "delete"
+    # 원천 응답 형식 변경(schema drift) 처리. raise(기본)는 그 응답·run을 실패로 드러내고, warn은
+    # 비상 끄개로 경고 로그와 ktw_provider_schema_drift_total만 남긴 채 게시한다. python-kma-api·
+    # python-airkorea-api·python-khoa-api client의 ``schema_drift``와 weather 자체 검사
+    # (``providers.base.schema_drift_mode``, 같은 환경 변수)에 같이 쓴다.
+    schema_drift_mode: Literal["raise", "warn"] = "raise"
     # 현재 head/승인 inventory/대기 receipt/frozen snapshot 밖의 공개 세대 파일을 지키는 시간.
     service_export_artifact_retention_hours: int = SERVICE_EXPORT_ARTIFACT_RETENTION_DEFAULT
     # API reader의 공유 artifact guard 대기(초, 0.5~10). 범위 밖·숫자 아님은 경고와 함께 기본 5초.
     service_export_reader_guard_seconds: float = 5.0
+    # Map 표준 프로필(current limit 2000) 완료 페이지의 사전 구성(호출 검토 A3). builder job과
+    # API 읽기 경로가 함께 본다. 끄면 builder는 만들지 않고 API는 기존 freeze 경로만 쓴다.
+    service_export_prebuild_enabled: bool = True
 
     @field_validator("service_export_reader_guard_seconds", mode="before")
     @classmethod
@@ -196,6 +221,26 @@ class WeatherSettings(BaseSettings):
     metrics_token: SecretStr | None = Field(
         default=None,
         validation_alias="KOR_TRAVEL_WEATHER_METRICS_TOKEN",
+    )
+    # ADR-107 소비자 상세 읽기(``/v1/service/weather/*``) 전용 읽기 token. admin token과 다른
+    # 값이어야 하고 admin token으로는 이 표면을 열 수 없다. 비우면 production에서 그 표면은 404다.
+    service_read_token: SecretStr | None = Field(
+        default=None,
+        validation_alias="KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN",
+    )
+    # ADR-107 상세 상태 캐시. ``redis://``·``rediss://`` URL(``redis://127.0.0.1:12204/0``).
+    # 비밀번호는 URL에 넣거나 아래 별도 변수로 준다(별도 변수가 이긴다). 비우면 writer는
+    # 돌지 않고 API는 DB에서 읽는다.
+    valkey_url: SecretStr | None = Field(
+        default=None, validation_alias="KOR_TRAVEL_WEATHER_VALKEY_URL",
+    )
+    valkey_password: SecretStr | None = Field(
+        default=None, validation_alias="KOR_TRAVEL_WEATHER_VALKEY_PASSWORD",
+    )
+    # API의 Valkey 왕복 하나(연결·응답)의 상한(초). 넘으면 그 요청은 DB에서 읽는다.
+    valkey_timeout_seconds: float = Field(
+        default=0.5, gt=0, le=10,
+        validation_alias="KOR_TRAVEL_WEATHER_VALKEY_TIMEOUT_SECONDS",
     )
     data_go_kr_service_key: SecretStr | None = Field(
         default=None, validation_alias="KOR_TRAVEL_WEATHER_DATA_GO_KR_SERVICE_KEY"
@@ -313,6 +358,12 @@ class WeatherSettings(BaseSettings):
     )
     provider_retries: int = Field(
         default=3, validation_alias="KOR_TRAVEL_WEATHER_PROVIDER_RETRIES", ge=0, le=5
+    )
+    kma_max_rps: float = Field(
+        default=20.0,
+        validation_alias="KOR_TRAVEL_WEATHER_KMA_MAX_RPS",
+        gt=0,
+        allow_inf_nan=False,
     )
     targets: list[dict[str, Any]] = Field(
         default_factory=list, validation_alias="KOR_TRAVEL_WEATHER_TARGETS"
@@ -659,6 +710,9 @@ class WeatherSettings(BaseSettings):
         "admin_token",
         "credential_encryption_key",
         "metrics_token",
+        "service_read_token",
+        "valkey_url",
+        "valkey_password",
         "data_go_kr_service_key",
         "airkorea_api_key",
         "krex_api_key",
@@ -680,6 +734,13 @@ class WeatherSettings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.environment.lower() in {"prod", "production"}
+
+    @property
+    def api_prewarm_active(self) -> bool:
+        """API 시작 warmup을 돌릴지. 명시값이 없으면 production 프로필에서만 참이다."""
+        if self.api_prewarm_enabled is None:
+            return self.is_production
+        return self.api_prewarm_enabled
 
     def require_admin_token(self) -> str | None:
         """production admin write가 사용할 token을 반환한다."""
@@ -718,6 +779,36 @@ class WeatherSettings(BaseSettings):
                 f"{METRICS_TOKEN_MIN_LENGTH}자 이상의 admin token과 다른 무작위 값을 "
                 "설정해야 합니다."
             )
+        return value
+
+    def require_service_read_token(self) -> str | None:
+        """상세 읽기 token. 없으면 None(production 표면은 404, development는 열림).
+
+        production에서 값이 있으면 길이·약한 값·admin/metrics token과의 중복을 거부한다 — 같은
+        값이면 읽기 소비자가 admin 표면까지 열 수 있다.
+        """
+        value = (
+            self.service_read_token.get_secret_value().strip()
+            if self.service_read_token else ""
+        )
+        if not value:
+            return None
+        if self.is_production:
+            normalized = value.lower().replace("_", "-").replace(" ", "-")
+            others = {
+                secret.get_secret_value().strip()
+                for secret in (self.admin_token, self.metrics_token) if secret is not None
+            }
+            if (
+                len(value) < ADMIN_TOKEN_MIN_LENGTH
+                or normalized in _WEAK_ADMIN_TOKENS
+                or value in others
+            ):
+                raise RuntimeError(
+                    "production에서는 KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN에 "
+                    f"{ADMIN_TOKEN_MIN_LENGTH}자 이상의 admin·metrics token과 다른 무작위 값을 "
+                    "설정해야 합니다."
+                )
         return value
 
     def require_credential_encryption_key(self) -> str:
@@ -778,7 +869,7 @@ class WeatherSettings(BaseSettings):
         # AirKorea's public-data service uses the same Data.go.kr service key
         # as the KMA adapter.  Compose intentionally exposes the dedicated
         # AirKorea variable as optional, so an empty override must not mask the
-        # shared key already configured for the vendored client.
+        # shared key already configured for the AirKorea client.
         if provider == "python-airkorea-api" and not value:
             value = self.data_go_kr_service_key
         return value.get_secret_value() if value else None

@@ -91,6 +91,12 @@ def test_alembic_postgresql_schema_has_shared_safety_contract(monkeypatch) -> No
         assert "ix_weather_export_attempts_pending" in {
             item["name"] for item in inspector.get_indexes("weather_export_attempts")
         }
+        receipt_index = next(
+            item for item in inspector.get_indexes("weather_export_chunks")
+            if item["name"] == "ix_weather_export_chunks_artifact_digest"
+        )
+        assert receipt_index["column_names"] == ["artifact_digest"]
+        assert not receipt_index["unique"]
         assert inspector.get_foreign_keys("weather_export_chunks")[0]["referred_table"] == (
             "weather_export_attempts"
         )
@@ -109,7 +115,7 @@ def test_alembic_postgresql_schema_has_shared_safety_contract(monkeypatch) -> No
             if item["name"] == "ix_weather_locations_enabled_name_id"
         )
         assert catalog_index["column_names"] == ["name", "location_id"]
-        assert set(catalog_index["include_columns"]) == {
+        assert set(catalog_index["dialect_options"]["postgresql_include"]) == {
             "latitude",
             "longitude",
             "nx",
@@ -128,11 +134,41 @@ def test_alembic_postgresql_schema_has_shared_safety_contract(monkeypatch) -> No
             "provider",
             "metric_key",
         ]
+        assert inspector.get_pk_constraint("weather_region_locations")["constrained_columns"] == [
+            "level", "region_key",
+        ]
+        region_foreign_key = inspector.get_foreign_keys("weather_region_locations")
+        assert len(region_foreign_key) == 1
+        assert region_foreign_key[0]["constrained_columns"] == ["location_id"]
+        assert region_foreign_key[0]["referred_table"] == "weather_locations"
+        assert region_foreign_key[0]["options"]["ondelete"] == "CASCADE"
+        assert {
+            item["name"] for item in inspector.get_check_constraints("weather_region_locations")
+        } == {
+            "ck_weather_region_level", "ck_weather_region_members",
+        }
+        state_primary_key = inspector.get_pk_constraint("weather_region_projection_states")
+        assert state_primary_key["constrained_columns"] == ["projection_key"]
+        assert {
+            item["name"] for item in inspector.get_check_constraints(
+                "weather_region_projection_states"
+            )
+        } == {
+            "ck_weather_region_projection_count",
+        }
         with engine.connect() as connection:
             version = connection.execute(
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one()
-            assert version == "0039_page_liveness"
+            from alembic.script import ScriptDirectory
+
+            assert version == ScriptDirectory.from_config(config).get_current_head()
+            assert connection.execute(text(
+                "SELECT count(*) FROM weather_region_locations"
+            )).scalar_one() == 0
+            assert connection.execute(text(
+                "SELECT count(*) FROM weather_region_projection_states"
+            )).scalar_one() == 0
             epochs = connection.execute(text(
                 "SELECT target_name,epoch FROM weather_page_liveness_epochs"
             )).all()
@@ -318,6 +354,7 @@ _PROJECTION_INDEXES = (
 _PURGE_LOOKUP_INDEXES = (
     "ix_weather_values_source_record_key",
     "ix_weather_sync_run_sources_source_record_key",
+    "ix_weather_current_values_known_at_value",
 )
 
 

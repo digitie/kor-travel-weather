@@ -1,6 +1,42 @@
+## 2026-11-16 — 실황 마커 하늘 상태 보완
+
+- [x] **MARKER-SKY-FALLBACK-20261116** — 실황의 기온·PTY=0 때문에 현재 시간 예보 SKY를 버리던 경로를 재현·수정했다. WSL/Docker 각각61개, 정적 품질 검사를 통과했다. CI·소스 머지는 PR 원장, 운영 반영은 별도다. [검증·제한](reports/2026-11-16-weather-marker-unknown.md).
+
+## 2026-11-15 — Dagster 콘솔·수집 회복 소스
+
+- **DAGSTER-CONSOLE-SOURCE-20261115** — 상세·안전 진단·현재 상태/권한 액션과 부분/유예 경고를 구현하고 집중 시험했다. 소스 CI·독립 검토·최종 머지는 이번 PR 원장이 정본이며 운영 수용은 별도 task다. [근거](reports/2026-11-15-dagster-admin-resilience.md).
+
+## 2026-11-15 — 수집 신뢰성 소스·집중 검증
+
+- [x] **COLLECTOR-RELIABILITY-SOURCE-QA-20261115** — 재현한 원인 수정·안전한 관리자 상세·WSL/Docker 집중 검증과 PC/mobile 소스 fixture를 마쳤다. 정확 HEAD의 CI·독립 검토·머지는 PR 원장으로 별도 확인하며 운영 수용을 주장하지 않는다.
+
+## 2026-11-13 — 상세 버튼 축소 우선 요청
+
+Weather 상세의 정보·갱신·위치·접기·닫기와 정보 팝업 닫기를32×32px/SVG16×16px로 통일했다. PC1440/모바일375/320×568 글자200%에서 실제 치수·키보드 접기/펼침·갱신·관측소 이동·overflow/pageerror0과 엔진 해제를 확인했다. Transport도 별도 병행 작업 중이며 두 앱 전체 배포/최종 CI 완료를 뜻하지 않는다. 타입·집중 lint0, 운영/이미지/환경 변경0. [원장](reports/2026-11-13-map-render-quality.md).
+
+## 2026-11-13 — 지도 렌더 비용·품질 소스
+
+- [x] 대표 위치 선형 선택·같은 단계 memo와 카탈로그 좌표 변화 대응, 차트 callback/Motion/범례 개선. WSL/Docker각349PASS 및 전체lint·타입·의존성·Doctor0. 실제 CI/운영 수용은 별도다. [결과](reports/2026-11-13-map-render-quality.md).
+
+## 2026-11-13 — 선택 지역 행정 경계 소스
+
+- [x] Geo의 기존 API·실제 법정 코드로 시도/시군구/읍면동/리 도형·지도 맞춤·상한 캐시를 구현하고 집중/전체 WSL·Docker 및 정적 리뷰를 완료했다. 운영 환경 연결·전국 자료·실화면·배포는 별도다. [정산](reports/2026-11-13-selected-region-boundary.md).
+
+## 2026-11-13 — 반경 조회 경계 정확성
+
+- [x] 기존 반경 API에서 구면 원 내부 지점이 경도 사전 필터에 누락되는 실제 SQL/API 재현·수정. PG18 WSL/Docker 각각10PASS이며 배포 완료를 뜻하지 않는다. [검증](reports/2026-11-13-nearby-radius-boundary.md).
+
+## 2026-11-11
+
+- [x] KMA 호출 상한 2배·PR208 포함 이미지·Open-Meteo 중지와 기존 자료 삭제를 실제 수용했다.
+
 ## 2026-11-10 — 최신 main 이미지 반영
 
 - [x] **W-LATEST-IMAGE-20261110** — PR217까지 포함한 API·수집기·웹 이미지 실제 반영, 원27 복원·Manager·부모0/자식 종료·HTTP 수용 완료. 화면은 보고서의 실제 관측 범위만 인정한다. 기존 조회/원천 한계와 모바일 실패 이력은 별도다. [근거](reports/2026-11-10-latest-main-image-release.md).
+
+## 2026-11-10 — 역할별 복호 캐시 배포
+
+- [x] **W-DECODE-CACHE-20261110** — main3bcda7e1 API/CS 실제 배포와 역할별 캐시·일정/Manager·HTTP 수용 완료. [근거](reports/2026-11-10-decode-cache-release.md).
 
 ## 2026-11-09 — 강제 중지 승인 후 최신 API·수집기 배포 완료
 
@@ -99,7 +135,7 @@ API·수집기 healthy, source SHA·실효 설정/키·DB0039, 원 Weather27 일
 
 ## 2026-10-24 — npm 보안·버전 정합 소스 완료
 
-- [x] **Next.js 보안 갱신 — Next.js 16.4.3**. npm 직접/전이 보안 패치와 공통 버전 정합, 이 저장소 기존 테스트 243개·타입·린트·빌드 검증을 반영했다. 최종 게이트와 머지 상태는 [PR](https://github.com/digitie/kor-travel-weather/pull/166), 잔여 상류 권고와 범위는 [정합 기록](npm-security-alignment-2026-10-24.md)을 따른다.
+- [x] **Next.js 보안 갱신 — Next.js 16.4.3**. npm 직접/전이 보안 패치와 공통 버전 정합, 이 저장소 기존 테스트 243개·타입·린트·빌드 검증을 반영했다. 최종 게이트와 머지 상태는 [PR](https://github.com/digitie/kor-travel-weather/pull/166), 잔여 상류 권고와 범위는 [정합 기록](archive/npm-security-alignment-2026-10-24.md)을 따른다.
 
 - [x] 2026-11-02 모든 미반영 PR 통합·새 ARM64 이미지 운영 반영·PC/모바일 실제 확인. [결과](reports/2026-11-02-all-pr-images-release.md)
 

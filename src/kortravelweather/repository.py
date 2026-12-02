@@ -12,14 +12,17 @@ import hashlib
 import json
 import logging
 import math
+import re
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, TypeVar
 
 from cryptography.fernet import Fernet, InvalidToken
+from kma.exceptions import KmaError
 from kortravelcommon.reverse_address import reverse_address_tables
 from sqlalchemy import (
     JSON,
@@ -41,9 +44,12 @@ from sqlalchemy import (
     create_engine,
     delete,
     desc,
+    event,
     false,
     func,
+    insert,
     literal,
+    literal_column,
     not_,
     nullslast,
     or_,
@@ -64,11 +70,16 @@ from sqlalchemy.orm import (
     aliased,
     defer,
     mapped_column,
-    sessionmaker,
 )
 from sqlalchemy.types import TypeDecorator
 
-from .alerts import ALERT_MAX_AGE, active_alert_values, alert_scope_of
+from .alerts import (
+    ALERT_MAX_AGE,
+    KMA_ALERT_PROVIDERS,
+    active_alert_values,
+    alert_scope_of,
+    has_alert_area_codes,
+)
 from .export_artifacts import (
     MAX_CHUNK_POINTS,
     ExportArtifactError,
@@ -77,10 +88,12 @@ from .export_artifacts import (
     prepare_export_chunk,
 )
 from .export_daily_store import daily_summary_tables
+from .export_database_artifacts import export_artifact_table, install_artifact_immutability
 from .export_external_cohorts import external_cohort_table
 from .export_heads import export_head_tables, validate_head_capture
 from .export_inventory import export_inventory_table
 from .export_lifecycle import export_lifecycle_tables, normalization_input_digest
+from .export_prebuilt import export_prebuilt_tables
 from .export_receipts import (
     ExportAttempt,
     ExportCapture,
@@ -107,6 +120,7 @@ from .metrics import (
 )
 from .models import PurgeReport, SyncRun, WeatherKind, WeatherLocation, WeatherValue, kst_now
 from .partitions import (
+    BRIEF_DDL_LOCK_TIMEOUT_MS,
     DEFAULT_PARTITION,
     DETACHED_DEFAULT,
     VALUES_TABLE,
@@ -134,16 +148,20 @@ from .partitions import (
     kst_midnight,
     lock_for_detached_drop,
     lock_for_partition_ddl,
+    lock_table,
     missing_forward_days,
     oldest_partition_age_days,
     other_sessions_locking,
     partition_name,
     readd_foreign_keys_not_valid,
+    set_ddl_timeouts,
     unvalidated_foreign_keys_into_facts,
     validate_default_floor,
     validate_foreign_keys_into_facts,
     write_deferral_mark,
 )
+from .read_deadline import ReadDeadlineQueuePool
+from .read_scope import ReadScopedSessionmaker, read_connection, shared_read
 from .retention import (
     MAX_BATCH_SIZE,
     SHORT_FORECAST_CANDIDATES_AFTER_SQL,
@@ -167,6 +185,7 @@ class Base(DeclarativeBase):
 
 # 파생 주소는 원천 주소·좌표와 분리해 같은 소비자 DB에 저장한다.
 reverse_address_tables(Base.metadata)
+export_artifact_table(Base.metadata)
 export_receipt_tables(Base.metadata)
 export_lifecycle_tables(Base.metadata)
 export_head_tables(Base.metadata)
@@ -176,8 +195,49 @@ export_fetch_clock_table(Base.metadata)
 daily_summary_tables(Base.metadata)
 external_cohort_table(Base.metadata)
 export_inventory_table(Base.metadata)
+export_prebuilt_tables(Base.metadata)
 
 logger = logging.getLogger(__name__)
+
+
+def _capture_failure_diagnostics(exc: Exception) -> tuple[str, str, str, str]:
+    """원문 없이 타입·DB/SDK 코드만 읽는다. 고장난 속성·순환 cause도 원래 처리를 막지 않는다."""
+    pending, seen = [exc], set()
+    error_type, cause_type, sqlstate, provider_code = "Exception", "-", "-", "-"
+    for _ in range(8):
+        if not pending:
+            break
+        current = pending.pop(0)
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        name = type(current).__name__
+        safe_name = name if type(name) is str and re.fullmatch(
+            r"[A-Za-z_][A-Za-z0-9_]{0,79}", name,
+        ) else "Exception"
+        if current is exc:
+            error_type = safe_name
+        else:
+            cause_type = safe_name
+        fields = {}
+        for field in ("sqlstate", "result_code", "orig", "__cause__"):
+            try:
+                fields[field] = getattr(current, field, None)
+            except Exception:
+                # 진단용 property의 실패로 cleanup/원본 예외를 바꾸지 않는다.
+                continue
+        state = fields.get("sqlstate")
+        if sqlstate == "-" and type(state) is str and re.fullmatch(r"[0-9A-Z]{5}", state):
+            sqlstate = state
+        code = fields.get("result_code")
+        if (provider_code == "-" and isinstance(current, KmaError)
+                and type(code) is str and re.fullmatch(r"[0-9]{2}", code)):
+            provider_code = code
+        pending.extend(
+            fields[field] for field in ("orig", "__cause__")
+            if isinstance(fields.get(field), Exception)
+        )
+    return error_type, cause_type, sqlstate, provider_code
 
 
 class AwareDateTime(TypeDecorator[datetime]):
@@ -238,6 +298,35 @@ class WeatherLocationRow(Base):
     )
     created_at: Mapped[datetime] = mapped_column(AwareDateTime(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(AwareDateTime(), nullable=False)
+
+
+class WeatherRegionLocationRow(Base):
+    """대표 지점 참조만 저장하는 재생성 가능한 읽기 모델. 기상 원본은 복제하지 않는다."""
+
+    __tablename__ = "weather_region_locations"
+    __table_args__ = (
+        CheckConstraint("level IN ('sido', 'sigungu')", name="ck_weather_region_level"),
+        CheckConstraint("member_count > 0", name="ck_weather_region_members"),
+    )
+    level: Mapped[str] = mapped_column(String(8), primary_key=True)
+    region_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    label: Mapped[str] = mapped_column(Text, nullable=False)
+    sido_name: Mapped[str] = mapped_column(Text, nullable=False)
+    sigungu_name: Mapped[str | None] = mapped_column(Text)
+    location_id: Mapped[str] = mapped_column(
+        String(120), ForeignKey("weather_locations.location_id", ondelete="CASCADE"), nullable=False
+    )
+    location_updated_at: Mapped[datetime] = mapped_column(AwareDateTime(), nullable=False)
+    coordinate_key: Mapped[str] = mapped_column(Text, nullable=False)
+    member_count: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class WeatherRegionProjectionStateRow(Base):
+    __tablename__ = "weather_region_projection_states"
+    __table_args__ = (CheckConstraint("row_count >= 0", name="ck_weather_region_projection_count"),)
+    projection_key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    calculated_at: Mapped[datetime] = mapped_column(AwareDateTime(), nullable=False)
+    row_count: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 class SourceRecordRow(Base):
@@ -495,6 +584,12 @@ class WeatherCurrentValueRow(Base):
             "target_at",
             "value_id",
         ),
+        # 야간 포인터 정리(``pointer_purge_sql``)의 keyset 순서. 만료 포인터만 범위로 읽는다.
+        Index(
+            "ix_weather_current_values_known_at_value",
+            "known_at",
+            "value_id",
+        ),
         Index(
             "ix_weather_current_values_location_style_target",
             "location_id",
@@ -620,6 +715,10 @@ class SyncRunRow(Base):
     __table_args__ = (
         Index("ix_weather_sync_runs_started", "started_at"),
         Index("ix_weather_sync_runs_heartbeat", "heartbeat_at"),
+        Index(
+            "ix_weather_sync_runs_success_finished", "provider", "dataset_key",
+            text("finished_at DESC"), postgresql_where=text("status = 'success'"),
+        ),
         Index(
             "ix_weather_sync_runs_export_pending", "provider", "started_at", "run_id",
             postgresql_where=text("export_status_pending = true"),
@@ -847,7 +946,7 @@ SCHEMA_PARTITION_FUTURE_DAYS = 3
 #: Attempts for one partition-DDL step (one day created, one day detached,
 #: one detached day dropped) before it is deferred to the next nightly run.
 PARTITION_DDL_ATTEMPTS = 6
-#: The longest pause between two attempts.  It is spent watching for a moment
+#: The longest pause before an attempt.  It is spent watching for a moment
 #: when no other session holds the fact table or its source records
 #: (``_await_quiet_tables``), and ends as soon as one comes: an attempt made
 #: then usually succeeds at once, while one made blind queues behind every
@@ -855,7 +954,16 @@ PARTITION_DDL_ATTEMPTS = 6
 #: whole lock timeout.  2026-10-02..05 the blind attempts, twenty in two
 #: minutes, all lost; collectors publish in overlapping transactions of up to
 #: about a minute, with quiet gaps of seconds between bursts.
+#: 2026-11-24(L3)부터 첫 시도 앞에서도 기다린다. 그 전에는 첫 시도만 눈먼 채로 해서
+#: 수집 뒤에 lock 상한만큼 줄을 서고 그 뒤에 지도 reader를 세웠다.
 PARTITION_DDL_RETRY_SECONDS = 30.0
+#: 단기예보 보존 검사(``_preserve_short_forecast_partition``)의 문장 상한(ms).
+#: 2026-11-24(L1·L2)부터 표 lock 없이 먼저 실행하므로 이 시간 동안 누구도 막지 않는다.
+PARTITION_GUARD_STATEMENT_TIMEOUT_MS = 5000
+#: ACCESS EXCLUSIVE를 쥔 뒤 같은 보존 검사를 다시 할 때의 문장 상한(ms).
+#: 이미 한 번 읽은 부분 인덱스의 머리를 다시 확인할 뿐이라 짧다. 넘기면 지도 reader를
+#: lock 뒤에 더 세우지 않고 lock 경합에 진 시도처럼 rollback한다(``PartitionRecheckTimedOut``).
+PARTITION_RECHECK_STATEMENT_TIMEOUT_MS = 300
 #: How often ``_await_quiet_tables`` looks at ``pg_locks``.
 PARTITION_DDL_QUIET_POLL_SECONDS = 0.2
 #: What a partition-DDL step waits to find unlocked by anyone else: every
@@ -892,8 +1000,61 @@ DEFERRAL_MARK_RETRY_SECONDS = 1.0
 INGEST_LOCK_ATTEMPTS = 20
 INGEST_LOCK_RETRY_SECONDS = 3.0
 
+#: 수집 writer transaction의 문장 하나 상한(ms, 2026-11-24 Map 호출 검토 L5). 보고서 권고(30초)가
+#: 아니라 300초인 이유: odroid KMA 단기예보 게시는 run당 384~441천 fact에 5,539~7,881초(weather
+#: PR #286의 14일 운영 조회, 2,500 fact chunk 약 160개 → chunk 하나 평균 약 45초)이고, n150
+#: 디스크 대기 때는 chunk 하나가 수 분이었다(``docs/architecture/dagster-boundary.md``). 문장
+#: 하나가 정상 chunk 전체 평균을 넘는 일은 드물지만, 30초 상한은 디스크가 밀릴 때 정상 문장을 거짓
+#: 실패시켜 몇 시간짜리 run 전체를 버린다. 300초는 그 최악 chunk 평균(약 150초)의 두 배이며, 계획
+#: 회귀로 fact 표를 훑는 문장이 location lock을 몇 시간 쥐는 일(2026-10-02)을 5분으로 끊는다.
+#: 수집 경로에서만 걸고 넘기면 재시도하지 않고 그 chunk를 실패시킨다(같은 문장은 다시 느리다).
+INGEST_STATEMENT_TIMEOUT_MS = 300_000
+#: 수집 writer transaction이 문장 사이에서 쉬는 상한(ms, L5). transaction 안의 Python 일(원천
+#: 정규화 묶음, export chunk 준비)은 보통 1초 미만이고, provider HTTP와 재시도 휴지는 transaction
+#: 밖이다. 프로세스가 멈추거나 연결이 끊긴 채 lock을 쥔 writer를 서버가 60초 뒤 끊는다. 공개 읽기와
+#: export 읽기 transaction에는 걸지 않는다.
+INGEST_IDLE_IN_TRANSACTION_TIMEOUT_MS = 60_000
+
 #: Rows per set-based projection upsert statement (10 array parameters each).
 PROJECTION_UPSERT_ROWS = 1000
+#: 새 fact 배치의 행 수(완전한 psycopg 배치는 COPY, 그 밖은 executemany).
+_FACT_INSERT_ROWS = 1000
+
+
+def _copy_weather_facts(cursor, _statement, parameters, context):
+    """표시한 완전한 fact 배치만 COPY로 보낸다. SQLAlchemy의 오류·계측 경계 안이다."""
+    if context.execution_options.get("weather_fact_copy") is not True:
+        return None
+    compiled = context.compiled
+    table = WeatherValueRow.__table__
+    if (
+        context.dialect.name != "postgresql" or context.dialect.driver != "psycopg"
+        or compiled is None or not compiled.isinsert or compiled.statement.table is not table
+        or compiled.returning or not parameters or len(parameters) > _FACT_INSERT_ROWS
+    ):
+        return None
+    columns = tuple(table.columns.keys())
+    expected = set(columns)
+    if any(not isinstance(row, Mapping) or row.keys() != expected for row in parameters):
+        return None  # default/부분 INSERT는 기존 dialect가 처리한다.
+    if cursor.connection.pgconn.pipeline_status:
+        return None  # 명시 pipeline 안에서는 기존 executemany를 유지한다.
+    translation = context.execution_options.get("schema_translate_map") or {}
+    schema = translation.get(table.schema, table.schema)
+    if table.schema in translation and not schema:
+        return None  # 명시적 기본 schema 번역은 dialect의 해석을 그대로 사용한다.
+    quote = context.dialect.identifier_preparer
+    target = quote.quote(table.name)
+    if schema is not None:
+        target = quote.quote_schema(schema) + "." + target
+    names = ",".join(quote.quote(name) for name in columns)
+    statement = "COPY " + target + " (" + names + ") FROM STDIN"
+    # parameters는 SQLAlchemy가 timezone·JSON 등의 bind processor를 적용한 결과다.
+    # commit/rollback/예외 변환·disconnect 처리는 호출한 Engine/Session에 남긴다.
+    with cursor.copy(statement) as copy:
+        for row in parameters:
+            copy.write_row(tuple(row[name] for name in columns))
+    return True
 
 _T = TypeVar("_T")
 
@@ -937,6 +1098,20 @@ class StuckSyncRun:
     heartbeat_at: datetime
 
 
+class PartitionRecheckTimedOut(RuntimeError):
+    """ACCESS EXCLUSIVE를 쥔 뒤의 짧은 단기예보 보존 재확인이 상한을 넘었다.
+
+    보존 여부를 확정하지 못했으므로 DDL은 하지 않는다. 지도 reader를 lock 뒤에 더 세워 두지
+    않고, lock 경합에 진 시도처럼 rollback한 뒤 조용한 순간에 다시 시도하거나 다음 실행으로
+    연기한다(``WeatherRepository._attempt_partition_ddl``). ``error``는 원래의 57014다.
+    """
+
+    def __init__(self, name: str, error: OperationalError) -> None:
+        super().__init__(f"{name}: 단기예보 보존 재확인이 상한을 넘었습니다.")
+        self.name = name
+        self.error = error
+
+
 class SyncRunAlreadyActive(RuntimeError):
     """A live run of the same provider/dataset holds the slot.
 
@@ -966,6 +1141,51 @@ class SyncRunAlreadyActive(RuntimeError):
             f"{active_run_id or '(concurrent insert)'}"
         )
 
+
+
+def _digest_or_raise(value: str | Exception | None, facts: Sequence[WeatherValue]) -> str:
+    if value is None:
+        return normalization_input_digest(facts)
+    if isinstance(value, Exception):
+        raise value
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class _NewFactRow:
+    """이번 배치가 새로 넣는 fact의 열 값(``WeatherValueRow``와 같은 속성 이름).
+
+    배치 안 재수집 비교(``_insert_value_session``)와 export point
+    (``_value_model``)는 속성만 읽으므로 ORM 계측 객체 대신 이것을 쓴다.
+    저장은 bulk Core INSERT 한 번이다.
+    """
+
+    value_id: str
+    location_id: str
+    provider: str
+    dataset_key: str
+    weather_domain: str
+    forecast_style: str
+    timeline_bucket: str | None
+    metric_key: str
+    metric_name: str | None
+    source_metric_key: str | None
+    source_metric_name: str | None
+    value_number: Any
+    value_text: str | None
+    unit: str | None
+    severity: str | None
+    issued_at: datetime | None
+    valid_at: datetime | None
+    valid_from: datetime | None
+    valid_until: datetime | None
+    observed_at: datetime | None
+    target_at: datetime | None
+    known_at: datetime | None
+    normalization_version: str
+    payload: dict[str, Any]
+    collected_at: datetime | None
+    source_record_key: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -1074,6 +1294,137 @@ PURGE_SOURCE_RECORDS_SQL = (
     "    WHERE ae.source_record_key = sr.source_record_key)"
 )
 
+#: 야간 이력 정리의 현재값 포인터·원천 기록 삭제를 나누는 batch(2026-11-24 Map 호출 검토 L4).
+#: 예전에는 둘 다 상한 없는 단일 DELETE였다. 밀린 뒤 첫 실행이면 수백만 행의 WAL·bloat가 한
+#: transaction에 몰리고, 그동안 같은 포인터 행을 쓰는 수집 CAS가 그 행 lock 뒤에 줄을 섰다.
+#: 지금은 기본키 순서의 keyset batch마다 commit하고, batch마다 아래 문장·lock 상한을 건다.
+#: 1,000행은 단기예보 정리(``MAX_BATCH_SIZE``)와 같은 크기다. 그쪽 운영 실측(약 3초/1,000행,
+#: ``docs/architecture/shortterm-retention.md``)이 10초 문장 상한 안에 든다.
+#: 이 두 DELETE의 운영 시간은
+#: 재지 않았다.
+HISTORY_PURGE_BATCH_ROWS = 1000
+HISTORY_PURGE_STATEMENT_TIMEOUT_MS = 10_000
+HISTORY_PURGE_LOCK_TIMEOUT_MS = 1_000
+#: batch 하나가 lock/statement timeout·deadlock에 지면 rollback한 뒤 같은 위치에서 다시 시도하는
+#: 횟수와 첫 휴지(초, 시도마다 두 배). 모두 지면 그 단계의 나머지는 다음 실행에 맡긴다.
+HISTORY_PURGE_BATCH_ATTEMPTS = 4
+HISTORY_PURGE_RETRY_SECONDS = 2.0
+#: 원천 정리 한 실행의 시간 예산(초). 수집 run에 연결된 원천(``weather_sync_run_sources``)은
+#: 지우지 않고 그 연결 행을 지우는 코드도 없다. Dagster 수집기는 모든 원천에 run을 붙이므로
+#: ``fetched_at < cutoff`` 후보는 보존 기간보다 오래된 원천 이력 거의 전부이고 날마다 늘지만
+#: 거의 지워지지 않는다. 그래서 한 실행이 이력 전체를 훑지 않고 이 예산만큼 읽은 뒤 keyset
+#: 위치(``PurgeReport.sources_resume_after``)를 남기고, 다음 실행이 거기서 이어 읽는다(끝에
+#: 닿으면 처음부터). 1,800초는 ``weather_retention_job`` 실행 상한 7,200초의 1/4로, 앞 단계
+#: (파티션 DDL 재시도·FK 검증)에 나머지를 남긴다. 운영 원천 수와 batch 시간은 재지 않았다.
+HISTORY_SOURCE_PURGE_BUDGET_SECONDS = 1800.0
+
+#: ``SHORT_FORECAST_PREDICATE``를 fact 별칭 ``wv``로 한정한 형태(포인터 정리의 보존 조건).
+_QUALIFIED_SHORT_FORECAST_PREDICATE = (
+    SHORT_FORECAST_PREDICATE.replace("provider =", "wv.provider =")
+    .replace("dataset_key =", "wv.dataset_key =")
+    .replace("weather_domain =", "wv.weather_domain =")
+    .replace("forecast_style =", "wv.forecast_style =")
+    .replace("valid_at IS", "wv.valid_at IS")
+)
+
+
+def _keyset_purge_sql(
+    *, table: str, alias: str, key: str, cutoff_column: str, resume: bool, delete_where: str
+) -> str:
+    """keyset batch 한 번: 후보를 고르고, 그중 ``delete_where``를 만족하는 행만 지운다.
+
+    후보는 ``cutoff_column < :cutoff``인 행을 기본키 ``key`` 순서로 ``HISTORY_PURGE_BATCH_ROWS``개
+    (``resume``이면 ``:after`` 뒤부터)다. 결과 한 행은 (후보 수, 마지막 후보 키, 지운 수)다. 후보
+    수가 batch보다 적으면 남은 후보가 없다. 지우지 않은 후보(보존·인용 중)도 위치를 넘기므로
+    다음 batch가 같은 행을 다시 읽지 않는다. LIMIT은 상수로 넣는다(prepared 문장의 generic
+    plan이 매개변수 LIMIT을 행의 10%로 추정해 기본키 순서 대신 전체 정렬을 고르지 않게).
+    DELETE는 후보 키 배열(``= ANY``)로 기본키를 찾아간다. ``IN (SELECT ...)`` semi-join은 후보
+    추정이 작을 때 표를 훑는 hash join으로 갈 수 있다.
+    """
+    after = f" AND c.{key} > :after" if resume else ""
+    return (
+        "WITH candidates AS MATERIALIZED ("
+        f" SELECT c.{key} AS candidate_key FROM {table} c"
+        f" WHERE c.{cutoff_column} < :cutoff{after}"
+        f" ORDER BY c.{key} LIMIT {int(HISTORY_PURGE_BATCH_ROWS)}"
+        "), deleted AS ("
+        f"{delete_where} AND {alias}.{key} = ANY(ARRAY(SELECT candidate_key FROM candidates))"
+        " RETURNING 1"
+        ") SELECT (SELECT count(*) FROM candidates),"
+        " (SELECT max(candidate_key) FROM candidates),"
+        " (SELECT count(*) FROM deleted)"
+    )
+
+
+def pointer_purge_sql(*, resume: bool) -> str:
+    """만료 일자의 fact를 가리키는 현재값 포인터 한 batch를 지운다.
+
+    지운 뒤 그 일자 partition을 떼어낼 수 있다. 오래된 known_at이어도 최근 6시간·미래 valid_at의
+    단기예보를 가리키는 포인터는 남긴다(그 partition도 보존된다). 수집 CAS가 batch 사이에 포인터를
+    더 새 판으로 옮겼으면 DELETE의 known_at 조건을 다시 평가해 지우지 않는다.
+
+    후보는 ``(known_at, value_id)`` 순서로 ``HISTORY_PURGE_BATCH_ROWS``개다(``resume``이면
+    ``(:after_at, :after_key)`` 뒤부터). ``ix_weather_current_values_known_at_value``의 범위 읽기라
+    만료 포인터만 읽는다. 예전 ``value_id`` 순서는 ``known_at`` 색인이 없어 batch마다 표 전체(운영
+    약 700만 행)를 훑었다(2026-11-26~30 odroid batch 평균 6.1초 × 하루 약 690개, 실행 상한 7,200초
+    초과 2회). 결과 한 행은 (후보 수, 마지막 후보 known_at, 마지막 후보 value_id, 지운 수)다.
+    """
+    after = " AND (c.known_at, c.value_id) > (:after_at, :after_key)" if resume else ""
+    return (
+        "WITH candidates AS MATERIALIZED ("
+        " SELECT c.known_at AS candidate_at, c.value_id AS candidate_key"
+        " FROM weather_current_values c"
+        f" WHERE c.known_at < :cutoff{after}"
+        f" ORDER BY c.known_at, c.value_id LIMIT {int(HISTORY_PURGE_BATCH_ROWS)}"
+        "), deleted AS ("
+        "DELETE FROM weather_current_values cv WHERE cv.known_at < :cutoff "
+        "AND NOT EXISTS (SELECT 1 FROM weather_values wv "
+        "WHERE wv.value_id = cv.value_id AND wv.known_at = cv.known_at AND "
+        + _QUALIFIED_SHORT_FORECAST_PREDICATE
+        + " AND wv.valid_at >= :short_cutoff)"
+        " AND cv.value_id = ANY(ARRAY(SELECT candidate_key FROM candidates))"
+        " RETURNING 1"
+        "), last_candidate AS ("
+        " SELECT candidate_at, candidate_key FROM candidates"
+        " ORDER BY candidate_at DESC, candidate_key DESC LIMIT 1"
+        ") SELECT (SELECT count(*) FROM candidates),"
+        " (SELECT candidate_at FROM last_candidate),"
+        " (SELECT candidate_key FROM last_candidate),"
+        " (SELECT count(*) FROM deleted)"
+    )
+
+
+def source_purge_sql(*, resume: bool, held: str = "") -> str:
+    """아무것도 인용하지 않는 만료 원천 기록 한 batch를 지운다(``PURGE_SOURCE_RECORDS_SQL``).
+
+    ``held``는 떼어 두고 아직 지우지 못한 표의 인용을 막는 ``NOT EXISTS`` 조건들이다.
+    """
+    return _keyset_purge_sql(
+        table="weather_source_records",
+        alias="sr",
+        key="source_record_key",
+        cutoff_column="fetched_at",
+        resume=resume,
+        delete_where=PURGE_SOURCE_RECORDS_SQL + held,
+    )
+
+
+@dataclass(frozen=True)
+class _HistoryPurgeProgress:
+    """keyset batch로 나눈 정리 한 단계의 결과(``WeatherRepository._run_history_purge_batches``).
+
+    ``complete``이면 끝까지 읽었고 ``resume_after``는 None이다. 아니면 예산이 다했거나
+    (``deferred=False``) batch가 재시도 끝에도 상한에 졌다(``deferred=True``). 어느 쪽이든
+    ``resume_after``에서 다음 실행이 이어 읽는다(None이면 처음부터). 위치는 단계의 keyset
+    모양 그대로다(원천은 ``source_record_key`` 문자열, 포인터는 ``(known_at, value_id)``).
+    """
+
+    deleted: int
+    scanned: int
+    complete: bool
+    deferred: bool
+    resume_after: Any
+
 #: Kept as one string because both schema paths must install it byte-identically
 #: -- ``create_schema`` here and the alembic revision -- and
 #: ``test_alembic_postgresql_schema_has_shared_safety_contract`` compares them.
@@ -1107,8 +1458,42 @@ def install_immutability_triggers(engine: Engine) -> None:
             )
 
 
+#: 특보 후보를 다른 구역 복제가 채웠을 때 넓혀 읽는 위치당 후보 상한.
+_ALERT_SCAN_MAX = 2048
+#: 마커 특보 후보의 첫 조회 배수(예산 × 이 값). 운영 KMA 복제는 위치당 약 27행이었다.
+_ALERT_FIRST_SCAN_FACTOR = 4
+
 #: 배치 prefetch의 IN 목록 단위(파일의 다른 묶음 조회와 같은 1000).
 _IN_CHUNK = 1000
+
+#: Python ``str.isspace()``가 참인 문자 전부(U+3000이 가장 큼). PostgreSQL ``btrim``은 공백만
+#: 지우므로, API ``measurement_point_out``의 ``station_name.strip()`` 판정을 SQL 정규식
+#: (이 문자가 아닌 글자가 하나라도 있음)으로 그대로 옮긴다.
+_PY_WHITESPACE = "".join(chr(code) for code in range(0x3001) if chr(code).isspace())
+_NON_BLANK_PATTERN = f"[^{_PY_WHITESPACE}]"
+#: JSON 원문의 NUL 이스케이프와 그 대체값. 길이가 같고 둘 다 공백이 아니다.
+_JSON_NUL_ESCAPE = "\\u0000"
+_JSON_NUL_STAND_IN = "\\u0001"
+
+
+def _nul_safe_json(document):
+    """``json`` 값에서 ``->``·``->>``를 써도 22P05로 실패하지 않는 같은 모양의 값.
+
+    PostgreSQL ``json``의 ``->``는 문서 전체를 파싱하며 어느 문자열에든 ``\\u0000``이 있으면
+    text로 풀 수 없다며 실패한다(관리 API의 임의 ``metadata``로 넣을 수 있다). 그런 행만
+    원문 텍스트의 ``\\u0000``을 ``\\u0001``로 바꿔 다시 파싱한다. 앞 글자가 백슬래시
+    이스케이프의 짝이어서 바뀐 것이 글자 그대로의 ``u0000``이어도 결과는 유효한 JSON이다. 두
+    값 모두 Python ``str.isspace()``가 거짓이므로 공백만인지 판정은 바뀌지 않는다. 다른
+    행은 CASE의 else 쪽이라 예전 값을 그대로 쓴다.
+    """
+    raw = document.cast(Text)
+    return case(
+        (
+            func.strpos(raw, _JSON_NUL_ESCAPE) > 0,
+            func.replace(raw, _JSON_NUL_ESCAPE, _JSON_NUL_STAND_IN).cast(JSON),
+        ),
+        else_=document,
+    )
 
 
 class WeatherRepository:
@@ -1129,7 +1514,7 @@ class WeatherRepository:
             r.location_id: AddressTarget(r.location_id, r.longitude, r.latitude).coordinate_key
             for r in locations
         }
-        with self.engine.connect() as connection:
+        with read_connection(self.engine) as connection:
             rows = connection.execute(select(entries.c.target_key, entries.c.coordinate_key,
                 entries.c.payload["region"]["sido"].as_string().label("sido"),
                 entries.c.payload["region"]["sigungu"].as_string().label("sigungu"),
@@ -1138,6 +1523,166 @@ class WeatherRepository:
                     entries.c.target_key.in_(targets))).mappings()
             return {r["target_key"]: {"sido_name": r["sido"], "sigungu_name": r["sigungu"]}
                     for r in rows if r["coordinate_key"] == targets[r["target_key"]]}
+
+    def refresh_region_locations(self) -> bool:
+        """저장 주소로 대표 위치 참조를 원자 갱신한다. 외부 API를 호출하지 않는다."""
+        from kortravelcommon.address_providers import VworldKakaoAddressResolver
+        from kortravelcommon.reverse_address import AddressTarget
+
+        from .regional_locations import representative_locations
+
+        addresses = Base.metadata.tables["reverse_address_entries"]
+        location = WeatherLocationRow.__table__
+        with self.engine.begin() as connection:
+            # 이 캐시의 writer끼리만 합치며, 원천 수집 writer를 기다리게 하지 않는다.
+            acquired = connection.scalar(text("SELECT pg_try_advisory_xact_lock(1465017671, 1)"))
+            if not acquired:
+                return False
+            connection.execute(text("SET LOCAL lock_timeout = '5s'"))
+            rows = connection.execute(
+                select(
+                    location.c.location_id,
+                    location.c.longitude,
+                    location.c.latitude,
+                    location.c.updated_at,
+                    addresses.c.coordinate_key,
+                    addresses.c.payload["region"]["sido"].as_string().label("sido_name"),
+                        addresses.c.payload["region"]["sigungu"].as_string().label("sigungu_name"),
+                )
+                .join(
+                    addresses,
+                    and_(
+                        addresses.c.target_key == location.c.location_id,
+                        addresses.c.provider_id == VworldKakaoAddressResolver.provider_id,
+                        addresses.c.status.in_(["ok", "error"]),
+                    ),
+                )
+                .where(location.c.enabled.is_(True))
+            ).mappings()
+            candidates = [
+                row
+                for row in rows
+                if row["coordinate_key"]
+                == AddressTarget(
+                    row["location_id"], float(row["longitude"]), float(row["latitude"])
+                ).coordinate_key
+            ]
+            representatives = representative_locations(candidates)
+            if len(representatives) > 1000:
+                raise ValueError("대표 행정구역 수가 읽기 모델 상한을 넘었습니다")
+            # 두 DELETE/INSERT와 상태 publication은 같은 transaction이다.
+            # 원본·영구 통계는 건드리지 않는다.
+            connection.execute(delete(WeatherRegionLocationRow))
+            if representatives:
+                connection.execute(insert(WeatherRegionLocationRow), representatives)
+            connection.execute(
+                delete(WeatherRegionProjectionStateRow).where(
+                    WeatherRegionProjectionStateRow.projection_key == "global"
+                )
+            )
+            connection.execute(
+                insert(WeatherRegionProjectionStateRow).values(
+                    projection_key="global", calculated_at=kst_now(), row_count=len(representatives)
+                )
+            )
+        return True
+
+    def region_locations(self) -> dict[str, Any]:
+        """대표 참조와 현재 위치/주소를 읽고 불일치는 전체 catalog fallback으로 돌린다."""
+        from kortravelcommon.address_providers import VworldKakaoAddressResolver
+
+        region = WeatherRegionLocationRow.__table__
+        location = WeatherLocationRow.__table__
+        addresses = Base.metadata.tables["reverse_address_entries"]
+        with self.engine.connect().execution_options(
+            isolation_level="REPEATABLE READ"
+        ) as connection:
+            state = (
+                connection.execute(
+                    select(WeatherRegionProjectionStateRow.__table__).where(
+                        WeatherRegionProjectionStateRow.projection_key == "global"
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if state is None or state["row_count"] == 0 or state["row_count"] > 1000:
+                return {"ready": False, "calculated_at": None, "items": []}
+            rows = (
+                connection.execute(
+                    select(
+                        region.c.level,
+                        region.c.region_key,
+                        region.c.label,
+                        region.c.sido_name,
+                    addresses.c.payload["region"]["sigungu"].as_string().label("sigungu_name"),
+                        region.c.member_count,
+                        location.c.location_id,
+                        location.c.name,
+                        location.c.latitude,
+                        location.c.longitude,
+                        location.c.nx,
+                        location.c.ny,
+                        location.c.region_code,
+                        location.c.enabled,
+                    )
+                    .join(
+                        location,
+                        and_(
+                            location.c.location_id == region.c.location_id,
+                            location.c.updated_at == region.c.location_updated_at,
+                            location.c.enabled.is_(True),
+                        ),
+                    )
+                    .join(
+                        addresses,
+                        and_(
+                            addresses.c.target_key == region.c.location_id,
+                            addresses.c.provider_id == VworldKakaoAddressResolver.provider_id,
+                            addresses.c.status.in_(["ok", "error"]),
+                            addresses.c.coordinate_key == region.c.coordinate_key,
+                            addresses.c.payload["region"]["sido"].as_string() == region.c.sido_name,
+                            or_(
+                                region.c.level == "sido",
+                                addresses.c.payload["region"]["sigungu"].as_string()
+                                == region.c.sigungu_name,
+                            ),
+                        ),
+                    )
+                    .order_by(region.c.level, region.c.region_key)
+                    .limit(1001)
+                )
+                .mappings()
+                .all()
+            )
+            if len(rows) != state["row_count"]:
+                return {"ready": False, "calculated_at": state["calculated_at"], "items": []}
+            items = [
+                {
+                    "level": row["level"],
+                    "region_key": row["region_key"],
+                    "label": row["label"],
+                    "member_count": row["member_count"],
+                    "location": {
+                        key: row[key]
+                        for key in (
+                            "location_id",
+                            "name",
+                            "latitude",
+                            "longitude",
+                            "nx",
+                            "ny",
+                            "region_code",
+                            "enabled",
+                            "sido_name",
+                            "sigungu_name",
+                        )
+                    }
+                    | {"metadata": {}},
+                }
+                for row in rows
+            ]
+            return {"ready": True, "calculated_at": state["calculated_at"], "items": items}
 
     def __init__(self, database_url: str, *, export_status_enabled: bool = False) -> None:
         self.orchestrator_run_id: str | None = None
@@ -1159,11 +1704,21 @@ class WeatherRepository:
             pool_size=10,
             max_overflow=10,
             pool_timeout=15,
+            poolclass=ReadDeadlineQueuePool,
             pool_pre_ping=True,
             connect_args={"connect_timeout": 10},
         )
 
-        self._session_factory = sessionmaker(self.engine, expire_on_commit=False)
+        event.listen(self.engine, "do_executemany", _copy_weather_facts)
+        # 공개 읽기 묶음(read_scope) 안의 읽기 세션은 그 연결 하나를 함께 쓴다.
+        self._session_factory = ReadScopedSessionmaker(self.engine, expire_on_commit=False)
+
+    def read_scope(self):
+        """이 블록 안의 읽기 함수가 연결·transaction 하나를 함께 쓴다(호출 검토 B9).
+
+        공개 API handler가 한 요청의 읽기를 묶을 때 쓴다. 쓰기 함수에는 쓰지 않는다.
+        """
+        return shared_read(self.engine)
 
     def create_schema(self) -> None:
         """Build the schema the way ``alembic upgrade head`` would.
@@ -1177,6 +1732,7 @@ class WeatherRepository:
         install_immutability_triggers(self.engine)
         today = kst_now().date()
         with self.engine.begin() as connection:
+            install_artifact_immutability(connection)
             ensure_default_partition(connection)
             ensure_partitions(
                 connection,
@@ -1670,11 +2226,16 @@ class WeatherRepository:
         # A pending source row in the same batch must not be autoflushed while
         # checking the alternate identity; otherwise PostgreSQL raises the
         # unique constraint before we can fold the replay into that row.
+        # 재수집 판정은 identity 열만 본다. 원문 payload(최대 8MiB)를 읽어 identity map에 두지
+        # 않는다(2026-11-24 L6). 같은 batch의 다른 조회도 payload를 쓰지 않는다.
         with session.no_autoflush:
-            row = session.get(SourceRecordRow, source_record_key)
+            row = session.get(
+                SourceRecordRow, source_record_key, options=[defer(SourceRecordRow.payload)]
+            )
             if row is None:
                 row = session.scalar(
                     select(SourceRecordRow)
+                    .options(defer(SourceRecordRow.payload))
                     .where(
                         SourceRecordRow.provider == provider,
                         SourceRecordRow.dataset_key == dataset_key,
@@ -1798,7 +2359,9 @@ class WeatherRepository:
         explicit_source = value.source_record_key is not None
         source = source_rows.get(source_key)
         if source is None:
-            source = session.get(SourceRecordRow, source_key)
+            source = session.get(
+                SourceRecordRow, source_key, options=[defer(SourceRecordRow.payload)]
+            )
             if source is not None:
                 source_rows[source_key] = source
         if source is None:
@@ -1907,11 +2470,14 @@ class WeatherRepository:
         allow_replay_payload_mismatch: bool = False,
         expired_window: tuple[datetime, datetime] | None = None,
         short_cutoff: datetime | None = None,
+        pending: list[dict[str, Any]] | None = None,
     ) -> bool | None:
         """Insert one fact: ``True`` inserted, ``False`` replayed, ``None`` expired.
 
         ``existing`` is the batch's preloaded rows.  A row this call inserts is
         added to it, so a duplicate later in the same batch replays against it.
+        With ``pending`` the new row's columns are appended there for one bulk
+        Core INSERT (``_insert_pending_facts_session``) instead of an ORM add.
         """
         value = fact.value
         value_id = fact.value_id
@@ -1993,37 +2559,44 @@ class WeatherRepository:
             return None if short_cutoff is not None and expired_short_forecast(
                 value, short_cutoff
             ) else False
-        row = WeatherValueRow(value_id=value_id)
-        row.location_id = value.location_id
-        row.provider = value.provider
-        row.dataset_key = value.dataset_key
-        row.weather_domain = value.weather_domain
-        row.forecast_style = value.forecast_style.value
-        row.timeline_bucket = value.timeline_bucket.value if value.timeline_bucket else None
-        row.metric_key = value.metric_key
-        row.metric_name = value.metric_name
-        row.source_metric_key = value.source_metric_key
-        row.source_metric_name = value.source_metric_name
-        row.value_number = value.value_number
-        row.value_text = value.value_text
-        row.unit = value.unit
-        row.severity = value.severity
-        row.issued_at = _canonical_datetime(value.issued_at)
-        row.valid_at = _canonical_datetime(value.valid_at)
-        row.valid_from = _canonical_datetime(value.valid_from)
-        row.valid_until = _canonical_datetime(value.valid_until)
-        row.observed_at = _canonical_datetime(value.observed_at)
-        row.target_at = canonical_target
-        row.known_at = canonical_known
-        row.normalization_version = value.normalization_version
-        row.payload = value.payload
-        row.collected_at = canonical_collected
-        row.source_record_key = source_key
-        existing[(value_id, canonical_known)] = row
+        fields: dict[str, Any] = {
+            "value_id": value_id,
+            "location_id": value.location_id,
+            "provider": value.provider,
+            "dataset_key": value.dataset_key,
+            "weather_domain": value.weather_domain,
+            "forecast_style": value.forecast_style.value,
+            "timeline_bucket": value.timeline_bucket.value if value.timeline_bucket else None,
+            "metric_key": value.metric_key,
+            "metric_name": value.metric_name,
+            "source_metric_key": value.source_metric_key,
+            "source_metric_name": value.source_metric_name,
+            "value_number": value.value_number,
+            "value_text": value.value_text,
+            "unit": value.unit,
+            "severity": value.severity,
+            "issued_at": _canonical_datetime(value.issued_at),
+            "valid_at": _canonical_datetime(value.valid_at),
+            "valid_from": _canonical_datetime(value.valid_from),
+            "valid_until": _canonical_datetime(value.valid_until),
+            "observed_at": _canonical_datetime(value.observed_at),
+            "target_at": canonical_target,
+            "known_at": canonical_known,
+            "normalization_version": value.normalization_version,
+            "payload": value.payload,
+            "collected_at": canonical_collected,
+            "source_record_key": source_key,
+        }
+        # 배치 안 재수집 비교와 export point는 속성만 읽는다. ORM 계측 객체를
+        # 만들지 않는다(2026-11-11: 격자 ingest Python 시간의 큰 몫이 ORM이었다).
+        existing[(value_id, canonical_known)] = _NewFactRow(**fields)  # type: ignore[assignment]
         # 만료 fact도 배치 내 충돌 검증용 transient row만 보관하고 DB에는 추가하지 않는다.
         if short_cutoff is not None and expired_short_forecast(value, short_cutoff):
             return None
-        session.add(row)
+        if pending is None:
+            session.add(WeatherValueRow(**fields))
+        else:
+            pending.append(fields)
         return True
 
     def _ingest_batch_session(
@@ -2035,8 +2608,12 @@ class WeatherRepository:
         skipped: set[str] | None = None,
         export_capture: ExportCapture | None = None,
         prepared: list[PreparedExportChunk] | None = None,
+        input_digest: str | Exception | None = None,
     ) -> int:
         """Publish ``records`` and ``facts``; see ``ingest_batch``.
+
+        ``input_digest``: ``normalization_input_digest(facts)``를 transaction 밖에서 미리
+        계산한 값(또는 그 계산이 낸 예외). 없으면 여기서 계산한다.
 
         With ``skipped`` the location locks are only tried: a location whose
         lock another transaction holds is added to ``skipped`` and its facts
@@ -2226,6 +2803,7 @@ class WeatherRepository:
             )
         loaded = 0
         candidates: list[_ResolvedFact] = []
+        pending: list[dict[str, Any]] = []
         for fact in resolved:
             outcome = self._insert_value_session(
                 session,
@@ -2234,11 +2812,13 @@ class WeatherRepository:
                 allow_replay_payload_mismatch=fact.source_key in replay_source_keys,
                 expired_window=expired_window,
                 short_cutoff=short_cutoff,
+                pending=pending,
             )
             if outcome is None:
                 continue
             loaded += int(outcome)
             candidates.append(fact)
+        self._insert_pending_facts_session(session, pending)
         # Keep the mutable current projection in the same transaction as the
         # append-only facts.  A batch may contain several revisions of one
         # logical point, so refresh after all inserts and keep only its newest
@@ -2308,13 +2888,32 @@ class WeatherRepository:
                     record_export_chunk(session, metadata=Base.metadata, capture=export_capture,
                                         run_id=run_id, covered_sources=covered, chunk=chunk,
                                         input_point_count=len(facts),
-                                        input_digest=normalization_input_digest(facts),
+                                        input_digest=_digest_or_raise(input_digest, facts),
                                         source_point_counts={
                                             key: len(keys) for key, keys in source_points.items()
                                         })
+                    persist = getattr(export_capture.artifacts, "record_in_transaction", None)
+                    if persist is not None:
+                        persist(session, chunk)
                 if prepared is not None:
                     prepared.append(chunk)
-            except Exception:
+            except Exception as exc:
+                try:
+                    attempt_id = export_capture.attempt.attempt_id
+                    run_id = next(iter(run_rows)) if len(run_rows) == 1 else "-"
+                    logger.warning(
+                        "weather_export_capture_failed attempt_id=%s run_id=%s "
+                        "error_type=%s cause_type=%s sqlstate=%s provider_result_code=%s",
+                        attempt_id if type(attempt_id) is str and re.fullmatch(
+                            r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", attempt_id,
+                        ) else "-",
+                        run_id if type(run_id) is str and re.fullmatch(r"run_[0-9a-f]{32}", run_id)
+                        else "-",
+                        *_capture_failure_diagnostics(exc),
+                    )
+                except Exception:
+                    # 진단 실패는 원본 예외·실패 표시·fact commit을 바꾸지 않는다.
+                    pass
                 if not session.is_active:
                     raise
                 try:
@@ -2327,8 +2926,6 @@ class WeatherRepository:
                         raise
                     logger.warning("weather_export_failure_record_unavailable attempt_id=%s",
                                    export_capture.attempt.attempt_id)
-                logger.warning("weather_export_capture_failed attempt_id=%s",
-                               export_capture.attempt.attempt_id)
         # The run row is locked above, so its count moves with the facts in
         # the same commit.  A run published in chunks then reports what it
         # loaded even when something else terminalizes it -- the stale-run
@@ -2340,10 +2937,60 @@ class WeatherRepository:
         return loaded
 
     @staticmethod
+    def _insert_pending_facts_session(session: Session, rows: list[dict[str, Any]]) -> None:
+        """새 fact를 Core INSERT(executemany)로 저장한다.
+
+        ORM ``session.add``와 같은 행·같은 transaction이다. 원천 FK가 보이도록
+        pending 원천/link 행을 먼저 flush한다. 같은 배치의 같은 키는
+        ``existing``이 이미 재수집으로 걸러 중복 행은 없다.
+        """
+        if not rows:
+            return
+        session.flush()
+        for offset in range(0, len(rows), _FACT_INSERT_ROWS):
+            session.execute(
+                insert(WeatherValueRow.__table__).execution_options(  # type: ignore[arg-type]
+                    weather_fact_copy=True,
+                ),
+                rows[offset : offset + _FACT_INSERT_ROWS],
+            )
+
+    @staticmethod
     def _set_ingest_lock_timeout(session: Session) -> None:
         """Bound every lock wait of this ingest transaction (see ``INGEST_LOCK_ATTEMPTS``)."""
         timeout = ddl_lock_timeout_ms(session.connection())
         session.execute(text(f"SET LOCAL lock_timeout = '{timeout}ms'"))
+
+    def _set_ingest_write_limits(self, session: Session) -> None:
+        """원천·fact를 게시하는 수집 transaction의 lock·문장·유휴 상한(2026-11-24 L5).
+
+        lock 대기는 ``_set_ingest_lock_timeout``과 같다. 문장(``INGEST_STATEMENT_TIMEOUT_MS``)과
+        문장 사이 유휴(``INGEST_IDLE_IN_TRANSACTION_TIMEOUT_MS``)는 이 transaction에만
+        ``set_config(..., true)``로 걸어 끝나면 연결 설정으로 돌아간다. 연결·role에 이미 더 엄격한
+        값이 있으면 그 값을 둔다. ``_set_ingest_lock_timeout``을 쓰는 export 읽기·lifecycle
+        transaction에는 걸지 않는다(writer 경로만).
+        """
+        self._set_ingest_lock_timeout(session)
+        inherited = dict(session.execute(text(
+            "SELECT name, setting::bigint FROM pg_settings "
+            "WHERE name IN ('statement_timeout', 'idle_in_transaction_session_timeout')"
+        )).all())
+        statement = min(
+            inherited.get("statement_timeout") or INGEST_STATEMENT_TIMEOUT_MS,
+            INGEST_STATEMENT_TIMEOUT_MS,
+        )
+        idle = min(
+            inherited.get("idle_in_transaction_session_timeout")
+            or INGEST_IDLE_IN_TRANSACTION_TIMEOUT_MS,
+            INGEST_IDLE_IN_TRANSACTION_TIMEOUT_MS,
+        )
+        session.execute(
+            text(
+                "SELECT set_config('statement_timeout', :statement, true), "
+                "set_config('idle_in_transaction_session_timeout', :idle, true)"
+            ),
+            {"statement": f"{int(statement)}ms", "idle": f"{int(idle)}ms"},
+        )
 
     def _retry_lock_race(self, step: Callable[[], _T]) -> _T:
         """Run one ingest transaction, retrying a lost lock race from scratch.
@@ -2402,22 +3049,34 @@ class WeatherRepository:
         if export_capture is None:
             def ordinary_step() -> int:
                 with self._session_factory.begin() as session:
-                    self._set_ingest_lock_timeout(session)
+                    self._set_ingest_write_limits(session)
                     return self._ingest_batch_session(session, records, facts)
             return self._retry_lock_race(ordinary_step)
+
+        # 입력 증거 digest는 입력 fact만으로 정해진다(payload·source key 제외).
+        # 잠금을 쥔 transaction 밖에서 한 번 계산하고 실패도 capture에 넘긴다.
+        input_digest: str | Exception
+        try:
+            input_digest = normalization_input_digest(facts)
+        except Exception as exc:
+            input_digest = exc
 
         def step() -> tuple[int, PreparedExportChunk | None]:
             prepared: list[PreparedExportChunk] = []
             with self._session_factory.begin() as session:
-                self._set_ingest_lock_timeout(session)
+                self._set_ingest_write_limits(session)
                 loaded = self._ingest_batch_session(
                     session, records, facts, export_capture=export_capture, prepared=prepared,
+                    input_digest=input_digest,
                 )
             return loaded, prepared[0] if prepared else None
 
         loaded, chunk = self._retry_lock_race(step)
-        if export_capture is not None and chunk is not None:
+        if (export_capture is not None and chunk is not None
+                and not hasattr(export_capture.artifacts, "record_in_transaction")):
             try:
+                # DB 저장소는 fact·receipt와 같은 transaction에서 이미 확정했다.
+                # 직접 파일 저장소를 쓰는 이전 도구·시험의 호환 경로다.
                 # DB commit 뒤 파일을 쓴다. publisher는 receipt와 파일 digest 둘 다 확인해야 한다.
                 export_capture.artifacts.publish(chunk)
             except (OSError, ExportArtifactError):
@@ -2458,7 +3117,7 @@ class WeatherRepository:
         def step() -> tuple[int, list[str]]:
             skipped: set[str] = set()
             with self._session_factory.begin() as session:
-                self._set_ingest_lock_timeout(session)
+                self._set_ingest_write_limits(session)
                 loaded = self._ingest_batch_session(session, records, facts, skipped=skipped)
             return loaded, sorted(skipped)
 
@@ -2475,7 +3134,7 @@ class WeatherRepository:
         requests_fetched: int = 0,
         status: str = "success",
         error: str | None = None,
-        values_loaded_offset: int = 0,
+        values_loaded_offset: int | None = 0,
     ) -> tuple[int, SyncRun]:
         """Publish facts and terminalize their run in one transaction.
 
@@ -2487,13 +3146,19 @@ class WeatherRepository:
         final batch, and a sweep that published 400,000 values across ten
         batches would report the last 50,000 -- the count operators read on the
         수집 실행 page to tell a working provider from a broken one.
+
+        ``None``이면 각 ingest transaction이 run 행에 누적한 DB 계수를 유지한다.
+        다중 chunk 게시의 중간 commit 뒤 응답이 끊겨 호출자가 반환값을 받지 못한
+        경우에도 계수를 덮어쓰지 않는다. 조건부 UPDATE 자체의 행 잠금 안에서
+        현재 계수를 읽으므로 동시 ingest의 확정 값도 유실하지 않는다.
         """
 
         def step() -> tuple[int, SyncRun, int]:
             with self._session_factory.begin() as session:
-                self._set_ingest_lock_timeout(session)
+                self._set_ingest_write_limits(session)
                 loaded = self._ingest_batch_session(session, source_records, values)
-                loaded += values_loaded_offset
+                if values_loaded_offset is not None:
+                    loaded += values_loaded_offset
                 result = session.execute(
                     update(SyncRunRow)
                     .where(SyncRunRow.run_id == run_id, SyncRunRow.status == "running")
@@ -2504,7 +3169,10 @@ class WeatherRepository:
                         grids_fetched=grids_fetched,
                         mid_groups_fetched=mid_groups_fetched,
                         requests_fetched=requests_fetched,
-                        values_loaded=loaded,
+                        values_loaded=(
+                            func.coalesce(SyncRunRow.values_loaded, 0)
+                            if values_loaded_offset is None else loaded
+                        ),
                         error=error,
                     )
                 )
@@ -2513,6 +3181,8 @@ class WeatherRepository:
                 row = session.get(SyncRunRow, run_id)
                 if row is None:
                     raise KeyError(run_id)
+                if values_loaded_offset is None:
+                    loaded = row.values_loaded or 0
                 self._project_export_terminal(session, row)
                 # Every source the run published, read from its lineage rows:
                 # collectors publish in location chunks, so ``source_records``
@@ -2653,10 +3323,22 @@ class WeatherRepository:
         ids = list(dict.fromkeys(fact.value_id for fact in protected if fact.replayed))
         prior: dict[str, WeatherValueRow] = {}
         for offset in range(0, len(ids), 1000):
+            requested_ids = WeatherValueRow.value_id.in_(ids[offset:offset + 1000])
+            # 먼저 좁은 PK만 정렬한다. 전체 fact/payload는 earliest winner만 읽으며,
+            # 같은 SQL snapshot에서 결합해 보존 정리와의 두 문장 사이 경합을 만들지 않는다.
+            first_keys = (
+                select(WeatherValueRow.value_id, WeatherValueRow.known_at)
+                .where(requested_ids)
+                .distinct(WeatherValueRow.value_id)
+                .order_by(WeatherValueRow.value_id, WeatherValueRow.known_at)
+                .cte("retained_short_first_keys")
+                .prefix_with("MATERIALIZED", dialect="postgresql")
+            )
             rows = session.scalars(
                 select(WeatherValueRow)
-                .where(WeatherValueRow.value_id.in_(ids[offset:offset + 1000]))
-                .distinct(WeatherValueRow.value_id)
+                .join(first_keys, (WeatherValueRow.value_id == first_keys.c.value_id)
+                      & (WeatherValueRow.known_at == first_keys.c.known_at))
+                .where(requested_ids)
                 .order_by(WeatherValueRow.value_id, WeatherValueRow.known_at)
             ).all()
             for row in rows:
@@ -2804,6 +3486,9 @@ class WeatherRepository:
             if previous is None or fact.revision_order > previous.revision_order:
                 newest_by_key[key] = fact
         winners = list(newest_by_key.values())
+        # partitioned fact FK의 행별 custom plan 재작성을 피하되 검증 자체는 유지한다.
+        previous_plan_mode = session.scalar(text("SHOW plan_cache_mode"))
+        session.execute(text("SET LOCAL plan_cache_mode = 'force_generic_plan'"))
         for offset in range(0, len(winners), PROJECTION_UPSERT_ROWS):
             chunk = winners[offset : offset + PROJECTION_UPSERT_ROWS]
             session.execute(
@@ -2821,6 +3506,11 @@ class WeatherRepository:
                     "source_record_keys": [fact.source_key for fact in chunk],
                 },
             )
+        # 실패는 원래 예외로 TX 소유자에게 전파한다. rollback도 LOCAL 설정을 복원한다.
+        session.execute(
+            text("SELECT set_config('plan_cache_mode', :mode, true)"),
+            {"mode": previous_plan_mode},
+        )
 
     def _current_value_models_many(
         self,
@@ -2844,11 +3534,15 @@ class WeatherRepository:
         alerts_only: bool = False,
         alert_active_at: datetime | None = None,
         alert_locations: Mapping[str, WeatherLocation] | None = None,
+        alert_budget: int | None = None,
+        excluded_providers: frozenset[str] = frozenset(),
     ) -> dict[str, list[WeatherValue]]:
         """Read bounded per-location rows from the current-value projection.
 
         ``alert_locations`` (alert reads only) drops candidates whose warning area
-        is another location's before they are hydrated; see ``_scope_alert_pairs``.
+        is another location's before they are hydrated, and applies the per-location
+        budget to the location's own alerts; see ``_scope_alert_pairs``.
+        ``alert_budget`` is internal: the original budget while a widened read runs.
         """
         if exclude_alerts and alerts_only:
             # Otherwise the branch below silently answers the opposite of what
@@ -2970,6 +3664,10 @@ class WeatherRepository:
             candidate = candidate.where(
                 WeatherCurrentValueRow.provider.in_(tuple(dict.fromkeys(providers)))
             )
+        if excluded_providers:
+            candidate = candidate.where(
+                WeatherCurrentValueRow.provider.not_in(tuple(sorted(excluded_providers)))
+            )
         if kinds is not None:
             candidate = candidate.where(self._kind_predicate(WeatherCurrentValueRow, kinds))
         if from_at is not None:
@@ -3076,7 +3774,60 @@ class WeatherRepository:
             pairs = [(p.location_id, p.value_id, p.known_at)
                      for choices in winners.values() for p in choices]
             if alert_locations is not None:
-                pairs = self._scope_alert_pairs(session, pairs, alert_locations)
+                budget = alert_budget or limit_per_location
+                raw = Counter(location_id for location_id, _, _ in pairs)
+                pairs, matched, unverified = self._scope_alert_pairs(
+                    session, pairs, alert_locations, budget=budget,
+                )
+                # 다른 구역의 복제 특보가 후보 예산을 채웠다면 이 위치의 특보가 그 뒤에 있을
+                # 수 있다. 후보가 예산만큼 꽉 찼는데 자기 구역 특보가 예산보다 적으면 더 넓게
+                # 다시 읽는다(구역을 거른 뒤 예산을 적용하는 것과 같다).
+                crowded = sorted(
+                    location_id for location_id in unique_ids
+                    if raw[location_id] >= limit_per_location
+                    and matched[location_id] < budget
+                )
+                if crowded and limit_per_location >= _ALERT_SCAN_MAX:
+                    logger.warning(
+                        "weather_marker_alert_scan_cap locations=%d limit=%d",
+                        len(crowded), limit_per_location,
+                    )
+                elif crowded:
+                    # 구역 정보가 없는 위치의 KMA 행은 모두 unverified라 matched가 될 수 없다.
+                    # 그 표식 행은 이미 이번 prefix에 있으므로 남기고, 넓게 읽기는 KMA 밖
+                    # 제공처만 한다.
+                    uncoded = {
+                        location_id for location_id in crowded
+                        if location_id in alert_locations
+                        and not has_alert_area_codes(alert_locations[location_id])
+                    }
+                    for group, excluded in (
+                        ([key for key in crowded if key not in uncoded], excluded_providers),
+                        (sorted(uncoded), excluded_providers | KMA_ALERT_PROVIDERS),
+                    ):
+                        if not group:
+                            continue
+                        widened = self._current_value_models_many(
+                            session, group,
+                            limit_per_location=min(limit_per_location * 4, _ALERT_SCAN_MAX),
+                            prefer_current=prefer_current, newest_first=newest_first, now=now,
+                            from_at=from_at, to_at=to_at, providers=providers, kinds=kinds,
+                            dataset_key=dataset_key, metric_key=metric_key,
+                            weather_domain=weather_domain, metric_keys=metric_keys,
+                            per_metric=per_metric, exclude_alerts=exclude_alerts,
+                            alerts_only=alerts_only, alert_active_at=alert_active_at,
+                            alert_locations=alert_locations, alert_budget=budget,
+                            excluded_providers=excluded,
+                        )
+                        result.update(widened)
+                    crowded_set = set(crowded)
+                    # 넓혀 읽은 위치의 matched는 넓힌 결과가 대신한다. 구역 정보가 없는 위치는
+                    # KMA 표식(unverified) 행을 그대로 둔다.
+                    pairs = [
+                        pair for pair in pairs
+                        if pair[0] not in crowded_set
+                        or (pair[0] in uncoded and pair in unverified)
+                    ]
         else:
             if per_metric and providers is not None and len(set(providers)) > 1:
                 # 다중 제공처도 각각의 정렬된 prefix에서 대표만 읽은 뒤 병합한다.
@@ -3129,11 +3880,52 @@ class WeatherRepository:
         return result
 
     @staticmethod
+    def _classify_alert_rows(
+        rows: Sequence[Any],
+        locations: Mapping[str, WeatherLocation],
+        *,
+        budget: int,
+    ) -> tuple[
+        list[tuple[str, str, datetime]], Counter[str],
+        set[tuple[str, str, datetime]], Counter[str],
+    ]:
+        """구역 판정·위치별 상한(이 위치 특보에 적용)·미확인 표식 1건. 행은 순위 순서다.
+
+        각 행은 location_id·value_id·known_at·provider·payload를 갖는다. 순위는 위치별로
+        나뉘므로 fact의 위치는 location_id와 같다. 위치 정보가 없으면 matched로 센다.
+        """
+        kept: list[tuple[str, str, datetime]] = []
+        matched: Counter[str] = Counter()
+        raw: Counter[str] = Counter()
+        unverified: set[tuple[str, str, datetime]] = set()
+        unverified_seen: set[str] = set()
+        for row in rows:
+            pair = (row.location_id, row.value_id, row.known_at)
+            raw[row.location_id] += 1
+            location = locations.get(row.location_id)
+            scope = "matched" if location is None else alert_scope_of(
+                row.provider, row.location_id, row.payload, location,
+            )
+            if scope == "matched":
+                if matched[row.location_id] < budget:
+                    matched[row.location_id] += 1
+                    kept.append(pair)
+            elif scope == "unverified" and row.location_id not in unverified_seen:
+                unverified_seen.add(row.location_id)
+                unverified.add(pair)
+                kept.append(pair)
+        return kept, matched, unverified, raw
+
+    @staticmethod
     def _scope_alert_pairs(
         session: Session,
         pairs: list[tuple[str, str, datetime]],
         locations: Mapping[str, WeatherLocation],
-    ) -> list[tuple[str, str, datetime]]:
+        *,
+        budget: int,
+    ) -> tuple[
+        list[tuple[str, str, datetime]], Counter[str], set[tuple[str, str, datetime]],
+    ]:
         """다른 특보구역의 후보를 전체 모델로 만들기 전에 거른다.
 
         KMA 특보 목록은 발표 관서 단위로 여러 위치에 복제돼, 60개 위치 마커 한 묶음이
@@ -3146,9 +3938,13 @@ class WeatherRepository:
           ("미확인 행이 하나라도 있는가")에만 쓰이므로 결과가 같다.
         - different: 응답·표식 어디에도 쓰이지 않으므로 버린다.
         위치 정보가 없으면(요청 밖 ID) 거르지 않는다.
+        위치별 예산(``budget``)은 남은(이 위치에 해당하는) 행에 적용한다. 반환하는
+        Counter는 위치별로 남긴 matched(·미확인 위치 정보 없음) 행 수다.
         """
+        matched: Counter[str] = Counter()
+        unverified: set[tuple[str, str, datetime]] = set()
         if not pairs:
-            return pairs
+            return pairs, matched, unverified
         keys = func.unnest(
             bindparam("scope_value_ids", [value_id for _, value_id, _ in pairs],
                       type_=ARRAY(String)),
@@ -3177,16 +3973,18 @@ class WeatherRepository:
         for location_id, value_id, known_at in pairs:
             location = locations.get(location_id)
             fact = facts.get((value_id, known_at))
-            if location is None or fact is None:
-                kept.append((location_id, value_id, known_at))
-                continue
-            scope = alert_scope_of(fact.provider, fact.location_id, fact.payload, location)
+            scope = "matched" if location is None or fact is None else alert_scope_of(
+                fact.provider, fact.location_id, fact.payload, location,
+            )
             if scope == "matched":
-                kept.append((location_id, value_id, known_at))
+                if matched[location_id] < budget:
+                    matched[location_id] += 1
+                    kept.append((location_id, value_id, known_at))
             elif scope == "unverified" and location_id not in unverified_kept:
                 unverified_kept.add(location_id)
+                unverified.add((location_id, value_id, known_at))
                 kept.append((location_id, value_id, known_at))
-        return kept
+        return kept, matched, unverified
 
     @staticmethod
     def _ranked_current_ids(session: Session, stmt: Any) -> Any:
@@ -3306,7 +4104,11 @@ class WeatherRepository:
                     is_forecast = group[0] in ("ultra_short", "short", "mid")
                     is_alert = group[0] == "alert"
                     rows = self._current_value_models_many(
-                        session, location_ids, limit_per_location=budget if is_alert else 1,
+                        # 특보는 구역을 거른 뒤 예산을 적용한다. 다른 구역 복제가 흔하므로 처음부터
+                        # 후보를 예산의 4배까지 읽어 대개 한 번에 끝낸다(모자랄 때만 더 넓힌다).
+                        session, location_ids,
+                        limit_per_location=budget * _ALERT_FIRST_SCAN_FACTOR if is_alert else 1,
+                        alert_budget=budget if is_alert else None,
                         prefer_current=not is_forecast and not is_alert,
                         newest_first=not is_forecast, now=marker_instant,
                         from_at=marker_instant.replace(minute=0, second=0, microsecond=0)
@@ -3324,6 +4126,11 @@ class WeatherRepository:
         # one recent row per location/metric without ranking all append-only
         # revisions.  Keep the generic window-query fallback for SQLite and
         # other test dialects.
+        # 호출자가 준 위치(API는 같은 catalog를 넘긴다)가 없으면 특보 행이 있을 때만 같은
+        # 세션에서 읽는다(연결 하나·특보 없는 묶음은 조회 없음).
+        alert_locations: dict[str, WeatherLocation] | None = (
+            dict(locations) if locations is not None else None
+        )
         with self._session_factory() as session:
             if session.get_bind().dialect.name != "postgresql":
                 return self.latest_values_many(
@@ -3592,12 +4399,35 @@ class WeatherRepository:
                 WeatherValueRow.payload["tmSeq"].as_string(),
                 WeatherValueRow.value_id,
             )
-            alert_ranked = (
+            # 구역 판정(alert_scope_of)이 읽는 필드만 순위 행에 싣는다. payload 전체를
+            # 두 window 정렬에 싣지 않는다(큰 묶음에서 정렬이 디스크로 넘친다).
+            # 없는 키·객체가 아닌 payload/raw의 -> 는 null이라 판정은 전체 payload와 같다.
+            area_keys = ("reg_id", "regId", "area_code", "areaCode", "zone_code", "zoneCode")
+
+            def area_object(source: Any) -> Any:
+                return func.json_build_object(*(
+                    part for key in area_keys
+                    for part in (literal_column(f"'{key}'"), source[key])
+                ))
+
+            alert_area_payload = func.json_build_object(
+                *(part for key in area_keys
+                  for part in (literal_column(f"'{key}'"), WeatherValueRow.payload[key])),
+                literal_column("'raw'"), area_object(WeatherValueRow.payload["raw"]),
+            )
+
+            def build_alert_limited(*, exclude_kma: bool = False) -> Any:
+                return _limited(_ranked(exclude_kma))
+
+            def _ranked(exclude_kma: bool) -> Any:
+                return (
                 select(
                     WeatherValueRow.value_id.label("value_id"),
                     WeatherValueRow.location_id.label("location_id"),
                     WeatherValueRow.target_at.label("target_at"),
                     WeatherValueRow.known_at.label("known_at"),
+                    WeatherValueRow.provider.label("provider"),
+                    alert_area_payload.label("payload"),
                     func.row_number()
                     .over(
                         partition_by=(
@@ -3624,6 +4454,8 @@ class WeatherRepository:
                     true() if providers is None else WeatherValueRow.provider.in_(
                         tuple(dict.fromkeys(providers)),
                     ),
+                    WeatherValueRow.provider.not_in(tuple(sorted(KMA_ALERT_PROVIDERS)))
+                    if exclude_kma else true(),
                     or_(
                         WeatherValueRow.weather_domain
                         == literal("weather_alert", literal_execute=True),
@@ -3640,11 +4472,16 @@ class WeatherRepository:
                     ),
                 )
                 .subquery("marker_alert_values")
-            )
-            alert_limited = (
+                )
+
+            def _limited(alert_ranked: Any) -> Any:
+                return (
                 select(
+                    alert_ranked.c.location_id,
                     alert_ranked.c.value_id,
                     alert_ranked.c.known_at,
+                    alert_ranked.c.provider,
+                    alert_ranked.c.payload,
                     func.row_number()
                     .over(
                         partition_by=alert_ranked.c.location_id,
@@ -3658,66 +4495,126 @@ class WeatherRepository:
                 )
                 .where(alert_ranked.c.revision_rank == 1)
                 .subquery("limited_marker_alert_values")
-            )
-            alerts = (
-                select(WeatherValueRow)
-                .join(
-                    alert_limited,
-                    and_(
-                        WeatherValueRow.value_id == alert_limited.c.value_id,
-                        WeatherValueRow.known_at == alert_limited.c.known_at,
-                    ),
                 )
-                .where(
-                    alert_limited.c.location_rank <= min(limit_per_location, 100),
-                )
-                .order_by(WeatherValueRow.location_id, desc(WeatherValueRow.target_at))
-            )
+
+            alert_limited = build_alert_limited()
             result: dict[str, list[WeatherValue]] = {
                 location_id: [] for location_id in location_ids
             }
             for row in current_rows:
                 result.setdefault(row.location_id, []).append(self._value_model(row))
-            alert_values_by_location: dict[str, list[WeatherValue]] = {}
-            if providers is None:
-                alert_rows = session.scalars(alerts).all()
-            else:
-                # 이벤트별 revision과 기존 상한은 그대로 고른 뒤 key만 먼저
-                # 확정한다. 큰 fact JOIN이 ranking 앞에서 실행되는 것을 막는다.
-                alert_keys = session.execute(select(
-                    alert_limited.c.value_id, alert_limited.c.known_at,
-                ).where(alert_limited.c.location_rank <= min(limit_per_location, 100))).all()
-                alert_rows = []
-                if alert_keys:
-                    keys = (
-                        func.unnest(
-                            bindparam("provider_alert_value_ids",
-                                      [key.value_id for key in alert_keys],
-                                      type_=ARRAY(String)),
-                            bindparam("provider_alert_known_ats",
-                                      [key.known_at for key in alert_keys],
-                                      type_=ARRAY(AwareDateTime())),
-                        ).table_valued("value_id", "known_at")
-                        .render_derived(name="provider_alert_keys")
-                    )
-                    fact = select(WeatherValueRow).where(
-                        WeatherValueRow.value_id == keys.c.value_id,
-                        WeatherValueRow.known_at == keys.c.known_at,
-                        WeatherValueRow.known_at >= min(key.known_at for key in alert_keys),
-                        WeatherValueRow.known_at <= max(key.known_at for key in alert_keys),
-                    ).limit(1).lateral("provider_alert_fact")
-                    fact_row = aliased(WeatherValueRow, fact)
-                    # key당 PK lookup을 강제해 큰 fact 전체와 hash JOIN하지 않는다.
-                    alert_rows = session.scalars(select(fact_row).select_from(
-                        keys.join(fact, true()),
-                    ).order_by(fact_row.location_id, desc(fact_row.target_at))).all()
+            # 다른 구역 복제 특보가 위치별 상한을 채워 이 구역 특보를 밀어내지 않도록, 순위 행을
+            # 받아 구역을 먼저 판정하고 상한은 이 위치 특보에 적용한다(kind 지정 경로와 같은 의미,
+            # #216·#219). 첫 조회는 상한의 4배, 모자란 위치만 _ALERT_SCAN_MAX까지 넓힌다.
+            alert_budget = min(limit_per_location, 100)
 
-            for row in alert_rows:
-                alert_values_by_location.setdefault(row.location_id, []).append(
-                    self._value_model(row)
+            def ranked_alerts(
+                cap: int, only: Sequence[str] | None = None, limited: Any = None,
+            ) -> tuple[
+                list[tuple[str, str, datetime]], Counter[str],
+                set[tuple[str, str, datetime]], Counter[str],
+            ]:
+                source = alert_limited if limited is None else limited
+                query = select(
+                    source.c.location_id, source.c.value_id,
+                    source.c.known_at, source.c.provider,
+                    source.c.payload,
+                ).where(source.c.location_rank <= cap)
+                if only is not None:
+                    query = query.where(source.c.location_id.in_(only))
+                rows = session.execute(query.order_by(
+                    source.c.location_id, source.c.location_rank,
+                )).all()
+                return self._classify_alert_rows(rows, alert_catalog(rows), budget=alert_budget)
+
+            def alert_catalog(rows: Sequence[Any]) -> dict[str, WeatherLocation]:
+                nonlocal alert_locations
+                if alert_locations is None:
+                    if not rows:
+                        return {}
+                    alert_locations = {
+                        row.location_id: self._location_model(row)
+                        for row in session.scalars(select(WeatherLocationRow).where(
+                            WeatherLocationRow.location_id.in_(sorted(set(location_ids))),
+                        )).all()
+                    }
+                return alert_locations
+
+            first_cap = alert_budget * _ALERT_FIRST_SCAN_FACTOR
+            kept, matched, unverified, raw = ranked_alerts(first_cap)
+            crowded = sorted(
+                location_id for location_id in raw
+                if raw[location_id] >= first_cap and matched[location_id] < alert_budget
+            )
+            catalog = alert_locations or {}
+            # 구역 정보가 없는 위치의 KMA 행은 모두 미확인이라 넓혀도 matched가 될 수
+            # 없다. 그 위치는 KMA 밖 제공처만 넓혀 읽고 첫 조회의 미확인 표식은 둔다
+            # (kind 지정 경로와 같다).
+            uncoded = [
+                location_id for location_id in crowded
+                if location_id in catalog and not has_alert_area_codes(catalog[location_id])
+            ]
+            uncoded_set = set(uncoded)
+            coded = [location_id for location_id in crowded if location_id not in uncoded_set]
+            capped = False
+            if coded:
+                wide = ranked_alerts(_ALERT_SCAN_MAX, coded)
+                coded_set = set(coded)
+                kept = [pair for pair in kept if pair[0] not in coded_set] + wide[0]
+                unverified = {pair for pair in unverified if pair[0] not in coded_set} | wide[2]
+                capped |= any(wide[3][location_id] >= _ALERT_SCAN_MAX
+                              and wide[1][location_id] < alert_budget for location_id in coded)
+            if uncoded:
+                wide = ranked_alerts(
+                    _ALERT_SCAN_MAX, uncoded, build_alert_limited(exclude_kma=True),
                 )
-            for location_id, alert_values in alert_values_by_location.items():
+                kept = [
+                    pair for pair in kept if pair[0] not in uncoded_set or pair in unverified
+                ] + wide[0]
+                capped |= any(wide[3][location_id] >= _ALERT_SCAN_MAX
+                              and wide[1][location_id] < alert_budget for location_id in uncoded)
+            if capped:
+                logger.warning(
+                    "weather_marker_alert_scan_cap locations=%d limit=%d",
+                    len(crowded), _ALERT_SCAN_MAX,
+                )
+            alert_rows = []
+            if kept:
+                keys = (
+                    func.unnest(
+                        bindparam("provider_alert_value_ids",
+                                  [value_id for _, value_id, _ in kept],
+                                  type_=ARRAY(String)),
+                        bindparam("provider_alert_known_ats",
+                                  [known_at for _, _, known_at in kept],
+                                  type_=ARRAY(AwareDateTime())),
+                    ).table_valued("value_id", "known_at")
+                    .render_derived(name="provider_alert_keys")
+                )
+                fact = select(WeatherValueRow).where(
+                    WeatherValueRow.value_id == keys.c.value_id,
+                    WeatherValueRow.known_at == keys.c.known_at,
+                    WeatherValueRow.known_at >= min(known_at for _, _, known_at in kept),
+                    WeatherValueRow.known_at <= max(known_at for _, _, known_at in kept),
+                ).limit(1).lateral("provider_alert_fact")
+                fact_row = aliased(WeatherValueRow, fact)
+                # key당 PK lookup을 강제해 큰 fact 전체와 hash JOIN하지 않는다.
+                alert_rows = session.scalars(select(fact_row).select_from(
+                    keys.join(fact, true()),
+                ).order_by(fact_row.location_id, desc(fact_row.target_at))).all()
+
+            scoped: dict[str, list[WeatherValue]] = {}
+            markers: dict[str, list[WeatherValue]] = {}
+            for row in alert_rows:
+                # 미확인 표식 행은 활성 판정(같은 관서·이름 축약)에 섞지 않는다. 섞이면 이 구역
+                # 특보를 지우거나 표식이 사라진다(kind 지정 경로와 같다).
+                key = (row.location_id, row.value_id, row.known_at)
+                target = markers if key in unverified else scoped
+                target.setdefault(row.location_id, []).append(self._value_model(row))
+            for location_id, alert_values in scoped.items():
                 result.setdefault(location_id, []).extend(active_alert_values(alert_values))
+            for location_id, alert_values in markers.items():
+                result.setdefault(location_id, []).extend(alert_values)
             return result
 
     def timeline_many(
@@ -3882,20 +4779,109 @@ class WeatherRepository:
         exact distance and ordering stay in SQL, so a nationwide catalog is
         never materialized and sorted by Python.
         """
+        if limit <= 0:
+            raise ValueError("limit은 양수여야 합니다.")
+        circle = self._nearest_circle(latitude, longitude, radius_km)
+        if circle is None:
+            return []
+        predicates, distance_km = circle
+        with self._session_factory() as session:
+            stmt = (
+                select(WeatherLocationRow, distance_km.label("distance_km"))
+                .where(*predicates)
+                .order_by(distance_km, WeatherLocationRow.location_id)
+                .limit(limit)
+            )
+            return [
+                (self._location_model(row), float(distance))
+                for row, distance in session.execute(stmt).all()
+            ]
+
+    def resolve_locations(
+        self, latitude: float, longitude: float, *, radius_km: float,
+    ) -> tuple[tuple[WeatherLocation, float], list[tuple[WeatherLocation, float]]] | None:
+        """``/v1/weather/resolve``의 기준 위치와 같은 지점의 원천 후보를 SQL에서 고른다.
+
+        기준은 반경 안에서 가장 가까운 측정점(``metadata.measurement_point``가 객체이고
+        ``station_name``이 공백만이 아닌 문자열), 측정점이 없으면 가장 가까운 위치다. 후보는
+        요청 좌표에서 ``max(5, 기준 거리 + 5)``km(요청 반경 이하) 안의 측정점이 아닌 다른
+        위치이며 거리·``location_id`` 순이다. 반경 안의 위치가 없으면 None이다.
+
+        예전에는 반경 안 최대 1만 행을 ORM으로 읽어 Python에서 골랐다(호출 검토 B10). 판정
+        규칙은 API의 ``measurement_point_out``과 같다(공백은 Python ``str.strip()`` 기준).
+        """
+        circle = self._nearest_circle(latitude, longitude, radius_km)
+        if circle is None:
+            return None
+        predicates, distance_km = circle
+        point = _nul_safe_json(WeatherLocationRow.metadata_json)["measurement_point"]
+        station_name = point["station_name"]
+        is_station = func.coalesce(
+            and_(
+                func.json_typeof(point) == "object",
+                func.json_typeof(station_name) == "string",
+                station_name.as_string().regexp_match(_NON_BLANK_PATTERN),
+            ),
+            false(),
+        )
+        anchor = (
+            select(
+                WeatherLocationRow.location_id.label("location_id"),
+                distance_km.label("distance_km"),
+            )
+            .where(*predicates)
+            .order_by(is_station.desc(), distance_km, WeatherLocationRow.location_id)
+            .limit(1)
+            .cte("resolve_anchor")
+        )
+        is_anchor = WeatherLocationRow.location_id == anchor.c.location_id
+        stmt = (
+            select(WeatherLocationRow, distance_km.label("distance_km"))
+            .join(anchor, true())
+            .where(
+                *predicates,
+                or_(
+                    is_anchor,
+                    and_(
+                        distance_km <= func.greatest(5.0, anchor.c.distance_km + 5.0),
+                        not_(is_station),
+                    ),
+                ),
+            )
+            .order_by(is_anchor.desc(), distance_km, WeatherLocationRow.location_id)
+        )
+        with self._session_factory() as session:
+            rows = [
+                (self._location_model(row), float(distance))
+                for row, distance in session.execute(stmt).all()
+            ]
+        if not rows:
+            return None
+        return rows[0], rows[1:]
+
+    @staticmethod
+    def _nearest_circle(
+        latitude: float, longitude: float, radius_km: float,
+    ) -> tuple[list[Any], Any] | None:
+        """반경 원의 SQL 조건(활성·위경도 상자·정확한 거리)과 거리식. 상자가 비면 None."""
         if not all(math.isfinite(value) for value in (latitude, longitude, radius_km)):
             raise ValueError("좌표와 반경은 유한한 숫자여야 합니다.")
         if radius_km <= 0:
             raise ValueError("radius_km은 양수여야 합니다.")
-        if limit <= 0:
-            raise ValueError("limit은 양수여야 합니다.")
 
         earth_km = 6371.0088
         # Haversine uses radians while the catalog stores degrees.
         degrees_per_radian = 180.0 / math.pi
-        latitude_delta = radius_km / earth_km * degrees_per_radian
+        angular_radius = radius_km / earth_km
+        latitude_delta = angular_radius * degrees_per_radian
         cosine = abs(math.cos(math.radians(latitude)))
+        # 선형 각도/cos 근사는 동·서 끝을 작게 잡는다. 최종 거리 검사 전에
+        # 실제 원 안의 지점을 버리지 않도록 구면 원의 경도 극값을 사용한다.
         longitude_delta = (
-            radius_km / (earth_km * max(cosine, 1e-12)) * degrees_per_radian
+            180.0
+            if abs(latitude) + latitude_delta >= 90.0
+            else math.asin(min(1.0, math.sin(angular_radius) / max(cosine, 1e-12)))
+            * degrees_per_radian
         )
         # Catalog constraints are Korea-specific.  Clamping the box to those
         # bounds keeps the composite coordinate index selective at edge
@@ -3905,7 +4891,7 @@ class WeatherRepository:
         min_longitude = max(124.0, longitude - longitude_delta)
         max_longitude = min(132.0, longitude + longitude_delta)
         if min_latitude > max_latitude or min_longitude > max_longitude:
-            return []
+            return None
 
         lat1 = func.radians(latitude)
         lat2 = func.radians(WeatherLocationRow.latitude)
@@ -3922,24 +4908,14 @@ class WeatherRepository:
             * earth_km
             * func.asin(func.sqrt(func.least(haversine_a, 1.0)))
         )
-        with self._session_factory() as session:
-            stmt = (
-                select(WeatherLocationRow, distance_km.label("distance_km"))
-                .where(
-                    WeatherLocationRow.enabled.is_(True),
-                    WeatherLocationRow.latitude >= min_latitude,
-                    WeatherLocationRow.latitude <= max_latitude,
-                    WeatherLocationRow.longitude >= min_longitude,
-                    WeatherLocationRow.longitude <= max_longitude,
-                    distance_km <= radius_km,
-                )
-                .order_by(distance_km, WeatherLocationRow.location_id)
-                .limit(limit)
-            )
-            return [
-                (self._location_model(row), float(distance))
-                for row, distance in session.execute(stmt).all()
-            ]
+        return [
+            WeatherLocationRow.enabled.is_(True),
+            WeatherLocationRow.latitude >= min_latitude,
+            WeatherLocationRow.latitude <= max_latitude,
+            WeatherLocationRow.longitude >= min_longitude,
+            WeatherLocationRow.longitude <= max_longitude,
+            distance_km <= radius_km,
+        ], distance_km
 
     @staticmethod
     def _status_scope_dict(key: SourceKey) -> dict[str, str]:
@@ -4404,6 +5380,7 @@ class WeatherRepository:
             "cutoff": cutoff.isoformat(), "matched_in_batch": 0,
             "pointers_deleted": 0, "facts_deleted": 0,
             "remaining": None, "deferred": False, "last_key": None, "error_class": None,
+            "deferred_reason": None,
         }
         try:
             with self._session_factory.begin() as session:
@@ -4414,7 +5391,9 @@ class WeatherRepository:
                 if not dry_run and not session.scalar(text(
                     "SELECT pg_try_advisory_xact_lock(hashtext('weather_history_purge'))"
                 )):
+                    # 일별 이력 정리(weather_retention_job)가 같은 표를 정리하는 중이다.
                     report["deferred"] = True
+                    report["deferred_reason"] = "history_purge_running"
                     report["elapsed_seconds"] = time.monotonic() - started
                     return report
                 statement = SHORT_FORECAST_CANDIDATES_SQL
@@ -4481,6 +5460,7 @@ class WeatherRepository:
                 matched_in_batch=0, pointers_deleted=0, facts_deleted=0,
                 remaining=None, deferred=True, last_key=None,
                 error_class=type(exc.orig).__name__,
+                deferred_reason=type(exc.orig).__name__,
             )
         report["elapsed_seconds"] = time.monotonic() - started
         return report
@@ -4491,6 +5471,9 @@ class WeatherRepository:
         retention_days: int,
         ahead_days: int = 7,
         prior_unmarked: Sequence[str] = (),
+        sources_after: str | None = None,
+        sources_budget_seconds: float | None = None,
+        purge_sources: bool = True,
     ) -> PurgeReport:
         """Drop the days that have fallen out of the window, and make new ones.
 
@@ -4502,8 +5485,10 @@ class WeatherRepository:
 
         Ingestion never pauses, so every step that needs the fact table
         exclusively is one short transaction for one day, takes its locks up
-        front in the ingest's order, waits for a quiet moment between a few
-        attempts (``_try_partition_ddl``) -- and when it still loses, is
+        front in the ingest's order, waits for a quiet moment before each of a
+        few attempts and gives up a lock wait after ``BRIEF_DDL_LOCK_TIMEOUT_MS``
+        unless only autovacuum is in the way (``_try_partition_ddl``,
+        ``lock_table``) -- and when it still loses, is
         *deferred*: named in the report and retried by the next run, while the
         rest of this run carries on.  Until 2026-10-05 one lost race failed the
         whole run, night after night, and retention stopped without anybody
@@ -4520,6 +5505,9 @@ class WeatherRepository:
            step 3 refuse -- a fact must never vanish from under one.  A location
            that stopped reporting therefore loses its current value once its
            last reading ages out, which is what "we keep N days" means.
+           keyset batch(``HISTORY_PURGE_BATCH_ROWS``)마다 commit한다(2026-11-24 L4,
+           ``_run_history_purge_batches``). batch가 끝내 lock/문장 상한에 지면
+           (``pointers_deferred``) 이번 실행은 만료 일자를 떼지 않고 연기한다.
         3. Detach the expired dated partitions, oldest first, one per
            transaction, and drop each in a transaction of its own (the drop
            locks the source-record and location tables exclusively; see
@@ -4530,15 +5518,28 @@ class WeatherRepository:
            while writers carry on.  A detached table whose drop was deferred
            is found again by name (``detached_leftovers``).
         4. Delete the source records nothing cites any more.  They are not
-           partitioned -- they are small -- so they are still deleted.
+           partitioned -- they are small -- so they are still deleted, in the
+           same keyset batches as step 2; a batch that keeps losing leaves the
+           rest to the next run (``sources_deferred``).
+           run에 연결된 원천은 지우지 않으므로 후보는 오래된 원천 이력 거의 전부다. 한 실행은
+           ``sources_after`` 뒤부터 ``sources_budget_seconds``(기본
+           ``HISTORY_SOURCE_PURGE_BUDGET_SECONDS``)만큼 읽고, 다음 실행이 이어 읽을 위치를
+           ``sources_resume_after``로 돌려준다(끝까지 읽었으면 None).
+           ``purge_sources=False``면 이 단계를 읽지 않고 건너뛴다(지운·읽은 수 0, 위치는
+           ``sources_after`` 그대로).
 
         ``prior_unmarked`` is the previous run's ``partitions_unmarked``: days
         it missed but could not mark.  They count as marked, so a second miss
         is still overdue (the Dagster asset reads them back from that run's
-        record).
+        record).  ``sources_after``도 같은 기록에서 앞 실행의
+        ``sources_resume_after``를 읽어 넘긴다.
         """
         if retention_days <= 0:
             raise ValueError("retention_days는 1 이상이어야 합니다.")
+        if sources_after is not None and (not isinstance(sources_after, str) or not sources_after):
+            raise ValueError("sources_after는 비어 있지 않은 원천 키여야 합니다.")
+        if sources_budget_seconds is None:
+            sources_budget_seconds = HISTORY_SOURCE_PURGE_BUDGET_SECONDS
         cutoff = kst_now() - timedelta(days=retention_days)
         today = kst_now().date()
         self._deferrals_in_a_row = dict.fromkeys(PARTITION_DDL_BREAKERS, 0)
@@ -4547,56 +5548,34 @@ class WeatherRepository:
         )
         with self.engine.connect() as connection:
             forward_days = forward_partition_days(connection, today=today)
-        with self._session_factory.begin() as session:
-            session.execute(
-                text("SELECT pg_advisory_xact_lock(hashtext('weather_history_purge'))")
-            )
-            pointers = session.execute(
-                text(
-                    "DELETE FROM weather_current_values cv WHERE cv.known_at < :cutoff "
-                    "AND NOT EXISTS (SELECT 1 FROM weather_values wv "
-                    "WHERE wv.value_id = cv.value_id AND wv.known_at = cv.known_at AND "
-                    + SHORT_FORECAST_PREDICATE.replace("provider =", "wv.provider =")
-                    .replace("dataset_key =", "wv.dataset_key =")
-                    .replace("weather_domain =", "wv.weather_domain =")
-                    .replace("forecast_style =", "wv.forecast_style =")
-                    .replace("valid_at IS", "wv.valid_at IS")
-                    + " AND wv.valid_at >= :short_cutoff)"
-                ),
-                {"cutoff": cutoff, "short_cutoff": short_forecast_cutoff(kst_now())},
-            ).rowcount
+        pointers, pointers_complete = self._purge_expired_pointers(cutoff)
+        # 남은 포인터가 가리키는 fact를 떼어 내면 FK 검증이 그 포인터를 한 번의 상한 없는
+        # DELETE(``delete_dangling_projection_rows``)로 지우게 된다. 포인터 정리를 끝내지 못한
+        # 밤에는 만료 일자를 떼지 않고 다음 실행에 맡긴다(이미 떼어 둔 표의 DROP은 계속한다).
         dropped, deferred, overdue, unmarked, retained = self._drop_expired_partitions(
-            cutoff.date(), prior_unmarked=frozenset(prior_unmarked)
+            cutoff.date(), prior_unmarked=frozenset(prior_unmarked), detach=pointers_complete
         )
         validation_deferred = not self._validate_fact_foreign_keys()
         with self._session_factory.begin() as session:
             session.execute(
                 text("SELECT pg_advisory_xact_lock(hashtext('weather_history_purge'))")
             )
-            # A detached table whose drop was deferred still holds facts that
-            # cite source records (ON DELETE RESTRICT), and the purge looks
-            # only at weather_values: those sources wait for the run that
-            # drops the table; every other expired source goes now.  The names
-            # come from the catalog and match weather_values_[0-9]{8}.  The
-            # operator swap's old DEFAULT, left detached when its drop did not
-            # commit, holds its sources the same way until the script is re-run.
-            holding = [name for name, _ in detached_leftovers(session.connection())]
-            if detached_default_present(session.connection()):
-                holding.append(DETACHED_DEFAULT)
-            held = "".join(
-                f' AND NOT EXISTS (SELECT 1 FROM "{name}" lv '
-                "WHERE lv.source_record_key = sr.source_record_key)"
-                for name in holding
-            )
             # Only for this transaction, and only DELETE: see PURGE_GUC.
             session.execute(text(f"SET LOCAL {PURGE_GUC} = 'on'"))
             from .alert_event_store import purge_alert_events
 
             alert_events_deleted = purge_alert_events(session, cutoff=cutoff)
-            sources = session.execute(
-                text(PURGE_SOURCE_RECORDS_SQL + held), {"cutoff": cutoff}
-            ).rowcount
-            stranded = default_partition_rows(session.connection())
+        sources = (
+            self._purge_unreferenced_sources(
+                cutoff, after=sources_after, budget_seconds=sources_budget_seconds
+            )
+            if purge_sources
+            else _HistoryPurgeProgress(
+                deleted=0, scanned=0, complete=False, deferred=False, resume_after=sources_after,
+            )
+        )
+        with self.engine.connect() as connection:
+            stranded = default_partition_rows(connection)
         report = PurgeReport(
             cutoff=cutoff,
             partitions_created=tuple(created),
@@ -4608,8 +5587,12 @@ class WeatherRepository:
             partitions_unmarked=tuple(unmarked),
             foreign_key_validation_deferred=validation_deferred,
             partition_ddl_stopped=self._ddl_stopped(),
-            pointers_deleted=int(pointers or 0),
-            sources_deleted=int(sources or 0),
+            pointers_deleted=pointers,
+            pointers_deferred=not pointers_complete,
+            sources_deleted=sources.deleted,
+            sources_deferred=sources.deferred,
+            sources_scanned=sources.scanned,
+            sources_resume_after=sources.resume_after,
             alert_events_deleted=alert_events_deleted,
             rows_outside_any_partition=stranded,
             default_floor=floor,
@@ -4617,6 +5600,146 @@ class WeatherRepository:
         )
         observe_history_purged(len(dropped), report.sources_deleted)
         return report
+
+    def _purge_expired_pointers(self, cutoff: datetime) -> tuple[int, bool]:
+        """만료 일자를 가리키는 현재값 포인터를 keyset batch로 지운다(``pointer_purge_sql``).
+
+        ``(지운 수, 끝까지 했는지)``를 돌려준다. 보존 기준 시각(최근 6시간)은 실행 동안 고정한다.
+        """
+        short_cutoff = short_forecast_cutoff(kst_now())
+
+        def batch(
+            session: Session, after: tuple[datetime, str] | None
+        ) -> tuple[int, tuple[datetime, str] | None, int]:
+            params: dict[str, Any] = {"cutoff": cutoff, "short_cutoff": short_cutoff}
+            if after is not None:
+                params["after_at"], params["after_key"] = after
+            matched, last_at, last_key, removed = session.execute(
+                text(pointer_purge_sql(resume=after is not None)), params
+            ).one()
+            last = None if last_key is None else (last_at, last_key)
+            return int(matched), last, int(removed)
+
+        progress = self._run_history_purge_batches("pointers", batch)
+        return progress.deleted, progress.complete
+
+    def _purge_unreferenced_sources(
+        self, cutoff: datetime, *, after: str | None = None, budget_seconds: float | None = None
+    ) -> _HistoryPurgeProgress:
+        """아무것도 인용하지 않는 만료 원천 기록을 keyset batch로 지운다(``source_purge_sql``).
+
+        ``after`` 뒤부터 읽고, ``budget_seconds``가 지나면 batch 경계에서 멈춰 다음 실행이 이어
+        읽을 위치를 돌려준다(``HISTORY_SOURCE_PURGE_BUDGET_SECONDS``의 이유). 못 지운 나머지는
+        다음 실행이 지운다.
+        """
+
+        def batch(session: Session, after: str | None) -> tuple[int, str | None, int]:
+            connection = session.connection()
+            # A detached table whose drop was deferred still holds facts that
+            # cite source records (ON DELETE RESTRICT), and the purge looks
+            # only at weather_values: those sources wait for the run that
+            # drops the table; every other expired source goes now.  The names
+            # come from the catalog and match weather_values_[0-9]{8}.  The
+            # operator swap's old DEFAULT, left detached when its drop did not
+            # commit, holds its sources the same way until the script is re-run.
+            # batch마다 advisory lock 아래에서 다시 읽는다. batch 사이에 운영자 교체가
+            # 끼어들 수 있다.
+            holding = [name for name, _ in detached_leftovers(connection)]
+            if detached_default_present(connection):
+                holding.append(DETACHED_DEFAULT)
+            held = "".join(
+                f' AND NOT EXISTS (SELECT 1 FROM "{name}" lv '
+                "WHERE lv.source_record_key = sr.source_record_key)"
+                for name in holding
+            )
+            # Only for this transaction, and only DELETE: see PURGE_GUC.
+            session.execute(text(f"SET LOCAL {PURGE_GUC} = 'on'"))
+            params: dict[str, Any] = {"cutoff": cutoff}
+            if after is not None:
+                params["after"] = after
+            matched, last, removed = session.execute(
+                text(source_purge_sql(resume=after is not None, held=held)), params
+            ).one()
+            return int(matched), last, int(removed)
+
+        deadline = None if budget_seconds is None else time.monotonic() + budget_seconds
+        return self._run_history_purge_batches("sources", batch, after=after, deadline=deadline)
+
+    def _run_history_purge_batches(
+        self,
+        step: str,
+        batch: Callable[[Session, Any], tuple[int, Any, int]],
+        *,
+        after: Any = None,
+        deadline: float | None = None,
+    ) -> _HistoryPurgeProgress:
+        """``batch``를 keyset 위치를 넘기며 batch마다 짧은 transaction으로 돌린다(L4).
+
+        각 transaction은 예전처럼 ``weather_history_purge`` advisory lock을 먼저 기다려
+        잡고(운영자 DEFAULT 교체·단기예보 정리와 겹치지 않게), 그 뒤에만 문장 10초·lock 1초
+        상한을 건다. lock 대기에 상한을 먼저 걸면 advisory lock 대기까지 1초에 끊긴다. batch는
+        ``(후보 수, 마지막 후보 키, 지운 수)``를 돌려준다. lock/statement timeout·deadlock
+        (``_SHORT_RETENTION_DEFERRABLE``)에 진 batch는 rollback되고 같은 위치에서
+        ``HISTORY_PURGE_BATCH_ATTEMPTS``번까지 다시 한다. 그래도 지면 앞 batch의 commit은 그대로
+        두고 ``deferred``로 멈춘다. 다른 오류는 전파한다.
+
+        ``after``에서 읽기 시작한다. ``deadline``(``time.monotonic()`` 기준)이 지나면 batch
+        하나를 commit한 경계에서 멈춘다(한 실행에 batch 하나는 늘 한다). 멈춘 경우
+        ``resume_after``가 다음 실행이 이어 읽을 위치다. 연기면 진 batch의 시작 위치라 다음
+        실행이 그 batch부터 다시 한다.
+        """
+        deleted = 0
+        scanned = 0
+        batches = 0
+        while True:
+            outcome: tuple[int, Any, int] | None = None
+            statement_limit = f"{int(HISTORY_PURGE_STATEMENT_TIMEOUT_MS)}ms"
+            lock_limit = f"{int(HISTORY_PURGE_LOCK_TIMEOUT_MS)}ms"
+            for attempt in range(1, HISTORY_PURGE_BATCH_ATTEMPTS + 1):
+                try:
+                    with self._session_factory.begin() as session:
+                        session.execute(text(
+                            "SELECT pg_advisory_xact_lock(hashtext('weather_history_purge'))"
+                        ))
+                        session.execute(text(f"SET LOCAL statement_timeout = '{statement_limit}'"))
+                        session.execute(text(f"SET LOCAL lock_timeout = '{lock_limit}'"))
+                        outcome = batch(session, after)
+                    break
+                except OperationalError as exc:
+                    sqlstate = getattr(getattr(exc, "orig", None), "sqlstate", None)
+                    if sqlstate not in _SHORT_RETENTION_DEFERRABLE:
+                        raise
+                    if attempt == HISTORY_PURGE_BATCH_ATTEMPTS:
+                        logger.warning(
+                            "weather_history_purge_deferred step=%s batches=%s deleted=%s "
+                            "sqlstate=%s",
+                            step, batches, deleted, sqlstate,
+                        )
+                        return _HistoryPurgeProgress(
+                            deleted=deleted, scanned=scanned, complete=False, deferred=True,
+                            resume_after=after,
+                        )
+                    time.sleep(HISTORY_PURGE_RETRY_SECONDS * 2 ** (attempt - 1))
+            assert outcome is not None
+            matched, last, removed = outcome
+            batches += 1
+            deleted += removed
+            scanned += matched
+            if matched < HISTORY_PURGE_BATCH_ROWS or last is None:
+                return _HistoryPurgeProgress(
+                    deleted=deleted, scanned=scanned, complete=True, deferred=False,
+                    resume_after=None,
+                )
+            after = last
+            if deadline is not None and time.monotonic() >= deadline:
+                logger.info(
+                    "weather_history_purge_budget_reached step=%s batches=%s deleted=%s",
+                    step, batches, deleted,
+                )
+                return _HistoryPurgeProgress(
+                    deleted=deleted, scanned=scanned, complete=False, deferred=False,
+                    resume_after=after,
+                )
 
     def _partition_ddl(self, step: Callable[[Connection], _T]) -> _T:
         """Run one partition-DDL transaction, retrying a lost lock race.
@@ -4640,6 +5763,7 @@ class WeatherRepository:
         *,
         breaker: str,
         quiet_on: tuple[str, ...] = _PARTITION_DDL_HOT_TABLES,
+        quiet_first: bool = True,
     ) -> tuple[bool, _T | None]:
         """``_partition_ddl`` that returns ``(False, None)`` instead of raising
         when every attempt lost its lock race: the step is deferred.
@@ -4648,10 +5772,15 @@ class WeatherRepository:
         ``breaker`` (``PARTITION_DDL_BREAKERS``) the run stops trying that
         kind of step: every later one is deferred without an attempt.  The
         other breaker's steps carry on.
+
+        ``quiet_first=False``는 수집·reader와 충돌하는 lock을 보통 잡지 않는 단계(이미 floor가
+        있는 DEFAULT 확인, SHARE UPDATE EXCLUSIVE의 VALIDATE)에서 첫 시도 앞의 대기를 건너뛴다.
         """
         if self._ddl_stopped(breaker):
             return False, None
-        done, result, _ = self._attempt_partition_ddl(step, quiet_on=quiet_on)
+        done, result, _ = self._attempt_partition_ddl(
+            step, quiet_on=quiet_on, quiet_first=quiet_first
+        )
         counts: dict[str, int] = self.__dict__.setdefault("_deferrals_in_a_row", {})
         counts[breaker] = 0 if done else counts.get(breaker, 0) + 1
         return done, result
@@ -4667,10 +5796,13 @@ class WeatherRepository:
         step: Callable[[Connection], _T],
         *,
         quiet_on: tuple[str, ...] = _PARTITION_DDL_HOT_TABLES,
+        quiet_first: bool = True,
     ) -> tuple[bool, _T | None, OperationalError | None]:
         last: OperationalError | None = None
         for attempt in range(1, PARTITION_DDL_ATTEMPTS + 1):
-            if attempt > 1:
+            # 첫 시도 앞에서도 조용한 순간을 기다린다(L3): 눈먼 첫 시도는 열린 수집 뒤에
+            # 줄을 서고, 그동안 뒤에 온 지도 reader를 자기 뒤에 세운다.
+            if attempt > 1 or quiet_first:
                 self._await_quiet_tables(PARTITION_DDL_RETRY_SECONDS, quiet_on)
             try:
                 with self.engine.begin() as connection:
@@ -4678,6 +5810,8 @@ class WeatherRepository:
                         text("SELECT pg_advisory_xact_lock(hashtext('weather_history_purge'))")
                     )
                     return True, step(connection), None
+            except PartitionRecheckTimedOut as exc:
+                last = exc.error
             except OperationalError as exc:
                 if not is_lock_conflict(exc):
                     raise
@@ -4713,6 +5847,8 @@ class WeatherRepository:
         done, floor = self._try_partition_ddl(
             lambda connection: self._forward_floor(connection, start=start),
             breaker="forward",
+            # floor가 있으면 표 lock 없는 catalog 읽기다(없는 새 DB에서만 lock을 잡는다).
+            quiet_first=False,
         )
         if not done:
             # Only reachable while DEFAULT has no floor yet (a fresh database):
@@ -4769,7 +5905,7 @@ class WeatherRepository:
 
     @staticmethod
     def _create_forward_day(connection: Connection, day: date) -> list[str]:
-        lock_for_partition_ddl(connection)
+        lock_for_partition_ddl(connection, brief=True)
         return ensure_partitions(connection, start=day, end=day)
 
     @staticmethod
@@ -4794,7 +5930,7 @@ class WeatherRepository:
         return created, floor
 
     def _drop_expired_partitions(
-        self, cutoff: date, *, prior_unmarked: frozenset[str] = frozenset()
+        self, cutoff: date, *, prior_unmarked: frozenset[str] = frozenset(), detach: bool = True
     ) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
         """Detach and drop each expired day.
 
@@ -4809,6 +5945,9 @@ class WeatherRepository:
         and is *overdue* when an earlier run had marked it or listed it in
         ``prior_unmarked``; a mark that could not be written is returned in
         ``unmarked`` for the next run.
+
+        ``detach=False``(포인터 정리를 끝내지 못한 실행)이면 이미 떼어 둔 표의 DROP만 하고 만료
+        일자는 떼지 않는다. 그 날들은 할 일이었으므로 표시되고 다음 실행도 놓치면 overdue다.
         """
         with self.engine.connect() as connection:
             leftovers = [
@@ -4855,6 +5994,10 @@ class WeatherRepository:
         for name in expired:
             if held:
                 missed(name, due=False)
+                continue
+            if not detach:
+                # 포인터 정리를 끝내지 못했다(``pointers_deferred``). 그 날은 할 일이었고 못 했다.
+                missed(name)
                 continue
             try:
                 done, detached = self._try_partition_ddl(
@@ -4910,8 +6053,16 @@ class WeatherRepository:
         return marked_before, False
 
     @staticmethod
-    def _preserve_short_forecast_partition(connection: Connection, name: str) -> None:
-        """보존할 valid_at이 있거나 조회가 실패하면 partition을 삭제하지 않는다."""
+    def _preserve_short_forecast_partition(
+        connection: Connection,
+        name: str,
+        *,
+        cap_ms: int = PARTITION_GUARD_STATEMENT_TIMEOUT_MS,
+    ) -> None:
+        """보존할 valid_at이 있거나 조회가 실패하면 partition을 삭제하지 않는다.
+
+        문장 상한은 기존 ``statement_timeout``과 ``cap_ms`` 중 작은 쪽이다.
+        """
         # catalog 날짜 이름과 정본 DEFAULT 이름 이외의 식별자는 허용하지 않는다.
         dated = (
             name.startswith("weather_values_")
@@ -4928,8 +6079,8 @@ class WeatherRepository:
             not isinstance(previous, str) or type(milliseconds) is not int or milliseconds < 0
         ):
             raise RuntimeError("기존 statement_timeout을 확인할 수 없습니다.")
-        # 0은 무제한이다. 이미5초보다 작은 예산이면 그 예산도 늘리지 않는다.
-        cap = min(milliseconds, 5000) if milliseconds else 5000
+        # 0은 무제한이다. 이미 cap_ms보다 작은 예산이면 그 예산도 늘리지 않는다.
+        cap = min(milliseconds, int(cap_ms)) if milliseconds else int(cap_ms)
         connection.execute(text(f"SET LOCAL statement_timeout = '{cap}ms'"))
         retained = connection.scalar(
             text(
@@ -4949,22 +6100,57 @@ class WeatherRepository:
 
     @staticmethod
     def _detach_expired(connection: Connection, name: str) -> bool:
+        """Detach one expired day; ``False`` if another run already did.
+
+        단기예보 보존 검사는 ACCESS EXCLUSIVE 전에 한다(2026-11-24 L1). 그 전에는 부모·
+        projection을 잡은 채 상한 5초의 EXISTS를 돌려 지도 읽기를 그만큼 세웠다. 이 검사는
+        그 날 파티션의 ACCESS SHARE만 잡으므로 수집·reader 누구도 막지 않고, 보존 대상이면
+        표 lock 없이 끝난다(``ShortForecastPartitionRetained``).
+
+        검사와 lock 사이에 그 날짜로 새 단기예보가 들어올 수 있으므로(늦은 재수집) lock 뒤에
+        같은 검사를 짧은 상한으로 한 번 더 한다. lock을 쥔 뒤에는 새 행이 들어올 수 없어 이
+        재확인 결과가 DETACH까지 유지된다.
+        """
         if name not in {partition for partition, _ in existing_partitions(connection)}:
             return False  # another run got there first
-        lock_for_partition_ddl(connection, drop_foreign_keys=True)
         WeatherRepository._preserve_short_forecast_partition(connection, name)
+        lock_for_partition_ddl(connection, drop_foreign_keys=True, brief=True)
+        WeatherRepository._recheck_short_forecast_partition(connection, name)
         keys = drop_foreign_keys_into_facts(connection)
         detach_partition(connection, name)
         readd_foreign_keys_not_valid(connection, keys)
         return True
 
     @staticmethod
+    def _recheck_short_forecast_partition(connection: Connection, name: str) -> None:
+        """lock을 쥔 뒤의 보존 재확인. 상한을 넘기면 ``PartitionRecheckTimedOut``."""
+        try:
+            WeatherRepository._preserve_short_forecast_partition(
+                connection, name, cap_ms=PARTITION_RECHECK_STATEMENT_TIMEOUT_MS
+            )
+        except OperationalError as exc:
+            if getattr(getattr(exc, "orig", None), "sqlstate", None) != "57014":
+                raise
+            raise PartitionRecheckTimedOut(name, exc) from exc
+
+    @staticmethod
     def _drop_detached(connection: Connection, name: str) -> bool:
+        """Drop one detached day; ``False`` if it is gone already.
+
+        보존 검사는 참조 표(``weather_source_records``·``weather_locations``)의 ACCESS
+        EXCLUSIVE 전에 한다(2026-11-24 L2). 그 전에는 지도 API가 읽는 ``weather_locations``까지
+        잡은 채 상한 5초의 EXISTS를 돌렸다. 떼어낸 표에는 수집이 쓰지 않지만, 검사 전에 그 표만
+        SHARE로 잠가 쓰기를 막아 검사 결과가 DROP까지 유지되게 한다. SHARE는 읽기와 FK 검사의
+        KEY SHARE를 막지 않고 API는 떼어낸 표를 읽지 않는다. 그 표를 autovacuum이 처리 중이면
+        여기서(뜨거운 lock 없이) 기다린다.
+        """
         if name not in {table for table, _ in detached_leftovers(connection)}:
             return False
-        lock_for_detached_drop(connection)
-        connection.execute(text(f'LOCK TABLE "{name}" IN ACCESS EXCLUSIVE MODE'))
+        set_ddl_timeouts(connection, lock_timeout_ms=BRIEF_DDL_LOCK_TIMEOUT_MS)
+        lock_table(connection, name, "SHARE", brief=True)
         WeatherRepository._preserve_short_forecast_partition(connection, name)
+        lock_for_detached_drop(connection, brief=True)
+        lock_table(connection, name, "ACCESS EXCLUSIVE", brief=True)
         drop_detached_partition(connection, name)
         return True
 
@@ -4983,7 +6169,10 @@ class WeatherRepository:
         for _ in range(2):
             try:
                 done, _validated = self._try_partition_ddl(
-                    validate_foreign_keys_into_facts, breaker="retention"
+                    validate_foreign_keys_into_facts,
+                    breaker="retention",
+                    # SHARE UPDATE EXCLUSIVE: 수집·reader와 충돌하지 않아 기다릴 이유가 없다.
+                    quiet_first=False,
                 )
                 return done
             except OperationalError as exc:
@@ -5058,16 +6247,7 @@ class WeatherRepository:
         with self._session_factory.begin() as session:
             if timeout_ms is not None:
                 # 특보 cleanup만 제한하며 기존 호출자의 더 엄격한 설정은 유지한다.
-                limits = dict(session.execute(text(
-                    "SELECT name,setting::bigint FROM pg_settings "
-                    "WHERE name IN ('lock_timeout','statement_timeout')"
-                )).all())
-                for name, inherited in limits.items():
-                    limit = min(inherited or timeout_ms, timeout_ms)
-                    session.execute(
-                        text("SELECT set_config(:name,:value,true)"),
-                        {"name": name, "value": f"{limit}ms"},
-                    )
+                self._limit_transaction_waits(session, timeout_ms)
             result = session.execute(
                 update(SyncRunRow)
                 .where(SyncRunRow.run_id == run_id, SyncRunRow.status == "running")
@@ -5101,15 +6281,45 @@ class WeatherRepository:
             )
         return finished
 
+    @staticmethod
+    def _limit_transaction_waits(session: Session, timeout_ms: int) -> None:
+        """이 transaction의 lock·statement 대기를 ``timeout_ms`` 안으로 묶는다.
+
+        ``set_config(..., true)``는 transaction 범위라 끝나면 원래 값으로 돌아간다. 이미 더
+        엄격한 session 설정은 그대로 둔다.
+        """
+        limits = dict(session.execute(text(
+            "SELECT name,setting::bigint FROM pg_settings "
+            "WHERE name IN ('lock_timeout','statement_timeout')"
+        )).all())
+        for name, inherited in limits.items():
+            limit = min(inherited or timeout_ms, timeout_ms)
+            session.execute(
+                text("SELECT set_config(:name,:value,true)"),
+                {"name": name, "value": f"{limit}ms"},
+            )
+
     def list_sync_runs(
         self,
         *,
         limit: int = 50,
         provider: str | None = None,
         dataset_key: str | None = None,
+        timeout_ms: int | None = None,
     ) -> list[SyncRun]:
-        """Newest first, optionally one provider/dataset's runs only."""
+        """Newest first, optionally one provider/dataset's runs only.
+
+        ``timeout_ms``를 주면 조회의 lock·statement 대기를 그 안으로 묶는다. schedule 평가처럼
+        멈추면 안 되는 호출자가 잠금 대기를 예외로 받게 한다.
+        """
+        if timeout_ms is not None and (
+            isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int)
+            or not 1 <= timeout_ms <= 30000
+        ):
+            raise ValueError("sync run 조회 timeout_ms는1..30000 정수여야 합니다.")
         with self._session_factory() as session:
+            if timeout_ms is not None:
+                self._limit_transaction_waits(session, timeout_ms)
             stmt = select(SyncRunRow)
             if provider is not None:
                 stmt = stmt.where(SyncRunRow.provider == provider)

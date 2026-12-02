@@ -1,21 +1,45 @@
-import type { Metadata } from "next";
+/**
+ * Next.js 16 App Router 루트 레이아웃 — kor-travel-map admin `src/app/layout.tsx`와 같은 구조.
+ *
+ * - 셸(components/admin-shell.tsx → @kor-travel/ui AdminShell)은 페이지마다 감싼다. 로그인 화면은 셸 없이 렌더한다.
+ * - 서체: 본문/UI = Pretendard Variable(@kor-travel/tokens/font.css), mono = Geist Mono(next/font).
+ */
 
-import { AdminShell } from "@/components/admin-shell";
+import type { Metadata } from "next";
+import { Geist_Mono } from "next/font/google";
+import type { ReactNode } from "react";
+
+import { ConfirmDialogProvider } from "@/components/confirm-dialog";
+import { Toaster } from "@/components/ui/sonner";
+import { cn } from "@/lib/utils";
+import { AppQueryClientProvider } from "@/providers/query-client-provider";
+
+import "@kor-travel/tokens/font.css";
 import "./globals.css";
 
+const geistMono = Geist_Mono({
+  subsets: ["latin"],
+  variable: "--font-geist-mono",
+});
+
 export const metadata: Metadata = {
-  title: {
-    default: "Weather Scraper Admin UI",
-    template: "%s · Weather Scraper Admin UI",
-  },
-  description: "Weather Scraper 운영·수집 관리 화면",
+  // 탭 제목은 영역 이름만 둔다(페이지 제목 "날씨 - <페이지>"는 상단 바 h1).
+  title: "날씨",
+  description: "날씨 데이터 운영·수집 관리 화면",
 };
 
-export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+interface RootLayoutProps {
+  children: ReactNode;
+}
+
+export default function RootLayout({ children }: RootLayoutProps) {
   return (
-    <html lang="ko">
+    <html lang="ko" className={cn("font-sans", geistMono.variable)}>
       <body>
-        <AdminShell>{children}</AdminShell>
+        <AppQueryClientProvider>
+          <ConfirmDialogProvider>{children}</ConfirmDialogProvider>
+          <Toaster position="top-right" />
+        </AppQueryClientProvider>
       </body>
     </html>
   );

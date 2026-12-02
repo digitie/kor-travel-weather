@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import hmac
 import logging
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from time import perf_counter
 from uuid import uuid4
 
@@ -14,11 +15,17 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse, Response
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from kortravelweather.detail_store import DetailStateStore, DetailStoreError
+from kortravelweather.detail_store import make_client as make_detail_client
+from kortravelweather.export_cancellation import install_export_cancellation
 from kortravelweather.export_page_cache import ExportPageCache
+from kortravelweather.export_read_cache import SnapshotMetadataCache
 from kortravelweather.export_selection_cache import ExportSelectionCache
 from kortravelweather.metrics import (
     change_http_in_flight,
@@ -29,14 +36,25 @@ from kortravelweather.metrics import (
     observe_metric_error,
     oldest_partition_age_exposition,
 )
+from kortravelweather.read_performance import ReadTrace, read_trace
 from kortravelweather.repository import WeatherRepository, repository_from_settings
 from kortravelweather.settings import WeatherSettings, get_settings
 
 from . import __version__
+from .auth import SERVICE_READ_TOKEN_HEADER
+from .db_errors import driver_error_name, is_connection_loss, sqlstate
+from .prewarm import ApiPrewarm, PrewarmState, ReadinessOut, RequestActivity, stop_prewarm
+from .read_limits import (
+    PublicReadBusy,
+    PublicReadTimeout,
+    install_public_read_limits,
+    public_read_deadline,
+)
 from .response import Problem, request_id
 from .routers.alert_events import router as alert_event_router
 from .routers.service_exports import router as service_export_router
-from .routers.weather import admin_router, router
+from .routers.service_weather import router as service_weather_router
+from .routers.weather import add_marker_compact_schema, admin_router, router
 
 logger = logging.getLogger(__name__)
 
@@ -69,8 +87,16 @@ class RequestContextMiddleware:
     그러면 지도 이동으로 취소된 marker 배치도 limiter 뒤에서 DB 조회를 시작한다.
     """
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        public_read_timeout_seconds: float = 15,
+        activity: RequestActivity | None = None,
+    ) -> None:
         self.app = app
+        self.public_read_timeout_seconds = public_read_timeout_seconds
+        # 시작 warmup이 사용자 요청과 겹치면 물러나도록 ``/v1/*`` 처리 중 수를 센다.
+        self.activity = activity
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -92,9 +118,26 @@ class RequestContextMiddleware:
                 headers["x-duration-ms"] = str(max(0, int((perf_counter() - started) * 1000)))
             await send(message)
 
+        path = scope.get("path", "")
+        public = path.startswith("/v1/weather/")
+        trace = ReadTrace("public", "public") if public else None
+        # 점검(/health·/ready·/version·/metrics)과 문서는 세지 않는다.
+        counted = self.activity if path.startswith("/v1/") else None
+        if counted is not None:
+            counted.active += 1
         try:
-            await self.app(scope, receive, send_with_context)
+            if public:
+                with public_read_deadline(self.public_read_timeout_seconds), read_trace(trace):
+                    await self.app(scope, receive, send_with_context)
+            else:
+                await self.app(scope, receive, send_with_context)
         finally:
+            if counted is not None:
+                counted.active -= 1
+            if trace is not None:
+                # DB 연결 단절 503은 지연(timeout)과 구분해 error로 남긴다.
+                outcome = scope["state"].get("public_read_outcome")
+                trace.finish(outcome=outcome or ("timeout" if status_code == 503 else "ok"))
             # Do not count scrapes themselves: Prometheus polling must not
             # make request volume grow when it observes the request metric.
             if scope.get("path") != "/metrics":
@@ -127,6 +170,19 @@ def _problem(
     return JSONResponse(status_code=status, content=body, media_type="application/problem+json")
 
 
+def _detail_store(settings: WeatherSettings) -> DetailStateStore | None:
+    """ADR-107 상세 상태 Valkey store. 미설정·URL 오류면 None(그 표면은 DB에서 읽는다).
+
+    연결은 첫 요청 때 맺으므로 Valkey가 죽어 있어도 API 기동은 막지 않는다.
+    """
+    try:
+        client = make_detail_client(settings)
+    except DetailStoreError as exc:
+        logger.warning("weather_detail_store_disabled reason=%s", exc.failure_kind)
+        return None
+    return DetailStateStore(client) if client is not None else None
+
+
 def create_app(
     settings: WeatherSettings | None = None,
     repository: WeatherRepository | None = None,
@@ -137,23 +193,63 @@ def create_app(
         # starts an unauthenticated admin surface.
         runtime_settings.require_admin_token()
         runtime_settings.require_metrics_token()
+        runtime_settings.require_service_read_token()
     runtime_repository = repository or repository_from_settings(runtime_settings)
+    detail_store = _detail_store(runtime_settings)
+    prewarm_state = PrewarmState()
+    request_activity = RequestActivity()
+    # 실제 repository에서만 켠다. repository double을 넘기는 시험·하위 통합에는 DB가 없다.
+    prewarm_enabled = runtime_settings.api_prewarm_active and isinstance(
+        runtime_repository, WeatherRepository
+    )
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        # 포트 열기를 막지 않는다. warmup은 별도 task로 돌고 /ready가 그 상태를 보인다.
+        task = None
+        if prewarm_enabled:
+            task = ApiPrewarm(
+                runtime_repository,
+                state=prewarm_state,
+                activity=request_activity,
+                marker_limiter=app.state.marker_limiter,
+                auth_limiter=app.state.auth_limiter,
+            ).start()
+        try:
+            yield
+        finally:
+            if task is not None:
+                await stop_prewarm(task)
+
     api = FastAPI(
         title="kor-travel-weather API",
         version=__version__,
         description="Provider-independent Korean weather facts and forecasts.",
+        lifespan=lifespan,
     )
     api.state.settings = runtime_settings
     api.state.repository = runtime_repository
+    api.state.prewarm = prewarm_state
+    api.state.request_activity = request_activity
+    if isinstance(runtime_repository, WeatherRepository):
+        install_public_read_limits(runtime_repository.engine)
+        # 연결이 끊긴 service export 요청의 다음 SQL을 막고 실행 중 SQL을 취소한다.
+        install_export_cancellation(runtime_repository.engine)
     # 지도 이동의 이전 배치가 DB·일반 worker 슬롯을 독점하지 않도록 제한한다.
     api.state.marker_limiter = CapacityLimiter(2)
     api.state.service_export_limiter = CapacityLimiter(2)
     api.state.export_selection_cache = ExportSelectionCache()
+    api.state.export_snapshot_cache = SnapshotMetadataCache()
     api.state.export_page_cache = ExportPageCache(
         clock=lambda: api.state.export_selection_cache.clock(),
     )
     # 인증 조회는 긴 일반 조회가 모두 worker를 사용해도 별도로 처리한다.
     api.state.auth_limiter = CapacityLimiter(2)
+    # ADR-107 상세 읽기. Valkey 단계(밀리초)와 DB 경로(초)의 자리를 나눠 DB 경로가 길어져도
+    # Valkey 응답이 그 뒤에 줄 서지 않게 한다.
+    api.state.detail_store = detail_store
+    api.state.service_weather_limiter = CapacityLimiter(8)
+    api.state.service_weather_db_limiter = CapacityLimiter(2)
     # 수집 버퍼는 하나만 만들고 대기는 일반 API의 worker 슬롯을 쓰지 않는다.
     metrics_limiter = CapacityLimiter(1)
     if not runtime_settings.is_production:
@@ -169,7 +265,44 @@ def create_app(
         )
 
     # CORS 다음에 등록해 기존과 같이 가장 바깥(ServerErrorMiddleware 안쪽)에 둔다.
-    api.add_middleware(RequestContextMiddleware)
+    api.add_middleware(
+        RequestContextMiddleware,
+        public_read_timeout_seconds=runtime_settings.public_read_timeout_seconds,
+        activity=request_activity,
+    )
+
+    @api.exception_handler(PublicReadTimeout)
+    @api.exception_handler(PublicReadBusy)
+    @api.exception_handler(SQLAlchemyError)
+    async def public_read_error(request: Request, exc: Exception) -> JSONResponse:
+        if not request.url.path.startswith("/v1/weather/"):
+            raise exc
+        if isinstance(exc, PublicReadBusy):
+            # 마커 입장 대기 상한(B11). DB를 쓰기 전이므로 지연·장애 로그는 남기지 않는다.
+            code = exc.code
+        elif isinstance(exc, PoolTimeoutError):
+            code = "POOL_BUSY"
+        elif isinstance(exc, PublicReadTimeout) or sqlstate(exc) == "57014":
+            code = "READ_TIMEOUT"
+        elif sqlstate(exc) == "55P03":
+            # 공개 읽기 lock_timeout(2초). DDL 같은 lock 대기열 뒤에서 마감을 다 쓰지 않는다.
+            code = "LOCK_TIMEOUT"
+        elif is_connection_loss(exc):
+            # 연결 단절·DB 재시작(08xxx, 57P01~03, SQLSTATE 없는 단절)도 같은 요청을 다시 보내면
+            # pool이 새 연결로 처리할 수 있다. 인증·없는 DB 같은 접속 설정 오류는 여기 오지 않고
+            # 500(traceback)으로 남는다. 원인 문장·SQL·주소는 응답과 이 로그에 넣지 않고,
+            # 운영자가 지연·거부·종료를 구분하도록 DBAPI 예외 class 이름만 남긴다.
+            code = "DB_UNAVAILABLE"
+            request.state.public_read_outcome = "error"
+            logger.warning(
+                "weather_public_read_db_unavailable path_kind=public sqlstate=%s type=%s driver=%s",
+                sqlstate(exc) or "-", type(exc).__name__, driver_error_name(exc),
+            )
+        else:
+            raise exc
+        response = _problem(request, 503, "조회 일시 지연", "잠시 후 다시 요청하세요.", code)
+        response.headers["retry-after"] = "1"
+        return response
 
     @api.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException) -> JSONResponse:
@@ -198,6 +331,27 @@ def create_app(
     @api.get("/health", tags=["system"])
     async def health() -> dict[str, str]:
         return {"status": "ok", "service": "kor-travel-weather", "version": __version__}
+
+    @api.get(
+        "/ready",
+        tags=["system"],
+        response_model=ReadinessOut,
+        responses={503: {"model": ReadinessOut, "description": "시작 warmup이 아직 진행 중"}},
+    )
+    async def ready() -> JSONResponse:
+        """시작 warmup 상태. 완료·예산 초과 등 생략·비활성이면 200, 진행 중이면 503.
+
+        DB를 읽지 않으며 DB 건강 검사가 아니다. ``/health``는 그대로 생존 확인만 한다.
+        """
+        body = ReadinessOut.from_state(prewarm_state)
+        headers = {"cache-control": "no-store"}
+        if not body.ready:
+            headers["retry-after"] = "1"
+        return JSONResponse(
+            status_code=200 if body.ready else 503,
+            content=body.model_dump(mode="json"),
+            headers=headers,
+        )
 
     @api.get("/version", tags=["system"])
     async def version() -> dict[str, str | None]:
@@ -279,6 +433,7 @@ def create_app(
     api.include_router(router)
     api.include_router(admin_router)
     api.include_router(service_export_router)
+    api.include_router(service_weather_router)
     api.include_router(alert_event_router)
 
     def custom_openapi() -> dict[str, object]:
@@ -298,9 +453,20 @@ def create_app(
                 "in": "header",
                 "name": "x-admin-token",
                 "description": "관리자 API token (server-side only)",
-            }
+            },
+            "ServiceReadToken": {
+                "type": "apiKey",
+                "in": "header",
+                "name": SERVICE_READ_TOKEN_HEADER,
+                "description": (
+                    "ADR-107 상세 읽기 전용 token(server-side only). "
+                    "admin token으로는 열리지 않는다. "
+                    "production에서 설정되지 않았으면 이 표면은 404다."
+                ),
+            },
         }
         schemas["Problem"] = Problem.model_json_schema(ref_template="#/components/schemas/{model}")
+        add_marker_compact_schema(schema)
 
         def problem_response(description: str) -> dict[str, object]:
             return {
@@ -318,10 +484,22 @@ def create_app(
                     continue
                 responses = operation.setdefault("responses", {})
                 responses["422"] = problem_response("Request validation failed")
-                if path.startswith(("/v1/admin/", "/v1/service/")):
+                detail_read = path.startswith("/v1/service/weather/")
+                if detail_read:
+                    operation["security"] = [{"ServiceReadToken": []}]
+                    responses["401"] = problem_response("Service read authentication required")
+                    responses.setdefault("404", problem_response(
+                        "production에서 service read token이 설정되지 않음(표면 꺼짐)",
+                    ))
+                    for code in ("404", "503"):
+                        if code in responses:
+                            responses[code]["content"] = {"application/problem+json": {
+                                "schema": {"$ref": "#/components/schemas/Problem"},
+                            }}
+                elif path.startswith(("/v1/admin/", "/v1/service/")):
                     operation["security"] = [{"AdminToken": []}]
                     responses["401"] = problem_response("Admin authentication required")
-                if path.startswith("/v1/service/") and "503" in responses:
+                if path.startswith("/v1/service/") and not detail_read and "503" in responses:
                     response = responses["503"]
                     response["content"] = {"application/problem+json": {
                         "schema": {"$ref": "#/components/schemas/ExportUnavailable"},

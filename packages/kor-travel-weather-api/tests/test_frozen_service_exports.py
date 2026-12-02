@@ -7,10 +7,11 @@ from pathlib import Path
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from kma import KmaClient, KmaError
+from kma import KmaClient
 from kortravelweather_api.app import create_app
 from kortravelweather_dagster.kma_weather import (
     KMA_ULTRA_SHORT_NOWCAST,
+    KmaAllGridsFailedError,
     WeatherTarget,
     run_weather_sync,
 )
@@ -474,6 +475,7 @@ def test_forecast_missing_head_remains_stale_on_cursor_and_does_not_replace_curr
     assert locations.json()["meta"]["source_status"] == "stale"
 
 
+@pytest.mark.usefixtures("filesystem_exports")
 def test_forecast_four_mib_cap_cursor_keeps_every_last_included_location(
     repository, tmp_path, monkeypatch
 ):
@@ -529,6 +531,7 @@ def test_forecast_snapshot_metadata_lock_has_bounded_wait_and_recovers(repositor
     )
 
 
+@pytest.mark.usefixtures("filesystem_exports")
 def test_reader_guard_wait_is_retryable_and_the_same_request_recovers(repository, tmp_path):
     from kortravelweather.export_artifacts import ExportArtifactStore
 
@@ -543,6 +546,7 @@ def test_reader_guard_wait_is_retryable_and_the_same_request_recovers(repository
     assert client.get(url, params=params, headers=HEADERS).status_code == 200
 
 
+@pytest.mark.usefixtures("filesystem_exports")
 def test_reader_waits_out_a_short_exclusive_hold_instead_of_503(repository, tmp_path):
     """배타 보유가 2초를 조금 넘어도 reader는 기본 5초 안에서 기다려 200을 낸다(2026-11-05 운영)."""
     import threading
@@ -655,6 +659,7 @@ def _make_old_generations_collectable(repository, root):
     export_gc.LATEST_SNAPSHOTS = 0
 
 
+@pytest.mark.usefixtures("filesystem_exports")
 def test_gc_after_freeze_commit_cannot_remove_the_snapshot_files(
     repository, tmp_path, monkeypatch, restore_daily_progress,
 ):
@@ -693,6 +698,7 @@ def test_gc_after_freeze_commit_cannot_remove_the_snapshot_files(
     assert values == {11.0}  # freeze한 이전 generation 그대로
 
 
+@pytest.mark.usefixtures("filesystem_exports")
 def test_gc_before_freeze_commit_reissues_instead_of_serving_missing_files(
     repository, tmp_path, monkeypatch, restore_daily_progress,
 ):
@@ -765,6 +771,7 @@ def test_gc_before_freeze_commit_reissues_instead_of_serving_missing_files(
     assert values == {11.0}
 
 
+@pytest.mark.usefixtures("filesystem_exports")
 def test_api_pin_insert_runs_outside_the_guard_and_reissues_when_gc_wins(
     repository, tmp_path, monkeypatch, restore_daily_progress,
 ):
@@ -817,6 +824,7 @@ def test_api_pin_insert_runs_outside_the_guard_and_reissues_when_gc_wins(
     assert values == {22.0}  # 되돌린 발급 대신 새 head로 재발급했다.
 
 
+@pytest.mark.usefixtures("filesystem_exports")
 def test_sdk_gc_before_freeze_commit_reissues_instead_of_serving_missing_files(
     repository, tmp_path, monkeypatch, restore_daily_progress,
 ):
@@ -1036,6 +1044,7 @@ def test_issued_forecast_watermark_survives_api_clock_rollback(repository, tmp_p
     assert invalid.status_code == 422
 
 
+@pytest.mark.usefixtures("filesystem_exports")
 def test_legacy_null_location_index_recovers_after_same_content_recollection(repository, tmp_path):
     from sqlalchemy import select
 
@@ -1190,11 +1199,41 @@ def _expire_export_state(client, monkeypatch):
 
 
 def test_failed_new_source_keeps_old_data_stale_and_changes_etag(repository, tmp_path, monkeypatch):
+    from sqlalchemy import func
+
+    from kortravelweather.export_heads import ExportHeads
+
     _collect(repository, tmp_path)
     client = _client(repository, tmp_path)
     first = client.get("/v1/service/exports/current", headers=HEADERS)
-    with pytest.raises(KmaError):
+    assert first.status_code == 200 and first.json()["meta"]["source_status"] == "ok"
+    heads = ExportHeads(repository)
+
+    def saved_data():
+        with repository.engine.connect() as connection:
+            return (
+                connection.scalar(select(func.count()).select_from(
+                    Base.metadata.tables["weather_source_records"],
+                )),
+                connection.scalar(select(func.count()).select_from(
+                    Base.metadata.tables["weather_values"],
+                )),
+                list(connection.execute(select(
+                    heads.heads.c.namespace, heads.heads.c.generation_id,
+                ).order_by(heads.heads.c.namespace))),
+            )
+
+    previous = saved_data()
+    with pytest.raises(KmaAllGridsFailedError, match="KMA_ALL_GRIDS_FAILED") as caught:
         _collect(repository, tmp_path, failed=True)
+    assert caught.value.grid_failure_counts == {"PROVIDER_SERVER": 2}
+    assert caught.value.kma_diagnostics["failed_grids"] == 2
+    assert caught.value.kma_diagnostics["completed_grids"] == 0
+    assert saved_data() == previous  # 원문·값·마지막 정상 head를 실패로 교체하지 않는다.
+    runs = repository.list_sync_runs(provider="python-kma-api", dataset_key=KMA_ULTRA_SHORT_NOWCAST)
+    assert len(runs) == 2 and sorted(run.status for run in runs) == ["failed", "success"]
+    failed = next(run for run in runs if run.status == "failed")
+    assert failed.error == "KMA_ALL_GRIDS_FAILED" and failed.values_loaded == 0
     assert client.get("/v1/service/exports/current", headers={
         **HEADERS, "if-none-match": first.headers["etag"],
     }).status_code == 304
@@ -1204,6 +1243,9 @@ def test_failed_new_source_keeps_old_data_stale_and_changes_etag(repository, tmp
     )
     assert stale.status_code == 200 and stale.json()["meta"]["source_status"] == "stale"
     assert stale.json()["items"] == first.json()["items"]
+    assert stale.json()["meta"]["source_collected_at"] == (
+        first.json()["meta"]["source_collected_at"]
+    )
     assert stale.headers["etag"] != first.headers["etag"]
 
 
@@ -1253,6 +1295,7 @@ def test_expired_cursor_returns_410_without_success_or_etag(repository, tmp_path
     assert "etag" not in r.headers
 
 
+@pytest.mark.usefixtures("filesystem_exports")
 def test_unready_partial_provider_and_missing_file_never_empty_ok(repository, tmp_path):
     client = _client(repository, tmp_path)
     assert client.get("/v1/service/exports/current", headers=HEADERS).status_code == 503
@@ -1270,6 +1313,7 @@ def test_unready_partial_provider_and_missing_file_never_empty_ok(repository, tm
     assert r.status_code == 503 and "items" not in r.json() and "etag" not in r.headers
 
 
+@pytest.mark.usefixtures("filesystem_exports")
 def test_artifact_read_does_not_hold_pg_connection(repository, tmp_path, monkeypatch):
     from kortravelweather.export_artifacts import ExportArtifactStore
 
@@ -1323,15 +1367,23 @@ def test_new_catalog_reference_is_visible_without_weather_and_existing_cursor_st
     assert all(row["location_id"] != "new" for row in continued.json()["items"])
 
 
-def test_identical_manifest_after_reader_ttl_gets_new_etag_and_usable_cursor(
+def test_identical_manifest_after_reader_ttl_keeps_content_etag_without_body_read(
     repository, tmp_path, monkeypatch
 ):
+    """같은 승인 집합이면 handle TTL이 지나 새 snapshot을 발급해도 ETag가 같다(호출 검토 A2).
+
+    조건부 첫 페이지는 freeze·상태 판정 뒤 artifact 본문을 읽기 전에 304로 끝난다. 조건 없는
+    요청은 새 handle의 snapshot_id·cursor를 같은 ETag로 받는다.
+    """
+    from sqlalchemy import func
+
     from kortravelweather import export_snapshots
 
     _collect(repository, tmp_path)
     client = _client(repository, tmp_path)
     url = "/v1/service/exports/current"
     first = client.get(url, params={"limit": 1}, headers=HEADERS)
+    assert first.status_code == 200 and int(first.headers["x-export-artifact-read-calls"]) > 0
     base = datetime.now(UTC)
 
     class AdvancedClock(datetime):
@@ -1340,10 +1392,28 @@ def test_identical_manifest_after_reader_ttl_gets_new_etag_and_usable_cursor(
             return (base + timedelta(minutes=16)).astimezone(tz or UTC)
 
     monkeypatch.setattr(export_snapshots, "datetime", AdvancedClock)
-    renewed = client.get(
+    snapshots = export_snapshot_tables(Base.metadata)[0]
+    with repository.engine.connect() as c:
+        issued = c.scalar(select(func.count()).select_from(snapshots))
+    unchanged = client.get(
         url, params={"limit": 1}, headers={**HEADERS, "if-none-match": first.headers["etag"]}
     )
-    assert renewed.status_code == 200 and renewed.headers["etag"] != first.headers["etag"]
+    assert unchanged.status_code == 304 and unchanged.content == b""
+    assert unchanged.headers["etag"] == first.headers["etag"]
+    assert unchanged.headers["x-source-status"] == first.json()["meta"]["source_status"] == "ok"
+    # ETag가 handle과 무관하므로 HTTP 캐시가 옛 cursor가 든 본문을 저장해 304로 다시 쓰지 않게 한다.
+    assert first.headers["cache-control"] == unchanged.headers["cache-control"] == (
+        "no-store, private"
+    )
+    # 만료된 handle 대신 새 handle을 발급했지만 본문 artifact는 읽지 않았다.
+    assert unchanged.headers["x-export-artifact-read-calls"] == "0"
+    assert 'render;dur=0.000;desc="count=0"' in unchanged.headers["server-timing"]
+    with repository.engine.connect() as c:
+        assert c.scalar(select(func.count()).select_from(snapshots)) == issued + 1
+    # 304는 페이지 캐시에 남지 않는다. 조건 없는 요청은 같은 ETag로 새 handle의 본문을 받는다.
+    renewed = client.get(url, params={"limit": 1}, headers=HEADERS)
+    assert renewed.status_code == 200 and renewed.headers["etag"] == first.headers["etag"]
+    assert renewed.json()["items"] == first.json()["items"]
     assert renewed.json()["meta"]["snapshot_id"] != first.json()["meta"]["snapshot_id"]
     next_page = client.get(
         url, params={"limit": 1, "cursor": renewed.json()["meta"]["next_cursor"]}, headers=HEADERS
@@ -1355,6 +1425,68 @@ def test_identical_manifest_after_reader_ttl_gets_new_etag_and_usable_cursor(
         ).status_code
         == 410
     )
+
+
+def test_current_new_approved_values_change_the_content_etag(repository, tmp_path, monkeypatch):
+    """내용 ETag도 새 승인 값은 놓치지 않는다. 다른 ETag면 본문 전체를 다시 읽는다."""
+    from test_all_source_exports import _selection_clock
+
+    _collect(repository, tmp_path, hours=1)
+    client = _client(repository, tmp_path)
+    clock = _selection_clock(client, monkeypatch)
+    url = "/v1/service/exports/current"
+    first = client.get(url, params={"limit": 1}, headers=HEADERS)
+    _collect(repository, tmp_path, hours=0, value="20.4")
+    clock[0] += 60  # 승인 상태 반영 지연(최대60초)과 완성 페이지 캐시를 지난다.
+    changed = client.get(
+        url, params={"limit": 1}, headers={**HEADERS, "if-none-match": first.headers["etag"]}
+    )
+    assert changed.status_code == 200 and changed.headers["etag"] != first.headers["etag"]
+    assert int(changed.headers["x-export-artifact-read-calls"]) > 0
+    assert changed.json()["meta"]["snapshot_id"] != first.json()["meta"]["snapshot_id"]
+    # 같은 새 내용은 다시 304다(본문 없이).
+    clock[0] += 60
+    again = client.get(
+        url, params={"limit": 1}, headers={**HEADERS, "if-none-match": changed.headers["etag"]}
+    )
+    assert again.status_code == 304 and again.headers["x-export-artifact-read-calls"] == "0"
+
+
+def test_locations_content_etag_survives_handle_renewal(repository, tmp_path):
+    """위치 목록이 같으면 handle이 만료돼 새로 발급돼도 ETag가 같고, 목록이 바뀌면 바뀐다."""
+    _collect(repository, tmp_path)
+    client = _client(repository, tmp_path)
+    url = "/v1/service/exports/locations"
+    first = client.get(url, params={"limit": 1}, headers=HEADERS)
+    assert first.status_code == 200 and first.json()["meta"]["has_more"]
+    snapshots = export_snapshot_tables(Base.metadata)[0]
+    with repository.engine.begin() as c:
+        c.execute(update(snapshots).values(expires_at=datetime.now(UTC) - timedelta(minutes=1)))
+    unchanged = client.get(
+        url, params={"limit": 1}, headers={**HEADERS, "if-none-match": first.headers["etag"]}
+    )
+    assert unchanged.status_code == 304 and unchanged.content == b""
+    assert unchanged.headers["etag"] == first.headers["etag"]
+    assert unchanged.headers["x-source-status"] == "stale"
+    renewed = client.get(url, params={"limit": 1}, headers=HEADERS)
+    assert renewed.status_code == 200 and renewed.headers["etag"] == first.headers["etag"]
+    assert renewed.json()["items"] == first.json()["items"]
+    assert renewed.json()["meta"]["snapshot_id"] != first.json()["meta"]["snapshot_id"]
+    # 같은 위치의 cursor 페이지도 handle과 무관한 ETag다(cursor 문자열이 아니라 시작 위치).
+    second = client.get(
+        url, params={"limit": 1, "cursor": renewed.json()["meta"]["next_cursor"]}, headers=HEADERS
+    )
+    assert second.status_code == 200 and second.headers["etag"] != first.headers["etag"]
+    catalog = Base.metadata.tables["weather_locations"]
+    with repository.engine.begin() as c:
+        c.execute(catalog.update().where(
+            catalog.c.location_id == first.json()["items"][0]["location_id"],
+        ).values(name="이름 바뀐 위치"))
+    renamed = client.get(
+        url, params={"limit": 1}, headers={**HEADERS, "if-none-match": first.headers["etag"]}
+    )
+    assert renamed.status_code == 200 and renamed.headers["etag"] != first.headers["etag"]
+    assert renamed.json()["items"][0]["name"] == "이름 바뀐 위치"
 
 
 def test_locations_page_byte_cap_preserves_all_valid_unicode_items(
@@ -1473,6 +1605,7 @@ def test_location_snapshot_does_not_read_arbitrary_unused_metadata(repository, t
     assert "unused_large" not in r.text
 
 
+@pytest.mark.usefixtures("filesystem_exports")
 def test_forecast_location_with_only_past_targets_is_omitted_instead_of_503(
     repository, tmp_path, monkeypatch
 ):

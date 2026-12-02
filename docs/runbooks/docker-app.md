@@ -30,6 +30,13 @@
    `docker compose port api 14101`로 compose에게 물어본 뒤 `/version`이 방금 배포한
    commit을 답할 때까지 기다린다. `migrate` one-shot 서비스가 `alembic upgrade head`를
    완료한 뒤 API/Dagster가 시작된다.
+   이어서 `/ready`를 최대 60초 확인하고, Map 표준 프로필 export 페이지 사전 구성을
+   `docker compose exec -T api timeout 280 python -m kortravelweather.export_prebuilt
+   --budget-seconds 240`으로 한 번 돌린다. 호스트 `timeout 300`은 exec client만 끝내므로
+   컨테이너 안 `timeout 280`이 builder 프로세스 자체를 끊는다. 입력이 마지막 build와 같으면
+   `unchanged`, export·사전 구성이 꺼져 있으면 `disabled`, 승인 집합이 아직 없으면
+   `not_ready`로 정상 종료한다. 실패해도 경고만 하고 배포는 성공이다
+   (`docs/architecture/export-prebuilt-pages.md`).
 3. migration 복구가 필요하면 `docker compose -f compose.yaml run --rm migrate`를
    별도로 실행하고, `docker compose ... ps`에서 완료 상태를 확인한다.
 4. API/Dagster/DB는 compose 기본값처럼 loopback/internal network에 두고,
@@ -63,6 +70,10 @@ server-side 환경변수로만 주입한다. Next proxy가 브라우저에 backe
 전달하지 않도록 한다. web middleware는 로그아웃 marker를 API의 PostgreSQL에
 기록하므로 web replica가 늘어나도 세션 폐기가 공유된다. 이를 위해 web 컨테이너의
 `WEATHER_API_INTERNAL_URL`과 `WEATHER_ADMIN_TOKEN`을 API와 동일하게 설정한다.
+web은 GET/HEAD 요청의 폐기 확인 active 판정만 `WEATHER_UI_SESSION_CHECK_CACHE_SECONDS`(기본 10초,
+`0`이면 끔) 동안 프로세스 메모리에 재사용하므로, 다른 replica에서 한 로그아웃은 읽기에 최대 그
+시간만큼 늦게 반영된다. 상태 변경 요청(POST/PATCH/PUT/DELETE)은 캐시 없이 매번 확인한다. 저장소
+장애는 캐시하지 않고 계속 503이다(`docs/architecture/weather-admin-map-call-resilience.md`).
 
 서비스 key가 없거나 target이 비어 있으면 Dagster run은 실패해야 하며, 기존
 immutable facts를 삭제하거나 부분 publish하지 않는다. MVP는 durable cursor 없이
@@ -77,16 +88,16 @@ immutable facts를 삭제하거나 부분 publish하지 않는다. MVP는 durabl
   PG `11000`·fresh DB·메모리·시계·전환 절차·odroid 상태)은 `deploy/n150.md` "계획: odroid 호스트"
   한 곳에 두고 여기 복제하지 않는다.
 - 5의 운영 endpoint(`weather-api.`·`weather.`)는 HAProxy backend만 `.13`으로 바뀌고 이름은
-  같다. odroid 자체 plane의 공개 host는 ADR-58 열린 결정 §14-4(`weather-dagster.` 재사용 또는
+  같다. odroid 자체 plane의 공개 host는 Manager ADR-58 열린 결정 §14-4(`weather-dagster.` 재사용 또는
   새 이름; Manager `KTDM_PROD_URL_DAGSTER` 선행)로 아직 정해지지 않았다 — 결정 전에는 URL을 쓰지
   않고, 5의 Dagster 주소는 n150 공용 plane 링크(`dagster.`)를 쓴다. smoke는 `/version`의 `git_commit`과 odroid access log의 peer(`192.168.1.14` =
   PinVi)로 확인한다 — 200만으로 판단하지 않는다.
-- 운영자가 odroid에서 손으로 하는 것(계획): 규칙 변경 SIGHUP(`docs/observability.md`, 같은 절차를
+- 운영자가 odroid에서 손으로 하는 것(계획): 규칙 변경 SIGHUP(`docs/architecture/observability.md`, 같은 절차를
   odroid 체크아웃에서), `scripts/weather_values_forward_partitions.py`·`weather_values_purge_default.py`
   (`deploy/n150.md` "0017" 절, 컨테이너명 동일). 접속은 WSL에서 `ssh digitie@192.168.1.13`(직접,
   2026-10-13부터), root 작업은 `sudo -n`(NOPASSWD 설정 완료). 긴 작업은 ssh timeout 밖(tmux/nohup)에서.
 - 보류된 소유자 결정 중 이 runbook에 닿는 것: `KOR_TRAVEL_WEATHER_RETENTION_AHEAD_DAYS=7`
-  축소 여부(ADR-58 열린 결정 §14-17; `compose.yaml:66` 기본 7, 운영 `.env`로만 바뀐다) — 결정
+  축소 여부(Manager ADR-58 열린 결정 §14-17; `compose.yaml:66` 기본 7, 운영 `.env`로만 바뀐다) — 결정
   전에는 7 유지.
   `KOR_TRAVEL_WEATHER_RETENTION_DAYS`는 운영 7(2026-10-13 결정, `deploy/n150.md`)을 odroid root
   `.env`에도 명시한다.

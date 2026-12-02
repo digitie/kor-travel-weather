@@ -115,6 +115,28 @@ export type WeatherMarker = {
   alerts: WeatherValue[];
 };
 
+/** `view=compact` 마커의 현재값·예보 행(OpenAPI `WeatherMarkerValueOut`). */
+export type WeatherMarkerValue = Pick<
+  WeatherValue,
+  "provider" | "metric_key" | "metric_name" | "value_number" | "value_text" | "target_at"
+>;
+
+/** `view=compact` 마커의 특보 행(OpenAPI `WeatherMarkerAlertOut`). */
+export type WeatherMarkerAlert = Pick<WeatherValue, "value_id" | "metric_name" | "value_text" | "severity">;
+
+/**
+ * `GET /v1/weather/markers?view=compact` 항목(OpenAPI `WeatherMarkerCompactOut`). full과 같은 행을
+ * 지도 표시 필드만 담는다. 기본(full) 응답은 {@link WeatherMarker}다.
+ */
+export type WeatherMarkerCompact = {
+  alert_scope_unverified?: boolean;
+  location_id: string;
+  measurement_point: MeasurementPoint | null;
+  latest: WeatherMarkerValue[];
+  forecast?: WeatherMarkerValue[];
+  alerts: WeatherMarkerAlert[];
+};
+
 const SYNC_RUN_STATUS_LABELS: Record<string, string> = {
   success: "성공",
   failed: "실패",
@@ -161,7 +183,68 @@ export type Provider = {
 
 type RequestOptions = Omit<RequestInit, "body"> & { body?: unknown };
 
-async function request<T>(path: string, options: RequestOptions = {}): Promise<ApiEnvelope<T>> {
+/**
+ * GET 한 시도의 브라우저 상한(헤더+본문). BFF 헤더 예산(15초)보다 길게 두어 보통은 BFF의
+ * 504·retry-after가 먼저 도착한다. 이 상한은 BFF 자체가 멈췄거나 본문 전송이 멈춘 경우의 끝이다.
+ */
+export const GET_ATTEMPT_TIMEOUT_MS = 20_000;
+/** GET 첫 시도 뒤 최대 재시도 횟수. 총 시도는 3번이다. */
+export const GET_MAX_RETRIES = 2;
+const RETRYABLE_STATUSES = new Set([502, 503, 504]);
+const RETRY_BASE_DELAY_MS = 500;
+/** Retry-After가 이보다 길면 기다리지 않고 바로 실패를 보여준다. */
+const MAX_RETRY_AFTER_MS = 10_000;
+
+function retryAfterMs(header: string | null, now: number): number | null {
+  const value = header?.trim();
+  if (!value) return null;
+  if (/^\d+$/.test(value)) return Number(value) * 1000;
+  const at = Date.parse(value);
+  return Number.isNaN(at) ? null : Math.max(0, at - now);
+}
+
+/**
+ * `retry`번째 재시도(0부터) 전 대기(ms). 지수 backoff(0.5s, 1s)와 Retry-After 중 큰 값에
+ * backoff의 절반까지 jitter를 더한다. Retry-After가 10초를 넘으면 null(재시도하지 않음)이다.
+ */
+export function retryDelayMs(
+  retry: number,
+  retryAfter: string | null,
+  random: () => number = Math.random,
+  now: number = Date.now(),
+): number | null {
+  const backoff = RETRY_BASE_DELAY_MS * 2 ** retry;
+  const hinted = retryAfterMs(retryAfter, now);
+  if (hinted !== null && hinted > MAX_RETRY_AFTER_MS) return null;
+  return Math.round(Math.max(backoff, hinted ?? 0) + random() * (backoff / 2));
+}
+
+function waitBeforeRetry(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+type ApiPayload<T> = (ApiEnvelope<T> & { detail?: string }) | { detail?: string };
+type ApiBody<T> = { data: ApiPayload<T> | null; text: string };
+
+async function send<T>(
+  path: string,
+  options: RequestOptions,
+  signal: AbortSignal | null | undefined,
+): Promise<{ response: Response; body: ApiBody<T> }> {
   const response = await fetch(`/api/weather${path}`, {
     ...options,
     headers: {
@@ -170,15 +253,76 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<A
     },
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
     cache: "no-store",
+    signal,
   });
   // See lib/http.ts: parsing before checking the status turns every plain-text
   // or HTML failure into a SyntaxError and hides what the server said.
-  const body = await readBody<(ApiEnvelope<T> & { detail?: string }) | { detail?: string }>(
-    response,
-  );
+  return { response, body: await readBody<ApiPayload<T>>(response) };
+}
+
+function unwrap<T>(response: Response, body: ApiBody<T>): ApiEnvelope<T> {
   if (!response.ok) throw new Error(failureMessage(response, body));
   if (!body.data) throw new Error(`응답을 해석하지 못했습니다 (${response.status})`);
   return body.data as ApiEnvelope<T>;
+}
+
+/**
+ * 시간 초과(504·시도 상한) 뒤에도 다시 보내는 경로. 공개 조회(`/v1/weather/*`)는 API가 DB 마감
+ * (statement_timeout)으로 버려진 조회를 스스로 끝낸다. 관리 GET은 그런 마감이 없어 BFF가 끊어도
+ * API thread가 계속 돌므로, 다시 보내면 같은 느린 조회가 겹쳐 쌓인다.
+ */
+function timeoutRetryAllowed(path: string): boolean {
+  return path.startsWith("/v1/weather/");
+}
+
+/**
+ * GET은 시도마다 20초 상한을 두고 502/503/504·네트워크 오류·상한 초과를 최대 2번 다시 보낸다.
+ * 504와 상한 초과는 공개 조회(`/v1/weather/*`)만 다시 보낸다(timeoutRetryAllowed).
+ * 호출자 signal 취소는 대기 중에도 즉시 그 취소로 끝낸다. POST/PATCH/PUT/DELETE는 서버가
+ * 이미 반영했을 수 있으므로 상한·재전송 없이 한 번만 보낸다.
+ */
+async function request<T>(path: string, options: RequestOptions = {}): Promise<ApiEnvelope<T>> {
+  const { response, body } = await exchange<T>(path, options);
+  return unwrap(response, body);
+}
+
+/** {@link request}의 전송·재시도 부분. 상태 판정 전의 응답과 본문을 돌려준다(304 처리용). */
+async function exchange<T>(
+  path: string,
+  options: RequestOptions = {},
+): Promise<{ response: Response; body: ApiBody<T> }> {
+  const method = (options.method ?? "GET").toUpperCase();
+  if (method !== "GET") return send<T>(path, options, options.signal);
+  const callerSignal = options.signal ?? undefined;
+  const retryTimeouts = timeoutRetryAllowed(path);
+  for (let retry = 0; ; retry += 1) {
+    callerSignal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(GET_ATTEMPT_TIMEOUT_MS);
+    const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
+    let delay: number | null;
+    try {
+      const sent = await send<T>(path, options, signal);
+      const { response } = sent;
+      const retryable = RETRYABLE_STATUSES.has(response.status) &&
+        (response.status !== 504 || retryTimeouts);
+      if (!retryable || retry >= GET_MAX_RETRIES) return sent;
+      delay = retryDelayMs(retry, response.headers.get("retry-after"));
+      if (delay === null) return sent;
+    } catch (error) {
+      if (callerSignal?.aborted) throw error;
+      const timedOut = timeout.aborted;
+      // fetch의 전송 실패는 TypeError다. 그 밖의 예외는 코드 결함이므로 그대로 올린다.
+      if (!timedOut && !(error instanceof TypeError)) throw error;
+      if (retry >= GET_MAX_RETRIES || (timedOut && !retryTimeouts)) {
+        if (!timedOut) throw error;
+        throw new Error(
+          `날씨 서버 응답이 ${GET_ATTEMPT_TIMEOUT_MS / 1000}초 안에 오지 않았습니다. 잠시 후 다시 시도하세요.`,
+        );
+      }
+      delay = retryDelayMs(retry, null) ?? 0;
+    }
+    await waitBeforeRetry(delay, callerSignal);
+  }
 }
 
 export function getLocations(
@@ -210,16 +354,148 @@ export function getPublicLocations(limit = 1000, offset = 0, providers?: string[
 }
 
 export async function getAllPublicLocations(providers?: string[], signal?: AbortSignal, weatherOnly = false, kinds?: WeatherKind[]): Promise<Location[]> {
-  if (providers?.length === 0 || kinds?.length === 0) return [];
-  const pageSize = 1000;
-  const all: Location[] = [];
-  let offset = 0;
-  while (true) {
-    const page = await getPublicLocations(pageSize, offset, providers, signal, weatherOnly, kinds);
-    all.push(...page.data);
-    if (page.data.length < pageSize) return all;
-    offset += page.data.length;
+  return (await fetchLocationCatalog({ providers, kinds, weatherOnly }, signal)).locations;
+}
+
+/** 위치 카탈로그 한 페이지 크기(API 상한). */
+export const LOCATION_PAGE_SIZE = 1000;
+/** 첫 페이지 뒤 나머지 페이지를 동시에 받는 수. 공개 읽기 worker를 혼자 차지하지 않게 작게 둔다. */
+export const LOCATION_PAGE_CONCURRENCY = 3;
+
+export type LocationCatalogFilters = {
+  providers?: readonly string[];
+  kinds?: readonly WeatherKind[];
+  weatherOnly?: boolean;
+};
+
+/** 받은 카탈로그 한 페이지. `etag`는 다음 재수신 때 `If-None-Match`로 보낸다. */
+export type LocationCatalogPage = {
+  offset: number;
+  etag: string | null;
+  total: number | null;
+  data: Location[];
+};
+
+export type LocationCatalog = {
+  pages: LocationCatalogPage[];
+  locations: Location[];
+};
+
+const EMPTY_CATALOG: LocationCatalog = { pages: [], locations: [] };
+
+async function getLocationCatalogPage(
+  offset: number,
+  filters: LocationCatalogFilters,
+  signal: AbortSignal | undefined,
+  previous: LocationCatalogPage | undefined,
+): Promise<LocationCatalogPage> {
+  const query = new URLSearchParams({ limit: String(LOCATION_PAGE_SIZE), offset: String(offset) });
+  appendProviders(query, filters.providers);
+  appendKinds(query, filters.kinds);
+  if (filters.weatherOnly) query.set("weather_only", "true");
+  const etag = previous?.etag ?? null;
+  const { response, body } = await exchange<Location[]>(`/v1/weather/locations?${query}`, {
+    signal,
+    ...(etag ? { headers: { "if-none-match": etag } } : {}),
+  });
+  // 304는 이 페이지의 행과 total이 지난번과 같다는 뜻이다(API 내용 ETag). 가진 페이지를 그대로 쓴다.
+  if (response.status === 304 && previous) return previous;
+  const envelope = unwrap(response, body);
+  return {
+    offset,
+    etag: response.headers.get("etag"),
+    total: envelope.meta?.page?.total ?? null,
+    data: envelope.data,
+  };
+}
+
+/** 받은 페이지가 한 시점의 카탈로그로 이어지는지(중간에 위치가 바뀌지 않았는지) 본다. */
+function consistentPages(pages: LocationCatalogPage[], total: number): boolean {
+  const count = pages.reduce((sum, page) => sum + page.data.length, 0);
+  return count === total && pages.every((page, index) => page.total === total
+    && page.offset === index * LOCATION_PAGE_SIZE
+    && (index === pages.length - 1 || page.data.length === LOCATION_PAGE_SIZE));
+}
+
+async function sequentialCatalog(
+  filters: LocationCatalogFilters,
+  signal: AbortSignal | undefined,
+  first?: LocationCatalogPage,
+): Promise<LocationCatalogPage[]> {
+  const pages: LocationCatalogPage[] = [];
+  let page = first;
+  for (let offset = 0; ; offset += LOCATION_PAGE_SIZE) {
+    signal?.throwIfAborted();
+    page ??= await getLocationCatalogPage(offset, filters, signal, undefined);
+    pages.push(page);
+    if (page.data.length < LOCATION_PAGE_SIZE) return pages;
+    page = undefined;
   }
+}
+
+/**
+ * 공개 위치 카탈로그 전체(호출 검토 B12).
+ *
+ * 첫 페이지의 `meta.page.total`로 나머지 페이지 수를 알면 {@link LOCATION_PAGE_CONCURRENCY}개씩
+ * 동시에 받는다. total이 없거나 받는 사이 카탈로그가 바뀌어 페이지가 이어지지 않으면 예전처럼
+ * 처음부터 한 페이지씩 받는다. `previous`(같은 조건으로 지난번 받은 카탈로그)가 있으면 페이지별
+ * ETag를 `If-None-Match`로 보내 304인 페이지는 가진 행을 재사용하고, 모든 페이지가 그대로면
+ * `previous` 객체를 그대로 돌려준다.
+ */
+export async function fetchLocationCatalog(
+  filters: LocationCatalogFilters,
+  signal?: AbortSignal,
+  previous?: LocationCatalog,
+): Promise<LocationCatalog> {
+  if (filters.providers?.length === 0 || filters.kinds?.length === 0) return EMPTY_CATALOG;
+  signal?.throwIfAborted();
+  const known = new Map(previous?.pages.map((page) => [page.offset, page]));
+  const first = await getLocationCatalogPage(0, filters, signal, known.get(0));
+  signal?.throwIfAborted();
+  const total = first.total;
+  let pages: LocationCatalogPage[];
+  if (total === null || first.data.length < LOCATION_PAGE_SIZE) {
+    pages = await sequentialCatalog(filters, signal, first);
+  } else {
+    const offsets: number[] = [];
+    for (let offset = LOCATION_PAGE_SIZE; offset < total; offset += LOCATION_PAGE_SIZE) offsets.push(offset);
+    // 한 페이지가 실패하면 나머지 진행 중 요청도 끊는다. 호출자 취소도 그대로 전달한다.
+    const local = new AbortController();
+    const pageSignal = signal ? AbortSignal.any([signal, local.signal]) : local.signal;
+    const rest: LocationCatalogPage[] = new Array(offsets.length);
+    let next = 0;
+    const worker = async () => {
+      while (next < offsets.length) {
+        const index = next++;
+        pageSignal.throwIfAborted();
+        rest[index] = await getLocationCatalogPage(offsets[index], filters, pageSignal, known.get(offsets[index]));
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: Math.min(LOCATION_PAGE_CONCURRENCY, offsets.length) }, worker));
+    } catch (error) {
+      local.abort();
+      throw error;
+    }
+    pages = [first, ...rest];
+    if (!consistentPages(pages, total)) {
+      signal?.throwIfAborted();
+      pages = await sequentialCatalog(filters, signal);
+    }
+  }
+  if (previous && pages.length === previous.pages.length
+    && pages.every((page, index) => page === previous.pages[index])) return previous;
+  return { pages, locations: pages.flatMap((page) => page.data) };
+}
+
+export type WeatherRegionProjection = {
+  ready: boolean;
+  calculated_at: string | null;
+  items: { level: "sido" | "sigungu"; region_key: string; label: string; member_count: number; location: Location }[];
+};
+
+export function getPublicRegionLocations(signal?: AbortSignal): Promise<ApiEnvelope<WeatherRegionProjection>> {
+  return request<WeatherRegionProjection>("/v1/weather/regions", { signal });
 }
 
 export type SourceRecordSummary = {
@@ -369,6 +645,24 @@ export function getMarkerSummaries(
   return request<WeatherMarker[]>(`/v1/weather/markers?${query.toString()}`, { signal });
 }
 
+/**
+ * 관리 지도 마커 묶음(`view=compact`). full과 같은 행을 지도가 그리는 필드만 받는다(호출 검토 B8).
+ * PinVi 등 기존 소비자의 기본 응답은 {@link getMarkerSummaries}의 full 그대로다.
+ */
+export function getCompactMarkers(
+  locationIds: string[],
+  signal?: AbortSignal,
+  providers?: string[],
+  kinds?: WeatherKind[],
+): Promise<ApiEnvelope<WeatherMarkerCompact[]>> {
+  const query = new URLSearchParams();
+  appendProviders(query, providers);
+  appendKinds(query, kinds);
+  for (const locationId of locationIds) query.append("location_id", locationId);
+  query.set("view", "compact");
+  return request<WeatherMarkerCompact[]>(`/v1/weather/markers?${query.toString()}`, { signal });
+}
+
 export function getSyncRuns(limit = 50): Promise<ApiEnvelope<SyncRun[]>> {
   return request<SyncRun[]>(`/v1/admin/sync-runs?limit=${limit}`);
 }
@@ -421,6 +715,56 @@ export function getHealth(): Promise<{ status: string; service: string; version:
   return fetch("/api/weather/health", { cache: "no-store" }).then(async (response) => {
     if (!response.ok) throw new Error(`API 연결 실패 (${response.status})`);
     return (await response.json()) as { status: string; service: string; version: string | null };
+  });
+}
+
+/** `GET /ready`의 시작 warmup 단계(OpenAPI `ReadinessStepOut`). */
+export type ApiReadinessStep = {
+  name: "connections" | "session_check" | "regions" | "locations" | "markers" | "location_detail";
+  outcome: "ok" | "failed" | "skipped";
+  elapsed_ms: number;
+  /**
+   * markers: 읽기를 마친 위치 수(성공한 묶음의 위치 합). location_detail: 마친 하위 읽기 수
+   * (위치·최신값·예보 중). 다른 단계·생략은 null.
+   */
+  warmed: number | null;
+  /**
+   * markers: 데우려던 위치 수(카탈로그 앞쪽 최대 120곳). location_detail: 하위 읽기 수(3).
+   * 다른 단계·생략은 null.
+   */
+  planned: number | null;
+};
+
+/**
+ * `GET /ready` 본문(OpenAPI `ReadinessOut`). API 프로세스 시작 warmup 상태이며 DB 건강 검사가 아니다.
+ * `ready`는 warmup이 끝났거나(done·skipped) 꺼져 있으면(disabled) true다.
+ */
+export type ApiReadiness = {
+  ready: boolean;
+  warm: "disabled" | "running" | "done" | "skipped";
+  reason: "budget" | "busy" | "error" | "shutdown" | null;
+  elapsed_ms: number | null;
+  steps: ApiReadinessStep[];
+};
+
+function isReadiness(body: unknown): body is ApiReadiness {
+  if (typeof body !== "object" || body === null) return false;
+  const value = body as Record<string, unknown>;
+  return typeof value.ready === "boolean" && typeof value.warm === "string" && Array.isArray(value.steps);
+}
+
+/**
+ * 503(warmup 진행 중)도 같은 본문을 주는 정상 답이다. 그 밖의 상태는 실패로 본다.
+ * BFF도 API 전송 실패를 503 `{detail}`로 돌려주므로, 본문이 `ReadinessOut` 모양이 아니면 실패다.
+ */
+export function getReadiness(): Promise<ApiReadiness> {
+  return fetch("/api/weather/ready", { cache: "no-store" }).then(async (response) => {
+    if (response.status !== 200 && response.status !== 503) {
+      throw new Error(`API 연결 실패 (${response.status})`);
+    }
+    const body: unknown = await response.json().catch(() => null);
+    if (!isReadiness(body)) throw new Error(`API 연결 실패 (${response.status})`);
+    return body;
   });
 }
 

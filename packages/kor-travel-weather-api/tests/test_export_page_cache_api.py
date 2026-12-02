@@ -1,5 +1,6 @@
 """완성 페이지 재사용은 인증·수명·실파일 검사를 건너뛰지 않는다."""
 
+import pytest
 from test_frozen_service_exports import HEADERS, _client, _collect
 from test_frozen_service_exports import repository as repository
 
@@ -129,14 +130,11 @@ def test_pg_head_delete_rebuilds_status_instead_of_reusing_old_etag(repository, 
     assert response.headers["x-export-read"] == "generated"
 
 
-def test_reused_page_checks_files_by_stat_and_rebuild_still_rehashes(
+@pytest.mark.usefixtures("filesystem_exports")
+def test_explicit_file_page_rechecks_content_and_never_hides_tampering(
     repository, tmp_path, monkeypatch,
 ):
-    """2026-11-10 계약: hit는 이미 검증한 메모리 페이지를 낸다. 파일은 존재·크기만 본다.
-
-    예전에는 hit마다 사용한 파일 전체를 다시 읽어 hash했다(odroid eMMC IO, #208 리뷰).
-    유실(삭제·크기 변화)은 여전히 hit에서 503이고, 내용 변조는 다음 miss 재구성이 잡는다.
-    """
+    """명시 파일 backend는 DB 불변성 제약이 없으므로 304도 내용 손상을 감추지 않는다."""
     from kortravelweather.export_artifacts import ExportArtifactStore
 
     _collect(repository, tmp_path)
@@ -154,13 +152,13 @@ def test_reused_page_checks_files_by_stat_and_rebuild_still_rehashes(
     monkeypatch.setattr(ExportArtifactStore, "_lines", counted_lines)
     hit = client.get(url, headers={**HEADERS, "if-none-match": first.headers["etag"]})
     assert hit.status_code == 304 and hit.headers["x-export-read"] == "reused"
-    assert reads == []  # hit는 파일 내용을 다시 읽지 않는다
+    assert reads  # mutable 파일 backend는 hit도 내용 검증한다
     # 같은 크기의 내용 변조: 메모리 페이지는 이미 검증한 원래 값이다. 새 페이지 구성은 잡는다.
     for path in tmp_path.glob("*.jsonl"):
         path.chmod(0o600)
         path.write_bytes(path.read_bytes().replace(b"18.4", b"28.4"))
     assert client.get(url, headers={**HEADERS, "if-none-match": first.headers["etag"]}
-                      ).status_code == 304
+                      ).status_code == 503
     rebuilt = client.get(url + "?limit=1", headers=HEADERS)
     assert rebuilt.status_code == 503 and "etag" not in rebuilt.headers
     # 유실은 hit에서도 숨기지 않는다.
@@ -170,6 +168,7 @@ def test_reused_page_checks_files_by_stat_and_rebuild_still_rehashes(
     assert lost.status_code == 503 and "etag" not in lost.headers
 
 
+@pytest.mark.usefixtures("filesystem_exports")
 def test_completed_page_does_not_hold_global_gc_lock(repository, tmp_path):
     from kortravelweather.export_artifacts import ExportArtifactStore
 
@@ -185,6 +184,7 @@ def test_completed_page_does_not_hold_global_gc_lock(repository, tmp_path):
     assert response.status_code == 304 and response.headers["x-export-read"] == "reused"
 
 
+@pytest.mark.usefixtures("filesystem_exports")
 def test_selection_and_pin_insert_are_outside_lock_but_pin_commit_is_inside(
     repository, tmp_path, monkeypatch,
 ):
@@ -258,10 +258,10 @@ def test_cache_never_returns_old_response_past_selection_deadline(
     assert expired.status_code == 503 and "etag" not in expired.headers
 
 
-def test_page_miss_does_not_inherit_another_pages_expiring_selection(
+def test_current_cross_limit_inherits_original_lease_without_second_selection(
     repository, tmp_path, monkeypatch,
 ):
-    """첫 페이지 miss는 승인 선택을 항상 새로 읽는다(다른 페이지의 만료 직전 수명을 잇지 않는다)."""
+    """같은 CURRENT의 다른 limit은 기존 lease 안에서만 검증한 전체 snapshot을 잇는다."""
     from kortravelweather import export_inventory_selection
 
     _collect(repository, tmp_path)
@@ -279,7 +279,7 @@ def test_page_miss_does_not_inherit_another_pages_expiring_selection(
     assert len(loads) == 1  # 같은 요청의 재확인은 방금 읽은 선택을 쓴다
     second = client.get("/v1/service/exports/current?limit=2", headers=HEADERS)
     assert second.status_code == 200 and second.headers["x-export-read"] == "generated"
-    assert len(loads) == 2
+    assert len(loads) == 1
 
 
 def test_cursor_pages_reuse_the_app_selection_read_by_the_first_page(
@@ -314,3 +314,71 @@ def test_cursor_pages_reuse_the_app_selection_read_by_the_first_page(
         pages += 1
     assert pages >= 3
     assert len(loads) == 1, loads  # 첫 페이지 한 번뿐
+
+
+def test_forecast_cursor_pages_reuse_the_app_selection(repository, tmp_path, monkeypatch):
+    """예보 cursor 페이지 상태 검사는 앱 공용 승인 선택을 쓴다(2026-11-11 결정).
+
+    예전에는 cursor 페이지마다 전체 승인 선택을 다시 계산했다(odroid 측정 6~16초/페이지).
+    첫 페이지는 예전처럼 새로 읽고, 첫 cursor 페이지가 한 번 읽어
+    공용 선택에 둔다.
+    """
+    from test_frozen_service_exports import _collect_forecast
+
+    from kortravelweather import export_inventory_selection
+
+    _collect_forecast(repository, tmp_path)
+    client = _client(repository, tmp_path)
+    loads = []
+    original = export_inventory_selection.approved_source_selection
+
+    def counted(*args, **kwargs):
+        loads.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(export_inventory_selection, "approved_source_selection", counted)
+    # main의 상태 검사는 모듈에 묶인 이름으로 불렀다. 그 경로도 세어야 실패가 드러난다.
+    from kortravelweather import export_forecasts
+
+    monkeypatch.setattr(export_forecasts, "approved_source_selection", counted, raising=False)
+    url = "/v1/service/exports/forecasts?style=ultra_short&limit=1"
+    page = client.get(url, headers=HEADERS)
+    assert page.status_code == 200, page.text
+    assert len(loads) >= 1
+    page = client.get(url + "&cursor=" + page.json()["meta"]["next_cursor"], headers=HEADERS)
+    assert page.status_code == 200, page.text
+    shared = len(loads)
+    pages = 2
+    while page.json()["meta"]["next_cursor"] and pages < 4:
+        page = client.get(url + "&cursor=" + page.json()["meta"]["next_cursor"], headers=HEADERS)
+        assert page.status_code == 200, page.text
+        pages += 1
+    assert pages >= 3
+    assert len(loads) == shared, loads  # 다음 cursor 페이지는 다시 계산하지 않는다
+
+
+def test_forecast_cursor_page_rereads_after_head_deletion(repository, tmp_path):
+    """공용 선택은 삭제 epoch token에 묶인다. head 삭제 뒤 cursor는 바로 stale이다.
+
+    첫 cursor 페이지가 공용 선택을 채운 뒤 head를 지우고, 다른 첫 페이지
+    없이 다음 cursor 페이지를 읽는다(token이 없으면 60초 동안 "ok"가 된다).
+    """
+    from test_frozen_service_exports import _collect_forecast
+
+    from kortravelweather.export_heads import ExportHeads
+
+    _collect_forecast(repository, tmp_path)
+    client = _client(repository, tmp_path)
+    url = "/v1/service/exports/forecasts"
+    params = {"style": "ultra_short", "limit": 1}
+    first = client.get(url, params=params, headers=HEADERS)
+    second = client.get(
+        url, params={**params, "cursor": first.json()["meta"]["next_cursor"]}, headers=HEADERS,
+    )
+    assert second.status_code == 200 and second.json()["meta"]["source_status"] == "ok"
+    cursor = second.json()["meta"]["next_cursor"]
+    assert cursor
+    with repository.engine.begin() as connection:
+        connection.execute(ExportHeads(repository).heads.delete())
+    third = client.get(url, params={**params, "cursor": cursor}, headers=HEADERS)
+    assert third.status_code == 200 and third.json()["meta"]["source_status"] == "stale"

@@ -22,6 +22,7 @@ from .export_snapshots import (
     ExportCursorInvalid,
     ExportSnapshotUnavailable,
 )
+from .providers.kma import MID_TEMPERATURE_RANGE_METRICS
 
 MID_SOURCE = ("python-kma-api", "kma_mid_forecast")
 
@@ -134,6 +135,9 @@ class FrozenMidForecastExports(FrozenForecastExports):
         ref = _location_ref(scope, key)
         identity = (scope["generation_id"], ref["artifact_digest"])
         if cache.get("identity") != identity:
+            self.reuse_artifacts.add((
+                ref["artifact_digest"], ref["byte_count"], ref["point_count"],
+            ))
             points = defaultdict(list)
             for point in self.artifacts.read_shared(
                 ref["artifact_digest"], byte_count=ref["byte_count"],
@@ -150,6 +154,13 @@ class FrozenMidForecastExports(FrozenForecastExports):
                 ):
                     raise ExportSnapshotUnavailable("중기 artifact와 승인된 원천이 다릅니다.")
                 allowed = {"SKY", "POP"} if scope["source_part"] == "land" else {"TMN", "TMX"}
+                if (
+                    scope["source_part"] == "temperature"
+                    and point["metric_key"] in MID_TEMPERATURE_RANGE_METRICS
+                ):
+                    # 기온 범위(taMin5Low 등) fact는 artifact에 증명된 채 남지만 Map 중기 계약은
+                    # TMN/TMX만 낸다.
+                    continue
                 if point["metric_key"] not in allowed:
                     raise ExportSnapshotUnavailable("중기 artifact의 metric 역할이 다릅니다.")
                 points[point["location_id"]].append(point)
@@ -165,6 +176,9 @@ class FrozenMidForecastExports(FrozenForecastExports):
             raise ExportCursorInvalid("중기 위치 cursor의 범위가 올바르지 않습니다.")
         output, size = [], 0
         caches = {"land": {}, "temperature": {}}
+        artifact_reads = 0
+        from .export_snapshots import MAX_PAGE_ARTIFACTS
+
         while state["g"] < len(pairs):
             pair = pairs[state["g"]]
             if self.since is not None and _at(pair["published_at"]) <= self.since:
@@ -173,6 +187,16 @@ class FrozenMidForecastExports(FrozenForecastExports):
             if len(output) >= limit:
                 return output, True
             key = pair["location_id"]
+            needed = [
+                (scopes[pair[part]]["generation_id"],
+                 _location_ref(scopes[pair[part]], key)["artifact_digest"])
+                for part in ("land", "temperature")
+            ]
+            new_reads = sum(caches[part].get("identity") != identity
+                            for part, identity in zip(("land", "temperature"), needed, strict=True))
+            if artifact_reads + new_reads > MAX_PAGE_ARTIFACTS:
+                return output, True
+            artifact_reads += new_reads
             points = [point for part in ("land", "temperature") for point in self._chunk(
                 scopes[pair[part]], key, caches[part],
             )]
@@ -221,10 +245,14 @@ class FrozenMidForecastExports(FrozenForecastExports):
         ) or any(
             now - _at(scope[key]) > source_max_age(scope["dataset_key"])
             for scope in manifest["scopes"]
-            if counts_for_freshness(_at(scope["source_collected_at"]), now)
+            if counts_for_freshness(
+                _at(scope["source_collected_at"]), now, dataset=scope["dataset_key"],
+            )
             for key in ("source_collected_at", "data_revision_at")
         ) or not any(
-            counts_for_freshness(_at(scope["source_collected_at"]), now)
+            counts_for_freshness(
+                _at(scope["source_collected_at"]), now, dataset=scope["dataset_key"],
+            )
             for scope in manifest["scopes"]
         )
         with self.repository.engine.connect().execution_options(

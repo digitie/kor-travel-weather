@@ -1,11 +1,55 @@
-## 2026-11-10 — 최신 배포와 다음 작업
+## 2026-12-02 — 소비자 상세 상태 Valkey(ADR-107) 후속
 
-배포는 완료했으며 최초 export 지연·stale/미제공 등 아래 기존 기능 과제를 별도로 유지한다. [배포 정산](reports/2026-11-10-latest-main-image-release.md).
+코드·문서는 `feat/valkey-detail-service-api`에 있다(설계 [`weather-detail-state-cache.md`](design/weather-detail-state-cache.md),
+운영 [`detail-state-valkey.md`](runbooks/detail-state-valkey.md)).
+
+- [ ] **W-DETAIL-VALKEY-DEPLOY-20261202 / P1 (odroid, Codex)** — `/opt/kor-travel-odroid/compose.yml`에
+  `kor-travel-weather-valkey`(`127.0.0.1:12204`, runbook §2 snippet) 추가, API·code-server에
+  `KOR_TRAVEL_WEATHER_VALKEY_URL`·`_VALKEY_PASSWORD`, API에 `KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN` 주입, 두 writer
+  job 수동 1회, `/v1/service/weather/status`가 `valkey: ok`·전 데이터셋 `loaded`. Manager `docs/ports.md`에 `12204` 등록.
+- [ ] **W-DETAIL-VALKEY-MEASURE-20261202 / P2** — 배포 뒤 writer run metadata `{dataset}.bytes`·`.seconds`와
+  `info memory` 최고점으로 설계 문서 §4 메모리 표와 `maxmemory 256mb`를 고친다. batch(50곳)·resolve p95를 Valkey/DB
+  경로별로 잰다.
+- [ ] **W-DETAIL-PINVI-20261202 / P1 (PinVi 저장소)** — PinVi 서버 상세 경로를 Map `/v1/service/weather/*`에서 weather
+  `/v1/service/weather/*`로(Map 묶음 parser의 `MapWeatherLocation`·`MapWeatherSource` `feature_id` 선택화,
+  서버 env `PINVI_KOR_TRAVEL_WEATHER_SERVICE_TOKEN`, `/resolve`의 `source_location_ids`를 장소별 보관). 계약은
+  [`weather-api.md`](architecture/weather-api.md) "소비자 상세 읽기".
+- [ ] **W-DETAIL-ALERT-CACHE-20261202 / P3** — 특보 부분은 지금 요청 때 DB에서 읽는다. 운영 지연을 보고 데이터셋으로 올릴지 정한다.
+
+## 2026-11-24 — Map 호출 검토 이행 후속
+
+코드 항목은 모두 머지됐다([검토 문서 §9](reports/2026-11-24-map-call-performance-review.md)). 아래는 남은 일이다.
+
+- [ ] **MAP-CALL-ACCEPT-20261124 / P1** — odroid weather API·Dagster를 #290~#305 이후 이미지와 migration 0044로 배포(Codex)한 뒤 검토 문서 §7 수용 기준을 잰다: Map current run 시간·상한 초과 건수(7일 전후), 응답 header `x-export-status-proof`·`x-export-prebuilt` 분포, 첫 페이지 304 비율, 499(`weather_service_export_cancelled`) 건수, 야간 유지보수 중 지도 읽기 p95·`partitions_deferred`, 배포 직후 첫 마커 묶음 대 두 번째 묶음. `W-EXPORT-CURSOR-REUSE-20261124`의 수용과 함께 한다. 로컬 수치를 운영 수치로 옮기지 않는다.
+- [x] **W-EXPORT-PREBUILT-TIMING-20261125 / 소유자 결정** — 결정 (a): cron `23,38` 유지, `weather_export_prebuild_job`의 `dagster/priority` 0→10(공통 규칙 예외). queue 대기 원인은 공용 instance 상한(weather location 3·instance 5)이 찬 동안의 대기와 tick 30초·직렬 launch 바닥(45~60초)이라 우선순위만으로는 꼬리(최대 5,742→579초, 시뮬레이션)만 줄고 예상 적중은 18%→19%다([`export-prebuilt-pages.md`](architecture/export-prebuilt-pages.md) "결정과 적용").
+- [ ] **W-EXPORT-PREBUILT-ACCEPT-20261126 / P2** — 우선순위 10 배포(Codex) 뒤 하루: 사전 구성 run 생성→시작 분포·꼬리, `ktw_export_prebuilt_decisions_total{outcome}` 적중 비율, 같은 기간 특보 발표 관측·transport 10 run의 queue 대기가 늘지 않았는지 본다(근거 수치는 위 문서 표).
+- [x] **W-EXPORT-PREBUILT-CAPACITY-20261126 / 소유자 결정 (Manager 저장소)** — 적중 29%(시작 지연 ≤30초 가정 수치)에 닿으려면 공용 instance 용량이 필요하다: 시뮬레이션상 weather `dagster/code_location` 상한 3→4만이면 22%, 4 + `max_concurrent_runs` 5→6이면 29%(우선순위 무관). odroid 부하·provider 동시 호출과 함께 Manager가 정한다. 37%를 넘으려면 Map 순회 시각(b) 또는 부분 재사용(d)이다. **결정·머지(2026-11-28)**: 소유자가 odroid weather location 상한 3→4·`max_concurrent_runs` 5→6을 승인했고 Manager PR #657(머지 `4f7ede8`, Manager ADR-69)이 `hosts.odroid`에 반영했다. transport 3·geo 1은 그대로다. 우선순위 10 예외도 Manager `docs/dagster-tenant-fairness.md` §3에 기록됐다. 운영 적용(Manager 설치 → `dagster-plane converge`)은 소유자 몫이며 아직이다 — 2026-11-28 읽기 전용 확인으로 odroid daemon은 여전히 5·weather 3이다.
+- [ ] **W-EXPORT-PREBUILT-CAPACITY-DEPLOY-20261128 / P2** — Manager #657 운영 적용 뒤: daemon `dagster.yaml`이 `max_concurrent_runs` 6·weather 4인지, 사전 구성 run 생성→시작 p75(시뮬레이션 42초)와 적중 비율(`W-EXPORT-PREBUILT-ACCEPT-20261126`과 함께), weather code-server 메모리(상한 2.5 GB)·OOM, 외부 provider 429, 다른 테넌트(transport·geo) queue 대기와 odroid load를 1~2주 본다. 나빠지면 Manager에서 두 값을 되돌린다.
+- [ ] **W-EXPORT-PREBUILT-W5-20261124 / P2** — A3의 W5(daily-summaries, days 14) 사전 구성 프로필. 설계 `docs/design/weather-performance-use-cases-20261109.md` §P0-A대로 요약 watermark·coverage digest·날짜창·partial 경계를 key/proof에 넣고, 가산 opt-in 계약(`summary_watermark`·`summary_as_of`·전체 count/hash)을 OpenAPI·TS 타입과 Map 소비자 검증과 함께 바꾼다([`docs/architecture/export-prebuilt-pages.md`](architecture/export-prebuilt-pages.md)).
+- [ ] **W-EXPORT-FREEZE-STALE-20261124 / 소유자 결정** — current freeze 예산 초과 때 503 대신 `_previous_success`를 `source_status=stale`로 줄지 정한다. Map #1542가 503을 상류 미준비로 건너뛰므로 지금은 필요가 크지 않다. 근거 [`reports/2026-11-24-export-freeze-split.md`](reports/2026-11-24-export-freeze-split.md).
+- [ ] **MGR-WEATHER-READY-20261124 / P2 (Manager 저장소)** — Manager 배포 verify가 `/ready`를 최대 60초 보고(초과는 경고), web healthcheck를 Manager 선언에 옮기고, 운영 배포 뒤 `python -m kortravelweather.export_prebuilt` hook을 한 번 돌린다. HAProxy 트래픽 게이트 여부도 Manager가 정한다([`weather-api-prewarm.md`](architecture/weather-api-prewarm.md)).
+
+## 2026-11-17 — 공통화 재조사 계획 포인터
+
+- [ ] **COMMON-PLAN-20261117 / P2** — kor-travel-common의 공통화 재조사 계획(`docs/plan/commonization-plan-2026-11-17.md`) 가운데 Weather가 실행하는 task를 추적한다. 선행 없음: Common `T-468`(`components/ui/*` 순수 재수출 shim 13개를 공통 경로 직접 import로, 릴리스 불필요), `T-465`(관리자 프론트 `lib/navigation.ts`의 판정 본체를 공통 `sanitizeLocalPath` 호출로 바꾸는 중복 제거. 구현 간 검증 차이는 #244로 이미 맞췄다. `%20`이 든 경로처럼 결과가 달라지는 입력이 있어 받아들일지 먼저 정한다). Common 작업 뒤: `T-467`(guard 호출 SHA를 Common이 지정한 채택 커밋으로, `T-024` 뒤), `T-466`(선택형 패키지 `@kor-travel/admin-kit` 채택, `T-221` 뒤), `T-481a`(로컬 수집 결과 tag 함수를 공통 구현으로, `T-313` 뒤, 급하지 않다). Common `T-025`(ui·tokens patch 릴리스) 전에 `T-467`이 병합되지 않으면 그날 ui·tokens를 재vendor해야 한다(Common은 릴리스 전에 이 팀의 확인을 받는다). `T-466`은 새 guard를 쓰고 있으면 첫 단계로 호출 SHA를 Common이 지정한 admin-kit 채택 커밋으로 올리고 ui·tokens를 재vendor한다. 범위·수용 기준·되돌리기는 Common `docs/tasks/`의 상세 파일이 정본이며 여기 복제하지 않는다. 시점은 Weather 유지 팀이 정한다.
+
+## 2026-11-17 — 읽기 성능 계획(세 서비스 공통)
+
+- [ ] **READ-PLAN-20261117** — Map 저장소의 [읽기 성능 계획](https://github.com/digitie/kor-travel-map/blob/main/docs/reports/2026-11-17-read-performance-plan.md) §8(단계 순 작업 목록)이 weather 쪽 요청 `T-READ-WEA-01`~`04`(공개 읽기 시간 상한·단계별 지표, export의 싼 304와 페이지 고정 비용, cursor 페이지의 snapshot 만료 연장, 특보 최신성 조회의 색인 또는 상태 행)의 정본이다. 내부 개선의 정본은 그대로 [실사용 성능 개선안](design/weather-performance-use-cases-20261109.md)과 `W-EXPORT-SLOW-20261108`이며 겹치는 부분은 그쪽이 우선한다. 운영 PinVi는 날씨를 Map의 Valkey 표면으로 읽고 이 서비스를 직접 부르는 곳은 특보(`/v1/weather/markers`)뿐이므로, 이 저장소에서의 우선순위는 Map 적재의 완주와 odroid 부하다. 착수할 때 항목마다 이 원장에 개별 task로 옮긴다. Map PR이 머지되기 전에는 Map 브랜치 `docs/read-performance-plan-20261117`에서 읽는다.
+
+## 2026-11-15 — Dagster 운영 수용 후속
+
+- [ ] **DAGSTER-CONSOLE-RUNTIME-20261115** — 별도 배포 담당이 머지 소스로 이미지 적용 뒤 상세·경고 표시와 권한/상태별 실제 액션을 수용한다. 모의 요청·읽기 전용 schema 검증을 실제 액션 성공으로 소급하지 않는다. KMA 운영10/2와 소스 권고20/4를 구분하고 실제 계정 할당 범위도 확인한다.
+
+## 2026-11-15 — 수집 신뢰성 후속
+
+- [ ] **COLLECTOR-RELIABILITY-RUNTIME-20261115** — 배포 담당이 새 소스 이미지와 KMA 명시적20회/초를 적용하고 정규 수집·관리자 상세를 실제 수용한다. 이 작업의 테스트·머지 범위에서 운영 변경은 하지 않는다.
 
 
 
 
-- [ ] **W-EXPORT-SLOW-20261108** — 완료 페이지 재사용은66.73~340.44ms이지만 최초·60초 만료 뒤 전체 구성19.70~54.41초로1초 목표는 미달이다. 원천 신선도·GC pin·불변 plan/세대 검증을 유지한 공유 읽기 모델의 비용을 다음 단계에서 검산한다. 반복 전체 재구성 worker는 폐기했고 SQL5초·상태60초와 원503/UNKNOWN을 보존한다. [최신 실측](reports/2026-11-08-aggressive-export-read.md), [이전 표본](reports/2026-11-08-remaining-read-and-overlap.md).
+- [ ] **W-EXPORT-CURSOR-REUSE-20261124** — current cursor 페이지의 상태 판정 공유·페이지 상한512·artifact 64개 묶음 읽기를 배포 뒤 수용한다(배포는 Codex). 수용 기준: Map current cursor 페이지 p50 1초 미만, current 1 run 90초 미만, current `statement_timeout` 503 0건. 응답 header `x-export-status-proof`(`frozen`/`reused`/`computed`)와 `Server-Timing`, `ktw_read_stage_duration_seconds{resource="current",page="cursor"}`로 전후를 본다. 로컬 운영 규모 비교는 [journal](journal.md) 2026-11-24.
+- [ ] **W-EXPORT-SLOW-20261108** — 완료 페이지 재사용은66.73~340.44ms이지만 최초·60초 만료 뒤 전체 구성19.70~54.41초로1초 목표는 미달이다. 원천 신선도·GC pin·불변 plan/세대 검증을 유지한 공유 읽기 모델의 비용을 다음 단계에서 검산한다. 반복 전체 재구성 worker는 폐기했고 SQL5초·상태60초와 원503/UNKNOWN을 보존한다. [최신 실측](reports/2026-11-08-aggressive-export-read.md), [이전 표본](reports/2026-11-08-remaining-read-and-overlap.md). 2026-11-10 이미지 배포 성공과 조회 한계는 [배포 정산](reports/2026-11-10-latest-main-image-release.md)에 기록했다.
 
 
 
@@ -107,12 +151,13 @@ W-MARKER-PREFIX-01의 원 후보 API-only 배포·첫60지점×3 수용은
   2026-11-02 #196 배포 뒤 재측정(12:00Z~): current part는 3~11분, forecast part는 여전히 길다(open_meteo
   forecast tick 11:17 겹침 skip, inventory p50 5.3h; openweathermap forecast 마지막 10:57, p50 1.9h). export 첫 페이지
   freeze는 slow lane 한가할 때 current 27·short 118·external 89초, 동시 진행 때 46·196·149초(journal 11-03).
-- [ ] **W-EXP-GC-01 / P1 (목표 2026-11-03)** — PR #176 artifact GC를 `dry_run`으로 약 1주 관찰한 뒤
-  `KOR_TRAVEL_WEATHER_SERVICE_EXPORT_ARTIFACT_GC=delete`로 바꾼다. 볼 것: `ktw_export_artifact_gc_reclaimable_bytes`
-  추이와 publisher sensor skip 메시지의 `stages=…gc:<초>`. 전환 조건은 배타 guard 안 참조 재확인이
-  2초보다 충분히 짧게 유지되는 것이다. `dry_run`은 guard 안 재확인을 실행하지 않으므로, 관찰 기간에는
-  guard 밖 전체 참조 조회(재확인은 그 digest 부분집합)를 상한 대리값으로 보고 `delete` 첫 tick들에서
-  실제 재확인 시간을 다시 확인한다. 디스크 여유 약 187 GB(2026-10-27)라 1주 대기에 여유가 있다.
+- [ ] **W-EXP-GC-01 / P1 (2026-11-17 보완)** — 운영 artifact 볼륨 약 72.36GB에서 GC가
+  여전히 dry_run이며 전체 참조 조회 timeout과 매 tick flat 디렉터리 재시작이 관측됐다.
+  제품 기본을 delete로 바꾸고 후보 digest별 참조 확인·tick 간 탐색 재개를 적용했다.
+  운영의 명시 dry_run은 정상 release 적용 시 별도 조정해야 한다. 부모의 파일 정리와
+  동시 수동 unlink/GC 호출은 하지 않는다. 실제 deleted counter·볼륨 변화·참조 안전성을
+  확인하기 전까지 운영 해결 완료로 표시하지 않는다. GC의 제한된 eligible byte를 72GB
+  전체 회수량으로 읽지 않는다. 의존성/GDAL/BuildKit cache 정리는 이 작업 범위가 아니다.
 - [ ] **W-OPS-ODROID-01 / P2 (Codex 합의 필요)** — odroid에 현재 weather release 기록이 없어 최신
   `images.yml` 없이 재생성하면 조용히 옛 이미지로 돌아간다(2026-10-27 weather173/176 배포가 엇갈림).
   `/srv/ktdm-releases/weather-current` 표지와 runbook 문구를 [제안](reports/2026-10-27-odroid-weather-current-release-pointer.md)했다.
@@ -152,7 +197,7 @@ W-MARKER-PREFIX-01의 원 후보 API-only 배포·첫60지점×3 수용은
 - [ ] **W-UX-02 / P1** — 출처 i·긴 메타 압축 부분 구현. 특보·선택 시각·이후 시간별 흐름 우선 상세, 관심 요소·관측/미래 분리 유지의 전체 수용은 남아 있음.
 - [ ] **W-UX-03 / P1** — 기존 forecast/marker 계약, DB 밖 목적지 좌표→적합 저장 anchor/부재·대표성·필터 보강, 주소/실행/교통 연결·API 동일 시나리오 수용.
 
-아래 기존 인덱스는 2026-10-17 main39aafe0 기준 이력이다. 현재 PR #118의 부분 수용과 남은 게이트는 아래 최신 절을 따른다. 문서 PR 생성 전 감사 조회에서 OPEN PR0이었다. [전체 감사·증거·선행 관계](audits/2026-10-17-remaining-work.md)를 함께 읽는다. 과거 이전 백로그는 [deploy/n150.md](../deploy/n150.md)에 보존한다. vendored python-airkorea-api의 tasks/resume/journal은 별도 provider 문서다.
+아래 기존 인덱스는 2026-10-17 main39aafe0 기준 이력이다. 현재 PR #118의 부분 수용과 남은 게이트는 아래 최신 절을 따른다. 문서 PR 생성 전 감사 조회에서 OPEN PR0이었다. [전체 감사·증거·선행 관계](audits/2026-10-17-remaining-work.md)를 함께 읽는다. 과거 이전 백로그는 [deploy/n150.md](../deploy/n150.md)에 보존한다. python-airkorea-api의 tasks/resume/journal은 그 라이브러리 저장소의 문서다(2026-12-02부터 저장소 안 복사본 없음, git SHA pin).
 
 코드·PR merge·실배포·운영 수용은 다른 상태다. 증거 미확인을 미배포 확정으로 쓰지 않는다. 현재 daemon 정책은 최신 사용자 지시에 따라 Geo·Weather·Transport RUNNING이다. 과거 OFF 기록은 당시 이력이며 현재 실행 지시가 아니다.
 
@@ -204,7 +249,7 @@ W-MARKER-PREFIX-01의 원 후보 API-only 배포·첫60지점×3 수용은
   2026-10-27: 운영 job이 10-20 22:50Z 마지막 성공 뒤 상시 FAILURE(최근7일 FAILURE835)임을 읽기 전용으로 실측했다.
   원인(인덱스 머리 dead 재탐색·진척에도 Failure)과 수정(검사한 위치 이어 읽기·ctid 삭제·예산150초 설정·
   진척0/뒤처진 채 7회 연속 미감소만 실패)은
-  [PR #174](https://github.com/digitie/kor-travel-weather/pull/174)와 [보존정책 2026-10-27 절](shortterm-retention.md#2026-10-27-상시-실패와-이어-읽기).
+  [PR #174](https://github.com/digitie/kor-travel-weather/pull/174)와 [보존정책 2026-10-27 절](architecture/shortterm-retention.md#2026-10-27-상시-실패와-이어-읽기).
   남은 수용: 배포 뒤 첫 run SUCCESS·`resumed` 전환·`backlog_lag_seconds` 감소와 처리량/유입 비교.
 - [ ] W-OPS-05 / P2: 같은 workload CPU/RSS·3h/12h 포함24h OOM/swap·실제 memory 정책 수용. PR #118의 고정 격자 입력 RSS 약15% 감소·DB 포함 CPU 동등 및 복구2건은 아래와 같이 부분 수용했으며 전체·장시간 조건은 남는다.
 - [ ] W-DOC-01 / P2: 실제 경로/효과 증거 확정 뒤 옛 runbook 현행 절차만 최소 갱신. T-WEA-03/04는 조건부 후보로 유지한다.
@@ -217,7 +262,7 @@ W-MARKER-PREFIX-01의 원 후보 API-only 배포·첫60지점×3 수용은
 ## 2026-10-18 수집 카탈로그 CPU/할당 peak 개선
 
 metadata 포함 카탈로그를 ORM 대신 DTO 컬럼 projection으로 조회한다. 실제 DB→DTO→target
-1,450행 로컬 비교와 한계를 [측정 기록](collector-catalog-cpu-20261018.md)에 기록했다.
+1,450행 로컬 비교와 한계를 [측정 기록](archive/collector-catalog-cpu-20261018.md)에 기록했다.
 두 명의 독립 소스 리뷰·exact-head CI·ARM64 API/CS native build·r4 prepare는 통과했다.
 ARM 격리 fixture 10표본에서 CPU 중앙값 약 12.2%, Python 할당 peak 약 16.0% 감소했고
 RSS의 실질적 저감은 주장하지 않는다. API/CS 배포065661ca PASS와 배포 후 WSL

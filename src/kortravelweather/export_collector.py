@@ -20,7 +20,8 @@ from kortravelcommon.deadline import call_with_deadline
 from sqlalchemy import and_, literal_column, select, text, tuple_, update
 from sqlalchemy.exc import DBAPIError, OperationalError
 
-from .export_artifacts import ExportArtifactError, ExportArtifactStore
+from .export_artifacts import ExportArtifactError
+from .export_database_artifacts import export_artifact_store
 from .export_heads import ExportHeads, ScopeDescriptor
 from .export_receipts import ExportAttempt, ExportCapture
 from .models import WeatherValue
@@ -91,7 +92,7 @@ class KmaNowcastExportCollector:
         self.repository = repository
         self.run_id = run_id
         self.heads = ExportHeads(repository)
-        self.artifacts = ExportArtifactStore(artifact_root)
+        self.artifacts = export_artifact_store(repository, artifact_root)
         # 이 collector(run)가 잠금 경합 재시도에 쓴 시간. KMA는 격자 준비와 ingest가
         # 서로 다른 thread에서 돌므로 갱신을 묶는다.
         self._lock_spent = 0.0
@@ -673,16 +674,32 @@ def _publisher_terminal(heads, identity, dagster_status):
     return "REJECTED", status
 
 
-def retire_settled_attempts(repository, *, limit: int = RETIRE_BATCH) -> dict[str, int]:
+def retire_settled_attempts(
+    repository, *, limit: int = RETIRE_BATCH, statement_timeout_seconds: float | None = None,
+) -> dict[str, int]:
     """승격될 수 없는 pending을 `_publisher_terminal`과 같은 판정·기록으로 일괄 퇴역한다.
 
     - ``SUPERSEDED``: 모든 claim scope가 더 새 epoch·다른 attempt로 넘어갔다(같은 SQL).
     - ``CONFIRMED_TERMINAL``: 원본 native run이 실패·부분·취소로 끝났다(같은 상태 집합).
     generation이 이미 있는 attempt는 건드리지 않는다. 후보는 ``FOR UPDATE SKIP LOCKED``로만
     잡아 수집·단건 publisher가 잡은 행을 기다리지 않는다. 각 문장은 ``limit``개까지다.
+
+    ``statement_timeout_seconds``는 head transaction의 5초 문장 상한을 바꾼다. sensor gRPC
+    기한에 묶이지 않는 정리 job(``export_maintenance``)만 쓴다. pending 수천 행의 소유권
+    판정(JSON)은 CPU가 포화된 호스트에서 5초를 넘긴다(2026-11-21..23 odroid sensor 퇴역의
+    54%가 statement_timeout).
+
+    후보 문장은 transaction 안에서만 merge join을 끈다(``SET LOCAL``). planner가 pending을
+    실제보다 크게 어림하면(2026-11-30 odroid: 추정 13.7만, 실제 1,846) generation 없음 판정을
+    ``weather_export_generations`` 고유 색인 전체(54만~91만 항목)를 읽는 Merge Anti Join으로
+    고르고, 그 한 문장이 정리 job의 30초 상한을 넘겨 퇴역이 한 건도 진행되지 않았다. 읽기 전용
+    실측에서 Nested Loop Anti Join(후보마다 색인 한 번)은 SUPERSEDED 11.5초→3.1초,
+    CONFIRMED_TERMINAL 17.4초→3.2초였다.
     """
     if not 1 <= limit <= 5000:
         raise ValueError("일괄 퇴역 상한이 올바르지 않습니다.")
+    if statement_timeout_seconds is not None and not 0 < statement_timeout_seconds <= 120:
+        raise ValueError("일괄 퇴역 문장 상한이 올바르지 않습니다.")
     if repository.engine.dialect.name != "postgresql":
         return {}
     heads = _publisher_heads(repository)
@@ -694,6 +711,11 @@ def retire_settled_attempts(repository, *, limit: int = RETIRE_BATCH) -> dict[st
         ("CONFIRMED_TERMINAL", and_(_native_failed(heads), _NOT_SUPERSEDED_OWNERSHIP)),
     ):
         with heads._transaction() as session:
+            if statement_timeout_seconds is not None:
+                session.execute(text(
+                    f"SET LOCAL statement_timeout = '{int(statement_timeout_seconds * 1000)}ms'"
+                ))
+            session.execute(text("SET LOCAL enable_mergejoin = off"))
             ids = list(session.scalars(
                 select(attempts.c.attempt_id)
                 .where(*_pending(attempts), _no_generation(heads), condition)
@@ -862,12 +884,18 @@ def publish_pending_exports(
     if not 1 <= limit <= MAX_CANDIDATE_PAGE or not 0 < budget_seconds <= 60:
         raise ValueError("publisher 실행 예산이 올바르지 않습니다.")
     deadline = time.monotonic() + budget_seconds
-    heads, artifacts = _publisher_heads(repository), ExportArtifactStore(artifact_root)
+    heads = _publisher_heads(repository)
+    artifacts = export_artifact_store(repository, artifact_root)
     attempts = heads.lifecycle.attempts
     runs = heads.metadata.tables["weather_sync_runs"]
     own = tally is None
     tally = tally or PublisherTally()
     before_results, before_reasons = Counter(tally.results), Counter(tally.reasons)
+    # generation.attempt_id는 UNIQUE다. 후보마다 이 키로 존재 여부를 조회해
+    # 한 페이지를 읽을 때 publication 이력 전체를 merge scan하지 않는다.
+    published_generation = select(literal_column("1")).where(
+        heads.generations.c.attempt_id == attempts.c.attempt_id,
+    ).correlate(attempts).scalar_subquery()
     with heads._transaction() as session:
         query = (
             select(*_candidate_columns(heads))
@@ -875,7 +903,7 @@ def publish_pending_exports(
                 attempts.outerjoin(heads.plans, heads.plans.c.attempt_id == attempts.c.attempt_id)
                 .outerjoin(runs, runs.c.run_id == attempts.c.run_id)
             )
-            .where(*_pending(attempts), _no_generation(heads))
+            .where(*_pending(attempts), published_generation.is_(None))
         )
         if cursor:
             query = query.where(attempts.c.attempt_id > cursor)
@@ -950,7 +978,8 @@ def publish_fresh_exports(
     if not 1 <= run_window <= MAX_FRESH_RUN_WINDOW:
         raise ValueError("fresh run 묶음 크기가 올바르지 않습니다.")
     deadline = time.monotonic() + budget_seconds
-    heads, artifacts = _publisher_heads(repository), ExportArtifactStore(artifact_root)
+    heads = _publisher_heads(repository)
+    artifacts = export_artifact_store(repository, artifact_root)
     attempts = heads.lifecycle.attempts
     runs = heads.metadata.tables["weather_sync_runs"]
     own = tally is None
@@ -1025,9 +1054,9 @@ def refresh_publisher_daily(
     """
     from .export_daily_store import prune_daily_summaries, refresh_daily_summaries
 
-    total, more = 0, True
+    total, more, error = 0, True, None
     try:
-        artifacts = ExportArtifactStore(artifact_root)
+        artifacts = export_artifact_store(repository, artifact_root)
         for _ in range(MAX_DAILY_GENERATIONS // DAILY_GENERATION_BATCH):
             if time.monotonic() >= deadline:
                 break
@@ -1044,11 +1073,13 @@ def refresh_publisher_daily(
             prune_daily_summaries(repository)
     except Exception as exc:
         more = True
-        logger.warning("weather_daily_summary_refresh_deferred reason=%s", failure_reason(exc))
+        error = failure_reason(exc)
+        logger.warning("weather_daily_summary_refresh_deferred reason=%s", error)
     # snapshot handle 정리는 일별 drain 예산(deadline)·일별 정리 성공과 무관하게 tick 상한
     # (hard_deadline) 안에서만 돈다. 일별 backlog가 길어도 handle 표가 계속 자라지 않는다.
     _prune_snapshot_handles(repository, hard_deadline=hard_deadline)
-    return {"processed": total, "has_more": more}
+    # 실패 분류(원문 없음)를 돌려 호출자(sensor)가 연속 실패를 셀 수 있게 한다.
+    return {"processed": total, "has_more": more, **({"error": error} if error else {})}
 
 
 # 다음 snapshot 정리의 한 문장 개수(프로세스 수명). statement 상한에 걸리면 절반으로 줄이고

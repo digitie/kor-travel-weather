@@ -15,6 +15,7 @@ from .export_capacity import (
     ExportCapacityExceeded,
     MetadataBudget,
     any_of,
+    batched_rows,
     read_scope_plans,
 )
 from .export_external import RetrievalScopeDescriptor
@@ -81,7 +82,9 @@ def source_max_age(dataset):
     if dataset in SDK_NETWORKS:
         return timedelta(hours=36)
     if dataset == "kma_mid_forecast":
-        return timedelta(hours=18)
+        # 2026-11-27부터 하루 1회(18시) 발표다(python-kma-api `mid_fcst_publish_hours`). 18:30 수집
+        # 사이 24시간에 수집 대기 여유 6시간을 더한다(예전 06·18시 2회 때는 18시간).
+        return timedelta(hours=30)
     if dataset == "kma_short_forecast" or dataset.endswith("_forecast"):
         return timedelta(hours=6)
     return timedelta(hours=3)
@@ -100,18 +103,30 @@ SOURCE_EXPIRY_FACTOR = 2
 #: 72시간 동안 current·daily meta를 붙잡았다). 만료 하한과 같은 값에서 파생한다.
 FRESHNESS_WINDOW = SOURCE_EXPIRY_FLOOR
 #: 그래서 신선도 창 안 승인이 하나도 없는 원천은 stale이다 — SDK(신선도 상한 36시간)도 통째로 24시간
-#: 침묵하면 stale이 된다(실효 상한 = min(source_max_age, FRESHNESS_WINDOW)).
+#: 침묵하면 stale이 된다(실효 상한 = min(source_max_age, freshness_window)).
+#: 하루 1회만 수집하는 원천. 수집 간격이 창(24시간)과 같아 그날 수집이 전날보다 몇 분만 늦게 끝나도
+#: 그동안 stale이 된다(2026-11-28 odroid 중기예보: 전날 18:32 수집이 창을 벗어난 뒤 18:48에야
+#: 새로 수집해 약 17분 stale). 이 원천의 창은 자기 신선도 상한(수집 대기 여유 포함)까지 넓힌다.
+#: 수집이 통째로 빠지면 그 상한을 넘겨 여전히 stale이다(소유자 2026-11-30).
+DAILY_COLLECTION_DATASETS = frozenset({"kma_mid_forecast"})
 
 
-def counts_for_freshness(collected_at, now):
+def freshness_window(dataset):
+    """이 원천의 승인을 신선도에 세는 나이 상한. ``dataset``이 없으면(원천 미상) 공통 창이다."""
+    if dataset in DAILY_COLLECTION_DATASETS:
+        return max(FRESHNESS_WINDOW, source_max_age(dataset))
+    return FRESHNESS_WINDOW
+
+
+def counts_for_freshness(collected_at, now, *, dataset):
     """이 승인이 신선도(meta·stale)에 들어가는가. 값 제공 여부(만료)와는 별개다."""
-    return now - collected_at <= FRESHNESS_WINDOW
+    return now - collected_at <= freshness_window(dataset)
 
 
-def freshness_min(values, now):
+def freshness_min(values, now, *, dataset):
     """신선도에 드는 값의 최솟값. 하나도 없으면 전체 최솟값(그때는 나이 검사가 stale로 만든다)."""
     values = [value for value in values if value is not None]
-    fresh = [value for value in values if counts_for_freshness(value, now)]
+    fresh = [value for value in values if counts_for_freshness(value, now, dataset=dataset)]
     return min(fresh or values, default=None)
 
 
@@ -170,6 +185,14 @@ class ApprovedSelection:
     unconfirmed: bool
     #: 만료로 뺀 (provider, dataset_key, location_id). 미확인이 아니라 coverage 공백이다.
     expired: frozenset[tuple[str, str, str]] = frozenset()
+    #: 한 요청의 fresh freeze 판정만 재사용한다. 공용 캐시의 TTL을 늘리지 않는다.
+    health_checked_at: datetime | None = None
+    health_recheck_at: datetime | None = None
+    #: 선택을 읽은 RR의 (source_scope, attempt_id, run_id, 시도 상태, 공개 세대, run 상태,
+    #: epoch 일치) 행. 신선도 창 안 승인 scope(``state_scopes``)만 담는다. export 상태 판정이
+    #: 같은 scope의 큰 attempt·generation 표를 다시 찾지 않도록 넘긴다(선택과 같은 수명).
+    scope_states: tuple = ()
+    state_scopes: frozenset[str] = frozenset()
 
 
 #: attempt별 불변 plan의 해석 결과. descriptor 열은 insert 뒤 바뀌지 않으므로(export_heads는
@@ -221,9 +244,11 @@ def parsed_scope_plans(connection, plans, attempt_ids):
         raise ExportCapacityExceeded("승인 source plan 수가 상한을 넘었습니다.")
     remembered = _remembered_plans(attempt_ids)
     if remembered:
-        present = set(connection.scalars(select(plans.c.attempt_id).where(
-            any_of(plans.c.attempt_id, sorted(remembered)),
-        )))
+        present = {row.attempt_id for row in batched_rows(
+            connection, lambda keys: select(plans.c.attempt_id).where(
+                any_of(plans.c.attempt_id, keys),
+            ), sorted(remembered),
+        )}
         if present != remembered.keys():
             raise ExportCapacityExceeded("승인 source의 불변 plan이 유실됐습니다.")
     missing = [key for key in attempt_ids if key not in remembered]
@@ -292,13 +317,15 @@ def _parse_cohort_descriptors(row):
     ) for item in row["targets"]]
 
 
-def _active_scope_states(connection, metadata, source_scopes):
+def _active_scope_states(connection, metadata, source_scopes, *, known_publications=None):
     """같은 MVCC의 소유·시도·공개 증거·run 상태를 시도별 한 행으로 읽는다.
 
     owner_epochs 원본 JSON은 PostgreSQL jsonb로 강제 변환하지 않는다. 예를 들어 1e0은
     Python에서 1.0이며 epoch 1과 다르다. 기존 str/32자 판정을 그대로 적용한다.
     복합 CTE가 운영 5초 상한에 걸려, 같은 RR에서 한정된 키 집합을 각각 한 번 읽는다.
     공유 시도의 큰 epoch JSON은 시도마다 한 번만 해석한다.
+    키 배열은 ``KEY_LOOKUP_BATCH``개씩 같은 RR에서 나눠 읽는다. 운영 current 약 2,900 scope의
+    시도 PK 조회 한 문장이 5초 상한을 넘어 사전 구성 job이 실패했다(2026-11-25 odroid).
     """
     if not source_scopes:
         return []
@@ -306,25 +333,36 @@ def _active_scope_states(connection, metadata, source_scopes):
     attempts = metadata.tables["weather_export_attempts"]
     runs = metadata.tables["weather_sync_runs"]
     generations = metadata.tables["weather_export_generations"]
-    claims = list(connection.execute(select(
+    claims = batched_rows(connection, lambda keys: select(
         owners.c.active_attempt_id, owners.c.source_scope, owners.c.owner_epoch,
-    ).where(any_of(owners.c.source_scope, sorted(source_scopes)))))
+    ).where(any_of(owners.c.source_scope, keys)), sorted(source_scopes))
     attempt_ids = sorted({row.active_attempt_id for row in claims
                           if row.active_attempt_id is not None})
     if not attempt_ids:
         return []
-    selected_attempts = {row.attempt_id: row for row in connection.execute(select(
-        attempts.c.attempt_id, attempts.c.run_id, attempts.c.status, attempts.c.owner_epochs,
-    ).where(any_of(attempts.c.attempt_id, attempt_ids)))}
+    selected_attempts = {row.attempt_id: row for row in batched_rows(
+        connection, lambda keys: select(
+            attempts.c.attempt_id, attempts.c.run_id, attempts.c.status, attempts.c.owner_epochs,
+        ).where(any_of(attempts.c.attempt_id, keys)), attempt_ids,
+    )}
+    # inventory 검산이 같은 RR에서 이미 읽은 generation을 재사용한다. attempt_id는
+    # UNIQUE이므로 알려진 시도에 다른 publication이 추가될 수 없다. 새 owner의 시도만 조회한다.
     publications = defaultdict(list)
-    for row in connection.execute(select(
-        generations.c.attempt_id, generations.c.generation_id,
-    ).where(any_of(generations.c.attempt_id, sorted(selected_attempts)))):
-        publications[row.attempt_id].append(row.generation_id)
+    for attempt_id, generation_id in (known_publications or {}).items():
+        if attempt_id in selected_attempts:
+            publications[attempt_id].append(generation_id)
+    missing_publications = sorted(set(selected_attempts) - publications.keys())
+    if missing_publications:
+        for row in batched_rows(connection, lambda keys: select(
+            generations.c.attempt_id, generations.c.generation_id,
+        ).where(any_of(generations.c.attempt_id, keys)), missing_publications):
+            publications[row.attempt_id].append(row.generation_id)
     run_ids = sorted({row.run_id for row in selected_attempts.values() if row.run_id is not None})
-    selected_runs = dict(connection.execute(select(runs.c.run_id, runs.c.status).where(
-        any_of(runs.c.run_id, run_ids),
-    )).all())
+    selected_runs = {row.run_id: row.status for row in batched_rows(
+        connection, lambda keys: select(runs.c.run_id, runs.c.status).where(
+            any_of(runs.c.run_id, keys),
+        ), run_ids,
+    )}
     active = []
     for attempt_id, scope, epoch in claims:
         attempt = selected_attempts.get(attempt_id)
@@ -371,6 +409,7 @@ def _latest_cohort_runs(connection, runs, sources):
 
 def approved_source_selection(
     connection, metadata, locations, *, expected, optional=(), health_location_ids=None,
+    health_proof=False,
 ):
     """caller가 RR/5s 상한을 소유한다. 이력/fact/SDK/파일/네트워크를 조회하지 않는다."""
     expected, optional = set(expected), set(optional)
@@ -398,15 +437,16 @@ def approved_source_selection(
     if len(rows) > MAX_SELECTED_ROWS:
         raise ExportArtifactError("승인 source inventory metadata 상한을 넘었습니다.")
     generation_ids = sorted({row["generation_id"] for row in rows})
+    # 큰 세대 표의 임의 PK 배열은 묶음(``KEY_LOOKUP_BATCH``)마다 같은 RR에서 읽는다.
     approved = {
         row["generation_id"]: row
-        for row in connection.execute(select(
+        for row in batched_rows(connection, lambda keys: select(
             generations.c.generation_id,
             generations.c.attempt_id.label("plan_attempt_id"),
             generations.c.data_revision_at,
             generations.c.created_at.label("generation_published_at"),
-        ).where(any_of(generations.c.generation_id, generation_ids))).mappings()
-    } if generation_ids else {}
+        ).where(any_of(generations.c.generation_id, keys)), generation_ids, mappings=True)
+    }
     if len(approved) != len(generation_ids):
         raise ExportArtifactError("승인 inventory의 generation이 유실됐습니다.")
     for row in rows:
@@ -443,9 +483,11 @@ def approved_source_selection(
     hidden = {row["plan_attempt_id"] for row in rows} - shown
     if hidden:
         # 명시 비활성 위치의 plan은 descriptor를 읽지 않고 존재만 확인한다.
-        hidden -= set(connection.scalars(
-            select(plans.c.attempt_id).where(any_of(plans.c.attempt_id, sorted(hidden)))
-        ))
+        hidden -= {row.attempt_id for row in batched_rows(
+            connection, lambda keys: select(plans.c.attempt_id).where(
+                any_of(plans.c.attempt_id, keys),
+            ), sorted(hidden),
+        )}
     if hidden:
         raise ExportArtifactError("승인 source의 불변 plan이 유실됐습니다.")
     plan_namespaces = {key: value.namespace for key, value in parsed_plans.items()}
@@ -477,7 +519,7 @@ def approved_source_selection(
     health_rows = [
         r for r in valid.values()
         if (health_keys is None or r["location_id"] in health_keys)
-        and counts_for_freshness(r["source_collected_at"], now)
+        and counts_for_freshness(r["source_collected_at"], now, dataset=r["dataset_key"])
     ]
     # 승인은 있지만 신선도 창 안 승인이 하나도 없는 원천(통째로 침묵)은 미확인이다.
     fresh_sources = {(row["provider"], row["dataset_key"]) for row in health_rows}
@@ -502,7 +544,11 @@ def approved_source_selection(
     source_scopes = {row["source_scope"] for row in health_rows}
     # 시도 유실은 INNER JOIN 누락 → 개수/cohort 대조에서 미확인이다. 공개 세대는
     # attempt 이력과 독립인 성공 증거이며, 같은 RR에서 원본 epoch·native 상태를 대조한다.
-    active = _active_scope_states(connection, metadata, source_scopes)
+    active = _active_scope_states(
+        connection, metadata, source_scopes,
+        known_publications={row["plan_attempt_id"]: row["generation_id"]
+                            for row in approved.values()},
+    )
     unconfirmed |= len(active) != len(source_scopes) or any(
         attempt == "failed" or native_status not in {"running", "success"}
         or native_status == "success" and generation is None
@@ -525,9 +571,11 @@ def approved_source_selection(
         and row["plan_attempt_id"] not in run_ids
     })
     if needed:
-        run_ids.update(connection.execute(select(attempts.c.attempt_id, attempts.c.run_id).where(
-            any_of(attempts.c.attempt_id, needed),
-        )).tuples().all())
+        run_ids.update((row.attempt_id, row.run_id) for row in batched_rows(
+            connection, lambda keys: select(attempts.c.attempt_id, attempts.c.run_id).where(
+                any_of(attempts.c.attempt_id, keys),
+            ), needed,
+        ))
     latest_runs = _latest_cohort_runs(connection, runs, declarations)
     for source in expected:
         row = declarations.get(source)
@@ -561,7 +609,7 @@ def approved_source_selection(
                 if approved is None and (*source, key, part) in expired_parts:
                     continue  # 만료 = 이 원천이 내지 않는 위치(공백). 이번 실패의 미확인이 아니다.
                 if approved is not None and not counts_for_freshness(
-                    approved["source_collected_at"], now,
+                    approved["source_collected_at"], now, dataset=approved["dataset_key"],
                 ):
                     continue  # 신선도 창 밖 승인은 값만 낸다(미확인 판정에서 뺀다)
                 if approved is None or (
@@ -590,6 +638,23 @@ def approved_source_selection(
         ))
     if not scopes or len(scopes) > MAX_SOURCE_SCOPES:
         raise ExportArtifactError("승인 source vector가 비었거나 상한을 넘었습니다.")
+    recheck_at = None
+    if health_proof:
+        # health/coverage 판정이 시간만으로 달라질 최초 경계다. scope의 대표 시각이 아니라
+        # 선택에 사용한 모든 위치 행을 보므로 회전 수집의 서로 다른 시각도 놓치지 않는다.
+        recheck_at = min((
+            boundary
+            for row in valid.values()
+            for boundary in (
+                row["source_collected_at"] + source_expiry(row["dataset_key"]),
+                row["source_collected_at"] + freshness_window(row["dataset_key"]),
+                row["source_collected_at"] + source_max_age(row["dataset_key"]),
+                row["data_revision_at"] + source_max_age(row["dataset_key"]),
+            )
+            if boundary >= now
+        ), default=None)
     return ApprovedSelection(
         tuple(scopes), unconfirmed, frozenset(key[:3] for key in expired_parts),
+        health_checked_at=now if health_proof else None, health_recheck_at=recheck_at,
+        scope_states=tuple(active), state_scopes=frozenset(source_scopes),
     )

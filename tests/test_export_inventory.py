@@ -16,7 +16,7 @@ from test_export_external import (
     external_repository as external_repository,
 )
 
-from kortravelweather.export_artifacts import ExportArtifactStore
+from kortravelweather.export_database_artifacts import DatabaseExportArtifactStore
 from kortravelweather.export_heads import ExportHeads, parse_scope_descriptor
 from kortravelweather.export_inventory import (
     bootstrap_approved_locations,
@@ -45,7 +45,9 @@ def _publish(repo, root, locations, dataset_key="open_meteo_current"):
             heads.lifecycle.attempts.c.attempt_id, heads.lifecycle.attempts.c.owner_id,
         ).where(heads.lifecycle.attempts.c.run_id == result["run_id"])).all()
     for identity in identities:
-        assert heads.promote(ExportAttempt(*identity), ExportArtifactStore(root)) == "PUBLISHED"
+        assert heads.promote(
+            ExportAttempt(*identity), DatabaseExportArtifactStore(repo),
+        ) == "PUBLISHED"
     with repo.engine.connect() as c:
         return {row["location_id"]: dict(row) for row in read_approved_locations(
             c, heads.metadata, providers=["open_meteo"], dataset_keys=["open_meteo_current"],
@@ -351,6 +353,54 @@ def test_owner_health_reads_run_status_per_run_and_big_lists_as_one_parameter(
     assert _selection(repo).unconfirmed  # 같은 묶음의 run 상태도 건강도에 들어간다
 
 
+#: 임의 키 배열로 찾는 큰 이력 표 조회. descriptor 본문은 server cursor FETCH 묶음으로 읽는다.
+_HISTORY_LOOKUPS = (
+    "FROM weather_export_attempts", "FROM weather_export_generations",
+    "FROM weather_export_scope_owners", "FROM weather_sync_runs",
+    "pg_column_size(weather_export_scope_plans.descriptor)",
+    "SELECT weather_export_scope_plans.attempt_id FROM weather_export_scope_plans WHERE",
+)
+
+
+def test_selection_reads_history_key_arrays_in_bounded_batches_with_the_same_result(
+    external_repository, tmp_path, monkeypatch,
+):
+    """운영(2026-11-25 odroid) current 승인 선택은 시도·세대 표를 약 2,900개 키 배열 한 문장으로
+    찾았고, 차가운 cache·수집 경합에서 5초 상한(57014)을 넘어 사전 구성 job이 실패했다.
+    같은 RR에서 키를 묶음 상한만큼 나눠 읽어도 선택 결과는 같다(plan 크기 예비 조회 포함).
+    """
+    from kortravelweather import export_capacity
+    from kortravelweather import export_inventory_selection as selection_module
+
+    repo = external_repository
+    targets = [ProviderLocation("batched-" + uuid.uuid4().hex, 37.5, 127, {}) for _ in range(3)]
+    for target in targets:
+        repo.create_location(WeatherLocation(
+            location_id=target.location_id, name="묶음 조회", latitude=37.5, longitude=127,
+        ))
+    _publish(repo, tmp_path, targets)
+    selection_module._parsed_plans.clear()
+    selection_module._parsed_plans_bytes = 0
+    baseline = _selection(repo)
+    selection_module._parsed_plans.clear()
+    selection_module._parsed_plans_bytes = 0
+    monkeypatch.setattr(export_capacity, "KEY_LOOKUP_BATCH", 1, raising=False)
+    # plan 3개도 크기 예비 조회를 하도록 문턱을 낮춘다(운영은 512개 초과에서 한다).
+    monkeypatch.setattr(export_capacity, "FAST_FETCH_ROWS", 2)
+    batched, seen = _captured(repo, lambda: _selection(repo))
+    def fields(selection):  # 판정 시각(health_*) 밖의 필드
+        return (selection.scopes, selection.unconfirmed, selection.expired,
+                sorted(selection.scope_states), selection.state_scopes)
+
+    assert fields(batched) == fields(baseline)
+    assert baseline.scopes and baseline.scope_states
+    lookups = [(s, p) for s, p in seen if any(name in s for name in _HISTORY_LOOKUPS)]
+    assert any("pg_column_size" in s for s, _ in lookups)
+    sizes = [len(value) for _, p in lookups for value in (p or {}).values()
+             if isinstance(value, list | tuple)]
+    assert sizes and max(sizes) == 1, [(s[:100], p) for s, p in lookups]
+
+
 def _age(repo, location_id, age):
     from sqlalchemy import update
 
@@ -433,7 +483,7 @@ def test_expiry_horizon_derives_from_freshness_and_spares_kma_rotation():
 
     expected_hours = {
         "kma_ultra_short_nowcast": 24, "kma_ultra_short_forecast": 24, "kma_short_forecast": 24,
-        "kma_mid_forecast": 36, "airkorea_realtime_measurement": 24, "open_meteo_current": 24,
+        "kma_mid_forecast": 60, "airkorea_realtime_measurement": 24, "open_meteo_current": 24,
         "weatherapi_forecast": 24, "krforest_mountain_weather": 72, "krex_restarea_weather": 72,
     }
     for dataset, hours in expected_hours.items():
@@ -442,6 +492,35 @@ def test_expiry_horizon_derives_from_freshness_and_spares_kma_rotation():
     rotation_refresh = timedelta(hours=6)  # 운영: 단기 437 target/run 300 → 두 slot(3시간 간격)
     kma = [key for key in expected_hours if key.startswith("kma_")]
     assert all(source_expiry(dataset) >= 2 * rotation_refresh for dataset in kma)
+
+
+def test_only_the_once_daily_mid_forecast_widens_its_freshness_window():
+    """하루 1회 수집 원천만 창을 자기 신선도 상한까지 넓힌다(소유자 2026-11-30).
+
+    나머지는 2026-11-07 결정대로 24시간이다. SDK 신선도 상한(36시간)도 창을 넓히지 않는다.
+    """
+    from kortravelweather.export_inventory_selection import (
+        FRESHNESS_WINDOW,
+        counts_for_freshness,
+        freshness_window,
+        source_max_age,
+    )
+
+    assert timedelta(hours=24) == FRESHNESS_WINDOW
+    assert freshness_window("kma_mid_forecast") == source_max_age("kma_mid_forecast")
+    assert freshness_window("kma_mid_forecast") == timedelta(hours=30)
+    for dataset in (
+        "krforest_mountain_weather", "krex_restarea_weather", "khoa_beach_index",
+        "kma_short_forecast", "kma_ultra_short_nowcast", "open_meteo_current", None,
+    ):
+        assert freshness_window(dataset) == FRESHNESS_WINDOW, dataset
+    now = datetime.now(UTC)
+    # 2026-11-28 odroid: 전날(18:32)보다 16분 늦은 18:48 수집이었다.
+    late = now - timedelta(hours=24, minutes=17)
+    assert counts_for_freshness(late, now, dataset="kma_mid_forecast")
+    assert not counts_for_freshness(late, now, dataset="krforest_mountain_weather")
+    missed = now - timedelta(hours=30, minutes=1)
+    assert not counts_for_freshness(missed, now, dataset="kma_mid_forecast")
 
 
 def test_out_of_window_approval_is_served_but_not_counted_for_freshness(
@@ -469,8 +548,10 @@ def test_out_of_window_approval_is_served_but_not_counted_for_freshness(
     assert not selection.unconfirmed  # 다른 위치가 창 안이라 원천은 살아 있다
     now = datetime.now(UTC)
     fresh, old = now - timedelta(minutes=5), now - timedelta(hours=4)
-    assert freshness_min([old, fresh], now) == fresh
-    assert freshness_min([old], now) == old  # 창 안이 없으면 전체(나이 검사가 stale로 만든다)
+    dataset = "open_meteo_current"
+    assert freshness_min([old, fresh], now, dataset=dataset) == fresh
+    # 창 안이 없으면 전체(나이 검사가 stale로 만든다)
+    assert freshness_min([old], now, dataset=dataset) == old
     _age(repo, targets[0].location_id, timedelta(hours=4))
     assert _selection(repo).unconfirmed  # 원천 통째로 창 밖이면 미확인
 
@@ -584,7 +665,7 @@ def test_current_inventory_reader_retains_rotation_and_failed_cursor_stays_stale
             ))
         _publish(repo, tmp_path, targets)
         reader = FrozenCurrentExports(
-            repo, ExportArtifactStore(tmp_path), signing_key="inventory-cursor",
+            repo, DatabaseExportArtifactStore(repo), signing_key="inventory-cursor",
             providers=["open_meteo"], source_inventory=True,
             expected_sources=[("open_meteo", "open_meteo_current")],
         )

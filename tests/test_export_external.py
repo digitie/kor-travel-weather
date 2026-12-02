@@ -17,6 +17,34 @@ from kortravelweather.providers.base import ProviderError, ProviderLocation
 LOCATION = ProviderLocation("export-test", 37.5, 127, {})
 AT = datetime(2026, 10, 23, 8, tzinfo=UTC)
 
+# 원천이 보내는 키 집합(형식 변경 검사 대상). 값은 비워 두어 시험이 세는 fact 수는 그대로다.
+_WEATHERAPI_KEYS = {
+    "feelslike_c": None, "pressure_mb": None, "wind_kph": None, "wind_degree": None,
+    "precip_mm": None, "cloud": None, "vis_km": None, "uv": None, "condition": {"code": None},
+    "humidity": None,
+}
+_WEATHERAPI_HOUR_KEYS = {"chance_of_rain": None}
+_OWM_KEYS = {
+    "main": {"feels_like": None, "humidity": None, "pressure": None},
+    "wind": {"speed": None, "deg": None},
+    "clouds": {"all": None},
+    "weather": [{"id": None}],
+}
+_OPEN_METEO_KEYS = {
+    "relative_humidity_2m": None, "apparent_temperature": None, "precipitation": None,
+    "wind_speed_10m": None, "wind_direction_10m": None, "weather_code": None,
+}
+
+
+def _owm(row):
+    """OWM 행에 빠진 키를 null로 채운다. 중첩 블록은 시험 값이 우선한다."""
+    merged = {key: (dict(value) if isinstance(value, dict) else value)
+              for key, value in _OWM_KEYS.items()}
+    for key, value in row.items():
+        merged[key] = {**merged[key], **value} if isinstance(value, dict) and isinstance(
+            merged.get(key), dict) else value
+    return merged
+
 
 @pytest.mark.parametrize(
     "provider,payload",
@@ -25,19 +53,22 @@ AT = datetime(2026, 10, 23, 8, tzinfo=UTC)
             WeatherApiProvider,
             {
                 "location": {"tz_id": "Asia/Seoul", "lat": 37.5, "lon": 127},
-                "current": {"last_updated_epoch": AT.timestamp(), "temp_c": 20, "humidity": 50},
+                "current": {
+                    **_WEATHERAPI_KEYS,
+                    "last_updated_epoch": AT.timestamp(), "temp_c": 20, "humidity": 50,
+                },
             },
         ),
         (
             OpenWeatherMapProvider,
-            {"coord": {"lat": 37.5, "lon": 127}, "dt": AT.timestamp(), "main": {"temp": 20}},
+            _owm({"coord": {"lat": 37.5, "lon": 127}, "dt": AT.timestamp(), "main": {"temp": 20}}),
         ),
         (
             OpenMeteoProvider,
             {
                 "latitude": 37.5,
                 "longitude": 127,
-                "current": {"time": AT.isoformat(), "temperature_2m": 20},
+                "current": {**_OPEN_METEO_KEYS, "time": AT.isoformat(), "temperature_2m": 20},
             },
         ),
     ],
@@ -84,6 +115,7 @@ def _external_payload(provider, *, forecast, at):
     hour = at.replace(minute=0, second=0, microsecond=0)
     if provider == "weatherapi":
         current = {
+            **_WEATHERAPI_KEYS,
             "last_updated_epoch": hour.timestamp(),
             "temp_c": 20,
             "humidity": 50,
@@ -98,6 +130,7 @@ def _external_payload(provider, *, forecast, at):
                         "hour": [
                             {
                                 **current,
+                                **_WEATHERAPI_HOUR_KEYS,
                                 "time_epoch": (start + timedelta(hours=i)).timestamp(),
                                 "time": (start + timedelta(hours=i)).strftime("%Y-%m-%d %H:%M"),
                             }
@@ -109,7 +142,7 @@ def _external_payload(provider, *, forecast, at):
             }
         return result
     if provider == "openweathermap":
-        base = {"main": {"temp": 20, "humidity": 50}, "wind": {"speed": 5}}
+        base = _owm({"main": {"temp": 20, "humidity": 50}, "wind": {"speed": 5}})
         if forecast:
             start = hour.replace(hour=hour.hour - hour.hour % 3) + timedelta(hours=3)
             return {
@@ -136,6 +169,7 @@ def _external_payload(provider, *, forecast, at):
         }
     else:
         result["current"] = {
+            **_OPEN_METEO_KEYS,
             "time": hour.isoformat(),
             "temperature_2m": 20,
             "relative_humidity_2m": 50,
@@ -259,7 +293,7 @@ def test_actual_external_job_declares_whole_selection_before_http_and_publishes_
     from kortravelweather_dagster.external_weather import run_external_weather_sync
     from sqlalchemy import select
 
-    from kortravelweather.export_artifacts import ExportArtifactStore
+    from kortravelweather.export_database_artifacts import DatabaseExportArtifactStore
     from kortravelweather.export_external_cohorts import external_cohort_table
     from kortravelweather.export_heads import ExportHeads
     from kortravelweather.export_receipts import ExportAttempt
@@ -315,7 +349,7 @@ def test_actual_external_job_declares_whole_selection_before_http_and_publishes_
         )
     assert len(attempts) == 2
     assert all(
-        heads.promote(ExportAttempt(*a), ExportArtifactStore(tmp_path)) == "PUBLISHED"
+        heads.promote(ExportAttempt(*a), DatabaseExportArtifactStore(repo)) == "PUBLISHED"
         for a in attempts
     )
 
@@ -340,7 +374,8 @@ def test_actual_external_job_declares_whole_selection_before_http_and_publishes_
     url, headers = "/v1/service/exports/current", {"x-admin-token": "external-current"}
     assert client.get(url).status_code == 401
     healthy = client.get(url, headers=headers)
-    assert healthy.status_code == 200 and healthy.json()["meta"]["source_status"] == "ok"
+    assert healthy.status_code == 200, healthy.text
+    assert healthy.json()["meta"]["source_status"] == "ok", healthy.text
     assert len(healthy.json()["items"]) == 6
     assert {v["provider"] for v in healthy.json()["items"]} == {"open_meteo"}
     assert healthy.headers["content-encoding"] == "gzip"
@@ -393,7 +428,7 @@ def test_external_forecast_actual_job_groups_and_publication_delta_preserve_know
     from kortravelweather_dagster.external_weather import run_external_weather_sync
     from sqlalchemy import select
 
-    from kortravelweather.export_artifacts import ExportArtifactStore
+    from kortravelweather.export_database_artifacts import DatabaseExportArtifactStore
     from kortravelweather.export_heads import ExportHeads
     from kortravelweather.export_receipts import ExportAttempt
     from kortravelweather.models import WeatherLocation
@@ -438,7 +473,7 @@ def test_external_forecast_actual_job_groups_and_publication_delta_preserve_know
                 )
             )
         assert all(
-            heads.promote(ExportAttempt(*a), ExportArtifactStore(tmp_path)) == "PUBLISHED"
+            heads.promote(ExportAttempt(*a), DatabaseExportArtifactStore(repo)) == "PUBLISHED"
             for a in attempts
         )
 
@@ -458,7 +493,7 @@ def test_external_forecast_actual_job_groups_and_publication_delta_preserve_know
     url, headers = "/v1/service/exports/forecasts", {"x-admin-token": "external-forecast"}
     params = {"style": "external", "limit": 1}
     first = client.get(url, params=params, headers=headers)
-    assert first.status_code == 200 and first.json()["meta"]["source_status"] == "ok"
+    assert first.status_code == 200 and first.json()["meta"]["source_status"] == "ok", first.text
     assert (
         client.get(
             url, params=params, headers={**headers, "if-none-match": first.headers["etag"]}
@@ -504,7 +539,7 @@ def test_latest_cohort_prepare_before_claim_failure_cannot_hide_behind_old_owner
     from kortravelweather_dagster.external_weather import run_external_weather_sync
     from sqlalchemy import select
 
-    from kortravelweather.export_artifacts import ExportArtifactStore
+    from kortravelweather.export_database_artifacts import DatabaseExportArtifactStore
     from kortravelweather.export_heads import ExportHeads
     from kortravelweather.export_receipts import ExportAttempt
     from kortravelweather.models import WeatherLocation
@@ -533,7 +568,7 @@ def test_latest_cohort_prepare_before_claim_failure_cannot_hide_behind_old_owner
         ).where(heads.lifecycle.attempts.c.run_id == result["run_id"])).all()
     assert len(attempts) == 2
     assert all(
-        heads.promote(ExportAttempt(*attempt), ExportArtifactStore(tmp_path)) == "PUBLISHED"
+        heads.promote(ExportAttempt(*attempt), DatabaseExportArtifactStore(repo)) == "PUBLISHED"
         for attempt in attempts
     )
     client = TestClient(create_app(WeatherSettings(
@@ -545,7 +580,8 @@ def test_latest_cohort_prepare_before_claim_failure_cannot_hide_behind_old_owner
     params = {"style": "external", "limit": 1} if forecast else {"limit": 1}
     headers = {"x-admin-token": "cohort-failure"}
     healthy = client.get(url, params=params, headers=headers)
-    assert healthy.status_code == 200 and healthy.json()["meta"]["source_status"] == "ok"
+    assert healthy.status_code == 200, healthy.text
+    assert healthy.json()["meta"]["source_status"] == "ok", healthy.text
     # 이 기능을 요청하지 않은 기존 native 실행은 opt-in roster를 덮지 않는다.
     legacy = repo.start_sync_run(provider="open_meteo", dataset_key=dataset)
     repo.finish_sync_run(legacy.run_id, status="success")

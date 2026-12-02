@@ -271,9 +271,50 @@ HTTP_DURATION = Histogram(
     "ktw_http_request_duration_seconds",
     "HTTP request duration in seconds.",
     ("method", "route"),
-    buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0),
+    buckets=(.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30, 60, 120, 300, 1200),
     registry=_INSTRUMENTATION_REGISTRY,
 )
+READ_STAGE_DURATION = Histogram(
+    "ktw_read_stage_duration_seconds",
+    "Bounded read stages; nested timings must not be summed as wall time.",
+    ("resource", "page", "stage", "outcome"),
+    buckets=(.001, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30, 60, 120, 300, 1200),
+    registry=_INSTRUMENTATION_REGISTRY,
+)
+#: API 시작 warmup 단계별 소요 시간. 프로세스 기동마다 단계당 한 번만 관측한다.
+API_PREWARM_STEP_DURATION = Histogram(
+    "ktw_api_prewarm_step_duration_seconds",
+    "One-time API startup warmup step duration by step and outcome (ok, failed, skipped).",
+    ("step", "outcome"),
+    buckets=(.01, .05, .1, .25, .5, 1, 2.5, 5, 10, 30),
+    registry=_INSTRUMENTATION_REGISTRY,
+)
+
+#: current 첫 페이지의 사전 구성 판정(응답 header ``x-export-prebuilt``와 같은 값)과 사전 구성
+#: 본문을 쓴 페이지 수. 적중률은 ``hit`` / 전체 판정이다(호출 검토 A3, export_prebuilt).
+EXPORT_PREBUILT_DECISIONS = Counter(
+    "ktw_export_prebuilt_decisions_total",
+    "Prebuilt current first-page decisions by outcome (hit, none, changed, selection, ...).",
+    ("outcome",), registry=_INSTRUMENTATION_REGISTRY,
+)
+EXPORT_PREBUILT_PAGES = Counter(
+    "ktw_export_prebuilt_pages_total",
+    "Current export pages whose body came from a prebuilt page (first or cursor).",
+    ("page",), registry=_INSTRUMENTATION_REGISTRY,
+)
+EXPORT_DATABASE_PAYLOAD_READS = Counter(
+    "ktw_export_database_payload_reads_total", "Actual database payload SELECT calls.",
+    ("mode",), registry=_INSTRUMENTATION_REGISTRY,
+)
+EXPORT_DATABASE_PAYLOAD_CHUNKS = Counter(
+    "ktw_export_database_payload_chunks_total", "Actual payload rows fetched before validation.",
+    ("mode",), registry=_INSTRUMENTATION_REGISTRY,
+)
+EXPORT_DATABASE_PAYLOAD_BYTES = Counter(
+    "ktw_export_database_payload_bytes_total", "Actual canonical payload bytes fetched.",
+    ("mode",), registry=_INSTRUMENTATION_REGISTRY,
+)
+
 HTTP_IN_FLIGHT = Gauge(
     "ktw_http_requests_in_flight",
     "HTTP requests currently being processed.",
@@ -286,6 +327,14 @@ PROVIDER_REQUESTS = Counter(
     "ktw_provider_requests_total",
     "Logical provider requests performed by a sync worker.",
     ("provider", "dataset", "outcome"),
+    registry=_INSTRUMENTATION_REGISTRY,
+)
+#: 원천 응답 형식 변경(schema drift) 감지 횟수. 응답 하나에서 선언 필드가 모든 행에서 키째 사라졌을
+#: 때 1 증가한다 — 그 응답이 실패로 격리됐든, run을 실패시켰든, warn 모드라 게시됐든 같다.
+PROVIDER_SCHEMA_DRIFT = Counter(
+    "ktw_provider_schema_drift_total",
+    "Provider responses whose declared fields vanished from every row (schema drift).",
+    ("provider", "dataset"),
     registry=_INSTRUMENTATION_REGISTRY,
 )
 EXPORT_GUARD_HOLD = Histogram(
@@ -308,6 +357,29 @@ ALERT_CLEANUP_FAILURES = Counter(
     "ktw_alert_cleanup_failures_total",
     "Deferred alert run terminalization or client cleanup failures.",
     ("stage",),
+    registry=_INSTRUMENTATION_REGISTRY,
+)
+
+#: 특보 발표 관측 수집이 한 응답 안에서 정리한 원천 행. merged는 모든 필드가 같은 반복 행
+#: (하나만 게시), quarantined는 같은 event_id에 내용이 다른 행(게시하지 않고 원천 기록에 격리).
+ALERT_ROWS_RECONCILED = Counter(
+    "ktw_alert_rows_reconciled_total",
+    "Alert event source rows merged as exact duplicates or quarantined as conflicting.",
+    ("outcome",),
+    registry=_INSTRUMENTATION_REGISTRY,
+)
+#: 특보 발표 관측 schedule의 연속 실패 차단기. 같은 오류 코드로 연속 실패한 실행 수와,
+#: 그 수가 문턱을 넘어 tick을 건너뛰는(간격을 늘린) 상태인지. schedule 평가 때 갱신한다.
+ALERT_COLLECTION_FAILURE_STREAK = Gauge(
+    "ktw_alert_collection_failure_streak",
+    "Consecutive regional alert event runs that failed with the same error code.",
+    multiprocess_mode="livemax",
+    registry=_INSTRUMENTATION_REGISTRY,
+)
+ALERT_COLLECTION_BREAKER_OPEN = Gauge(
+    "ktw_alert_collection_breaker_open",
+    "1 while the regional alert event schedule backs off after repeated identical failures.",
+    multiprocess_mode="livemax",
     registry=_INSTRUMENTATION_REGISTRY,
 )
 
@@ -391,6 +463,13 @@ HISTORY_PURGED_SOURCES = Counter(
     "Source records deleted by the retention purge.",
     registry=_INSTRUMENTATION_REGISTRY,
 )
+EXPORT_ARTIFACT_CACHE = Counter(
+    "ktw_export_artifact_decode_cache_total",
+    "Decoded export artifact cache lookups (hit: same file identity, no read/hash; "
+    "miss: read+hash+decode; evict: entries dropped for the size bound).",
+    ("outcome",),
+    registry=_INSTRUMENTATION_REGISTRY,
+)
 EXPORT_GC_DELETED_FILES = Counter(
     "ktw_export_artifact_gc_deleted_files_total",
     "Unreferenced export artifact files deleted by the publisher GC.",
@@ -401,13 +480,27 @@ EXPORT_GC_DELETED_BYTES = Counter(
     "Bytes of unreferenced export artifact files deleted by the publisher GC.",
     registry=_INSTRUMENTATION_REGISTRY,
 )
-EXPORT_GC_RECLAIMABLE_BYTES = Gauge(
-    "ktw_export_artifact_gc_reclaimable_bytes",
-    "Bytes the last publisher GC pass found unreferenced and past the grace period that "
-    "are still on disk (all of them in dry_run, the undeleted rest in delete mode).",
-    multiprocess_mode="livemax",
-    registry=_INSTRUMENTATION_REGISTRY,
-)
+# 정리 job(``weather_export_maintenance_job``)은 run이 끝나면 사라지는 run worker에서 돈다.
+# live 모드 gauge는 그 process가 끝나면 scrape에서 빠지므로, 끝난 process의 값도 가장 최근
+# 기록으로 남는 mostrecent를 쓴다. 이 모드의 파일은 process가 끝나도 지우지 않으므로, import만
+# 하는 모든 process가 파일을 남기지 않도록 처음 기록할 때 만든다.
+_EXPORT_GC_RECLAIMABLE_BYTES: Gauge | None = None
+_EXPORT_GC_RECLAIMABLE_LOCK = Lock()
+
+
+def _export_gc_reclaimable_bytes() -> Gauge:
+    global _EXPORT_GC_RECLAIMABLE_BYTES
+    with _EXPORT_GC_RECLAIMABLE_LOCK:
+        if _EXPORT_GC_RECLAIMABLE_BYTES is None:
+            _EXPORT_GC_RECLAIMABLE_BYTES = Gauge(
+                "ktw_export_artifact_gc_reclaimable_bytes",
+                "Bytes the last export maintenance GC run found unreferenced and past the "
+                "grace period that are still stored (all of them in dry_run, the undeleted "
+                "rest in delete mode).",
+                multiprocess_mode="mostrecent",
+                registry=_INSTRUMENTATION_REGISTRY,
+            )
+        return _EXPORT_GC_RECLAIMABLE_BYTES
 METRIC_ERRORS = Counter(
     "ktw_metrics_errors_total",
     "Instrumentation errors swallowed to keep the data path healthy.",
@@ -582,6 +675,12 @@ def observe_http_request(
     _safe("http", observe)
 
 
+def observe_export_artifact_cache(outcome: str, count: int = 1) -> None:
+    safe = outcome if outcome in {"hit", "miss", "evict"} else "other"
+    _safe("export_artifact_cache",
+          lambda: EXPORT_ARTIFACT_CACHE.labels(outcome=safe).inc(max(0, count)))
+
+
 def observe_export_guard_hold(holder: str, seconds: float) -> None:
     def observe() -> None:
         EXPORT_GUARD_HOLD.labels(holder=holder).observe(max(0.0, seconds))
@@ -617,6 +716,14 @@ def observe_provider_request(
                 max(0.0, duration_seconds)
             ),
         ),
+    )
+
+
+def observe_schema_drift(provider: object, dataset: object) -> None:
+    safe_provider, safe_dataset = provider_label(provider), dataset_label(dataset)
+    _safe(
+        "schema_drift",
+        lambda: PROVIDER_SCHEMA_DRIFT.labels(provider=safe_provider, dataset=safe_dataset).inc(),
     )
 
 
@@ -737,6 +844,25 @@ def set_sync_recovery_stalled(stalled: bool) -> None:
     _safe("sync_recovery_stalled", lambda: SYNC_RECOVERY_STALLED.set(1 if stalled else 0))
 
 
+def observe_alert_rows_reconciled(*, merged: int, quarantined: int) -> None:
+    def update() -> None:
+        if merged > 0:
+            ALERT_ROWS_RECONCILED.labels(outcome="merged").inc(merged)
+        if quarantined > 0:
+            ALERT_ROWS_RECONCILED.labels(outcome="quarantined").inc(quarantined)
+
+    if merged > 0 or quarantined > 0:
+        _safe("alert_rows_reconciled", update)
+
+
+def set_alert_collection_breaker(*, streak: int, open_: bool) -> None:
+    def update() -> None:
+        ALERT_COLLECTION_FAILURE_STREAK.set(max(0, streak))
+        ALERT_COLLECTION_BREAKER_OPEN.set(1 if open_ else 0)
+
+    _safe("alert_collection_breaker", update)
+
+
 def observe_history_purged(values: int, sources: int) -> None:
     def update() -> None:
         if values > 0:
@@ -749,12 +875,12 @@ def observe_history_purged(values: int, sources: int) -> None:
 
 
 def observe_export_artifact_gc(report: Mapping[str, Any]) -> None:
-    """publisher GC 한 번의 결과. reclaimable은 대상 중 아직 디스크에 남은 byte다."""
+    """정리 job GC 한 run의 합계. reclaimable은 대상 중 아직 저장소에 남은 byte다."""
 
     def update() -> None:
         deleted, size = int(report.get("deleted", 0)), int(report.get("deleted_bytes", 0))
         remaining = int(report.get("eligible_bytes", 0)) - size
-        EXPORT_GC_RECLAIMABLE_BYTES.set(max(0, remaining))
+        _export_gc_reclaimable_bytes().set(max(0, remaining))
         if deleted > 0:
             EXPORT_GC_DELETED_FILES.inc(deleted)
         if size > 0:
@@ -896,14 +1022,79 @@ __all__ = [
     "initialize_sync_values_skipped",
     "metrics_content_type",
     "metrics_payload",
+    "observe_alert_rows_reconciled",
     "observe_http_request",
     "observe_provider_request",
+    "observe_schema_drift",
     "observe_stale_recovered",
     "observe_sync_finished",
     "observe_sync_locations_skipped",
     "observe_sync_started",
     "observe_sync_values_skipped",
     "provider_request",
+    "set_alert_collection_breaker",
     "set_sync_recovery_stalled",
     "start_metrics_server",
 ]
+
+
+def observe_read_stage(resource, page, stage, outcome, duration):
+    resources = {"public", "current", "locations", "forecasts", "daily-summaries", "status"}
+    stages = {"worker_queue", "pool_admission", "sql", "freeze", "metadata", "artifact", "render"}
+    labels = (
+        resource if resource in resources else "other",
+        page if page in {"first", "cursor", "304", "public"} else "other",
+        stage if stage in stages else "other",
+        # cancelled: 요청자가 연결을 끊어 export worker가 멈췄다(499).
+        outcome if outcome in {"ok", "timeout", "error", "cancelled"} else "other",
+    )
+    _safe("read_stage", lambda: READ_STAGE_DURATION.labels(*labels).observe(max(0, duration)))
+
+
+#: 사전 구성 첫 페이지 판정 값(``export_prebuilt.prebuilt_first_page``). 밖의 값은 other.
+EXPORT_PREBUILT_OUTCOMES = frozenset({
+    "hit", "none", "changed", "missing", "artifacts", "selection", "error", "off",
+})
+
+
+def observe_export_prebuilt(outcome, page, pages):
+    """판정이 있는 요청(``outcome``이 ``-``가 아님)만 판정으로 세고, 쓴 본문 수는 늘 더한다."""
+    page = page if page in {"first", "cursor"} else "other"
+
+    def observe():
+        if outcome != "-":
+            EXPORT_PREBUILT_DECISIONS.labels(
+                outcome if outcome in EXPORT_PREBUILT_OUTCOMES else "other",
+            ).inc()
+        if pages > 0:
+            EXPORT_PREBUILT_PAGES.labels(page).inc(pages)
+
+    _safe("export_prebuilt", observe)
+
+
+def observe_database_payload_read(mode, rows):
+    mode = mode if mode in {"single", "batch"} else "other"
+
+    def observe():
+        EXPORT_DATABASE_PAYLOAD_READS.labels(mode=mode).inc()
+        EXPORT_DATABASE_PAYLOAD_CHUNKS.labels(mode=mode).inc(len(rows))
+        EXPORT_DATABASE_PAYLOAD_BYTES.labels(mode=mode).inc(sum(len(row.payload) for row in rows))
+
+    _safe("database_payload_read", observe)
+
+
+#: API warmup 단계 이름(``kortravelweather_api.prewarm.STEP_NAMES``와 같다). 밖의 값은 other.
+API_PREWARM_STEPS = frozenset({
+    "connections", "session_check", "regions", "locations", "markers", "location_detail",
+})
+
+
+def observe_api_prewarm_step(step, outcome, duration):
+    labels = (
+        step if step in API_PREWARM_STEPS else "other",
+        outcome if outcome in {"ok", "failed", "skipped"} else "other",
+    )
+    _safe(
+        "api_prewarm_step",
+        lambda: API_PREWARM_STEP_DURATION.labels(*labels).observe(max(0, duration)),
+    )

@@ -1,6 +1,646 @@
-## 2026-11-10 — 최신 main 세 역할 이미지 배포 완료
+## 2026-12-02 — provider 응답 형식 변경(schema drift) 감지
+
+배경: 휴게소 표준데이터가 필드 이름을 바꿨는데 python-krex-api가 옛 이름만 읽어 6주간 노선·방향이 None이었다
+(python-krex-api#22). 같은 부류를 이 저장소가 원천 키를 직접 읽는 곳에서 막는다. 규칙은
+`docs/architecture/provider-contract.md` "형식 변경 감지".
+
+- `ProviderSchemaDriftError`(`code="schema_drift"`)와 `check_schema_drift`/`is_schema_drift`를 `providers/base.py`에
+  더했다. 외부 9종은 metric 표를 모듈 상수로 올리고 응답마다 검사한다. KMA 중기예보(`wf*`·`rnSt*`·`taMin*`·`taMax*`)와
+  기상특보 행도 같다.
+- 실제 응답 표본 10개를 `tests/fixtures/provider_responses/`에 남겼다(open_meteo·openweathermap·weatherapi·
+  visual_crossing·wttr_in, KMA getMidLandFcst/getMidTa). 키가 있는 provider만, 읽기 전용 GET 한두 번.
+- KMA 중기예보 18시 발표가 5일부터인 것(`wf5Am`~`wf10`, `taMin5`~`taMin10`)은 공백이 아니라 설계다
+  (`export_mid._mid_first_day`). 실측(2026-12-02, 격자 60,127): 단기 17·20시 발표는 시간별 D+4 24시까지,
+  TMN/TMX D+1~D+4, 05시 발표는 D+3 24시까지. 그래서 중기 형식 검사는 날짜별 키가 아니라 키 묶음 단위다.
+  새 범위 키 `taMin5Low/High`·`taMax5Low/High`는 `TMN_LOW`/`TMN_HIGH`/`TMX_LOW`/`TMX_HIGH` fact로 읽는다(export
+  증명 포함·필수 아님, Map 중기 reader는 TMN/TMX만).
+- 표본 대조로 찾은, 이미 어긋나 있던 해석을 고쳤다.
+  - wttr.in·weatherstack: `observation_time`은 UTC인데 지역 시각(Asia/Seoul)으로 읽어 현재 관측 시각이 9시간
+    이르게 찍혔다. wttr.in j1에는 `localObsDateTime`도 `nearest_area[].timezone`도 없다. 둘 다 운영 schedule 밖.
+  - OpenWeatherMap 현재 날씨: 강수는 `rain.1h`인데 예보의 `rain.3h`를 읽어 PRECIP가 붙은 적이 없었다.
+  - AccuWeather 시간별 예보: `Temperature.Value` 모양인데 현재 관측 경로(`Temperature.Metric.Value`)만 읽어
+    기온·체감·풍속이 없었고, details=true가 없어 바람·습도도 오지 않았다. key가 없어 실측은 못 했다(문서 기준).
+- 실패 경로(리뷰 반영): 검사는 응답 하나 단위라 한 격자·위치·발표관서의 이상한 응답은 그곳만 건너뛰고
+  세며, 서로 다른 5곳에서 나오면 그 run을 실패시킨다(외부·KMA 초단기/단기·특보). KMA 중기는 바로 실패.
+  AirKorea는 라이브러리 형식 변경이면 받은 묶음을 게시하고 측정 run을 실패시키고, 형식 변경이 아닌
+  `AirKoreaParseError`(게이트웨이 오류 페이지 등)는 종전처럼 묶음별 `request_error`. 지역 원천은 W4가 꺼진
+  배포에서도 run 행 생성 전 fetch 실패를 failed run으로 남긴다(같은 원인 연속은 한 번, 일시 오류는 마지막 재시도만).
+- `ktw_provider_schema_drift_total{provider,dataset}`와 경보 `KorTravelWeatherProviderSchemaDrift`(`for:` 없음).
+- 비상 끄개 `KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE=raise|warn`(기본 raise): weather 자체 검사와 kma·airkorea·khoa
+  client의 `schema_drift`에 같이 쓴다. python-khoa-api pin `9c952bb` → `008f65e`(#16 형식 변경 감지, `schema_drift` 인자).
+- 실측 표본이 없는 표(tomorrow_io·weatherbit·weatherstack·accuweather)는 경고만. AccuWeather 단위(`C`·`km/h`) 검사.
+- 강수 누적 구간을 metric 이름에 적는다(OWM 1시간/3시간, Open-Meteo 15분/1시간), OWM `snow.1h/3h` → `SNOW`.
+- 중기 기온 범위는 `low <= 기준값 <= high`이고 자리표시 0이 아닐 때만 낸다(실측 8~10일 `Low=0`).
+- wttr `localObsDateTime`은 `%Y-%m-%d %I:%M %p`로 읽고, UTC 시계는 관측을 미래로 두지 않는다(15분 넘으면 전날).
+- 저장 raw 재정규화의 형식 변경은 export에서 `ExportArtifactError`(그 원천만 거절)다.
+- **동작 변경**: KMA 초단기·단기의 모르는 category는 run 실패가 아니라 `unknown_category`로 세고 건너뛴다.
+- python-kma-api pin `8995d87` → `666ad76`(#35 형식 변경 감지).
+
+## 2026-12-02 — `python-airkorea-api` 복사본을 걷어내고 외부 라이브러리 SHA pin으로
+
+소유자 결정(2026-12-02): weather는 `packages/python-airkorea-api` 복사본 대신 다른 provider client와 같이
+<https://github.com/digitie/python-airkorea-api>를 git SHA로 고정한다.
+
+- 복사본은 최초 구축(`dc267532`) 때 들어와 `6b5580ec`(upstream `fc5c009`)·`39a4781b`(upstream `8a43798`, PR #11)로
+  손으로 두 번 갱신됐다. 동기 절차는 문서에 없었고, `README.md`는 옛 커밋(`9b00dd6`)을 가리키고 있었다.
+- 갈라짐 확인: `src/airkorea` 15개 파일은 upstream `origin/main`(`8a43798`)과 줄 끝만 다르고 내용이 같다.
+  복사본에만 있던 것은 `tests/__init__.py`(weather pytest가 그 tests를 수집하지 않으므로 불필요)와
+  `WEATHER_VENDOR.md`, 그리고 upstream보다 오래된 문서 4개뿐이다. upstream으로 옮길 코드는 없었다.
+- pin은 `62f9b316c68060ead7ba6ee30f53d04ef6d25aef`(upstream main, python-airkorea-api#12 형식 변경 감지 포함).
+  import 이름 `airkorea`는 그대로라 adapter 코드는 바뀌지 않는다. `deploy/Dockerfile.python`의 복사본 COPY와
+  `[tool.uv.sources]` path 항목을 지웠다.
+- #12의 호환성 변화 확인: `unhealthy_stations()` 반환 모델 변경 — weather는 호출하지 않는다. raw `call()`/`iter_pages()`
+  envelope 엄격화 — weather는 이 둘을 직접 쓰지 않고 `stations`·`sido_measurements`·`latest_station_measurement`·
+  `parse_measurement`만 쓴다. 이 경로의 새 예외(`AirKoreaSchemaDriftError`, envelope `AirKoreaParseError`)는 지금
+  `airkorea_weather`에서 시도 묶음·측정소 단위 `request_error`로 잡힌다. drift를 run 실패로 올리는 처리는 별도
+  형식 변경 감지 PR(`fix/provider-schema-drift`)에 있다.
+
+## 2026-12-02 — ADR-107 PR #324 리뷰 반영
+
+- `/resolve`가 공개 `/v1/weather/resolve`와 같은 원천 집합(가장 가까운 측정소 + `max(5 km, d+5 km)` 안 격자)을
+  `sources`로 내고 부분별 선택을 더한다. 전에는 기준이 가장 가까운 아무 위치라 격자가 측정소보다 가까우면
+  측정소(PM10·PM2.5)가 `source_location_ids`에서 빠졌다. 위치 값에 `station`, 세대에 측정소 GEO 키를 더했다(writer가
+  catalog `measurement_point`로 채움). DB 경로는 공개 경로의 `_resolve_anchor`를 그대로 쓴다. Valkey 단계 1초 상한,
+  후보 값 읽기는 부분 전체를 한 pipeline으로.
+- 교체 스크립트 호출이 연결 오류로 끝나면 포인터를 다시 읽어 새 세대가 이미 지금 세대면 성공으로 본다(전에는 살아
+  있는 새 세대를 지울 수 있었다). 포인터도 못 읽으면 키를 build TTL에 맡긴다.
+- sweep은 TTL 없는 키만 지운다(grace 중 세대를 값이 같은 확인 run이 끊던 문제). meta가 깨지면 그 데이터셋은 없는
+  것처럼 다룬다(`/status`·`/resolve` 500 대신).
+- writer 잠금 TTL = run 상한 1,200초 + 300초. 상한보다 오래 쥔 잠금은 `locked_stale`로 run 실패.
+- DB 경로가 활성 provider를 export 선택과 같은 규칙으로 적용하고, 신선도를 이 위치 값의 가장 늦은 `known_at`(일별
+  요약은 checkpoint)으로 계산한다. 값이 없으면 `freshness=null`.
+- `sections`·`forecast_styles` 빈 목록 422, `forecast_from`에도 15일 상한, batch `missing`에 `feature_id: null`.
+- 관측 writer를 Map W2 1분 뒤 :26·:41로 옮겨(공통 규칙상 priority 10) 배지와 팝업이 같은 승인 관측을 본다.
+- runbook: 비밀 값 생성(`openssl rand -hex 32`), PinVi env 이름, argv에 비밀 없는 확인, digest 확인, 되돌리기 순서.
+
+## 2026-12-02 — 소비자 상세 상태 Valkey와 `/v1/service/weather/*`(ADR-107)
+
+소유자 결정(2026-12-02): PinVi 상세 날씨는 PinVi 서버가 weather에서 직접 읽고(Map ADR-135, PinVi ADR-086), weather가
+그 읽기를 위한 자기 Valkey를 갖는다. Map `weather.daily_summaries`는 Map에서 퇴역한다.
+
+- writer(`detail_builder`)는 API와 같은 export reader(`export_reader_factory.build_export_reader`로 라우터에서 떼어냈다)로
+  W1·W2·W3(네 style)·W5(14일)를 끝까지 읽어 위치별 JSON을 데이터셋 세대로 쓴다. Lua 하나로 포인터를 바꾸고 지금·직전 밖의
+  세대 키를 `UNLINK`한다(Map 세대 누수 대응). 값 digest가 같으면 `checked_at`만 바꾼다. 채워진 세대를 빈 집합으로 바꾸면
+  거부한다(외부 예보 제외).
+- API는 데이터셋마다 Valkey(writer 지연 3시간 이내)→DB(`detail_fallback`)→늦은 Valkey 순으로 고르고 `served_from`을 싣는다.
+  응답은 Map W7 묶음에서 `feature_id`만 뺀 모양이다. 특보는 요청할 때만 DB에서 읽는다.
+- 인증은 새 `KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN`(header `x-kor-travel-weather-service-token`), admin token 불가,
+  production 미설정 404. Dagster job 둘(:18·:48, priority 5)은 Valkey·export가 설정된 곳에서만 run을 만든다.
+- 새 schema 이름은 모두 `Detail` 접두다(기존 `LocationOut`과 겹치면 FastAPI가 기존 component 이름을 바꾼다). OpenAPI는
+  경로 셋·schema 추가만이다.
+
+시험: `tests/test_detail_state.py`(순수 규칙·DB 경로 변환·token 규칙), `tests/test_detail_store.py`(실제 Valkey: 세대 교체·
+sweep·unchanged·refused·잠금·CAS 충돌·옛 버전 정리), API `test_service_weather_detail.py`(token·DB 경로·writer→Valkey 왕복에서
+export W2·DB 경로와 값 대조·W5 세 구간 대조·writer 지연/Valkey 장애 시 DB·resolve·ETag 304·OpenAPI), Dagster
+`test_detail_state_job.py`. CI python job에 Valkey service(Map과 같은 digest)를 더했다. 운영 Valkey 기동·메모리 실측은 남았다.
+
+## 2026-12-01 — 보충 gate는 정규 tick 뒤에 만들어진 run만 센다(단기예보 보충 run이 다음 정규 tick을 합침)
+
+#322 배포(odroid, pause 약 11:01–11:25 KST)로 단기예보 11:15 정규 tick이 기록 없이 빠졌다. 08:15 run은 10:27에
+끝났으므로 12:15 보충 tick이 11시 발표분 run을 만든다. 그런데 단기예보 run은 2시간 안팎(11-30 23:15·12-01
+02:15·05:15·08:15 run이 1시간 43분~2시간 12분)이라 이 run이 14:15 정규 tick까지 돌면 coalescing이 14:15를 합친다.
+#322의 gate는 "정규 tick 때 진행 중이다가 그 뒤에 끝난 run"을 실행한 것으로 보았으므로 15:15·16:15 보충도
+건너뛰고, 14시 발표분은 17:15 정규 tick까지 수집되지 않는다 — 보충이 없었다면 14:15에 받았을 자료다.
+
+gate는 이제 마지막 정규 tick 뒤에 만들어진 run만 센다(`RunsFilter(created_after=)`). 14:15가 합쳐지면 15:15 보충이
+14시 발표분을 받는다(1시간 늦음). 정규 tick마다 run은 여전히 하나다. 중기예보·보존 정리 run은 짧아 다음 정규 tick과
+겹치지 않으므로 동작이 같다. 규칙은 [Dagster boundary](architecture/dagster-boundary.md#놓친-정규-tick-보충).
+
+시험: `test_schedule_catch_up.py`의 진행 중 run 판정을 "세지 않는다"로 바꾸고 12:15 보충 run·14:15 합침·15:15 보충
+시나리오를 고정했다. 조회 조건은 `created_after`(UTC)다.
+
+## 2026-12-01 — 배포 pause로 놓친 정규 tick 보충(단기·중기예보·보존 정리)
+
+2026-11-30 odroid 배포 두 번(16:00–17:59, 19:47–20:16 KST) 동안 weather schedule tick이 기록 없이 빠지고 재개
+뒤에도 실행되지 않았다. 처음에는 code server 재시작 중 연결 실패로 보았으나, Dagster `instigators` 행(10월 생성)의
+`start_timestamp`가 모두 재개 시각(20:16:07, transport는 21:52)으로 바뀌어 있었다. 배포 절차의 Weather
+schedule·sensor pause → 재개가 원인이고, Dagster는 다시 켠 schedule의 멈춘 동안 tick을 따라잡지 않는다(설계 동작).
+데몬의 schedule 평가는 19:47:50에 멈췄고 code server 연결 실패 로그(19:58–20:06)보다 앞선다.
+
+단기예보·중기예보·보존 정리 schedule마다 같은 job의 보충 schedule `<정규 이름>_catch_up`을 더했다
+(`schedule_catch_up`, `definitions.MISSED_TICK_CATCH_UPS`). 보충 tick은 마지막 정규 tick 뒤 그 job의 run이 하나도
+없을 때만 run을 만든다. 실패·취소 run은 실행한 것으로 보고(지역 원천의 SUCCESS 기준 보충과 다르다), 정규 schedule이
+멈춰 있으면 보충하지 않는다(운영자가 일부러 끈 수집을 대신 돌리지 않게). 정규 cron에
+보충 시각을 섞지 않은 것은 Manager plane watchdog의 "k주기 동안 성공 없음" 창(cron 최대 간격 × 3 + 30분)이 단기예보에서
+9.5→3.5시간으로 줄기 때문이다. 매시·더 잦은 schedule과 외부 provider sweep은 넣지 않았다. 규칙·제외 이유는
+[Dagster boundary](architecture/dagster-boundary.md#놓친-정규-tick-보충).
+
+시험: `test_schedule_catch_up.py`(보충 schedule 정의·정규 cron 불변·모호한 보충 거부·자정 넘는 정규 tick·gate의
+생성/종료/tag 갱신 판정·정규 schedule 정지 존중·실제 run/schedule storage·실제 보충 schedule 평가), 우선순위 주기 계산
+(`test_run_priority.py`)은 보충 schedule을 건너뛴다. 이 변경을 배포하면 새 schedule 세 개가 기본 RUNNING으로 켜진다.
+
+## 2026-11-28 — export 사전 구성 용량: Manager가 odroid weather 4·전역 6 반영(W-EXPORT-PREBUILT-CAPACITY)
+
+소유자가 odroid 공용 Dagster의 weather `dagster/code_location` 상한 3→4와 `max_concurrent_runs` 5→6을 승인했다.
+Manager PR #657(머지 `4f7ede8`, Manager ADR-69)이 `config/docker-targets.yml` `hosts.odroid`만 바꿨다(transport 3·geo 1,
+n150 불변). 우선순위 10 예외는 Manager `docs/dagster-tenant-fairness.md` §3에 기록됐다. 시뮬레이션 예상 적중은 29%(시작 지연
+p75 42초)다. 받아들인 위험은 odroid 부하(실측 load 21~27)·weather code-server 메모리(2.5 GB를 최대 4 run이 나눔)·provider
+동시 호출이다. 운영 적용은 소유자가 Manager 설치와 plane 수렴으로 한다 — 적용 뒤 확인은
+`W-EXPORT-PREBUILT-CAPACITY-DEPLOY-20261128`.
+
+## 2026-11-26 — export 사전 구성 job 우선순위 10(소유자 결정 W-EXPORT-PREBUILT-TIMING (a))
+
+소유자가 (a)를 골랐다: cron `23,38`은 그대로 두고 `weather_export_prebuild_job`의 `dagster/priority`를
+0→10으로 올린다. 바꾸기 전에 odroid 공용 Dagster를 읽기 전용으로 쟀다(11-25 12:00 ~ 11-26 08:00 KST,
+run 1,157개·사전 구성 34개, GraphQL·daemon 로그·instance 설정).
+
+- 운영 instance는 Manager 공용 설정이다: `max_concurrent_runs` 5, `dagster/code_location` 상한 weather 3,
+  `dequeue_interval_seconds` 30. 이 저장소 `deploy/dagster.yaml`(10·project 6)은 compose 배포용이다.
+- 사전 구성 생성→시작 = queue 대기 p50 84초(20~5,729초) + launch·기동 22~33초. schedule tick 지연은 없다.
+  막는 것이 없어도 tick 30초·직렬 launch(1 run p50 18초) 때문에 45~60초가 바닥이다.
+- 120초를 넘긴 16번은 상한이 찬 동안 기다렸다(생성 시점 weather 3 찬 것 7번, instance 5 찬 것 5번,
+  2번 겹침). 풀릴 때 생성이 앞선 0 run(단기예보 정리)과 5·10 run이 먼저 나갔다.
+- 같은 이력의 coordinator 재현 시뮬레이션: 0→10이면 생성→시작 p75 402→189초·최대 5,742→579초,
+  예상 적중 18%→19%. 5는 꼬리가 덜 준다(최대 1,272초). weather location 4 + instance 6이면 우선순위와
+  무관하게 29%. 다른 job queue 대기는 바뀌지 않았다.
+
+바꾼 것: `export_prebuild.RUN_PRIORITY = "10"`(job tags), `JOB_PRIORITIES`를 `PRIORITY_REALTIME`으로.
+`tests/test_run_priority.py`는 `OWNER_EXCEPTIONS`로 이 예외만 허용하고 주기 45분·값 10을 고정한다.
+`tests/test_export_prebuild_job.py`가 job·run tag 10, cron 유지, schedule tag 비움을 본다. 남은 일:
+배포 뒤 수용(`W-EXPORT-PREBUILT-ACCEPT-20261126`), 용량은 Manager 결정(`W-EXPORT-PREBUILT-CAPACITY-20261126`),
+Manager `docs/dagster-tenant-fairness.md`에 예외 기록.
+
+## 2026-11-25 — export 정리 job GC의 간헐 `statement_timeout`: 참조 판정 묶음 64개·상한 시 반감
+
+odroid `weather_export_maintenance_job` 11-25 12:52~21:52 KST 9 run 중 4 run(14:52·18:19·20:52·21:52)이
+`export 정리 실패(gc:statement_timeout)`로 끝났다(18:19는 `retire:statement_timeout`도). 실패 run은 모두
+`gc_calls=0` — 첫 GC 호출의 첫 문장에서 끝났고 run 시간은 9~38초였다. 성공 run은 78~348초.
+PostgreSQL 로그의 취소 문장(05:53:00Z·09:20:04Z·11:52:54Z·12:52:51Z)은 모두 256개 후보의 참조 판정
+(`SELECT gc_candidates.digest FROM (VALUES …)`, `live_artifact_digests`, 문장 상한 3초)이었다. 목록
+문장(15초)·삭제 문장(5초)이 아니고, A3 사전 구성 표(0044)와도 무관하다(GC는 그 표를 읽지 않는다).
+
+- pg_stat_statements(11-17 이후): 판정 문장 4,980회, 평균 0.93초·표준편차 0.63초·완료 최대 3.56초,
+  호출당 평균 752 block 디스크 read. 취소된 문장은 집계에 없다.
+- 첫 묶음은 created_at 순으로 가장 오래 살아남은 artifact(11-17~11-24 생성, 현재 head 등이 보호)라
+  generation·snapshot 행이 cache 밖이다. 같은 묶음의 읽기 전용 EXPLAIN ANALYZE 1.67초(디스크 read
+  2,199 block, 계획 115ms). generation_chunks 참조는 digest당 1~3행뿐이라 계획 문제가 아니라 IO다.
+  같은 시각 checkpoint가 1GB WAL마다 6~13분씩 쓰고 있었다(`write=362~809 s`).
+- 18:19 run의 퇴역 실패(30초 상한)는 DB 전체가 느렸던 구간이다(08:40Z·09:18Z에 다른 export 문장도
+  취소됐다). 퇴역 문장은 평균 1.0~1.2초·완료 최대 20.5초이고 이번에 바꾸지 않았다.
+
+바꾼 것: 정리 job의 참조 판정·삭제 묶음을 256→64(`GC_REFERENCE_BATCH`)로 줄였다(판정 비용이 digest
+수에 비례하므로 약 1/4). 문장 상한(SQLSTATE 57014)에 걸린 묶음은 rollback돼 소비되지 않으며, scan의
+묶음을 그 묶음의 절반(최소 8, `MIN_REFERENCE_BATCH`)으로 줄여 같은 후보를 다시 판정하고
+`gc_statement_timeouts`에 센다. 8개 이하 묶음의 상한과 다른 SQL 오류는 그대로 올라가 run이 실패한다.
+판정 문장 상한 3초·guard 대기·목록 문장 상한은 그대로다. 묶음만 줄인 호출도 진척으로 보아 같은 run의
+다음 호출이 잇는다. `tests/test_export_maintenance.py`가 실제 PostgreSQL 57014 취소로 수정 전 실패
+(`gc:statement_timeout`)를 재현하고, 수정 뒤 150개 orphan을 모두 지우는 것과 최소 묶음 실패를 고정한다.
+
+배포 뒤 볼 것: run 성공률, `gc_statement_timeouts`(0이 정상), `gc_calls`·`gc_deleted`(묶음이 작아져
+호출당 지우는 수가 줄었는지), PostgreSQL 로그의 `gc_candidates` 취소.
+
+## 2026-11-24 — Map 호출 검토 이행 정리(A1~A9·L1~L8·B1~B12)
+
+[Map 호출 검토](reports/2026-11-24-map-call-performance-review.md)의 개선 항목이 하루 동안 여러 작업자 PR로
+모두 머지됐다. 항목별 PR·머지 commit·남은 일은 그 문서 §9가 정본이고, 여기에는 묶음만 적는다.
+
+- export(경로 A): A1 #290(cursor 상태 판정 snapshot당 1회), A5·A6 #295(예보 첫 페이지 재사용·끊긴 요청 취소 499),
+  A2 #299 + map #1550(내용 ETag·본문 읽기 전 304), A3 #301(W2 current 표준 페이지 사전 구성, migration 0044,
+  `weather_export_prebuild_job`), A4·L8 #305(freeze를 읽기 전용 선택 RR과 짧은 발급 TX로 분리).
+- Map 쪽 A7·A8·A9는 map #1542(다른 작업자): current 상한 600초(임시)·상류 미준비 건너뛰기, `weather.export_read`
+  동시성 1·발화 분리, stale tag와 나이 기준 실패.
+- 쓰기·lock: L1~L3 #292(야간 파티션 DDL lock 구간), L4~L7 #297(keyset 정리·수집 문장/유휴 상한·payload defer·
+  migration `lock_timeout`).
+- 관리 지도(경로 B): B1·B2·B4·B5 #294, B3·B9·B10·B11과 공개 읽기 `lock_timeout` 2초 #300, B6·B7·B8·B12 #304,
+  API warmup·`/ready` #298.
+- `docs/integration-map.md`의 kor-travel-map 행을 고쳤다. Map은 Weather service export를 Dagster `weather_state_*`
+  job으로 읽어 Valkey에 싣는다. ADR-105는 Map DB에 날씨를 저장하지 않는다는 결정이다.
+
+하지 않은 것: A3의 W5(daily) 프로필(가산 DTO와 Map 소비자 검증이 함께 필요), A4의 freeze 예산 초과 시 stale
+반환(소유자 결정 필요), Manager 쪽 `/ready` verify·web healthcheck·HAProxy 게이트·사전 구성 hook. 모든 PR의 성능
+수치는 로컬 측정이고 운영(n150·odroid) 수용 측정은 배포 뒤 남아 있다.
+
+## 2026-11-24 — 공용 Dagster queue 우선순위(`dagster/priority`)
+
+수집 실패 감사(Map `docs/reports/2026-11-23-collection-failure-audit.md` §2.6 #9) 대응. 공용 Dagster(odroid)는 transport·weather·geo가 queue 하나(`max_concurrent_runs` 5)를 나눠 쓰는데 weather run에는 `dagster/priority`가 없어 모두 0, 즉 테넌트를 가리지 않는 FIFO였다. 5분 특보 발표 관측이 3시간 외부 sweep·일별 정리와 같은 줄에 섰다.
+
+소유자 공통 규칙(2026-11-24, 정본 kor-travel-docker-manager `docs/dagster-tenant-fairness.md`)대로 `definitions.py`에 `JOB_PRIORITIES` 한 표를 두고 `_job_tags`가 job tags에 싣는다: 10 = 1시간 미만 주기 수집(`kma_regional_alert_events_job` 5분), 5 = 1시간 이상·하루 미만 주기 수집(매시 KMA 초단기예보·특보·초단기실황·AirKorea, 3시간 단기예보·schedule 있는 외부 provider(지금 6개), 12시간 중기예보·지역 원천 4개), 0 = 정리(일별 보존, 10분 단기예보 정리, 매시 export 정리 `weather_export_maintenance_job` — 이 job은 `export_maintenance.py`가 같은 값을 직접 단다), schedule 없는 외부 provider(지금 6개, 수동 전용), common 소유 `address_refresh_job`(tag 생략 = 0). `_job_tags`를 거치는 job은 분류가 없으면 import 시점에 거부되고(export 정리 job은 직접 단 값이 표와 다르면 import가 실패한다), 정의된 모든 job과 표의 일치는 시험이 본다. 값은 job tags에 있으므로 schedule·sensor·Launchpad·관리자 콘솔 launch·native/infra 재실행 run이 모두 받는다(Dagster 1.13.24의 scheduler·sensor는 `run_tags`, GraphQL launch·재실행은 job `tags`, common infra retry는 `job.tags`를 바탕으로 쓴다 — 셋 다 같다). 기존 `kortravelweather/run_group`·`dagster/max_runtime` tag는 그대로다.
+
+`packages/kor-travel-weather-dagster/tests/test_run_priority.py`가 정의된 모든 job과 표의 일치, 두 tag 표면, 실제 schedule 주기(지역은 정규 cron)에서 규칙으로 계산한 값, 모든 schedule tick의 RunRequest가 값을 덮지 않음, priority 없는 옛 parent의 infra retry child가 job 값(10)을 받음을 고정한다. 사람이 화면에서 기다리는 대화형 요청 run은 weather에 없다. 정본의 0 기준 "수동·관리자 일괄 실행"에는 수동 전용 job(schedule 없는 외부 provider·주소 갱신)이 들고, 정기 수집 job을 Launchpad·관리자 콘솔·Re-execute로 단건 다시 띄운 run은 정본(job tags → 모든 경로)대로 그 job 값을 받는다. 남은 결정: (1) 그런 수동 재실행을 0으로 낮출지 — 관리자 콘솔 launch가 거치는 common `dagster_webserver`가 `dagster/code_location` 외 `dagster/*` tag를 거부하므로 common 변경이 먼저다, (2) common `address_refresh_definitions`가 priority 인자를 받으면 0을 명시로 바꾼다.
+
+## 2026-11-24 — export publisher의 정리를 매시 job으로 분리하고 실패를 tick 실패로
+
+수집 실패 감사(Map `docs/reports/2026-11-23-collection-failure-audit.md` §2.6 #5)의 후속이다. odroid
+`weather_export_publisher` sensor 48시간(11-21 21:4xZ~11-23 21:4xZ, 2,845 tick, job_ticks 읽기 전용)
+실측: tick 평균 32.4초·p50 34.7·p95 39.2·최대 49.2초. 단계 평균은 fresh 20.2초(p50 22.7)·sweep 6.2·
+daily 2.9·퇴역 4.2(돈 tick 561회 중 303회가 5초 문장 상한)·GC 3.1(571회 중 344회가 1.5초 목록 상한).
+GC 목록 20,000행은 EXPLAIN ANALYZE 6.7초라 sensor 예산에 들어갈 수 없었고, tick마다 새 repository를
+만들어 process 안의 목록 cursor가 매번 버려졌다. 승격은 48시간 70,743세대(2,597 tick에서 승격 발생)로
+거의 매 tick 일이 있어 sensor에 남긴다 — job으로 옮기면 하루 1,440 run이 생긴다.
+
+- `weather_export_maintenance_job`(매시 :52, max_runtime 900초, in_process)이 일괄 퇴역(문장 상한 30초,
+  예산 60초 안에서 반복)과 artifact GC(2,000행 page·문장 15초, 배타 guard를 잡는 삭제는 호출당 1.5초 뒤 0.25초 양보, 전체 300초)를 돈다.
+  schedule은 기본 RUNNING이지만 publisher sensor가 저장소에 RUNNING이고 export가 켜진 곳에서만 run을
+  만든다(freeze·운영 정지로 publisher를 멈추면 정리도 멈춘다). 실패는 run 실패다.
+- sensor tick 상한 45→40초. GC 예약(10초)이 빠져 source 예산은 모든 tick에서 30초 그대로다.
+- 오류: lease 경합·평가 중·비활성은 skip. 단계(fresh·sweep·daily) 실패는 1~2 tick은 skip(분류만),
+  3 tick 연속이면 tick 실패. DB 장애로 후보 처리가 멈춘 tick과 repository·lease 단계 예외는 즉시
+  실패. 메시지는 분류만 남기고 원 예외 연결을 끊는다. 실패 tick은 cursor가 저장되지 않는다.
+- `refresh_publisher_daily`는 실패 분류를 `error`로 돌려준다. `retire_settled_attempts`에 문장 상한
+  재정의, `DatabaseArtifactGCScan`에 page·문장 상한 인자를 더했다(기본값은 기존 그대로).
+
+## 2026-11-24 — 지역별 특보 발표 관측: 한 페이지 수집·행 격리·연속 실패 차단기
+
+`kma_regional_alert_events_job`은 11-18 07:05Z부터 11-23 21:00Z까지 거의 모든 run이 실패했다(`ALERT_PAGE_DUPLICATE` 1,495, 11-14~15 `ALERT_PAGE_METADATA` 152 — 후자는 #239의 NO_DATA 모양 수용으로 이미 해소). 실패는 원천 두 가지였다. (1) getPwnCd는 같은 발표 시각(tmFc) 행 사이 순서가 요청마다 고정되지 않아 100행 페이지 경계 행이 다음 페이지에 반복되고 그만큼 다른 행이 빠진다. 같은 구간을 2026-11-24에 다시 받으면 20261118..21 구간 381행 중 33행 반복·33행 누락, numOfRows=1000 한 페이지는 381행을 중복 없이 모두 돌려줬다. (2) 당진(L1031200)은 원천에 지역명 두 개(당진시·당진군)로 같은 관측이 두 행씩 있어 event_id가 같고 내용이 다르다. 11-18..22의 실패는 1페이지(당진), 11-22 후반..23은 2페이지(경계 반복)에서 났고, 11-24 06시 KST 창이 당진 발표를 벗어나고 경계 순서가 우연히 맞아 스스로 회복했다.
+
+과거 구간도 같은 원인이다. 11-06 05:15Z~11-10 08:35Z의 `ALERT_PAGE_DUPLICATE` 837건은 창의 행이 11-06 02:00Z에 100을 넘고 100행 경계가 한 tmFc 묶음 안에 떨어진 동안의 간헐 실패였다(당진 충돌 없음, 경계가 묶음 밖이거나 순서가 우연히 안정되면 성공). 11-14 15:03Z~11-15 03:30Z의 `ALERT_PAGE_METADATA` 152건은 KST 자정에 창에 발표가 0건이 되어 원천이 NO_DATA를 준 경우로 #239 배포 시각에 멎었다. 11-18 07:05Z 시작은 16:00 KST 발표(행 72→128, 당진 이중 행 포함)이며 배포가 아니다 — 수집 코드는 11-15 이후 같고 07:02Z 성공과 07:05Z 실패 사이에 바뀐 것은 원천뿐이다. 11-23 21:00Z 회복은 06:00 KST 발표 5행이 경계를 묶음 밖으로 민 결과다.
+
+수집을 pageNo=1·numOfRows=1000(실측한 값, 1000행 초과는 `ALERT_TOO_MANY_ROWS`) 한 요청으로 바꿨다(요청 수 3~5→1). 반복 행 병합만 하면 누락이 숨으므로 페이지를 나누지 않는다. 받은 행은 event_id로 묶어 완전 동일 반복은 하나만, 내용이 다른 묶음은 게시하지 않고 원천 기록 payload `quarantined`에 원문 그대로 남긴다(격리). 격리 행이 max(10, 행 수×5%)를 넘으면 `ALERT_QUARANTINE_LIMIT`로 아무것도 게시하지 않는다. 성공 metadata에 병합·격리 수와 격리 구역 코드, `collection_warning=ALERT_ROWS_QUARANTINED`, 지표 `ktw_alert_rows_reconciled_total{outcome}`을 남긴다.
+
+5분 schedule은 common `coalescing_schedule`로 이전 실행이 대기·진행 중이면 tick을 합치고, `weather_sync_runs.error`가 같은 연속 실패 3회부터 간격을 10·20·40·60분으로 늘린다(probe 실행으로 회복 즉시 5분 복귀, 상태 조회 실패 시 막지 않음). gauge `ktw_alert_collection_failure_streak`·`ktw_alert_collection_breaker_open`과 규칙 `KorTravelWeatherAlertCollectionBreakerOpen`(30분)을 추가했다. 실제 응답 fixture(20261120..23, 272행·100행 페이지 index)로 경계 반복·누락, 당진 격리, 268건 게시를 재현했다. 남은 위험: 당진 관측은 원천이 고쳐질 때까지 게시되지 않는다(소유자 결정 후보: 지역명만 다른 묶음의 결정적 선택). 오래된 구간 요청에서 totalCount가 실제 행 수보다 작은 원천 이상도 관측했으나(20261114..17 totalCount 0·39행) 현재 3일 창에서는 일치했다 — 일어나면 `ALERT_PAGE_ROWS`와 차단기가 막는다.
+
+## 2026-11-24 — 외부 provider: sweep하지 않는 provider의 schedule 제거·429는 다음 주기로
+
+수집 실패 감사(Map `docs/reports/2026-11-23-collection-failure-audit.md` §2.5 P1 #12·P2, §4 #12) 대응.
+
+- **schedule**: 외부 provider schedule은 실제로 sweep하는 slow 그룹(open_meteo·openweathermap·
+  weatherapi, current/forecast 각각 → 6개)에만 만든다. visual_crossing·tomorrow_io·weatherbit·
+  weatherstack·accuweather·wttr_in 여섯은 운영에서 credential이 없거나 기본 비활성이라 3시간마다
+  3~4초 skip run만 만들었다(14일 각 104~108 run, 약 635 run). 켜려면 이미 `SLOW_EXTERNAL_PROVIDER_KEYS`에
+  먼저 넣어 배포해야 했으므로(위치 상한 없는 전국 sweep 방지) 그 변경이 schedule도 만들게 했다.
+  admin UI에 DB credential만 넣어 상한 없는 sweep이 시작되던 길도 함께 닫힌다. job은 남겨 수동 실행은
+  가능하다. wttr_in은 key가 필요 없지만(`auth_required=False`) 자원봉사 서비스라 기본 비활성이다.
+- **429**: `request_json`이 `Retry-After`(초 또는 HTTP-date)를 읽는다. 30초 이하면 그만큼 한 번만
+  기다렸다 다시 묻고, 없거나 길면 기다리지 않고 `ProviderError(code="rate_limit",
+  retry_after_seconds=...)`로 끝낸다. 예전에는 값을 무시하고 0.5·1·2초 뒤 같은 요청을 세 번 더
+  보냈다(provider_retries=3). 외부 자산은 429를 실패가 아니라 `deferred`로 기록하고
+  (`rate_limited_datasets`, `kortravel/collection-outcome=deferred` → 관리자 화면 "갱신 대기"),
+  같은 run의 나머지 dataset은 묻지 않는다. 그 앞까지 게시한 batch는 남는다. 일부 dataset 실패는
+  `partial` 태그로 드러낸다.
+- **429·provider 중단 때 받은 응답**(리뷰 P2): rate limit·인증·연속 위치 실패·실패 비율 초과로 sweep이
+  멈추면 batch 한도에 닿지 않아 쌓여 있던 응답까지 먼저 게시한 뒤 `weather_sync_runs`를 `failed`로
+  닫는다(lease 만료·계약 위반·DB 오류에는 게시하지 않는다). Dagster는 SUCCESS+`deferred`여도 native
+  행은 `failed`라 그 run의 export cohort는 승인되지 않고, 그 dataset을 쓰는 Map export는 다음 완전·성공
+  sweep까지 이전 승인 값을 `source_status=stale`로 낸다. 위치를 건너뛴 `partial` run도 roster에 그
+  위치가 남아 같은 주기의 Map export는 stale이다. 건너뛴 위치 수는 Dagster metadata에만 남는다.
+
+- **위치별 격리**: weatherapi 전 dataset 실패 7건(11-10~21, odroid `weather_sync_runs.error`
+  "provider client 오류입니다.", 150곳 sweep의 1~136번째 요청)은 한 위치의 HTTP 4xx가 sweep 전체를
+  실패로 만든 것이었다(나머지 4건은 디스크 가득·worker 종료 회수). 이제 한 위치의
+  client·schema·server·network 오류는 그 위치만 건너뛰고(export attempt는 `SOURCE_LOCATION_FAILED`로
+  reject) sweep을 잇는다. 연속 5곳 실패(장애)나 실패 비율 20% 초과면 그대로 실패, 인증·rate limit은
+  즉시 멈춘다. 건너뛴 위치는 `locations_failed`·`location_failure_counts`와 `partial` 태그로 드러난다.
+
+시험: `tests/test_external_location_isolation.py`(실제 PG: 한 위치 건너뛰기·연속 실패 중단·비율 초과·
+인증/429 즉시 중단), `test_external_schedule_and_rate_limit.py`(schedule 집합, wttr_in 무키·기본 비활성, 429 deferred·
+나머지 dataset 생략, 다른 오류는 그대로 실패, partial 태그), `tests/test_external_providers.py`
+(짧은 Retry-After 1회 대기, 두 번째 429·값 없음·긴 값·잘못된 값은 재시도 없음, HTTP-date 해석).
+배포 뒤 옛 여섯 `three_hourly_*_weather` instigator 행은 고아로 남는다(동작 없음).
+
+## 2026-11-24 — 지역 수집 원천별 job 분리·일시 네트워크 오류 재시도·보충 tick
+
+수집 실패 감사(Map `docs/reports/2026-11-23-collection-failure-audit.md` §2.5 P0 #3, §4 #6) 대응.
+2026-11-22 20:30Z `regional_weather_job`의 `krex_restarea_sync` 한 step이
+`KrexConnectionError: [Errno -5] No address associated with hostname`(odroid DNS)으로 실패해
+run이 FAILURE가 됐고, export 승격은 run SUCCESS에서만 일어나므로(`export_collector._lock_free_verdict`,
+`export_lifecycle.reconcile`) 성공한 해수욕장·산악·청정넷까지 `CONFIRMED_TERMINAL`로 퇴역돼
+24시간 공개되지 못했다. 재시도도 없었고 다음 tick은 12시간 뒤였다.
+
+- **원천별 job**: 네 자산을 `krforest_mountain_job`·`khoa_beach_index_job`·`krex_restarea_job`·
+  `krforest_dust_job`으로 나눴다(W-EXP-SPLIT-01과 같은 규칙 — step 단위 승격은 만들지 않고 run을 나눈다).
+  한 원천의 실패는 그 원천만 막는다. 실행기는 다른 단일 자산 job처럼 in-process, 상한은 기본 7200초
+  (실측 step 최대 1110초). 시작 분은 :30/:40/:45/:50으로 흩었다(14일 step p50/최대: 산악 646/1110초,
+  청정넷 345/478, 휴게소 371/599, 해수욕장 129/221).
+- **일시 네트워크 오류 op 재시도**: `transient_retry.retries_transient_network`가 DNS·연결·timeout 계열
+  (`socket.gaierror`·`ConnectionError`·`TimeoutError`·`httpx.TransportError`·`KrexNetworkError`·
+  산림 `failure_kind="network"`·KHOA transport 오류, 원인 사슬 포함)만 `RetryRequested`로 바꾼다.
+  최대 3회, 대기 60·120·240초 상한의 equal jitter(절반 고정+절반 무작위), 600초 cap. 인증·쿼터·파싱·
+  차단(`UpstreamBlocked`)·의도적 `Failure`는 그대로 실패한다. 실패한 시도의 수집 기록은 이미 `failed`로
+  닫혀 승격되지 않고, 재시도 성공 run이 SUCCESS면 새 attempt가 승격된다.
+- **보충 tick**: schedule cron에 정규(05·17시) 뒤 +1h·+3h(06·08·18·20시)를 더하고, 보충 tick은
+  정규 tick 시각 이후 그 job의 SUCCESS run이 없을 때만 run을 만든다(`_regional_catch_up_gate`).
+  /status의 다음 예정 시각은 정규 cron으로만 계산한다(`schedule_with_export_status(status_cron_schedule=)`).
+- 관리자 Dagster 화면의 job 이름 번역을 원천별로 추가하고 옛 묶음 job은 "(분리 전)"으로 남겼다.
+
+시험: `test_regional_split.py`(분리·cron·status scope·보충 gate 실제 run storage·오류 분류·backoff·
+in-process executor에서 실제 RetryRequested 재실행 성공), `test_export_schedule_status.py` 보충 cron 제외,
+기존 job 수 22→25 갱신, admin vitest·fixture e2e `dagster-regional-jobs.spec.ts`.
+배포 뒤 옛 `twice_daily_regional_weather` instigator 행은 고아로 남는다(동작 없음). 새 schedule 네 개는
+기본 RUNNING이다.
+
+## 2026-11-24 — 단기예보 정리: 일시 연기는 경고, 연속 3회 무진척부터 실패
+
+수집 실패 감사 부모 재집계(odroid 14일): `weather_short_forecast_retention_job` 1,380 성공 / 36 실패 / 11 취소.
+"진척 없이 끝났습니다" 31건과 "backlog 정체" 4건(11-11·11-14, 오래된 backlog 사례 — 이후 재발 없음)이었다.
+무진척 31건은 둘로 나뉜다. 둘 다 다음 10분 실행에서 회복됐고 연속은 최대 2회(11-20 23:33·23:42)였다.
+
+- **advisory lock 연기 18건**: 매일 16:50~17:20Z(01:50~02:20 KST), 0.3~0.9초, error_class 없음. 일별 이력
+  정리(`weather_retention_job`, 01:45 KST)가 `pg_try_advisory_xact_lock('weather_history_purge')`를 쥐고
+  있어 단기 정리가 기다리지 않고 연기한 것이다 — 설계대로의 양보.
+- **첫 선택 문장 timeout 13건**: `QueryCanceled` 5~13초. CPU가 포화된 odroid(4코어, load 19~26)에서
+  첫 후보 선택이 문장 상한을 넘었다.
+
+변경: 저장소 보고에 `deferred_reason`(`history_purge_running`·SQLSTATE 클래스·`empty_selection`)을 더하고,
+asset은 무진척을 바로 실패로 두지 않고 materialization의 `no_progress_runs`로 연속 횟수를 센다.
+`NO_PROGRESS_ALERT_RUNS=3`(30분)부터 실패이며, 일별 정리와의 lock 연기는 세지 않는다(그 job이 자기 실패를
+알린다). 진척 없는 실행은 이어 읽을 위치·머리 훑기 시각·지연 기준을 앞 실행 것 그대로 넘겨, 주기 머리 훑기
+중 연기돼도 저장 위치를 잃지 않는다. 연기 실행은 SUCCESS + `kortravel/collection-outcome=deferred`와 경고 로그다.
+backlog 정체 판정(`lag_stall_runs`)은 그대로다.
+
+시험: `test_short_retention_progress.py` — 한 번의 연기는 경고, lock 연기는 미집계, 위치 승계, 실제 SDK
+저장소에서 무진척·무진척·진척·무진척×3 → 6번째만 실패. 기존 무진척 실패 시험은 직전 2회를 두고 갱신.
+
+## 2026-11-24 — current cursor 페이지의 상태 판정 공유·페이지 상한 512·artifact 묶음 읽기
+
+운영 odroid(2,925 scope)에서 Map의 current 순회가 cursor 페이지마다 활성 roster·승인 선택(무결성 2문장)·
+head⋈generation·owner⋈attempt⋈run⋈generation 상태 조회를 반복했다. 결과는 같은 snapshot이면 매 페이지
+같았다. 최근 72시간 API 로그의 export 503 실패 위치는 `_page_guarded:1264`(상태 4표 JOIN) 76건,
+`_active_scope_states:319` 36건, `approved_source_selection:414` 32건 순이며 모두 statement_timeout이다.
+읽기 전용 EXPLAIN(ANALYZE, BUFFERS)에서 2,925키 attempt·generation 조회는 디스크 읽기 없이 shared hit
+1.2만 buffer에 1.4~1.6초였다(CPU 포화). 큰 표 조회의 **횟수**가 원인이다.
+
+- 상태 판정(`_current_state_stale`)을 snapshot_id·manifest digest·reader 설정마다 앱 공용
+  (`ExportSelectionCache.status_proofs`)으로 한 번 계산한다. 첫 페이지는 manifest를 만든 freeze RR
+  안에서 같은 승인 선택과 그 scope 상태를 그대로 써서 계산한다. cursor 페이지는 같은 RR에서 page
+  liveness 3행만 읽어 판정 때와 같고 남은 수명이 20초 이상이면 잇는다. head·generation·plan
+  삭제는 번호가 바뀌어 다음 페이지에 바로 드러나고, 수집 실패·승인 변경·catalog·소유/시도/run 행
+  변경은 기존 계약대로 최대60초 안에 반영된다. 판정을 새로 계산할 때 같은 RR에서 방금 읽은 승인
+  선택의 scope 상태는 다시 조회하지 않는다. 첫 페이지와
+  cross-limit seed는 공용 판정을 읽지 않는다(Map의 304 판단 기준). header `x-export-status-proof`.
+- 상태 조회 자체도 줄였다. head는 generation FK라 heads⋈generations JOIN을 heads 단독 조회로,
+  4표 JOIN은 승인 선택과 같은 분해 조회(`_active_scope_states`)로 바꿨다.
+- current 페이지 scope·artifact 상한 128→512(`MAX_CURRENT_PAGE_*`, 예보·중기는 128 그대로).
+  입력 artifact byte는 페이지당 32MiB에서 scope 경계로 끊는다(`MAX_CURRENT_PAGE_INPUT_BYTES`).
+  DB artifact를 한 왕복 64개씩 읽는다(byte 상한 8MiB 그대로, 예보·중기는 8개 그대로).
+- 30초 잔여 규칙(`_CURSOR_SELECTION_MIN_REMAINING`)은 판정을 새로 계산하는 드문 경로에만 남는다.
+
+로컬 PostgreSQL 16(tmpfs)에 실제 수집·publisher 경로로 grid 2,925·위치 3,434·point 27,472를 만들고
+(`benchmarks/export_current_pages.py`) Map과 같은 limit 2000 순회를 3회씩 비교했다(새 앱=빈 캐시).
+
+| 지표 (중앙값) | 전 (origin/main e18f809) | 후 |
+| --- | ---: | ---: |
+| 페이지 수 | 23 | 14 |
+| 첫 페이지 SQL(전체 문장) | 96 | 48 |
+| cursor 페이지당 SQL(전체 문장) | 78.7 | 28.5 |
+| 순회 전체 SQL | 1,827 | 419 |
+| 큰 표 조회(attempt·generation·plan·owner·inventory) | 97 | 5 (첫 페이지만) |
+| 최대 페이지 bytes | 264,539 | 415,599 |
+| cursor 페이지 wall p50 | 0.257초 | 0.121초 |
+| 순회 wall | 7.37초 | 2.70초 |
+
+wall은 로컬 tmpfs 값이라 운영 배율로 옮기지 않는다. 운영 odroid는 CPU 포화에서 큰 표 조회 하나가
+1.4초 이상이었다. limit 5000이면 6페이지·최대 1,019,839 bytes(4MiB 상한 안)다. Map의
+`kor_travel_weather_page_size`(2000)는 W1·W2·W5가 함께 쓰므로 바꾸지 않았고, 바꾸지 않아도
+페이지 수는 23→14다.
+## 2026-11-24 — AirKorea 광주 통합 주소 측정소 13곳 누락과 partial 노출
+
+감사(Map `docs/reports/2026-11-23-collection-failure-audit.md` §2.5 P1 #10, §4 #17): `airkorea_weather_job`이 매 run 13개 측정소를 못 받고도 SUCCESS로 끝났다(302회 중 301회). odroid 읽기 전용 조회로 원인을 확인했다. 13곳은 모두 광주 도심 측정소(두암동·건국동·주월동·운암동·우산동(광주)·서석동·노대동·농성동·유촌동·치평동·오선동·일곡동·평동)이고, 측정소 목록의 주소 첫 토큰이 `전남광주통합특별시`라 `normalize_sido_name`이 `전남`으로 묶었다. 전남 시도별 bulk 응답에는 이들이 없어 `not_in_response`로 빠졌다. 2026-10-14 첫 수집부터 측정 원천에 `sidoName=광주` 행은 0건이다 — 폐쇄 측정소도 일시 오류도 아닌 결정적 매핑 결함이다(오류 문자열의 예외 종류가 비어 있던 이유).
+
+수정: 통합 주소(`전남광주…`) 측정소는 `광주`·`전남` 두 bulk 묶음을 모두 묻고 이름으로만 맞춘다(`measurement_sido_names`). 두 응답에 모두 나오면 한 번만 쓴다. 저장된 anchor metadata(`sido_name`)는 바꾸지 않는다. 측정소 실패는 사유(`not_in_response`·`ambiguous_name`·`request_error`·`normalize_error`)별로 세어 결과 metadata(`station_failure_reasons`, 일시/결정적 개수, 표본 20개)와 sync run 오류 문자열에 남기고, Dagster 결과 status와 `kortravel/collection-outcome` run tag를 `partial`로 올린다. native `weather_sync_runs`는 success로 둬 받은 측정소의 승격은 그대로다. 요청 오류 재시도는 client의 기존 3회 이상 재시도로 둔다.
+
+남은 확인: 실제 AirKorea가 `sidoName=광주` 묶음에 이 13곳을 돌려주는지는 배포 뒤 첫 run에서 본다(운영 key로 외부 호출을 하지 않았다). 여전히 `not_in_response`면 partial로 드러난다.
+
+## 2026-11-20 — 게시 FK 계획 비용과 전체 사용 공유 의존성 정렬
+
+완료된 KMA 단기 실행300격자의8050.080초 중 timed_publish는8013.528초였다. fetch891.694초·normalize574.579초는 prefetch와 겹치는 누적값으로, 외부 HTTP 시간이나 총 wall에 더하지 않는다. 로컬 재현에서 최신값 포인터의 partitioned fact FK가 행별 custom plan을 반복 생성하는 비용을 확인했다. projection에서만 기존 plan_cache_mode를 읽어 LOCAL generic plan을 사용하고 성공 시 원래 값을 복원한다. FK·동일 TX·UPSERT·정규화·보존·캡처·원천 시각은 유지하며, 실패는 원래 오류와 rollback 경계로 전파한다.
+
+5격자·10위치·5360 fact/최신 포인터를 여섯 번 교대로 적재한 로컬 비교는 wall 중앙값3.055→2.426초(-20.6%), CPU1.351→1.249초(-7.56%)였다. raw·lineage·포인터 비교는 같고 각 실행의 실제 수집 시각을 바꾸지 않았다. 실제 운영134분 전체를 같은 비율로 줄인다는 증거는 아니다. 신규13건은 호출자3가지 mode, FK 원래23503, 전체TX/savepoint rollback, 취소에 의한 물리 연결 폐기, 빈 입력·legacy NULL을 검증한다. 기존39건과 보존10건을 합쳐 서로 다른62건이 통과했고, 최신 의존성과 결합한 projection/보존/API auth·gzip·cursor·cross-limit25건도15.99초에 통과했다. 실패했던 초기 취소 테스트의 원본도 외부 작업 기록에 보존했다.
+
+직접 축에 한정하지 않고 실제 uv.lock107패키지를 전체 갱신했다. 중앙 공유 catalog와 교차하는95종 잠금값이 일치하며 미사용 라이브러리를 직접 의존성으로 추가하지 않는다. 로컬103개 설치본의 pip check·Ruff와 실제 설치 공유93종 대조가 통과했다. Dagster1.13.24/0.29.24는 공유 host와의 호환 범위를 유지한다. pyproj3.8.0의 Python>=3.12 요구에 맞춰 앱 root/API/Dagster 배포 metadata만>=3.12로 올렸고 기존 normal Python3.12 이미지와 Common SDK 최소 지원은 유지한다.
+
+Git SDK도 확인해 KREX894ea64, 산림70814c9, KMA8d5e65d의 불변 source를 사용한다. KMA 새 main은 이전ff80과 전체 repository tree가 같고, 산림은 표준데이터의 좁은 header/body envelope 지원 수정이다. KHOA9c952bb와 동봉 AirKorea8a43798은 main과 같다. 전체 의존성 후보의 기존 호환127건(47.18초), 새 SDK 적용 뒤 지역 수집/배포 계약62건(14.87초)이 통과했다. 중앙 strict job은 전체 사용 공유 잠금값과 canonical Git source를 검사하며 frontend 정책·Common Python package tree87951·UI0.2.3/tokens0.1.4 정본 바이트는 유지한다. 실제 정상 이미지·native·운영 배포·첫 요청 속도 수용은 별도이며, 이 로컬 통과만으로 완료로 처리하지 않는다.
+
+## 2026-11-20 — 기본 DELETE GC와 capture의 유한 writer 예산 정렬
+
+capture의 shared advisory 대기만1초에서 일반 artifact guard와 같은5초로 변경했다. 정상 GC가 기존3초 reference 창을 쓰고 짧게 삭제하는 동안1초 writer가 먼저 실패하는 경합을 다룬다. reader·GC guard/참조 예산, statement/lock_timeout, TTL·신선도·live/pin 판정, polling 방식은 유지한다. queue/SAVEPOINT 구조는 추가하지 않았다.
+
+실제PG에서2.7초 reference 뒤 GC가 비참조 old digest를 삭제하면 capture가 동일 bytes를 다시 기록하고 native row와 함께 commit함을 확인했다. 원본 writer1초는 같은 시험에서 ExportGuardTimeout(RED),5초 후보는 기존GC와 신규5건 합계20건 PASS다.5초 초과 경합은 같은 타입으로 유한 종료하며 outer native TX의 조회·추가 기록·commit이 가능했다. caller rollback의 artifact/native 비공개·rollback,25ms statement timeout 원래57014/전체TX rollback, 대기 중 CancelledError 원본 전파 및 다른 holder 비취소도 확인했다.
+
+운영12건은 ExportGuardTimeout class만 확인됐고 특정 GC holder 원인은 UNKNOWN이다. 이번 로컬 통과를 운영12건 해결이나 실제성능 수용으로 보고하지 않는다. 기존 dry-run 공유 guard commit을 보존하며 dependency 정렬 후보는 포함하지 않는다.
+
+## 2026-11-20 — DB artifact GC dry-run의 공유 guard
+
+삭제하지 않는 dry-run도 exclusive guard를 보유하여, 기존3초 reference 창 안의 정상 GC가 capture1초 guard를 막을 수 있었다. dry-run만 기존 shared guard로 관측하도록 변경했다. DELETE의 배타성·fresh 재검사·1초 capture 대기·retention/TTL은 유지한다. 실제PG 새 회귀는 원본1실패/2통과에서 수정 후 기존GC포함15통과(10.16초)이며, capture와 관측 공존·경합DELETE 차단·pin/bytes/transaction 보존을 확인했다. 기본 운영모드 DELETE의 경합은 별도 후속이다. 운영12건은 ExportGuardTimeout class만 확인되어 GC holder 원인은 아직 미확정이다. 버전 정렬 후보·운영 SDK에는 섞지 않는다.
+
+## 2026-11-20 — 숨긴 지도 마커의 키보드 포커스 복구
+
+지역 카드 배치가 visibility:hidden을 적용하면 Chromium이 포커스를 BODY로 먼저 옮길 수 있었다. 숨기기 전 포커스를 기록하고 다음 RAF에서 BODY 또는 기존 카드 내부에 있을 때만 보이는 카드/캔버스로 복구한다. 사용자가 다른 입력으로 옮긴 포커스는 유지한다. 실제 배치 effect·배치 함수·앱 CSS를 실행한 브라우저 회귀는 수정 전 BODY 잔류 1실패/대조군 1통과, 수정 후 2통과이며 기존 지도 단위 23건도 통과했다. 이 재현은 앱의 결함을 증명하지만 앞선 CI 실패 전체의 단일 원인까지 확정하지 않는다. 기존 390px 상세 열기 단언·5초 제한과 Common 패키지는 유지한다. 정확 후보의 캐시 빌드·type-check·ESLint와 390px 대상1건, 전체 fixture32건(기존30+신규2)이 통과했다. 임시 검증 작업공간의 두 source 파일은 원본 SHA로 복구했다.
+
+## 2026-11-20 — psycopg 3.3.9와 COPY 오류 보존
+
+직접 사용하는 psycopg[binary]를 3.3.9로 정확히 고정하고 uv.lock의 core/binary 두 패키지만 갱신했다. 앱·SQL·schema·TTL·공유 guard는 바꾸지 않는다. upstream #1486의 COPY 종료 오류 보존을 채택하며, Weather fact COPY adapter에서 행 오류/중단과 cleanup 오류가 겹쳐도 원래 예외 객체를 유지하는 회귀를 추가했다. 원래 오류가 없을 때 cleanup 실패는 계속 전파한다.
+
+동일 Python3.13의 driver 제어는 3.3.9에서22건 통과했고, adapter 회귀3건은 3.3.6에서2FAIL/1PASS→3.3.9에서3PASS였다. 별도 동일 b5e6 코드·실제 로컬 PG fixture의 24개 reader 표본은 본문·ETag·SQL·304가 같았다. 중앙 시간은 current200 345.36→350.65ms, current2000 348.30→338.83ms, forecasts200 401.59→394.32ms, forecasts2000 408.13→436.67ms로 일관된 속도 개선은 입증하지 못했다. 운영 cold33.5초의 해결을 주장하지 않는다.
+
+독립 backend-dependency-policy CI job에서 Common strict checker를 검증된 불변 후보 e2899128f78c9622ec3ef79674cff8d1c3aec6f9로 고정했다. 소비자와 Common은 형제 checkout으로 분리하고 Weather root의 pyproject.toml·uv.lock을 기본 discovery로 검사한다(별도 constraints 없음). frontend guard/catalog d644·UI producer0e2·vendor packs와 기존 job 순서는 유지한다. 실제 형제 checkout의 job CLI는 정상4OK/exit0, 옛3.3.6 선언·lock 변형은4불일치/exit1이며 JSON exit도 일치했다. 소비자 merge는 Common73 실제 merge 및 e289의 main 조상 관계 확인 뒤에만 진행한다. 운영 설치본 검증이나 pip 설치·이미지 변경·배포는 하지 않았다.
+
+## 2026-11-19 — 최초 capture 실패의 비밀 없는 타입/코드 기록
+
+최초 경고에 검증된 클래스·SQLSTATE·SDK result_code와 attempt/run만 남긴다.
+원문·SQL·파라미터·key·traceback은 제외하고 cleanup 전에 원래 진단을 보존한다.
+최초 진단 전체를 best-effort 경계로 보호하여 metadata/logger의 일반 예외가 cleanup이나 원본 재전파를 바꾸지 않게 했다. A/B의 동일 지적을 한 번 수정했고 이전 리뷰를 보존한다.
+공개 capture_failed·schema·fact/receipt 트랜잭션·수집 정책은 유지한다.
+최초 후보27건을 보존하고, P1 수정본은 순수17건·추가 PG4건·기존 capture PG5건(합계26건)과 전체 Ruff·diff 검사가 통과했다.
+기존 capture2건의 최초 원인과 과거 취소6건의 주체를 추정하지 않는다.
+[범위·안전 경계·시험](reports/2026-11-19-capture-failure-diagnostics.md).
+
+## 2026-11-19 — 보존된 단기예보 최초 행 조회
+
+retained-short 재진입 조회를 한 SELECT의 좁은 PK CTE와 전체 행 결합으로 바꾼다.
+최초 시각·전체 payload·불변 검증·1,000개 상한·snapshot·GC 계약을 보존한다.
+32 partition/128,000행의 3개 교대 쌍에서 다중 버전 중앙1023.78→101.98ms,
+최근 단일 버전127.22→88.46ms이며 전체 행·순서 해시가 같다.
+최종 실제 PG 5건·순수 보존 단위 71건·전체 Ruff·diff 검사가 통과했다.
+운영 prefix의 오프라인 정확 일치가 대상 경로의 근거이고 운영 전체 지연 개선은 미검증이다.
+[측정과 한계](reports/2026-11-19-retained-short-lookup.md).
+
+## 2026-11-19 — 일반 예보 첫 페이지의 승인 메타데이터 중복 제거 후보
+
+조건부 응답에서 검증한 요청별 RR health proof를 API 단기·초단기 첫 페이지에 적용한다. issue/retry/fallback마다 폐기·시간 경계/역행 clock·cursor full health·삭제/artifact/deadline 검산을 유지한다. 실제PG51건 통과(전체 reader 수명 guard6건 포함), 독립A/B 제품/시험 source 리뷰 지적0건이다. 동일1,452위치의 새 API page-cache miss5교대 쌍은 본문/ETag10회 동일, SQL42→31(최초기존43), 중앙HTTP311.106→253.100ms/CPU190.372→161.789ms였다. 운영 전체·첫1초·503·신선도 회복은 미검증이고 현재49dc 배포를 막지 않는다. [검증·초기 실패·한계](reports/2026-11-19-first-forecast-health.md). 두 번째 전체CI의 기존 정각/시계 fixture2건 실패를 baseline과 후보 모두에서 재현하고 시험 시계만 수정했다. 최종 전체API/관련root290+별도 공용시계 소비자47=337건 통과, 두 fixture delta A/B PASS다. 제품 cb3330…은 불변이며 새 정확 PR CI·merge·최신 캐시 이미지/운영 수용을 이어간다.
+
+## 2026-11-19 — 관리자 셸 @kor-travel/ui 0.2.3 채택과 버튼 테두리 정리
+
+- Common PR70/71(`0e2a3f5`·`d644632`)의 UI0.2.3·tokens0.1.4를 artifact 원본(SRI 대조)으로 vendor·원장·lock에 넣고 ci/정책 workflow common-ref를 `d644632`로 맞췄다.
+- 자체 rail 셸을 공용 AdminShell+AppMenu로 바꿨다: 모바일 좌측 drawer, 상단 바 한 줄 "날씨 - <페이지>"+작은 설명, 앱 설명 워드마크 삭제. 날씨 지도의 "지역 날씨 모두 보기"와 지역 목록을 지웠다(마커 키보드 접근 유지).
+- 버튼 테두리 원인을 수정 전·후 상태별 스크린샷·computed style로 확인했다: 로컬 `outline-solid`(기본 3px 상시), unlayered `button:focus-visible` border 색 변경(이중 링), `button:hover/active`(brand 배경·2px 이동). [원인·검증](reports/2026-11-19-admin-shell-0.2.3.md)
+- 배포는 하지 않았다(odroid, Codex 담당).
+
+## 2026-11-19 — fact 저장 COPY 최적화 후보
+
+표시된 완전한 1,000행 fact INSERT에만 공개 SQLAlchemy 이벤트의 psycopg COPY를 적용한다. 오류·트랜잭션·계측·lineage·멱등성·current projection은 유지하며 schema 번역/default·RETURNING 등의 예외는 기존 dialect에 맡긴다. 실제 PostgreSQL 신규16건 통과. 동일 합성 1,000행 저장의 5교대 쌍은 중앙304.25→102.21ms/CPU29.69→16.59ms이며 전체 운영 수집·API 개선율은 미검증이다. [검증과 경계](reports/2026-11-19-fact-copy.md). 정확 PR CI·머지·실제 캐시 이미지/운영 검증은 후속이다.
+
+## 2026-11-19 — KMA 행의 반복 Mapping 판정 축소
+
+운영 단기예보 run의 5초 비중단 샘플에서 `KmaForecastRow.from_raw`의 필드별 Mapping 판정이 반복됐다. raw unwrap 뒤 입력 종류를 행마다 한 번 판정하고 기존 별칭·None fallback·속성 조회·숫자 변환·누락 오류는 유지한다. 예보·실황 두 reader만 바꿨으며 SDK·격자/발표 시각·저장/승인 계약은 바꾸지 않았다.
+
+로컬 동일 960행·2위치(1,920값)의 값·payload·skip 결과가 생성 시각 `collected_at` 외에 일치했다. 4회 반복한 7,680값 정규화를 15개 교대 쌍으로 비교한 중앙 시간은 camel Mapping 163.07→143.56ms(11.96%), raw 객체 152.14→141.64ms(6.91%), 속성 객체 151.21→139.43ms(7.80%)다. 운영 전체 수집 시간·첫 조회 개선율은 미검증이다. 입력 형태·raw 우선순위·별칭·None/0/빈 문자열·오류 계약의 신규22건과 기존 별칭 시험1건이 순수 로컬 선택에서 통과했다. 전체 PostgreSQL CI와 실제 이미지 적용은 별도다.
+
+## 2026-11-19 — 호환 전이 의존성 정렬
+
+- MapLibre GL6.17의 geojson-vt를 호환 범위 안의 6.3.1로 고정하고 기존 Concierge와 registry SRI를 맞췄다. 직접 라이브러리 버전·Common 산출물·RN exact style-spec은 유지한다.
+- Node26.13.1/npm12.0.1 lock-only와 고정 Common canonical/toolchain guard를 확인했다. 전체 설치·빌드·운영 적용은 하지 않았고 정확 PR CI는 별도다.
+
+## 2026-11-18 — Common 표 너비 수정 정본 채택과 빌드 캐시 후속
+
+- [Common PR68](https://github.com/digitie/kor-travel-common/pull/68)의 모바일 표 min-width 수정이 포함된 UI0.2.2·tokens0.1.3을 채택한다. Geo는 toast0.1.2도 같은 producer 산출물로 맞춘다. 각 앱이 기존에 쓰던 Common 패키지를 갱신했다.
+- 실제 main-push producer `706aaa7821588dfca72f660c9161f56be2d0445f` / [CI44313659808](https://github.com/digitie/kor-travel-common/actions/runs/44313659808)의 artifact14430019630 원본을 사용했다. ZIP SHA256 `f6f8d7832426a6b5a76c6a300583550fe56fb6be7d8d6738397c4fbf29322700`, SOURCE_SHA·각 pack SHA256/SRI·내장 policy를 대조했다. vendor 출처는 각 `vendor/COMMON-RELEASE.md`와 `common-artifacts.json`에 연결한다.
+- guard/catalog는 불변 candidate `5c1b3857e9af060d30ec776157760fb9e9c13ded`로 맞췄다. 이 catalog의 main 편입 확인 전에는 소비자 merge·배포를 진행하지 않는다. package/lock은 Node26.13.1/npm12.0.1로 갱신했고 실제 canonical dependency guard가 통과했다. lock-only 작업의 ignore-scripts는 설치·실행 검증을 대신하지 않는다.
+- Weather는 현재 배포43507989와 새 성능 개선이 머지된 e6a56761을 구분한다. projected 캐시는 디코드/CPU 개선이며 payload DB 읽기량 감소나 운영 지연 목표 달성을 주장하지 않는다.
+- npm 다운로드 캐시 `kor-travel-web-npm-v2`와 앱별 Next 캐시 mount를 정상 Dockerfile build RUN에 추가했다. `--prefer-offline`·engine-strict를 사용하고 설치 lifecycle을 실행한다. Geo의 실제 ARM 무네트워크509개 설치·495개 해시·전용 Next24개 검증은 완료됐고, 이 소비자 커밋의 실제 이미지/native 검증은 다음 단계다. 다른 앱의 빈 Next 캐시는 첫 빌드부터 자체 결과를 축적한다.
+- 실제 PR CI와 수동 정책 workflow의 common uses/common-ref를 함께 맞췄다. 최초 CI는 수동 workflow만 갱신된 상태에서 옛 정책으로 검사해 실패했으며, 전체 frontend guard 호출의 pin 일치를 확인했다.
+- 전체 CI에서 기존 Docker URL 순서 시험 1건이 캐시 mount의 다중행 RUN 표기를 찾지 못해 실패했다. 기존 시험을 논리 명령 기준으로 갱신하고 실제 cache RUN·기존 RUN 모두 통과, ENV를 build 뒤로 옮긴 변형과 주석만 있는 변형은 거부함을 직접 확인했다. 실제 기존 시험 본문을 실행한 근거이며 전체 pytest 재실행 결과로 집계하지 않는다.
+- 다음 검증: 정확한 PR CI, 정상 캐시 이미지 빌드·native 검사, SDK 배포, 실제 모바일/PC 표 너비·수평 스크롤·지도·인증 수용. 이번 소스 채택만으로 새 이미지 적용 완료를 표시하지 않는다.
+
+## 2026-11-18 — forecast projection cache decode 비용 축소 후보
+
+0ff 기반에서 전체 decoded cache가 projection 순회에도 원본 무게로 eviction하는 경로를
+확인하고 기존 LRU 예산 안에 fieldset별 projection을 보관했다. 작은 동일 비율 fixture의
+반복hit0→16·144.21→48.18ms이며 SQL2/payload15,431,360B는 그대로다.
+관련106+별도 승인 변경1=107PASS, 중복 합산 없음. cold123MB 운영 I/O/timeout 해결은 미검증이다.
+[원인·검증·한계](reports/2026-11-18-projected-artifact-cache.md). 다음 단계는 정확 PR CI와 부모 수용이며
+운영 호출·빌드·배포0, 기존 frozen ops 변경0이다.
+
+## 2026-11-18 — 첫 forecast fresh metadata 중복 축소 후보
+
+435 기반 로컬 조건부304에서 freeze/health의 중복 bulk 선택을 요청별 proof로 줄였다.
+신선도·만료 경계와 fallback은 full-health로 돌아가며 TTL/STALE/삭제·GC 검산을 유지한다.
+최종 관련64PASS/60.16초, 같은 PG fixture7쌍의 SQL38→27·중앙50.27→34.62ms다.
+운영45SQL/6~9초 개선은 미검증이며 다음 단계는 정확 후보 PR CI와 부모 수용이다.
+[원인·검증·남은 비용](reports/2026-11-18-forecast-fresh-metadata-proof.md). 운영 호출·빌드·배포0.
+
+## 2026-11-18 — Node 26.13.1 축 이동(Common T-029)
+
+소유자 결정(2026-11-17)에 따라 프론트엔드 Node 축을 22.23.1에서 26.13.1(최신 LTS)로 옮겼다. npm은 12.0.1 그대로다. 공통 guard 호출 SHA와 `common-ref`를 두 workflow(`ci.yml`·`common-frontend-policy.yml`) 모두 T-029 채택 커밋 `0dec9543c8c8730ce7b05837f2fbe6c31d4ede65`로 올렸다. `.nvmrc`·관리자 frontend `engines.node`·lock root engines·CI `setup-node`·`deploy/Dockerfile.web`의 두 Node `FROM`(기존과 같은 alpine 변형, 공식 multi-arch index digest `sha256:6bd9ab43…`, amd64·arm64 포함)·빌드 계약 검사(`scripts/weather-build-contract.py`의 런타임 버전)를 맞췄다. 각 Node stage는 계속 npm 12.0.1을 명시 설치한다(Node 26 동봉 npm은 11.20.0). 의존성 graph·vendor는 바뀌지 않았다. 웹 이미지는 다음 배포 때 다시 빌드되며 이 작업에서 배포·운영 변경은 0이다.
+
+## 2026-11-17 — 공통화 재조사 계획 포인터
+
+kor-travel-common이 다섯 저장소를 다시 조사해 계획을 냈다(Common `docs/plan/commonization-plan-2026-11-17.md`, 적대 리뷰 2회 반영, Weather 조사 기준 `e68f16a7`). Weather 몫은 Common `T-465`·`T-466`·`T-467`·`T-468`·`T-481a`이며 `docs/tasks.md`에 포인터 한 항목만 뒀다. 관리자 부품 묶음은 선택형 패키지로 나오므로 채택 시점은 Weather가 정한다. 회수 sensor의 새 cursor 기능(Common `T-314`)은 켜야만 적용되고 핀만 올려서는 바뀌지 않는다. 문서 전용이고 코드·운영 변경은 0이다.
+
+## 2026-11-17 — 읽기 성능 계획 포인터
+
+Map 저장소가 Map·weather·transport의 읽기 경로 검토와 작업 목록을 한 문서로 정리했고, weather 쪽 요청 네 건(`T-READ-WEA-01`~`04`)을 `docs/tasks.md`의 `READ-PLAN-20261117`로 가리킨다. 코드는 main `e68f16a7`을 읽기만 했다. odroid에서는 2026-11-17 03:38~03:46Z에 읽기 전용으로 부하·mount·`/health` 3회·위치 목록 1건만 확인했다 — CPU idle 0%(Dagster run 작업), export artifact volume은 eMMC, PG 데이터가 있는 NVMe의 남은 공간 1.9 GB. 한 시점의 표본이며 지속 여부는 확인하지 않았다. 제품 코드·설정·운영 변경0. [계획](https://github.com/digitie/kor-travel-map/blob/main/docs/reports/2026-11-17-read-performance-plan.md).
+## 2026-11-17 — 관리자 로컬 경로 정규화 검사 정렬
+
+관리자 프론트 서버 쪽 `lib/navigation.ts`의 `sanitizeLocalPath`에 공통 `@kor-travel/ui/navigation`과 Transport 사본이 이미 갖고 있는 검증 하나를 더해 세 사본의 판정을 맞췄다. 수정 전 실패하는 단위 시험 한 건을 추가했다. 호출부·세션·화면은 바꾸지 않았다. 운영 이미지·수집·DB 변경0이며 반영에는 Weather 관리자 이미지 배포가 필요하다. 다음 한 작업은 바뀌지 않는다.
+
+## 2026-11-16 — 로드 완료 후 마커 물음표 수정
+
+실황에 기온·무강수(PTY=0)만 있고 현재 시간대 SKY가 예보 배열에 있는 실제 응답에서 마커가 `?`로 남는 경로를 재현했다. 실황 상태를 판단할 수 없을 때에만 현재 시간대의 맑음·구름 SKY를 보완하며 접근성 이름에 예보임을 표시한다. 실황 강수·기온, 미래 예보 제외와 자료 미제공 판정은 유지한다. WSL/Docker 각각61개·타입·lint·의존성·전체 Doctor를 통과했다. 다음 한 작업은 정확 후보 CI·소스 PR 정산이다. 운영 이미지·수집·DB 변경0. [근거](reports/2026-11-16-weather-marker-unknown.md).
+
+## 2026-11-15 — Dagster 독립 검토 후속
+
+CI43674264123이 성공한 후보 `c43ded901a554ad871c4e4615db9689a80526e87`을 James·Popper가 독립 검토했다. P0/P1은 없고 James의 이벤트 밀리초·미해결 예약 ID 두 건과 Popper의 조회/게시 계수 혼동 한 건을 수정했다. 시각·예약·진행 계수는 WSL/Docker 각각74개, 실제 조회/저장 계수는 각각10개를 확인했다. 최종 정확 CI·delta 검토·머지 결과는 [PR241](https://github.com/digitie/kor-travel-weather/pull/241)과 [보고서](reports/2026-11-15-dagster-admin-resilience.md)가 정본이며 운영 rate·이미지·실제 액션 변경0이다.
+
+## 2026-11-15 — Dagster 상세·액션과 부분 장애 회복
+
+실행·단계·처리 건수·안전 원인과 상태별 액션을 관리자에 연결했다. 부분 저장과 다음 주기 대기를 전체 실패로 증폭하지 않고 경고로 구분하며 전체 원천·저장 장애는 실제 실패로 보존한다. KMA SDK23 유한 재시도 소비와 전담 rate 계산도 통합했다. [계약·검증·한계](reports/2026-11-15-dagster-admin-resilience.md). 정확 CI·독립2검토·머지는 이번 PR 원장을 따르며 빌드·운영 배포·실제 액션 실행0이다.
+
+## 2026-11-15 — KMA 수집 복구·관리자 실패 진단
+
+후보2113769의 전체 CI1959PASS 뒤 James 검토0건·Popper P2(인증/할당량 구분 누락)1건을 확인했다. 실제 SDK의 안전한 실패 종류·HTTP 상태만 고정 코드로 전달해 원문을 숨기면서 대응을 구분한다. WSL/Docker PG18 후속44개를 확인했고 정확 CI·delta 수용·머지 SHA는 PR239 원장을 따른다.
+
+통합 후보01a0c94의 CI1957PASS/1FAIL에서 모두 건너뜀 원인이 일반 코드로 가려지는 회귀를 발견했다. 구체적인 고정 설명·KMA_ALL_VALUES_SKIPPED·안전 건수를 추가하고 WSL/Docker PG18 후속35개·관리자10개를 확인했다. 기존 실패는 보존하며 정확 최종 CI와 James/Popper 검토·머지 결과는 PR239 원장을 따른다.
+
+정상 빈 특보 응답의 페이지 검사 오판을 좁게 수정하고 KMA 기본20회/초·선행 요청4개·단계별 시간과 안전 실패 metadata를 구현했다. WSL/Docker PG18 각157개를 확인했고 관리자 상세의 서버 가림·요청 수명 검증을 통합한다. 정확 최종 CI/머지 상태는 이번 PR 원장을 따른다. 운영의 기존10회/초·이미지·서비스는 이 소스 작업으로 바뀌지 않는다. [수집기 근거](reports/2026-11-15-kma-collector-reliability.md).
+
+## 2026-11-13 — 상세 버튼 축소 우선 요청
+
+Weather 상세의 정보·갱신·위치·접기·닫기와 정보 팝업 닫기를32×32px/SVG16×16px로 통일했다. PC1440/모바일375/320×568 글자200%에서 실제 치수·키보드 접기/펼침·갱신·관측소 이동·overflow/pageerror0과 엔진 해제를 확인했다. Transport도 별도 병행 작업 중이며 두 앱 전체 배포/최종 CI 완료를 뜻하지 않는다. 타입·집중 lint0, 운영/이미지/환경 변경0. [원장](reports/2026-11-13-map-render-quality.md).
+
+## 2026-11-13 — 지도 대표값 비용과 전체 CI 품질 보완
+
+- 같은 행정 단계 줌 재구성과 그룹 정렬을 줄였다. 합성5만점 결과 동일·중앙 실행21.24→6.79ms이며 운영 속도로 과장하지 않는다.
+- #231 전체 frontend Doctor 실패를 확인해 선택 callback·Motion·로딩 이벤트와 응집된 지도 UI/판정식을 보완했다. vendor/오탐 예외는 정확한 위치와 근거만 기록하고 게이트를 유지했다.
+- 제품7abf88d WSL/Docker 전체각349PASS, 전체lint·타입·의존성·Doctor105파일0. [이전 실패와 수용 범위](reports/2026-11-13-map-render-quality.md). 빌드·배포0이며 최종 CI는 별도다.
+
+## 2026-11-13 — 선택 지역의 실제 Geo 경계 연결
+
+- Geo의 실제 법정 코드·단계별 도형을 검산해 지도에 표시하고, 상세 패널을 피해서 맞춘다. 늦은 응답·사용자 이동·화면 폭 변경·정리를 처리하며 키는 서버 헤더에서만 소비한다.
+- WSL343PASS 뒤 마지막 폭·resize 집중4PASS, 최종 Docker344PASS·타입·lint 통과다. James의 요청 계약·캐시 장부·반응형 지적을 수정하고 재확인했다. [검증과 미수용](reports/2026-11-13-selected-region-boundary.md).
+- 실제 Geo 환경 연결·전국 자료·실화면·빌드·배포는 별도 담당 범위이며 운영 변경0이다. Transport 유가·공항/고속도로는 병행 중이다.
+
+## 2026-11-13 — 반경 날씨 경계 누락 수정
+
+- 대표 위치 개선은 #229/main4cb5986으로 머지했다. 기존 반경 API의 경도 사전 필터가 실제 반경 안 지점을 제외하는 문제를 재현해 구면 원 극값으로 수정했다.
+- 실제 SQL/API 회귀2FAIL 뒤 집중 PG18 WSL/Docker 각각10PASS다. 정확 거리·LIMIT·필드·인덱스 조회 계약을 유지하며 빌드·배포·운영 변경0이다. [원문과 범위](reports/2026-11-13-nearby-radius-boundary.md).
+
+## 2026-11-13 — 실제 병합된 Common toolchain guard 연결
+
+- reusable uses/common-ref를 실제 merge36e4d285ea926b9d8c20da4221ade86ebf74c04d로 고정했다. 기존 frontend matrix의 private anchor와 생산 Node Dockerfile 경로를 JSON으로 연결하며 추가 설치 anchor는 없다.
+- 기능 CI의 pull_request는 경로 필터가 없어 공통 guard 파일 변경도 기존 app CI를 실행한다. trigger/step 상대 순서·needs·fail-fast는 변경하지 않았다.
+- 앞선 후보·old r1 앱 소스 QA는 보존한다. 이 ref 연결은 새 USER node 이미지의 런타임 수용이나 최종 exact CI 성공을 뜻하지 않는다. 원2 재검토·새 이미지·merged source 수용/배포는 아직 미완이며 설치·빌드·운영 변경0이다.
+
+## 2026-11-13 — CI-33의 웹 runner non-root 소스 후보
+
+최종 runner를 USER node로 고정하고 .next와 이미지 내부 cache의 소유권만 조정했다.
+전체 node_modules와 기존 npm start/Compose 명령을 유지하며 next.config.ts를 명시 복사한다.
+public 자산/worker는 기존 빌드 산출물을 그대로 보존한다. host chmod·root ENV·backend UID·UI/라이브러리 변경0이다.
+이는 소스 후보이며 실제 새 이미지의 uid/config/cache/worker/start·로그인fixture·SSR/health QA는 미실행이다.
+기존 native QA를 새 image profile 수용으로 소급하지 않는다. 실제 Common guard ref/새 이미지 QA/원2리뷰 뒤 최종 merged source에서 한 번 배포한다.
+## 2026-11-13 — Node/npm 선택과 빈 테스트 성공 예외 제거 후보
+
+- actual main faca2cee에서 agent/build-rules-weather-20261113을 만들고 기존 C11 branch를 보존했다.
+- private frontend의 packageManager·engines, repo .nvmrc, anchor .npmrc를 Node22.23.1/npm12.0.1로 맞춘다. lock은 root engines만 갱신하며 의존성 graph/version/SRI·C11 vendor/원장은 보존한다.
+- CI 설치 step에서 npm12를 전역 선택하고 strict ci를 사용한다. 기존 ignore-scripts/no-audit/no-fund 및 후속 step의 상대 순서는 유지한다. 기존 Alpine fresh stage 두 개에 검산된 Node digest/npm12를 적용하고 builder는 dependencies에서 이를 상속한다. ARG·ENV·공개 입력·label 계약을 바꾸지 않는다.
+- lint는 max-warnings0, test는 passWithNoTests 없는 실제 vitest run을 사용한다. 실제 suite 존재와 기존 nonempty 증거를 기록하고 새 canonical 전후·품질 검증은 별도로 남긴다. README/AGENTS 명령은 Doctor full/blocking warning과 실제 script에 맞춘다.
+- WSL 도구는22.22.2/11.19.1이므로 canonical 실행 성공으로 쓰지 않는다. 설치·full build·브라우저·운영 작업은0이며 새 Common checker/ref와 부모 heavy 슬롯 조정 전 publish를 보류한다. Python·데이터·도메인 UI·과거 실패/성공 원문을 수정하지 않는다.
+
+## 2026-11-13 — 대표 위치 참조를 작은 DB 읽기로 분리
+
+- `0040_region_locations`와 `/v1/weather/regions`를 추가했다. KMA 일반 날씨 성공 뒤 대표 참조를 원자 게시하고, 자체 writer가 바쁘거나 실패하면 이전 게시본을 보존한다. 기상 성공·원본·특보/출처 필터와 분리한다.
+- 초기 무필터 저배율에서 전체 카탈로그 완료를 기다리지 않고 대표 ID를 사용한다. 검색·필터·상세 축척·카탈로그 완료 시 기존 집합 경로를 유지한다.
+- 별도 PG18 WSL/Docker 각각38PASS·프런트 WSL330PASS·타입·lint 통과. 운영 DB·빌드·배포0이다. [계약·한계·최종 검증](reports/2026-11-13-region-location-read-model.md).
+- 최종 프런트는 WSL/Docker 각각333PASS이며 두 독립 리뷰의 지적을 수정·정산했다. 초기 대표 선택/필터 완료/전체 목록 실패 회귀는 원3FAIL과 수정3PASS를 보존한다. 비밀값 부재 검사는 값 출력 없이 통과했다.
+
+## 2026-11-13 — 예보 차트·지도 상세와 초기 DOM 개선
+
+- 공식 EvilCharts ECharts 그래프를 지연 로드하고 시간별 원래 수치 표와 결측 의미를 유지한다. 측정 지점은 정보 창 링크로, 관측자료는 시간별 아래로 이동한다. 상단 조작과 지역명 축약을 적용했다.
+- 전체 목록이 숨은 상태에서도 모든 버튼을 만들던 비용을 제거하고 이전 카탈로그 요청의 취소/후속 페이지 중단을 추가했다.
+- 최신 main #227의 Node/npm·이미지 실행 계약을 보존했다. 이번 범위는 코드·시험·머지이며 production 빌드·배포는 하지 않는다. 원본·수집·DB 변경0,21개 요구 전체 완료 아님이다.
+- [상세와 미완 범위](reports/2026-11-13-weather-chart-and-map-detail.md).
+- 최종 제품fe4fb7c에서 WSL/Docker 전체 각각329PASS·타입 검사·변경 파일 lint 경고0을 확인했다. 두 독립 리뷰의 터치 영역·작은 기온 tooltip P2를 수정하고 재확인했다. 원321PASS/2FAIL과 Docker EROFS 실패는 보존한다. 빌드·운영 실화면·배포 수용과 구분한다.
+
+## 2026-11-12 — C11 정본과 FocusScope fix2 채택
+
+integration-11-review 단일pack의 원장7개·vendor7개를 동일 bytes로 동기화한다.
+공통 producer a35481349d6747b4f13b958ae64d9c0bbd0b5413,
+FocusScope source1752a539c8d5ae57961a0fa2702d2573d48fefe7의
+1.3.1+kortravel.fix.2를 runtime file 직접 의존성과 root override로 연결한다.
+Lightning CSS fix.4는 dev 필수이며 지도9a bytes를 유지한다. RN은 vendor/원장에만 두고 웹에 설치하지 않는다.
+중앙 workflow 실행 코드는55a921b55d248106cbe320e7f5305f3d3cdb60fe를 유지한다.
+C10 checkpoint·원925/e4·원 A/B와 전후 실패 로그를 보존한다.
+n150 슬롯2에서 기존 cache를 재사용해 명시 file 설치/실제 UI94+tokens25+Scope15 bytes,
+외부 C11 canonical guard 및 최종 frontend gate를 검증 중이다.
+검증 완료·독립2리뷰·CI·merge·부모 go 전까지 배포하지 않는다. DB/API/RustFS/Dagster lifecycle 변경 없음.
+
+# 2026-11-12 — 후보9 정책 검사기 동기화
+
+UI/tokens의 후보8→9는 check-dependencies.mjs 한 파일씩만 다르며 실행 코드·CSS·metadata117개는 동일하다. 실제 설치 파일과 최신 중앙 정책 검사를 재확인했다. 앞선 단위304·타입·lint·Doctor0·production build 증거를 유지한다. n150의 별도 npm ci와 build도 성공했으나 브라우저는 서버 준비 단계에서 실패해 CLI 로그를 보존하도록 fixture를 보완했다. 후속 브라우저·독립2리뷰·CI·머지·운영 배포는 미완이다.
+
+# 2026-11-12 — 공통 후보8 단일 산출물 채택
+
+integration-8-review의 UI0.2.0/tokens0.1.1·Lightning CSS1.33.0+nativecss.fix.4를 같은 정본 파일로 설치했다. 지도 사용 앱은 기존 core1.0.1/web1.0.3의 같은 bytes를 유지한다. 설치된 모든 pack 파일의 원문 일치, 로컬·최신 외부 정책 검사, 단위·lint·타입·Doctor0을 확인했다. 중앙 CI 실행 코드는 common670a753으로 고정했다. 최종 브라우저·원격 CI·독립2리뷰·PR머지·운영 배포는 별도 gate다.
+
+## 2026-11-11 — Weather 공통 Radix·표·지도 전환 후보
+
+기존 미커밋 초안을 보존해 위치/주소/실행/원본/시간별 표를 공통 VirtualTable로,
+안내·메뉴를 공통 shadcn/Radix로 연결했다. RHF·Zod 위치 폼, 인스턴스별 Zustand,
+Pretendard 실제 로드, GitHub 지도 wrapper 소비를 적용했다. ESLint10/Doctor0.9.22 full
+경고 차단·공통 버전/bytes/source guard·production Chromium20와 타일5를 CI에 연결했다.
+후보3의 guard/lint/type/build/Doctor 진단0·일반 브라우저20/타일5·Ruff는 통과했다.
+unit은303PASS/1FAIL(공통 LoginForm SSR 기본 admin 누락)로 전체 gate는 아직 실패다.
+최종 해시 freeze·독립2리뷰·원격CI·PR/merge/push·운영 배포는 미실행이며 부모 소유다.
+[정본·실패·남은 blocker](reports/common-unification-20261111-weather.md)와
+[web 단독 이미지 배포 계획](runbooks/common-ui-web-release-20261111.md)을 남긴다.
+
+## 2026-11-11 — KMA 호출 한도·Open-Meteo 중지와 자료 삭제 완료
+
+PR208을 포함한 제품 `b52c980817be`의 새 API·수집기 이미지를 반영했다.
+KMA SDK 클라이언트별 호출 한도는 5→10회/초이며, 승인 상태 재사용 상한60초를 검산했다.
+Open-Meteo 두 일정과 제공처를 비활성화하고 배포 종료 뒤 원천
+94,147건·fact 13,708,219건·현재값
+1,113,651건·공개 파일 46,101개를
+삭제했다. 혼합 요약 5,908개를 재계산하고 감사 이력은 유지했다.
+원 일정·Manager·최초 부모 종료·잔여0·실제 API 응답을 확인했다.
+[실제 결과와 참조 검산](reports/2026-11-11-kma-open-meteo-release.md).
+
+## 2026-11-10 — 당시 main ea7fda1 세 역할 이미지 배포 완료
 
 main ea7fda1(PR208/212~217)을 API0a27c0e2·수집기456a1478·웹a7048330에 반영했다. API/수집기 healthy·웹 running, schema0039/migration0·원27 상태·설정/키·다른 서비스 보존·Manager healthy·최초 배포 부모0/done/Main0/cgroup부재/자식85종료를 확인했다. Weather만 공식 취소17건·old worker0 뒤 교체했고 이미 저장된 대상 run 카운터는 동일하다. 기존 정확 main CI 성공과 운영6HTTP200·PC 화면을 확인했다. 모바일375도 지도 준비 뒤 목록·서울 위치 상세·내일 상태·시간별 그래프를 확인했다. 브라우저 오류·가로 넘침0, logout200, 소유 브라우저 자식 종료를 확인했다. [실제 근거·실패 이력·한계](reports/2026-11-10-latest-main-image-release.md).
+
+## 2026-11-10 — main3bcda7e1·역할별 복호 캐시 실제 반영
+
+PR219/220의 API4c9741b6·수집기40ad395f를 반영했다. API64MiB/8192·Dagster4MiB/1024의 실제 모듈/환경 일치, healthy·원27 복원·Manager·두 첫 부모0/자식 종료·6HTTP200을 확인했다. 웹/DB/다른 서비스·설정은 보존했으며 전체 export 성능 달성으로 확대하지 않는다. [정본과 한계](reports/2026-11-10-decode-cache-release.md).
 
 ## 2026-11-09 — 강제 중지 승인 후 최신 API·수집기 배포 완료
 
@@ -306,14 +946,14 @@ James/Popper가 지적한 현재 관측보다 예보 기온을 우선하던 문�
 위치 상세에 현재/내일 요약, 미세먼지 등 지표, 마지막 시간별 기온 그래프·강수/습도/바람을 배치했다.
 한국 날짜 경계와 미제공·0도·결측 공백을 검사했다. 고정 예시 데이터의 수정 전후 Firefox750/375 캡처를 보존했다.
 WSL/Docker 회귀30개, 타입·UI lint·Next 빌드, 별도 PG16 관련 API9개·Ruff 통과.
-기존 지역 DTO 변경의 CI 예상값과 OpenAPI 누락도 보완했다. [범위·전후 비교](regional-weather-details.md).
+기존 지역 DTO 변경의 CI 예상값과 OpenAPI 누락도 보완했다. [범위·전후 비교](architecture/regional-weather-details.md).
 운영 배포나 실측 자료 전체 수용은 아니다.
 
 ## 2026-10-30 — 지역별 날씨 대표값·유가 평균과 상세 예보
 
 첨부 화면을 참고한 날씨 현재/시간별 상세와 줌8/12 행정구역 전환을 구현했다.
 유가는 전체 지역의 유효 최신 가격을 유종별 집계하고, 날씨는 좌표가 일치하는 저장 역주소의 실제 대표 지점을 선택한다.
-[계약·검증 범위](regional-weather-details.md). 운영 배포/수집 변경은 없다.
+[계약·검증 범위](architecture/regional-weather-details.md). 운영 배포/수집 변경은 없다.
 
 ## 2026-10-29 — 최신 Weather 전체 이미지 배포
 
@@ -535,7 +1175,7 @@ WSL/Docker 회귀30개, 타입·UI lint·Next 빌드, 별도 PG16 관련 API9개
   두 번 지났고(머리 탐색 cold 15.3초·34,708 read), 진척이 있어도 완료가 아니면 Failure였다.
 - 수정: 부분 인덱스 순서의 위치 이어 읽기(batch는 앞 마지막 키 뒤, 실행은 앞 materialization의
   `resume_*`), 잠근 행의 tableoid+ctid 삭제, lock_timeout 대기(SKIP LOCKED 제거), 잠금/timeout은 batch
-  연기. [원인·동작·확인 방법](shortterm-retention.md#2026-10-27-상시-실패와-이어-읽기).
+  연기. [원인·동작·확인 방법](architecture/shortterm-retention.md#2026-10-27-상시-실패와-이어-읽기).
 - 적대 리뷰 반영: 위치는 정책 해시·DB 이름·경계 앞섬·24시간 주기 머리 훑기로 검사한 뒤에만 쓰고
   (훑기가 시간 초과면 같은 실행이 저장 위치에서 이어 정리), dry-run은 진척이 아니다.
 - 소유자 지시(job이 실패를 멈출 것) 반영: Failure는 진척0과 "24시간 넘게 뒤처진 채 지연 상한이 7회(약70분) 연속
@@ -665,9 +1305,9 @@ ee82c26 전체CI 통과 뒤 James가 전체 종류 선택의 예보 마커 누�
 WSL 타입·frontend251·종류/제공처 PostgreSQL20 PASS. Chromium375/1440px 필터30px·176px·PC한줄·실제좌표/줌·종류요청·상세배치·선택위치이동·Escape/포커스·가로 overflow2 PASS. 독립 Popper 지적을 반영했다. 전체 Python·CI·최종 소비자 통합 gate는 아직 정산 전이다. [정산](reports/2026-10-24-shared-map-ui.md). 다음은 후보 CI/최종 소비자 검증이며 자체 운영 빌드·배포는 하지 않는다.
 ## 2026-10-24 — 여섯 프로젝트 npm 보안·버전 정합
 
-- 이 저장소의 기존 프론트엔드/공용 테스트 243개와 타입·린트·빌드 PASS. [버전·예외·검증 범위](npm-security-alignment-2026-10-24.md).
+- 이 저장소의 기존 프론트엔드/공용 테스트 243개와 타입·린트·빌드 PASS. [버전·예외·검증 범위](archive/npm-security-alignment-2026-10-24.md).
 - 직접/전이 npm 의존성과 잠금 파일을 갱신하고 여섯 프로젝트의 공통 버전을 맞췄다.
-- 호환성 예외·미수정 상류 권고·검증 범위는 [정합 기록](npm-security-alignment-2026-10-24.md)을 따른다.
+- 호환성 예외·미수정 상류 권고·검증 범위는 [정합 기록](archive/npm-security-alignment-2026-10-24.md)을 따른다.
 - 소스·잠금 파일 정합과 WSL 검증을 완료했다. 최종 CI·두 독립 확인·N150 후보 UI 게이트와 머지 상태는 [PR](https://github.com/digitie/kor-travel-weather/pull/166)에서 정산하며 통과 확인 전 머지하지 않는다.
 
 ## 2026-10-24 — Next.js 16.4.3 보안 의존성 갱신
@@ -916,7 +1556,7 @@ Common40의 522525a pin과 잠금을 갱신한 뒤 주소 회귀 4 PASS를 확�
 
 ## 2026-10-18 주소 갱신 구현·로컬 검증
 
-VWorld 우선·Kakao fallback, 위치별 달력 6개월 자동 갱신과 Admin 수동 실행을 구현했다. 두 앱은 같은 Common Python 엔진을 고정 commit으로 사용한다. [설계·설정 및 검증 범위](reverse-address-refresh.md)를 참조한다. 원천 주소·좌표는 보존한다.
+VWorld 우선·Kakao fallback, 위치별 달력 6개월 자동 갱신과 Admin 수동 실행을 구현했다. 두 앱은 같은 Common Python 엔진을 고정 commit으로 사용한다. [설계·설정 및 검증 범위](architecture/reverse-address-refresh.md)를 참조한다. 원천 주소·좌표는 보존한다.
 
 로컬 실브라우저 최종 재검증은 앱별 13개(합계 26개) 통과했고 실제 인증·상태 API·Dagster 큐 예약·중복 차단·모바일/키보드·오류 복구를 포함한다. 제공자는 주입 fixture다. Python 전체 검증은 Common 509개, Weather 658개, Transport 838개 통과·환경 조건 10개 skip이다. Common39·Weather111은 두 독립 리뷰/CI 통과 후 머지했다. [최종 리뷰 기록](reviews/2026-10-18-address-refresh-final.md)을 참조한다. Transport 정식 gate는 별도이며 운영 migration·실제 제공자 실호출·배포·운영 UI 수용은 미실행이다. Daemon은 중지 상태를 유지한다.
 
@@ -933,7 +1573,7 @@ VWorld 우선·Kakao fallback, 위치별 달력 6개월 자동 갱신과 Admin �
 ## 2026-10-18 수집 카탈로그 CPU/할당 peak 개선
 
 metadata 포함 카탈로그를 ORM 대신 DTO 컬럼 projection으로 조회한다. 실제 DB→DTO→target
-1,450행 로컬 비교와 한계를 [측정 기록](collector-catalog-cpu-20261018.md)에 기록했다.
+1,450행 로컬 비교와 한계를 [측정 기록](archive/collector-catalog-cpu-20261018.md)에 기록했다.
 두 명의 독립 소스 리뷰·exact-head CI·ARM64 API/CS native build·r4 prepare는 통과했다.
 ARM 격리 fixture 10표본에서 CPU 중앙값 약 12.2%, Python 할당 peak 약 16.0% 감소했고
 RSS의 실질적 저감은 주장하지 않는다. API/CS 배포065661ca PASS와 배포 후 WSL
@@ -1195,3 +1835,42 @@ W-OPS-01 최근 native 실행·run-source 연결을 읽기 전용으로 대조�
   원본 bounded 저장만 계속한다.1,001곳42,042값 포함 집중9건/Ruff PASS.
 - 빈 응답 재확인 추가 후 관련PG12건25.38초 PASS도 확인했다. 새 범위 분리와 최종
   선행155수정 통합 후 실제PG를 다시 확인하고 정확 CI/리뷰를 수용한다.
+
+
+## 2026-11-20 공용 application Python 버전 정렬
+
+SQLAlchemy2.1.9, FastAPI0.165.0, Pydantic2.14.4/core2.50.5, settings2.16.3, Alembic1.20.1, Uvicorn0.54.0, httpx0.28.1을 실제 사용하는 root/API/Dagster 선언과 uv.lock에 고정했다. Psycopg/binary3.3.9, Dagster1.13.24/PG0.29.24, CS Psycopg2 2.9.13은 유지한다. 미사용 asyncpg는 추가하지 않는다. Common Python67efe는 이전aa232와 전체 패키지 바이트가 같으며, health 시험의 기대 커밋도 실제 선언에 맞춘다. 기존 backend-dependency-policy job은 병합된 Common74의 immutable b566 및 strict application 검사로 확장한다.
+
+로컬: lock offline 확인, 설치103개 dependency graph/lock 대조, Common18개 Python 원본 바이트, Ruff, 직렬화·liveness·첫 예보/시각 경계/fallback·cross-limit·auth/gzip/cursor 58건 PASS(34.62초). 이전 묶음 시험의600초 중단/41개 진행 표시는 PASS로 취급하지 않는다. 정상 이미지 설치는 기존 locked uv sync 경로를 사용한다. 전체 CI와 merged source의 실제 image/native/공식 배포는 별도 확인하며, 버전 정렬만으로 운영 지연 개선을 주장하지 않는다. UI/DB schema/수집 정책/TTL/공용 host daemon은 이 변경 범위 밖이다.
+
+
+## 2026-11-20 지역 마커 배치 cleanup 전 포커스 복구
+
+마커/viewport/상세 변경으로 배치 effect가 다시 실행될 때, 숨김 직후 다음 frame에 예약한 포커스 복구가 cleanup에서 취소되면 BODY에 남았다. 모든 카드 배치/숨김을 끝낸 같은 callback에서 최종 보이는 마커 또는 지도 캔버스로 복구하고, 다른 입력으로 이미 옮긴 포커스는 유지한다. 별도 focus RAF를 제거했다.
+
+실제 앱 effect/layout AST와 실제 CSS를 native Chromium RAF에서 실행한 회귀: 기존1c79는 cleanup 경계1건 FAIL·다른 입력 유지1건 PASS, 수정 뒤4건 PASS. 전체 프런트엔드202개 추적 파일이 후보와 같은 바이트인 기존 캐시 환경에서 unit507개·fixture34개·의존성/lint/ReactDoctor/typecheck/build PASS(빌드55.055초). 임시 검증용 소스3개는 원래 바이트로 복구했다. 기존 CI의 드문390px 마커 실패 원인 전체를 이 기전 하나로 확정하지는 않는다. 최신 source의 exact CI 및 실제 UI 이미지·화면 수용은 병합 후 확인한다.
+
+
+## 2026-11-20 — current projection의 FK plan 재사용
+
+완료 KMA SHORT run의 기존 output/materialization metadata는 publish 8,013.528초,
+전체 8,050.080초였다. fetch/normalize는 겹치는 누적 wall이므로 HTTP wire나 CPU로
+해석하지 않는다. 격리 로컬 PG의 실제 raw·SDK MockTransport·normalizer·fanout·fact/
+receipt/artifact·finish/publication 경로에서 1/5/20 grid는 선형이었고, 큰 비용은
+current projection이었다. 동일 1,000-point INSERT의 fact FK 검증은 auto plan에서
+119–148ms, generic plan에서 20–24ms였으며 FK를 그대로 실행하고 모든 행이 같았다.
+
+projection 구간만 transaction-local force_generic_plan을 사용하고 성공 시 호출자의
+기존 plan_cache_mode를 복원한다. 실패는 원래 예외를 전파하며 transaction 또는
+savepoint rollback이 LOCAL 설정과 저장을 함께 복원한다. FK·revision tie-break·legacy
+NULL source fallback·SQL/lock/statement 예산·수집 clock·retention·schema는 유지한다.
+
+동일 5-grid/5,360 facts·pointers/5 sources의 3쌍 전체 ingest A/B median은
+3.055→2.426초(-20.6%), process CPU 1.351→1.249초(-7.6%)였다. raw/lineage/current
+pointer 의미 SHA가 모두 같았다. 각 독립 수집의 실제 fetched clock은 조작하지 않았다.
+새 PG guard 13건과 retention 10건은 23 PASS(12.73초), 변경 없는 기존 ingest/core/GC
+39건도 통과했다. 최초 묶음은 취소 시 SQLAlchemy가 폐기한 연결의 재연결 기본값을
+잘못 기대한 1실패를 보존했으며, 원래 CancelledError 객체·실제 연결 폐기와 새 기본값을
+확인하도록 시험만 교정했다. FK 오류 23503·이전 설정 3종·savepoint/outer rollback·
+일반 오류·취소·legacy fallback을 확인했다. 로컬 CPU/메모리 fixture 결과이며 운영
+134분 run이나 신규 runtime의 latency 개선을 입증하지 않는다.

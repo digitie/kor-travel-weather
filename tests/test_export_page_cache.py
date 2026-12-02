@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from kortravelweather.export_artifacts import ExportArtifactError
+from kortravelweather.export_conditional import ExportNotModified
 from kortravelweather.export_page_cache import ExportPageCache
 
 
@@ -125,3 +126,131 @@ def test_waiter_reads_itself_when_owner_fails_instead_of_masking_it_as_busy():
             first.result()
         assert second.result() == ({"own": 1}, "etag")
     assert not cache.inflight
+
+
+@pytest.mark.parametrize("failure", ["metadata", "expired-proof"])
+def test_completed_first_forecast_never_serves_old_body_without_current_proof(failure):
+    clock = [0]
+    cache = ExportPageCache(clock=lambda: clock[0])
+    old = reader()
+    old.revalidate_first_page = True
+    old.page_valid_until = 80
+
+    def load():
+        clock[0] = 59
+        return ({"value": 1}, "same-etag")
+
+    cache.read("forecast", old, load)
+    assert cache.entries["forecast"].deadline == 80
+    clock[0] = 64
+    current = reader()
+    current.revalidate_first_page = True
+
+    def proof(_cached):
+        if failure == "metadata":
+            raise ExportArtifactError("fresh source proof failed")
+        return SimpleNamespace(selection_deadline=63)  # actual proof is already expired
+
+    def fail_rebuild():
+        raise ExportArtifactError("do not use an old successful response")
+
+    current.validate_cached_first_page = proof
+    with pytest.raises(ExportArtifactError):
+        cache.read("forecast", current, fail_rebuild)
+    assert not cache.entries and not cache.inflight
+
+
+@pytest.mark.parametrize("index", [0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+def test_current_cross_limit_seed_does_not_cross_other_key_dimensions(index):
+    cache = ExportPageCache(clock=lambda: 0)
+    key = (1, "current", 200, None, None, "short", None, 14, None,
+           ("python-kma-api",), "/artifact-root", b"token-digest")
+    first = reader()
+    first._current_seed_eligible = True
+    cache.read(key, first, lambda: ({}, "old"))
+    other = list(key)
+    other[2] = 2000
+    other[index] = ("different", index)
+    target = reader()
+    def load():
+        assert not hasattr(target, "_current_page_seed")
+        return ({}, "new")
+    cache.read(tuple(other), target, load)
+
+
+def test_not_modified_is_not_cached_and_keeps_the_cross_limit_seed():
+    """본문 읽기 전 304(``ExportNotModified``)는 오류가 아니다(호출 검토 A2).
+
+    본문을 만들지 않았으니 캐시에 넣지 않고, 빌린 다른 limit의 seed proof도 버리지 않는다.
+    같은 키의 다음 요청은 직접 읽는다.
+    """
+    cache = ExportPageCache(clock=lambda: 0)
+    key = (1, "current", 200, None, None, "short", None, 14, None,
+           ("python-kma-api",), "/artifact-root", b"token-digest")
+    first = reader()
+    first._current_seed_eligible = True
+    cache.read(key, first, lambda: ({"first": True}, "old"))
+    other = key[:2] + (2000,) + key[3:]
+    target = reader()
+
+    def unchanged():
+        assert target._current_page_seed == (first, 60)
+        raise ExportNotModified('W/"same"', "ok")
+
+    with pytest.raises(ExportNotModified):
+        cache.read(other, target, unchanged)
+    assert key in cache.entries and other not in cache.entries and not cache.inflight
+    assert target.page_waiters is None
+    assert cache.read(other, reader(), lambda: ({"own": 1}, "etag")) == ({"own": 1}, "etag")
+
+
+def test_owner_reader_sees_same_key_waiters_so_it_builds_instead_of_early_304():
+    """리더 reader는 같은 키 대기자 유무를 묻는다(호출 검토 A2 리뷰).
+
+    대기자가 있으면 reader는 본문 읽기 전 304 대신 본문을 만든다. 그 본문은 캐시에 남아 대기자는
+    다시 만들지 않는다. 대기자가 없을 때의 조기 304는 캐시에 남지 않는다.
+    """
+    cache = ExportPageCache(clock=lambda: 0)
+    leader = reader()
+    entered, release = Event(), Event()
+    seen = []
+
+    def load():
+        seen.append(leader.page_waiters())
+        entered.set()
+        assert release.wait(5)
+        seen.append(leader.page_waiters())
+        if not seen[-1]:
+            raise ExportNotModified('W/"same"', "ok")
+        return ({"page": 1}, 'W/"same"')
+
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(cache.read, "a", leader, load)
+        assert entered.wait(5)
+        second = pool.submit(
+            cache.read, "a", reader(), lambda: pytest.fail("대기자가 페이지를 다시 만들었습니다."),
+        )
+        for _ in range(500):
+            if cache.waiting["a"]:
+                break
+            time.sleep(0.01)
+        assert cache.waiting["a"] == 1
+        release.set()
+        assert first.result() == second.result() == ({"page": 1}, 'W/"same"')
+    assert seen == [False, True]
+    assert leader.page_waiters is None and not cache.inflight and not cache.waiting
+
+
+def test_current_cross_limit_seed_is_pending_only_for_new_current_limit():
+    cache = ExportPageCache(clock=lambda: 0)
+    key = (1, "current", 200, None, None, "short", None, 14, None,
+           ("python-kma-api",), "/artifact-root", b"token-digest")
+    first = reader()
+    first._current_seed_eligible = True
+    cache.read(key, first, lambda: ({"first": True}, "old"))
+    target = reader()
+    other = key[:2] + (2000,) + key[3:]
+    def load():
+        assert target._current_page_seed == (first, 60)
+        return ({"new": True}, "new")
+    assert cache.read(other, target, load) == ({"new": True}, "new")

@@ -70,12 +70,14 @@ Admin frontend:
 ```bash
 cd packages/kor-travel-weather-admin/frontend
 cp .env.example .env.local  # set WEATHER_API_INTERNAL_URL/WEATHER_ADMIN_TOKEN
-npm ci
+nvm use
+npm install --global npm@12.0.1
+npm ci --engine-strict --ignore-scripts --no-audit --no-fund
 npm run dev                 # http://127.0.0.1:14105
 ```
 
 `/weather`는 [`digitie/maplibre-vworld-react`](https://github.com/digitie/maplibre-vworld-react)의
-`VWorldMapView`/`WeatherMarker` 패턴을 따르는 MapLibre VWorld 지도다. VWorld WMTS
+`vworld-map-web` 고정 산출물의 `VWorldMapView`/`Marker`를 실제 사용하는 MapLibre VWorld 지도다. VWorld WMTS
 키는 브라우저 타일 요청에 포함되는 공개 식별자이므로 `NEXT_PUBLIC_VWORLD_API_KEY`로
 개발/빌드 환경에 주입한다. 키가 비어 있으면 지도는 중립 배경으로 안전하게 표시되고
 날씨 marker와 inspector는 계속 동작한다. Next.js의 `NEXT_PUBLIC_*` 값은 빌드 시
@@ -90,7 +92,7 @@ projection과 forecast preview가 오른쪽 inspector에 열린다. `/login`은 
 repository, schedule 상태와 최근 run을 확인하고 Dagster 원본 화면으로 이동한다.
 브라우저에는 backend admin token이 내려가지 않는다.
 
-Prometheus 계측은 [`docs/observability.md`](docs/observability.md)에 정의되어 있다.
+Prometheus 계측은 [`docs/architecture/observability.md`](docs/architecture/observability.md)에 정의되어 있다.
 Compose의 Prometheus는 `127.0.0.1:14104`에만 노출하며 API scrape에는 전용
 `KOR_TRAVEL_WEATHER_METRICS_TOKEN` bearer token을 사용한다. API와 Dagster의
 집계 지표에는 위치/실행 ID·URL·credential이 label로 들어가지 않는다.
@@ -120,16 +122,15 @@ src/kortravelweather/                 공용 도메인·설정·repository
 packages/kor-travel-weather-api/      FastAPI/OpenAPI REST backend
 packages/kor-travel-weather-dagster/  KMA asset·resource·hourly schedule
 packages/kor-travel-weather-admin/    Next.js 운영 UI와 server-side API proxy
-packages/python-airkorea-api/         python-airkorea-api 0.4 provider client snapshot
 alembic/                               schema migration
 docs/                                 architecture, ADR, ETL, runbook, integration 계약
 tests/                                unit/API/Dagster 계약 테스트
 ```
 
-대기질 공급자가 필요한 소비자는 [`packages/python-airkorea-api`](packages/python-airkorea-api)
-에 함께 보존한 `airkorea` 패키지를 독립적으로 설치·사용할 수 있다. 이 snapshot은
-`python-airkorea-api` 커밋 `9b00dd654f248821798688a1e4afb6edbfd4779f`에서 복사했으며,
-weather fact 저장소와는 결합하지 않는다.
+provider client는 모두 외부 라이브러리를 git SHA로 고정해 쓴다(`pyproject.toml`).
+`python-airkorea-api`(import 이름 `airkorea`)도 2026-12부터 저장소 안 복사본 대신
+<https://github.com/digitie/python-airkorea-api>를 같은 방식으로 고정한다. 대기질 client가
+필요한 소비자는 이 저장소가 아니라 그 라이브러리를 직접 설치한다.
 
 ## 소비자 계약
 
@@ -144,9 +145,11 @@ weather fact 저장소와는 결합하지 않는다.
 - `/v1/admin/providers`: credential configured 여부와 dataset catalog (secret 비노출)
 - `/v1/admin/provider-credentials`: provider API key 암호화 저장·교체·삭제
 - `/health`, `/version`: 의존성 없는 liveness와 버전 확인
+- `/ready`: API 시작 warmup 상태(진행 중 503, 완료·생략·비활성 200;
+  [`docs/architecture/weather-api-prewarm.md`](docs/architecture/weather-api-prewarm.md))
 
 응답은 `{data, meta}` envelope이며 `meta.request_id`로 로그와 Dagster run을 연결한다.
-자세한 내용은 [`docs/architecture/rest-api.md`](docs/architecture/rest-api.md)와
+자세한 내용은 [`docs/architecture/weather-api.md`](docs/architecture/weather-api.md)와
 [`docs/integration-map.md`](docs/integration-map.md)를 참고한다.
 
 UI 정보구조와 화면별 상태/반응형 계약은
@@ -166,4 +169,24 @@ response idempotency와 run overlap guard로 중복 publish를 막고 매 실행
 
 GPL-3.0-or-later. Provider 원천 데이터와 API 응답은 각 기관의 이용약관을 따른다.
 
-공식 기상특보 발표 관측의 원천·지역 검증·수집/보존·공개 API 경계는 [특보 이벤트 계약](docs/pinvi-alert-events.md)을 따른다. 기존 활성 카드와 빈 목록의 의미는 유지한다.
+공식 기상특보 발표 관측의 원천·지역 검증·수집/보존·공개 API 경계는 [특보 이벤트 계약](docs/architecture/pinvi-alert-events.md)을 따른다. 기존 활성 카드와 빈 목록의 의미는 유지한다.
+
+### 프론트엔드 필수 검증
+
+루트 .nvmrc의 Node26.13.1과 private frontend의 npm12.0.1을 선택한 뒤 실행한다.
+다음 명령은 실제 설치·품질 검증용이며 문서에 적었다는 사실은 통과 증거가 아니다.
+
+```bash
+cd packages/kor-travel-weather-admin/frontend
+npm run check:dependencies
+npm run lint
+npm run doctor
+npm run type-check
+npm test
+npm run build
+```
+
+lint는 경고0을 요구한다. 단위 테스트는 실제 suite가 없으면 실패해야 하므로
+passWithNoTests 성공 예외를 사용하지 않는다. Doctor full·blocking warning과
+기존 lifecycle/peer 정책은 유지한다. 브라우저 검증은 CI의 기존 fixture 명령과
+N150 슬롯 조정에 따르며 운영 인증·서비스 호출로 대체하지 않는다.

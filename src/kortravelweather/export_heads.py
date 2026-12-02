@@ -46,13 +46,18 @@ from .export_artifacts import (
 from .export_lifecycle import ExportLifecycle, _current_owners
 from .export_page_liveness import register_page_liveness
 from .export_receipts import ExportAttempt, source_scope_key
-from .models import KST
+from .models import KST, WeatherValue
 
 NOWCAST_REQUIRED_CATEGORIES = frozenset({"T1H", "RN1", "UUU", "VVV", "REH", "PTY", "VEC", "WSD"})
 
 MAX_PROMOTION_CHUNKS = 64
 MAX_PROMOTION_BYTES = 128 * 1024 * 1024
 MAX_FORECAST_POINTS = 100_000
+
+_NON_SEMANTIC_POINT_FIELDS = {
+    "value_id", "source_record_key", "known_at", "collected_at",
+    "payload", "observation_evidence",
+}
 
 
 def _digest(value: Any) -> str:
@@ -93,15 +98,7 @@ def semantic_point_digest(point: Mapping[str, Any]) -> str:
     result = {
         k: v
         for k, v in point.items()
-        if k
-        not in {
-            "value_id",
-            "source_record_key",
-            "known_at",
-            "collected_at",
-            "payload",
-            "observation_evidence",
-        }
+        if k not in _NON_SEMANTIC_POINT_FIELDS
     }
     if result.get("value_number") is not None:
         result["value_number"] = canonical_export_number(Decimal(str(result["value_number"])))
@@ -113,6 +110,15 @@ def semantic_point_digest(point: Mapping[str, Any]) -> str:
                 raise ExportArtifactError("semantic point 시각에는 timezone이 필요합니다.")
             result[key] = at.astimezone(UTC).isoformat()
     return _digest(result)
+
+
+def _semantic_model_point_digest(point: BaseModel) -> str:
+    """정규 WeatherValue만 선제 제외하고 다른 모델은 emitted key 의미를 보존한다."""
+    if type(point) is not WeatherValue:
+        return semantic_point_digest(point.model_dump(mode="json"))
+    return semantic_point_digest(point.model_dump(
+        mode="json", exclude=_NON_SEMANTIC_POINT_FIELDS,
+    ))
 
 
 class ScopeDescriptor(BaseModel):
@@ -314,14 +320,26 @@ def _normalize(descriptor, record, locations, *, skipped=None):
         "ultra_short": ultra_short_forecast_to_weather_values,
         "short": short_forecast_to_weather_values,
     }[descriptor.forecast_style]
+    template = None
+    skipped_per_location = None
     for location in locations:
-        yield from normalizer(
-            record["payload"]["rows"],
-            location_id=location,
-            source_record_key=record["source_record_key"],
-            known_at=record["fetched_at"],
-            skipped=skipped,
-        )
+        if template is None:
+            # 첫 위치만 정규화한다. 빈 template도 완결된 결과이며 다시 해석하지 않는다.
+            before = skipped.copy() if skipped is not None else None
+            template = normalizer(
+                record["payload"]["rows"],
+                location_id=location,
+                source_record_key=record["source_record_key"],
+                known_at=record["fetched_at"],
+                skipped=skipped,
+            )
+            if skipped is not None:
+                skipped_per_location = skipped - before
+        elif skipped is not None:
+            # 빈 결과·결측·범위 오류도 기존처럼 소비된 위치 수만큼 집계한다.
+            skipped.update(skipped_per_location)
+        # collector와 같은 위치 복제를 사용하며 전체 fanout 목록은 만들지 않는다.
+        yield from (value.model_copy(update={"location_id": location}) for value in template)
 
 
 def _announced_kma_base(dataset_key, meta, rows) -> tuple[str, str]:
@@ -448,9 +466,9 @@ def validate_head_capture(session, metadata, attempt, records, values, observed)
     if descriptor.forecast_style != "nowcast":
         # 위치별 bounded capture를 허용한다. 빠진 위치/metric, 중복 chunk는 승격 시
         # 전체 정규화 digest와 대조하므로 부분 성공 head가 될 수 없다.
-        wanted = {semantic_point_digest(v.model_dump(mode="json")) for v in values}
+        wanted = {_semantic_model_point_digest(v) for v in values}
         expected = {
-            semantic_point_digest(v.model_dump(mode="json"))
+            _semantic_model_point_digest(v)
             for v in _normalize(descriptor, records[0], sorted({v.location_id for v in values}))
         }
         if not wanted or len(wanted) != len(values) or not wanted.issubset(expected):
@@ -458,7 +476,7 @@ def validate_head_capture(session, metadata, attempt, records, values, observed)
         return
     if (
         len(values) != plan["expected_point_count"]
-        or _digest(sorted(semantic_point_digest(v.model_dump(mode="json")) for v in values))
+        or _digest(sorted(_semantic_model_point_digest(v) for v in values))
         != plan["normalization_digest"]
     ):
         raise ExportArtifactError("공개 normalizer가 검증한 전체 point와 capture가 다릅니다.")
@@ -635,7 +653,7 @@ class ExportHeads:
             # 원천 normalizer의 명시 결측/이상값 분류도 함께 보존한다.
             expected, skipped = [], Counter()
             expected.extend(
-                semantic_point_digest(v.model_dump(mode="json"))
+                _semantic_model_point_digest(v)
                 for v in _normalize(descriptor, record, descriptor.location_ids, skipped=skipped)
             )
             if not expected:
@@ -730,7 +748,7 @@ class ExportHeads:
     def _bind_replayed_response(self, identity, record, descriptor, *, values, revision, policy):
         expected = []
         for value in values:
-            expected.append(semantic_point_digest(value.model_dump(mode="json")))
+            expected.append(_semantic_model_point_digest(value))
             if len(expected) > MAX_FORECAST_POINTS:
                 raise ExportArtifactError("원천 정규화 point 상한을 넘었습니다.")
         if not expected:
@@ -801,11 +819,12 @@ class ExportHeads:
             )
 
     def promote(self, identity, artifacts, *, dagster_status=None) -> str:
-        """검증(파일 hash·해석·digest)은 guard 밖, 배타 guard는 최종 head CAS에만 잡는다.
+        """검증(hash·해석·digest)은 guard 밖, GC guard는 최종 head CAS에만 잡는다.
 
         검증 중 파일은 GC가 지우지 않는다: 후보는 미공개 attempt의 receipt가, 후보·직전 head
         파일은 두 번째 transaction이 commit한 승격 pin이 지킨다(export_gc). 그래서 reader를
-        막는 배타 구간은 파일 존재 확인과 작은 metadata transaction뿐이다. 2026-11-03 운영:
+        막는 구간은 파일 존재 확인과 작은 metadata transaction뿐이다. DB 불변 payload는
+        읽기와 공존하는 공유 guard, 파일은 기존 배타 guard를 쓴다. 2026-11-03 운영:
         승격 전체를 배타로 잡아 reader 503(``ExportGuardTimeout``)이 12시간 190건 났다.
         """
         with artifacts.verifying():
@@ -980,10 +999,14 @@ class ExportHeads:
                 # 0026에서 승인된 파일은 위치 index가 NULL이다. 같은 bytes를
                 # 재사용하면서 실제 파일에서 index만 복구해 재수집 후 공개가 재개된다.
                 r["location_ids"] = sorted(parent_locations)
-        with (
-            artifacts.exclusive(holder="promotion_cas"),
-            self._transaction() as session,
-        ):
+        # DB payload는 불변이며 owner/head/공개 clock 행 잠금이 CAS를 조정한다.
+        # 읽기와 공존하면서 GC의 삭제는 metadata commit 뒤까지 막는다.
+        publication_guard = (
+            artifacts.guard(shared=True, holder="promotion_cas")
+            if getattr(artifacts, "is_database", False)
+            else artifacts.exclusive(holder="promotion_cas")
+        )
+        with publication_guard, self._transaction() as session:
             committed = (
                 session.execute(
                     select(self.generations).where(
@@ -998,6 +1021,17 @@ class ExportHeads:
                     raise ExportArtifactError("확정 원장의 실행·봉인 증거가 다릅니다.")
                 return "ALREADY_COMMITTED"
             run, attempt = self.lifecycle._locked(session, identity)
+            # Shared guard에서는 위 조회 뒤 같은 시도의 다른 publisher가 commit할 수 있다.
+            # 시도 행 잠금을 얻은 뒤 그 성공을 확인해 기존 멱등 결과를 유지한다.
+            if attempt["published_at"] is not None:
+                committed = session.execute(select(self.generations).where(
+                    self.generations.c.attempt_id == identity.attempt_id,
+                )).mappings().one_or_none()
+                if committed is not None:
+                    if (committed["owner_id"] != identity.owner_id
+                            or committed["seal_digest"] != token):
+                        raise ExportArtifactError("확정 원장의 실행·봉인 증거가 다릅니다.")
+                    return "ALREADY_COMMITTED"
             _current_owners(session, self.metadata, attempt)
             if (
                 run["status"] != "success"
@@ -1030,8 +1064,13 @@ class ExportHeads:
                 return "CONFLICT"
             # 검증은 guard 밖이었다. 새 generation이 가리킬 파일이 그대로인지 CAS 판정 뒤
             # (경쟁 결과를 먼저 돌려준다) 배타 guard 안에서 크기만 다시 본다.
-            for ref in parent_refs if reuse else receipts:
-                artifacts.present(ref["artifact_digest"], byte_count=ref["byte_count"])
+            refs = parent_refs if reuse else receipts
+            present_many = getattr(artifacts, "present_many", None)
+            if callable(present_many):
+                present_many(refs)
+            else:
+                for ref in refs:
+                    artifacts.present(ref["artifact_digest"], byte_count=ref["byte_count"])
             generation = str(uuid4())
             clock = self.metadata.tables["weather_export_publication_clock"]
             # fact/원천 known_at과 별도인 공개 watermark다. 파일 IO 후의 작은

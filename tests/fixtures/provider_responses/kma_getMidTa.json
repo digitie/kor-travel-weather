@@ -1,0 +1,57 @@
+{
+ "response": {
+  "body": {
+   "dataType": "JSON",
+   "items": {
+    "item": [
+     {
+      "regId": "11B10101",
+      "taMax10": 8,
+      "taMax10High": 10,
+      "taMax10Low": 0,
+      "taMax5": 13,
+      "taMax5High": 14,
+      "taMax5Low": 12,
+      "taMax6": 11,
+      "taMax6High": 12,
+      "taMax6Low": 10,
+      "taMax7": 9,
+      "taMax7High": 10,
+      "taMax7Low": 8,
+      "taMax8": 8,
+      "taMax8High": 10,
+      "taMax8Low": 0,
+      "taMax9": 7,
+      "taMax9High": 9,
+      "taMax9Low": 0,
+      "taMin10": 0,
+      "taMin10High": 3,
+      "taMin10Low": 0,
+      "taMin5": 9,
+      "taMin5High": 10,
+      "taMin5Low": 8,
+      "taMin6": 7,
+      "taMin6High": 8,
+      "taMin6Low": 6,
+      "taMin7": 5,
+      "taMin7High": 6,
+      "taMin7Low": 3,
+      "taMin8": 3,
+      "taMin8High": 4,
+      "taMin8Low": 0,
+      "taMin9": 2,
+      "taMin9High": 4,
+      "taMin9Low": 0
+     }
+    ]
+   },
+   "numOfRows": 10,
+   "pageNo": 1,
+   "totalCount": 1
+  },
+  "header": {
+   "resultCode": "00",
+   "resultMsg": "NORMAL_SERVICE"
+  }
+ }
+}

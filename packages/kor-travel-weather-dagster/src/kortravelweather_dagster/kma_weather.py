@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import quote, unquote
 
 from kma import PaginationReceipt
+from kma.exceptions import KmaError
 from pydantic import ValidationError
 from sqlalchemy.exc import OperationalError
 
@@ -29,10 +30,12 @@ from kortravelweather.metrics import (
 )
 from kortravelweather.models import WeatherLocation, WeatherValue, kst_now
 from kortravelweather.partitions import is_lock_conflict
+from kortravelweather.providers.base import ProviderSchemaDriftError, is_schema_drift
 from kortravelweather.providers.kma import (
     KMA_PROVIDER_NAME,
     KmaForecastRow,
     KmaNowcastRow,
+    check_weather_warning_schema,
     mid_land_forecast_to_weather_values,
     mid_temperature_to_weather_values,
     parse_weather_extra_points,
@@ -139,11 +142,55 @@ GRID_PUBLISH_VALUES = 2_500
 # 실패한 run이 ingest하지 못한 export attempt를 닫는 데 쓰는 시간 상한.
 LEFTOVER_REJECT_SECONDS = 10
 
-# HTTP 응답은 순서대로 소비하고 두 격자까지만 선행 요청한다. DB 게시자는 하나다.
-GRID_FETCH_CONCURRENCY = 2
+# HTTP 응답은 순서대로 소비하고 네 격자까지만 선행 요청한다. DB 게시자는 하나다.
+# 대기 응답은 합계 raw JSON 32MiB·정규화 fact 20,000개 이내다.
+GRID_FETCH_CONCURRENCY = 4
 GRID_RESPONSE_ROWS = 5_000
+#: 형식 변경을 격자 하나의 이상으로 보고 미루는 상한. 서로 다른 격자 이만큼에서 나오면 run 실패.
+#: 외부 provider의 위치 상한(``external_weather.MAX_CONSECUTIVE_LOCATION_FAILURES``)과 같은 5.
+MAX_SCHEMA_DRIFT_GRIDS = 5
 GRID_RESPONSE_VALUES = 5_000
 GRID_RESPONSE_BYTES = 8 * 1024 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class GridFetchFailure:
+    """SDK 재시도 후에도 조회하지 못한 한 격자. 원문·traceback은 보관하지 않는다."""
+
+    source_entity_id: str
+    code: str
+
+
+class KmaAllGridsFailedError(RuntimeError):
+    code = "KMA_ALL_GRIDS_FAILED"
+
+    def __init__(self, failures: Mapping[str, int]) -> None:
+        super().__init__(self.code)
+        self.kma_stage = (
+            "publication" if "DB_LOCK_CONTENTION" in failures else "provider_fetch"
+        )
+        self.grid_failure_counts = dict(failures)
+
+
+class KmaGridNoDataError(ValueError):
+    """정상 응답이지만 현재 격자에 게시할 관측값이 없는 경우."""
+
+
+class KmaAllValuesSkippedError(RuntimeError):
+    """전부 결측/범위 밖인 응답은 정상 수집과 구분해 실패로 남긴다."""
+
+    code = "KMA_ALL_VALUES_SKIPPED"
+    public_description = "KMA 값을 모두 건너뛰어 수집에 실패했습니다."
+
+    def __init__(
+        self, message: str, *, values_attempted: int, values_skipped: int,
+        missing_values: int, invalid_values: int,
+    ) -> None:
+        super().__init__(message)
+        self.value_counts = {
+            "values_attempted": values_attempted, "values_skipped": values_skipped,
+            "missing_values": missing_values, "invalid_values": invalid_values,
+        }
 
 
 async def _prefetch_grids(
@@ -200,10 +247,25 @@ class StagedResponse:
     values: list[WeatherValue]
 
 
-async def _kma_provider_call(call: Any, *, dataset: str, retries: int) -> Any:
+async def _kma_provider_call(
+    call: Any, *, dataset: str, retries: int, timings: Counter[str] | None = None,
+) -> Any:
     """Observe one logical KMA/DataGo.kr call across the retry boundary."""
-    with provider_request(KMA_PROVIDER_NAME, dataset):
-        return await _retry_call(call, retries=retries)
+    started = time.monotonic()
+    try:
+        with provider_request(KMA_PROVIDER_NAME, dataset):
+            result = await _retry_call(call, retries=retries)
+        # SDK 메서드의 정상 반환 1회다(빈 정상 응답 포함). 내부 HTTP 재시도·
+        # 페이지 수가 아니며, 뒤 정규화·게시의 성공 여부와 독립적으로 보존한다.
+        if timings is not None and dataset in BASE_GRID_DATASETS:
+            timings["base_requests_fetched"] += 1
+        return result
+    except Exception as exc:
+        exc.kma_stage = "provider_fetch"
+        raise
+    finally:
+        if timings is not None:
+            timings["fetch_ms"] += max(0, int((time.monotonic() - started) * 1000))
 
 
 def targets_from_settings(
@@ -480,7 +542,7 @@ def _redact_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
 
 def _forecast_grid(rows: Sequence[Any], nx: int, ny: int) -> None:
     if not rows:
-        raise ValueError("KMA 응답이 비어 있습니다.")
+        raise KmaGridNoDataError("KMA 응답이 비어 있습니다.")
     for row in rows:
         parsed = KmaForecastRow.from_raw(row)
         if parsed.nx != nx or parsed.ny != ny:
@@ -491,7 +553,7 @@ def _forecast_grid(rows: Sequence[Any], nx: int, ny: int) -> None:
 
 def _nowcast_grid(rows: Sequence[Any], nx: int, ny: int) -> None:
     if not rows:
-        raise ValueError("KMA 초단기실황 응답이 비어 있습니다.")
+        raise KmaGridNoDataError("KMA 초단기실황 응답이 비어 있습니다.")
     for row in rows:
         parsed = KmaNowcastRow.from_raw(row)
         if parsed.nx != nx or parsed.ny != ny:
@@ -595,6 +657,7 @@ async def stage_grid(
     max_response_rows: int | None = None,
     max_normalized_values: int | None = None,
     skipped: Counter[str] | None = None,
+    timings: Counter[str] | None = None,
 ) -> list[StagedResponse]:
     """Fetch one grid with bounded row/value materialization.
 
@@ -639,6 +702,7 @@ async def stage_grid(
             lambda: client.now(nx=location.nx, ny=location.ny),
             dataset="kma_ultra_short_nowcast",
             retries=retries,
+            timings=timings,
         )
         raw_snapshot = getattr(snapshot, "raw", None)
         raw_items = raw_snapshot.get("items", []) if isinstance(raw_snapshot, Mapping) else []
@@ -674,6 +738,7 @@ async def stage_grid(
                 lambda: client.forecast.short(nx=location.nx, ny=location.ny),
                 dataset="kma_ultra_short_forecast",
                 retries=retries,
+                timings=timings,
             ),
             limit=row_limit(),
             label="초단기예보",
@@ -706,6 +771,7 @@ async def stage_grid(
                 lambda: client.forecast.vilage(nx=location.nx, ny=location.ny),
                 dataset="kma_short_forecast",
                 retries=retries,
+                timings=timings,
             ),
             limit=row_limit(),
             label="단기예보",
@@ -746,6 +812,7 @@ async def stage_grid(
                 lambda: data_client.mid_land_forecast(reg_id=land_region_code),
                 dataset="kma_mid_forecast",
                 retries=retries,
+                timings=timings,
             ),
             limit=row_limit(26),
             label="중기육상예보",
@@ -782,6 +849,7 @@ async def stage_grid(
                 lambda: data_client.mid_temperature_forecast(reg_id=temperature_region_code),
                 dataset="kma_mid_forecast",
                 retries=retries,
+                timings=timings,
             ),
             limit=row_limit(16),
             label="중기기온예보",
@@ -801,6 +869,7 @@ async def stage_grid(
             location_id=location.location_id,
             source_record_key=temp_key,
             known_at=fetched,
+            skipped=skipped,
         )
         staged.append(
             StagedResponse(
@@ -815,10 +884,9 @@ async def stage_grid(
         )
     skipped_here = (skipped.total() if skipped is not None else 0) - skipped_before
     if not any(response.values for response in staged) and not skipped_here:
-        # A grid whose every value was a skipped sentinel is an outage at that
-        # station, counted by the run; only a response with nothing in it is
-        # a contract failure.
-        raise ValueError("KMA 응답에서 normalized weather fact가 생성되지 않았습니다.")
+        # 결측 sentinel은 기존 값별 계수로 남긴다. 정상 빈 응답은 이 격자를
+        # 미완료로 두고 다른 격자 수집을 이어 가되, 정상 최신 값으로 만들지 않는다.
+        raise KmaGridNoDataError("KMA 응답에서 normalized weather fact가 생성되지 않았습니다.")
     return staged
 
 
@@ -981,6 +1049,33 @@ async def _stage_and_publish_weather(
     )
     #: Alert chunks already committed; reported even when the run fails.
     published_values = 0
+    timings: Counter[str] = Counter()
+    grid_failures: Counter[str] = Counter()
+    deferred_grid_ids: list[str] = []
+    authoritative_count_required = False
+    last_progress_log = time.monotonic()
+
+    def diagnostic_counts() -> dict[str, int]:
+        return {
+            "fetch_ms": timings["fetch_ms"], "normalize_ms": timings["normalize_ms"],
+            "publish_ms": timings["publish_ms"], "published_values": published_values,
+            "completed_grids": timings["completed_grids"],
+            "requests_fetched": timings["base_requests_fetched"],
+            "planned_grids": timings["planned_grids"],
+            "failed_grids": grid_failures.total(),
+            "deferred_grids": grid_failures.total(),
+        }
+
+    async def timed_publish(call: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        started = time.monotonic()
+        try:
+            return await asyncio.to_thread(call, *args, **kwargs)
+        except Exception as exc:
+            exc.kma_stage = "publication"
+            raise
+        finally:
+            timings["publish_ms"] += max(0, int((time.monotonic() - started) * 1000))
+
     try:
         alert_target_list = list(alert_targets) if alert_targets is not None else list(targets)
         # Check each dataset against the targets it actually reads.  A single
@@ -1075,6 +1170,7 @@ async def _stage_and_publish_weather(
             raise ValueError(
                 f"중기예보 지역 조합 수가 상한을 초과했습니다: {len(mid_groups)} > {mid_limit}"
             )
+        timings["planned_grids"] = len(grid_groups) if include_base else 0
         export_collector = None
         prepared_exports = {}
         if export_artifact_root is not None and not mid_export_mode:
@@ -1127,8 +1223,14 @@ async def _stage_and_publish_weather(
         heartbeat = getattr(repository, "heartbeat_sync_run", None)
 
         def keep_alive() -> None:
+            nonlocal last_progress_log
             if callable(heartbeat) and heartbeat(run.run_id) is False:
                 raise RuntimeError("sync run lease가 만료되어 publish를 중단했습니다.")
+            if time.monotonic() - last_progress_log >= 60:
+                # 고빈도 행별 로그·DB 쓰기 없이 장기 작업의 실제 진행을 관측한다.
+                logger.info("kma_collection_progress run_id=%s counts=%s", run.run_id,
+                            diagnostic_counts())
+                last_progress_log = time.monotonic()
 
         async def flush_alert_batch() -> None:
             nonlocal published_values
@@ -1154,20 +1256,22 @@ async def _stage_and_publish_weather(
                 max_values=GRID_PUBLISH_VALUES,
             ):
                 keep_alive()
-                published_values += await asyncio.to_thread(
+                published_values += await timed_publish(
                     repository.ingest_batch, source_records=chunk_sources, values=chunk
                 )
             empty = uncited_sources(sources, values)
             if empty:
-                await asyncio.to_thread(repository.ingest_batch, source_records=empty, values=[])
+                await timed_publish(repository.ingest_batch, source_records=empty, values=[])
             sources.clear()
             values.clear()
+
+        drift_grids: set[str] = set()
 
         async def fetch_group(
             group_targets: Sequence[WeatherTarget],
             include_mid_for_group: bool,
             source_entity_id: str,
-        ) -> tuple[Sequence[WeatherTarget], list[StagedResponse], Counter[str]]:
+        ) -> tuple[Sequence[WeatherTarget], list[StagedResponse], Counter[str]] | GridFetchFailure:
             remaining_rows = min(GRID_RESPONSE_ROWS, max_response_rows - response_rows_total)
             remaining_values = max_values - normalized_values_total
             if remaining_rows <= 0:
@@ -1175,21 +1279,64 @@ async def _stage_and_publish_weather(
             if remaining_values < len(group_targets):
                 raise ValueError("normalized fact 예산이 target fan-out을 수용하지 못합니다.")
             skipped: Counter[str] = Counter()
-            responses = await stage_grid(
-                client=client,
-                target=group_targets[0],
-                include_mid=include_mid_for_group,
-                include_base=include_base and not include_mid_for_group,
-                base_datasets=base_datasets,
-                data_client=data_client,
-                retries=retries,
-                source_entity_id=source_entity_id,
-                max_response_rows=remaining_rows,
-                max_normalized_values=min(
-                    GRID_RESPONSE_VALUES, max(1, remaining_values // len(group_targets))
+            phase_timings: Counter[str] = Counter()
+            started = time.monotonic()
+            try:
+                responses = await stage_grid(
+                    client=client,
+                    target=group_targets[0],
+                    include_mid=include_mid_for_group,
+                    include_base=include_base and not include_mid_for_group,
+                    base_datasets=base_datasets,
+                    data_client=data_client,
+                    retries=retries,
+                    source_entity_id=source_entity_id,
+                    max_response_rows=remaining_rows,
+                    max_normalized_values=min(
+                        GRID_RESPONSE_VALUES, max(1, remaining_values // len(group_targets))
                 ),
                 skipped=skipped,
-            )
+                timings=phase_timings,
+                )
+            except (KmaError, KmaGridNoDataError, ProviderSchemaDriftError) as exc:
+                # SDK의 유한 재시도가 끝난 한 격자만 격리한다. 인증·할당량·요청
+                # 오류 및 모르는 예외는 전체 원인이므로 후속 요청을 중단한다.
+                # 형식 변경(라이브러리 ``*SchemaDriftError``·weather 중기 검사)은 응답 하나
+                # 단위라 격자 하나의 이상일 수도 있다. 그 격자만 PROVIDER_SCHEMA_DRIFT로
+                # 미루고 세다가, 서로 다른 격자 MAX_SCHEMA_DRIFT_GRIDS개에서 나오면 원천
+                # 형식이 바뀐 것으로 보고 run을 failed로 닫는다. 격자가 아닌 중기 묶음은 바로 실패.
+                if is_schema_drift(exc):
+                    drift_grids.add(source_entity_id)
+                    if (
+                        not source_entity_id.startswith("grid:")
+                        or len(drift_grids) >= MAX_SCHEMA_DRIFT_GRIDS
+                    ):
+                        raise
+                    logger.warning(
+                        "kma_grid_schema_drift_isolated grid=%s count=%d",
+                        source_entity_id, len(drift_grids),
+                    )
+                    return GridFetchFailure(source_entity_id, "PROVIDER_SCHEMA_DRIFT")
+                code = (
+                    "PROVIDER_NO_DATA" if isinstance(exc, KmaGridNoDataError)
+                    else {
+                        "network": "PROVIDER_NETWORK",
+                        "server": "PROVIDER_SERVER",
+                        "parse": "PROVIDER_PARSE",
+                    }.get(exc.failure_kind)
+                )
+                if (
+                    not source_entity_id.startswith("grid:") or code is None
+                    or (isinstance(exc, KmaError) and exc.status_code in {401, 403, 429})
+                ):
+                    raise
+                return GridFetchFailure(source_entity_id, code)
+            finally:
+                timings["fetch_ms"] += phase_timings["fetch_ms"]
+                timings["base_requests_fetched"] += phase_timings["base_requests_fetched"]
+                timings["normalize_ms"] += max(
+                    0, int((time.monotonic() - started) * 1000) - phase_timings["fetch_ms"],
+                )
             # provider 내부의 일시적 할당은 라이브러리가 소유한다. 대기열에는
             # 격자당 raw JSON 8MiB·정규화 fact 5,000개 이내만 진입시킨다.
             size = sum(
@@ -1237,9 +1384,9 @@ async def _stage_and_publish_weather(
                 if export_collector is not None:
                     record = {**response.source_record, "run_id": run.run_id}
                     if record["dataset_key"] != KMA_ULTRA_SHORT_NOWCAST:
-                        published_values += await asyncio.to_thread(
+                        published_values += await timed_publish(
                             export_collector.ingest_fanout,
-                            prepared_exports.pop(record["source_entity_id"], None),
+                            prepared_exports.get(record["source_entity_id"]),
                             record=record,
                             values=response.values,
                             location_ids=[target.location.location_id for target in group_targets],
@@ -1247,6 +1394,7 @@ async def _stage_and_publish_weather(
                             max_locations=GRID_PUBLISH_LOCATIONS,
                             heartbeat=keep_alive,
                         )
+                        prepared_exports.pop(record["source_entity_id"], None)
                         normalized_values_total += len(response.values) * len(group_targets)
                         continue
                     # 원래 게시 상한 안에서만 whole-grid capture를 시도한다.
@@ -1261,12 +1409,13 @@ async def _stage_and_publish_weather(
                             for target in group_targets
                             for value in response.values
                         ]
-                        published = await asyncio.to_thread(
+                        published = await timed_publish(
                             export_collector.ingest,
-                            prepared_exports.pop(record["source_entity_id"], None),
+                            prepared_exports.get(record["source_entity_id"]),
                             record=record,
                             values=group_values,
                         )
+                        prepared_exports.pop(record["source_entity_id"], None)
                         published_values += published
                         normalized_values_total += group_count
                         continue
@@ -1331,7 +1480,7 @@ async def _stage_and_publish_weather(
                     )
                 return prepared
 
-            prepared_exports.update(await asyncio.to_thread(prepare_grids))
+            prepared_exports.update(await timed_publish(prepare_grids))
         calls = []
         if include_base:
             calls.extend(
@@ -1355,8 +1504,54 @@ async def _stage_and_publish_weather(
         keep_alive()
         try:
             async with aclosing(_prefetch_grids(calls)) as prefetched:
-                async for group_targets, responses, skipped in prefetched:
-                    await append_group(group_targets, responses, skipped)
+                async for frame in prefetched:
+                    if isinstance(frame, GridFetchFailure):
+                        grid_failures[frame.code] += 1
+                        deferred_grid_ids.append(frame.source_entity_id)
+                        # 준비된 export attempt는 finally가 실패로 닫는다. 이전 head를
+                        # 빈 값으로 덮거나 불완전 cohort를 최신으로 승격하지 않는다.
+                        del frame
+                        continue
+                    group_targets, responses, skipped = frame
+                    del frame
+                    started = time.monotonic()
+                    publish_before = timings["publish_ms"]
+                    facts_before = normalized_values_total
+                    try:
+                        await append_group(group_targets, responses, skipped)
+                        if any(str(response.source_record.get("source_entity_id", "")).startswith(
+                            "grid:",
+                        ) for response in responses):
+                            timings["completed_grids"] += 1
+                    except OperationalError as exc:
+                        state = getattr(getattr(exc, "orig", None), "sqlstate", None)
+                        # 여러 격자가 섞인 staging batch는 격자 단위로
+                        # 분리할 수 없다. export 직접 게시 경로의 잠금 재시도 소진만
+                        # 격리하고 연결/디스크/권한/소유권 오류는 원래대로 실패한다.
+                        direct_export = export_collector is not None and all(
+                            response.source_record["dataset_key"] != KMA_ULTRA_SHORT_NOWCAST
+                            or (
+                                0 < len(response.values) * len(group_targets) <= GRID_PUBLISH_VALUES
+                                and len(group_targets) <= GRID_PUBLISH_LOCATIONS
+                            ) for response in responses
+                        )
+                        if not direct_export or state not in {"55P03", "40P01", "40001"}:
+                            raise
+                        authoritative_count_required = True
+                        grid_failures["DB_LOCK_CONTENTION"] += 1
+                        deferred_grid_ids.append(str(responses[0].source_record["source_entity_id"]))
+                        # 어느 chunk까지 commit됐는지 추측하지 않는다. 이 격자의
+                        # 전체 예상 fact를 예산에서 차감해 뒤 격자가 상한을 넘지 않는다.
+                        normalized_values_total = max(
+                            normalized_values_total,
+                            facts_before
+                            + sum(len(r.values) for r in responses) * len(group_targets),
+                        )
+                    finally:
+                        timings["normalize_ms"] += max(
+                            0, int((time.monotonic() - started) * 1000)
+                            - (timings["publish_ms"] - publish_before),
+                        )
                     del group_targets, responses, skipped
         finally:
             # 소비 실패·취소로 ingest하지 못한 준비 attempt는 다음 claim까지 preparing으로
@@ -1410,6 +1605,7 @@ async def _stage_and_publish_weather(
             # unbounded historical response. Each target group is tied to its
             # configured issuing office; Seoul warnings are never fanned out to
             # a target configured for another office.
+            alert_drift_stations: set[str] = set()
             for station, station_targets in alert_targets.items():
                 keep_alive()
                 alert_to = kst_now()
@@ -1427,15 +1623,31 @@ async def _stage_and_publish_weather(
                         num_of_rows=min(100, max_response_rows),
                     )
 
-                warning_items = _bounded_rows(
-                    await _kma_provider_call(
-                        fetch_warnings,
-                        dataset="kma_weather_alerts",
-                        retries=retries,
-                    ),
-                    limit=max_response_rows - response_rows_total,
-                    label="기상특보",
-                )
+                try:
+                    warning_items = _bounded_rows(
+                        await _kma_provider_call(
+                            fetch_warnings,
+                            dataset="kma_weather_alerts",
+                            retries=retries,
+                        ),
+                        limit=max_response_rows - response_rows_total,
+                        label="기상특보",
+                    )
+                    # 형식 검사는 발표관서 응답 하나 단위로 한다(행마다가 아니다).
+                    check_weather_warning_schema(warning_items)
+                except Exception as exc:
+                    # 형식 변경은 한 발표관서 응답의 이상일 수도 있다. 그 관서만 건너뛰고 세다가
+                    # 서로 다른 관서 MAX_SCHEMA_DRIFT_GRIDS곳에서 나오면 run을 실패시킨다.
+                    if not is_schema_drift(exc):
+                        raise
+                    alert_drift_stations.add(station)
+                    if len(alert_drift_stations) >= MAX_SCHEMA_DRIFT_GRIDS:
+                        raise
+                    logger.warning(
+                        "kma_alert_schema_drift_isolated station=%s count=%d",
+                        station, len(alert_drift_stations),
+                    )
+                    continue
                 alert_groups += 1
                 alert_rows_total += len(warning_items)
                 response_rows_total += len(warning_items)
@@ -1446,7 +1658,7 @@ async def _stage_and_publish_weather(
                         await flush_alert_batch()
                     entity_id = f"kma-alert:{station}"
                     template = weather_warning_to_weather_values(
-                        [item], location_id=entity_id, known_at=alert_to
+                        [item], location_id=entity_id, known_at=alert_to, check_schema=False
                     )
                     if not template:
                         continue
@@ -1485,11 +1697,10 @@ async def _stage_and_publish_weather(
                         if len(alert_values) >= KMA_STAGE_VALUES:
                             await flush_alert_batch()
                 keep_alive()
-        grids_fetched = len(grid_groups) if include_base else 0
-        base_dataset_count = (
-            len(base_datasets) if base_datasets is not None else len(BASE_GRID_DATASETS)
-        )
-        base_requests_fetched = grids_fetched * base_dataset_count
+        grids_fetched = timings["completed_grids"] if include_base else 0
+        if grid_failures and not grids_fetched:
+            raise KmaAllGridsFailedError(grid_failures)
+        base_requests_fetched = timings["base_requests_fetched"]
         # Every fact publishes in location chunks, each its own short
         # transaction holding only its own locations' locks.  One transaction
         # for the run held every location it touched for as long as the
@@ -1523,12 +1734,18 @@ async def _stage_and_publish_weather(
         alerts_starved: list[str] = []
         skip_note: str | None = None
         status = "success"
+        if grid_failures:
+            status = "partial"
+            skip_note = "KMA_GRID_DEFERRED " + json.dumps(
+                dict(sorted(grid_failures.items())), separators=(",", ":"),
+            )
         if alerts_skipped:
             alert_locations = len(alert_locations_seen)
             observe_sync_locations_skipped(
                 KMA_PROVIDER_NAME, "kma_weather_alerts", len(alerts_skipped)
             )
-            skip_note = _alert_skip_note(alerts_skipped)
+            alert_note = _alert_skip_note(alerts_skipped)
+            skip_note = f"{alert_note}; {skip_note}" if skip_note else alert_note
             if not alert_locations_published and alert_locations >= ALERT_PARTIAL_MIN_SKIPPED:
                 # The note leads the error so the starvation check reads this
                 # run's skips back like any other's.
@@ -1571,9 +1788,11 @@ async def _stage_and_publish_weather(
                 dict(values_skipped.most_common()),
             )
             if values_accepted == 0:
-                raise RuntimeError(
+                raise KmaAllValuesSkippedError(
                     f"KMA 값 {values_attempted}건을 모두 건너뛰었습니다: "
-                    f"{dict(values_skipped.most_common())}"
+                    f"{dict(values_skipped.most_common())}",
+                    values_attempted=values_attempted, values_skipped=values_skipped.total(),
+                    missing_values=values_missing, invalid_values=values_invalid,
                 )
             if values_invalid or (
                 values_missing >= VALUE_PARTIAL_MIN_SKIPPED
@@ -1591,7 +1810,7 @@ async def _stage_and_publish_weather(
             keep_alive()
             # Off the event loop: a lock race retries with a blocking pause
             # (``WeatherRepository._retry_lock_race``).
-            published_values += await asyncio.to_thread(
+            published_values += await timed_publish(
                 repository.ingest_batch, source_records=chunk_sources, values=chunk
             )
         # Responses no fact cites -- notices that matched no location -- are
@@ -1602,7 +1821,7 @@ async def _stage_and_publish_weather(
         ]
         publish_and_finish = getattr(repository, "publish_and_finish", None)
         if callable(publish_and_finish):
-            loaded, finished = await asyncio.to_thread(
+            loaded, finished = await timed_publish(
                 publish_and_finish,
                 run_id=run.run_id,
                 source_records=final_sources,
@@ -1610,13 +1829,13 @@ async def _stage_and_publish_weather(
                 grids_fetched=grids_fetched,
                 mid_groups_fetched=len(mid_groups),
                 requests_fetched=base_requests_fetched + mid_requests_fetched + alert_groups,
-                values_loaded_offset=published_values,
+                values_loaded_offset=(None if authoritative_count_required else published_values),
                 status=status,
                 error=skip_note,
             )
         else:
             loaded = (
-                await asyncio.to_thread(
+                await timed_publish(
                     repository.ingest_batch, source_records=final_sources, values=[]
                 )
                 + published_values
@@ -1634,7 +1853,13 @@ async def _stage_and_publish_weather(
             raise RuntimeError(
                 f"sync run ownership was lost before publish completion: {finished.status}"
             )
+        if authoritative_count_required:
+            published_values = loaded
         return {
+            **diagnostic_counts(),
+            "grid_failure_counts": dict(grid_failures),
+            "deferred_grid_ids": deferred_grid_ids,
+            "previous_data_preserved": bool(grid_failures),
             "values_attempted": values_attempted,
             "values_skipped": values_skipped.total(),
             "values_skipped_by_reason": dict(values_skipped.most_common()),
@@ -1650,10 +1875,12 @@ async def _stage_and_publish_weather(
             "alert_locations_starved": alerts_starved,
         }
     except (Exception, asyncio.CancelledError) as exc:
-        repository.finish_sync_run(
+        exc.kma_diagnostics = diagnostic_counts()
+        failed_run = repository.finish_sync_run(
             run.run_id,
             status="failed",
             grids_fetched=0,
+            requests_fetched=timings["base_requests_fetched"],
             # None keeps the count each committed chunk recorded on the run
             # row; ``published_values`` misses a chunk whose COMMIT landed
             # but whose reply did not.
@@ -1664,6 +1891,9 @@ async def _stage_and_publish_weather(
                 else str(exc)[:2000]
             ),
         )
+        recorded = getattr(failed_run, "values_loaded", None)
+        if type(recorded) is int and recorded >= 0:
+            exc.kma_diagnostics["published_values"] = recorded
         raise
 
 

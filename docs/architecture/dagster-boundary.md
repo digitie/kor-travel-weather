@@ -1,10 +1,13 @@
 # Dagster boundary
 
+관리 Dagster 화면의 실행 상세에서 공통 **오류 로그만 보기**를 켜면 현재 불러온 실행 실패·단계 실패 내역이 표시된다. 다음 내역을 불러와도 필터가 유지된다.
+
+
 KMA는 **dataset마다 하나씩** asset/job/schedule 경계를 갖는다: `kma_ultra_short_nowcast_sync`
 (초단기실황, hourly `20 * * * *`), `kma_ultra_short_forecast_sync`(초단기예보, hourly
 `0 * * * *`), `kma_short_forecast_sync`(단기예보, KMA 실제 발표시각인
 `15 2,5,8,11,14,17,20,23 * * *`), `kma_mid_forecast_sync`(중기예보,
-`30 6,18 * * *`), `kma_weather_alerts_sync`(특보, hourly `5 * * * *`). 예전에는 다섯
+`30 18 * * *`, 2026-11-27부터 하루 1회 18시 발표), `kma_weather_alerts_sync`(특보, hourly `5 * * * *`). 예전에는 다섯
 dataset이 `kma_weather_sync` 하나의 asset과 `kma_weather_bundle`이라는 하나의
 `weather_sync_runs` row를 공유했다 — 단기예보는 3시간에 한 번만 새 응답이 나오는데도
 매시간 재요청했고(quota의 3분의 2가 낭비), 다섯 dataset 중 하나가 실패해도 admin
@@ -80,9 +83,14 @@ publish는 **location chunk 단위의 짧은 transaction**이다: 격자·중기
 
 repository 쪽 ingest transaction은 lock 대기를 `3 × deadlock_timeout`(partition DDL과
 같은 `ddl_lock_timeout_ms`)으로 묶고, lock 경합에서 지면 rollback 뒤 3초 간격으로 최대
-20회 다시 시도한다 — 오래 쥔 holder 뒤에 몇 시간씩 줄 서지 않는다. statement timeout은
-두지 않는다: transaction 길이는 chunk 크기가 묶고, n150처럼 디스크 대기가 큰 호스트에서
-정상 chunk를 거짓 실패시키지 않기 위해서다. location·source advisory lock은
+20회 다시 시도한다 — 오래 쥔 holder 뒤에 몇 시간씩 줄 서지 않는다. 2026-11-24(Map 호출 검토
+L5)부터 원천·fact를 게시하는 transaction(`ingest_batch`·`ingest_skip_locked`·`publish_and_finish`)은
+문장 하나 300초(`INGEST_STATEMENT_TIMEOUT_MS`), 문장 사이 유휴 60초
+(`INGEST_IDLE_IN_TRANSACTION_TIMEOUT_MS`) 상한도 그 transaction에만 건다. 문장 상한은 정상
+chunk를 거짓 실패시키지 않도록 크게 잡았다: transaction 길이는 여전히 chunk 크기가 묶고, n150처럼
+디스크 대기가 큰 호스트에서 chunk 하나가 수 분 걸린 적이 있다. 300초는 계획 회귀 같은 병적인
+문장이 location lock을 몇 시간씩 쥐는 것만 끊는다. 상한에 걸리면 재시도하지 않고 그 chunk가
+실패한다(근거와 값은 [쓰기 경로 상한](write-path-bounds.md)). location·source advisory lock은
 transaction당 한 번만 잡고(예전엔 fact마다 네 번 왕복), replay 확인은 1,000건씩 묶은
 primary-key 조회, current projection 갱신은 `INSERT ... ON CONFLICT DO UPDATE ... WHERE
 newer` 한 문장(1,000행씩)이다 — 비교·교체가 문장 안에서 행 단위로 원자적이다.
@@ -226,6 +234,54 @@ base**(`HH:00`, `HH:40`부터 조회 가능)를 받으므로 지금(`:20`, 직�
 `:20` 배치의 겹침이 남거나 신선도가 더 필요해지면 `:40`~`:59`와 AirKorea 위치를 함께 다시
 정한다(`test_nowcast_tick_fetches_the_published_base_the_top_of_hour_did`도 그때 바꾼다).
 
+## 놓친 정규 tick 보충
+
+Weather 배포(Manager service release)는 실행 전에 Weather schedule·sensor를 pause하고 run이
+끝나기를 기다린 뒤, 배포가 끝나면 원래 상태로 되돌린다. Dagster는 schedule을 다시 켤 때 시작
+시각을 그 순간으로 잡으므로 **멈춘 동안의 tick은 따라잡지 않는다**(Dagster 설계 동작). 2026-11-30
+odroid 두 배포(16:00–17:59, 19:47–20:16 KST)에서 schedule 상태의 시작 시각이 재개 시각으로
+바뀌었고, 그 사이 export 정리·초단기예보·특보 이벤트·단기 보존 정리 tick이 기록 없이 빠졌다.
+code server가 잠깐 닿지 않는 경우와는 다르다 — 그때는 Dagster가 놓친 tick 중 마지막 하나를
+늦게라도 실행한다.
+
+3시간 이상 주기 schedule은 하나가 빠지면 다음 정규 tick까지 갱신이 없다. 하루 1회인
+중기예보(18:30)는 다음 날 18:30까지다. 그래서 이 schedule마다 같은 job의 보충 schedule
+`<정규 이름>_catch_up`을 둔다(`schedule_catch_up`, `MISSED_TICK_CATCH_UPS`).
+
+| 정규 schedule | 정규 cron | `_catch_up` cron |
+|---|---|---|
+| `kma_short_forecast_publish_hours` | `15 2,5,8,11,14,17,20,23` | 정규 뒤 +1·+2시간(`15 0,1,3,4,…,21,22`) |
+| `kma_mid_forecast_publish_hours` | `30 18` | 19:30~00:30 매시(`30 0,19-23`) |
+| `daily_weather_retention` | `45 1` | 02:45~04:45 매시(`45 2,3,4`) |
+
+- **정규 schedule의 cron은 그대로 둔다.** Manager plane watchdog은 "k주기 동안 성공 없음"의 창을
+  cron 최대 간격 × 3 + 30분으로 잡는다(Manager `config/plane-watchdog.yml`). 정규 cron에 보충
+  시각을 섞으면 단기예보 창이 9.5시간에서 3.5시간으로 줄어 실패 한 번에 critical 경보가 난다.
+  /status의 다음 예정 시각도 정규 schedule만 기록한다(보충 schedule은 기록하지 않는다).
+- 보충 tick은 마지막 정규 tick 뒤에 **만들어진** 그 job의 run이 하나도 없을 때만 run을 만든다
+  (`RunsFilter(created_after=)`, UTC로 넘긴다).
+- **정규 tick 때 진행 중이던 run은 그 tick을 실행한 것으로 보지 않는다.** coalescing이 그 tick을
+  합쳤으므로 그 시각 발표분을 받은 run이 없다. 단기예보 run은 2시간 안팎(2026-12-01 odroid 1시간
+  43분~2시간 12분)이라, 12:15 보충 run이 14:15 정규 tick까지 돌면 14:15가 합쳐진다. 그 run을
+  실행한 것으로 보면 14시 발표분은 17:15 정규 tick까지 없고, 지금은 15:15 보충이 받는다(1시간 늦음).
+  정규 run이 3시간 상한 근처까지 가 다음 정규 tick이 합쳐진 경우도 +1시간에 보충한다. 정규 tick마다
+  run은 여전히 하나이므로 부하는 정규 주기와 같다.
+- 실패·취소 run도 실행한 것이다. 실패 재시도는 기존 경로(op 일시 네트워크 오류 재시도·인프라
+  재시도 sensor)의 몫이다. 지역 원천 네 schedule의 보충 tick은 이와 달리 SUCCESS 기준이라
+  실패도 다시 돌린다(`_regional_catch_up_gate`) — 그 schedule도 pause로 빠진 정규 tick을 3시간
+  안에 보충한다.
+- 진행·대기 중인 같은 job run이 있으면 그 전에 coalescing이 합친다.
+- **정규 schedule이 멈춰 있으면 보충하지 않는다**(이 location의 저장된 schedule 상태, 행이 없으면
+  code 기본값 RUNNING). 운영자가 정규 schedule만 끄고 보충을 남겨 두어도 끈 수집을 대신 돌리지
+  않는다. 상태 읽기 실패는 tick 실패로 올린다. 배포 pause는 둘 다 멈췄다가 함께 되돌린다.
+- 매시·더 잦은 schedule(초단기예보·초단기실황·특보·AirKorea·export 정리·사전 구성·특보 이벤트·
+  단기 보존 정리)은 넣지 않았다. 다음 tick이 한 시간 안에 오고, 지난 시각 실황·측정값은 늦게
+  돌려도 최신 발표분만 받으므로 되찾지 못한다. 외부 provider sweep(3시간)은 provider마다 하루
+  8회 예약을 유지하는 결정(`test_external_schedules_keep_volume_and_three_hour_freshness_across_month_boundary`)이
+  있어 넣지 않았다 — 빠지면 다음 3시간 sweep이 받는다.
+- pause가 보충 창(단기예보 2시간, 중기예보 6시간, 보존 정리 3시간)보다 길면 보충하지 않는다.
+  재개 뒤 필요한 job은 관리자 화면에서 수동 실행한다.
+
 ## 무료 quota가 수집 범위를 정한다
 
 외부 provider는 KMA의 보조 비교군이므로, 무료 한도를 넘겨가며 전 지점을 매시간
@@ -311,3 +367,53 @@ weather의 긴 sweep(측정상 ~13시간인 weatherapi 등 외부 provider 전�
 중간에 취소될 수 있다. 긴 수집은 asset graph가 아니라 이름 붙은 job
 (`<provider>_weather_job`, `kma_*_job`, `airkorea_weather_job` 등)의 Launchpad로 띄운다.
 짧은 단건 재적재는 asset graph로 띄워도 된다.
+
+## 공용 queue 우선순위(`dagster/priority`)
+
+공용 Dagster(odroid)는 transport·weather·geo가 instance queue 하나를 나눠 쓴다
+(`max_concurrent_runs` 5). Dagster 1.13.24 `QueuedRunCoordinatorDaemon`은 dequeue 전에
+run tag `dagster/priority`(정수 문자열, 클수록 먼저, 없으면 0, 같은 값은 FIFO)로 정렬하므로
+이 값은 **instance 전체**의 순서다. 세 테넌트가 같은 규칙을 쓴다(소유자 결정 2026-11-24, 정본
+[kor-travel-docker-manager `docs/dagster-tenant-fairness.md`](https://github.com/digitie/kor-travel-docker-manager/blob/main/docs/dagster-tenant-fairness.md),
+Manager 쪽 PR 머지 전에는 링크가 비어 있을 수 있다).
+
+| 값 | 기준 | weather job |
+| --- | --- | --- |
+| 10 | 현황(관측·상태)을 1시간 미만 주기로 갱신하는 정기 수집·상태 적재 | `kma_regional_alert_events_job`(5분). 소유자 예외: `weather_export_prebuild_job`(아래) |
+| 5 | 시간 단위로 바뀌는 값(예보·가격·관측 등)을 하루 미만 주기로 갱신하는 정기 수집(1시간 미만 주기여도 현황이 아니면 5) | 매시: `kma_ultra_short_forecast_job`·`kma_weather_alerts_job`·`kma_ultra_short_nowcast_job`·`airkorea_weather_job` / 3시간: `kma_short_forecast_job`, schedule 있는 외부 provider 6개(`{open_meteo,openweathermap,weatherapi}_{current,forecast}_weather_job`) / 12시간: 지역 원천 4개(`krforest_mountain_job`·`khoa_beach_index_job`·`krex_restarea_job`·`krforest_dust_job`) |
+| 0 | 그 밖 전부: 기준 자료(주기와 무관), 하루 이상 주기, backfill·재적재, 정리·유지보수·검증·export, 수동·관리자 일괄 실행 | `kma_mid_forecast_job`(매일 18:30, 2026-11-27부터 하루 1회 발표), `weather_retention_job`(매일), `weather_short_forecast_retention_job`(10분 주기지만 정리), `weather_export_maintenance_job`(매시지만 export 정리), schedule 없는 외부 provider 6개(관리자 수동 실행 전용), `address_refresh_job`(6개월) |
+
+- 분류는 자료의 성격 + 주기다. 1시간 미만 주기 job은 특보 발표 관측(현황, 10)과 단기예보 정리(정리, 0)
+  둘뿐이고 1시간 미만 주기의 예보 job은 없다. weather에는 기준 자료(목록·지점 catalog)만 받는 job이 없다 — AirKorea는
+  측정소 catalog도 갱신하지만 일의 본체는 매시 관측이라 5다. 기준 자료 job이 생기면 주기와 무관하게 0이다.
+- 소유자 예외(2026-11-26): `weather_export_prebuild_job`(:23·:38)은 규칙대로면 export라 0이지만 10이다.
+  build가 Map 첫 페이지(:25:30·:40:30 무렵) 전에 끝나야 쓸모가 있어 cron을 앞당기지 않고 queue 대기만
+  줄인다(W-EXPORT-PREBUILT-TIMING 선택지 a). run은 1분 안팎·시간당 2개라 같은 10의 대기는 거의 늘지
+  않는다. 근거 수치와 한계(weather code location 상한 3·instance 상한 5가 찬 동안은 값과 무관하게
+  기다린다)는 [`export-prebuilt-pages.md`](export-prebuilt-pages.md) "실행 시각과 승격 사이의 창"에
+  있다. 시험은 `OWNER_EXCEPTIONS`로 이 예외만 허용한다. Manager 정본 문서에도 예외로 적어야 한다.
+- 정본은 `definitions.py`의 `JOB_PRIORITIES` 한 표다. `_job_tags`가 job tags에 값을 실으므로(export
+  정리 job은 `export_maintenance.py`가 같은 값을 job 정의에 직접 단다 — 순환 import)
+  schedule·sensor·Launchpad·관리자 콘솔 launch·재실행(native retry, common infra retry)이 만드는
+  run이 모두 같은 값을 받는다(소유자 지시: job 정의의 tags에 달아 모든 경로에 들어가게 한다).
+- 정본의 0 기준은 "수동·관리자 **일괄** 실행"이다. weather에서는 수동 전용 job(schedule 없는
+  외부 provider, 주소 갱신)이 여기에 든다. 정기 수집 job을 사람이 Launchpad·관리자 콘솔·
+  Re-execute로 단건 다시 띄운 run은 정본대로 그 job의 값(5·10)을 그대로 받는다. 예: Launchpad로 띄운 외부 sweep 재적재는 5다. 이런
+  run을 0으로 낮추려면 별도 결정과 common 변경이 먼저다 — 관리자 콘솔 launch가 거치는 common
+  `dagster_webserver`(고정 커밋 `ec5e168`)는 `dagster/code_location` 외의 `dagster/*` tag를
+  conflict로 거부한다. Dagster UI의 Launchpad·Re-execute는 코드로 막을 수 없다.
+- native auto-retry(`use_parent_run_tags`)는 parent의 값을 이어받는다. 분류를 바꾸면 옛 parent의
+  재시도 run은 옛 값을 쓴다. 배포 시점에 이미 QUEUED인 run은 tag가 없어 0이다(일시적).
+- `_job_tags`를 거치는 job은 분류가 없으면 import 시점에 거부된다. tags를 직접 쓰는 job까지
+  포함해 정의된 모든 job과 표의 일치는 시험이 확인한다. 음수·10 초과는 쓰지 않는다(다른
+  테넌트를 굶기지 않는다).
+- schedule 없는 외부 provider를 slow 집합에 넣으면 schedule이 생기고 값도 함께 5가 된다(위 표의
+  provider 수는 그때 바뀐다).
+- `address_refresh_job`과 그 sensor는 common `address_refresh_definitions`가 만들어 이 저장소가
+  tag를 달 수 없다. 생략 = 0이라 규칙과 같다.
+- asset graph의 **Materialize**(`__ASSET_JOB`) run은 job tag를 받지 않아 0이다(수동 실행과 같다).
+- `packages/kor-travel-weather-dagster/tests/test_run_priority.py`가 표·job tag·실제 schedule 주기(지역 원천은 정규 cron)·schedule tick의
+  RunRequest(하루치 tick, 지역 보충 tick·특보 차단기 probe 포함)·infra retry child tag를 대조한다.
+- `tag_concurrency_limits`(project 6·job별 1·`kortravelweather/run_group`; 이 저장소
+  `deploy/dagster.yaml`, 공용 instance는 Manager 설정)는 그대로다. 우선순위는 dequeue 순서만
+  바꾼다. 상한에 걸린 run은 값이 높아도 QUEUED로 남고 그 뒤 run의 dequeue를 막지 않는다.

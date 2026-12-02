@@ -22,7 +22,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .export_artifacts import ExportArtifactError
 from .export_receipts import source_scope_key
 from .models import KST, WeatherValue
+from .providers.base import ProviderSchemaDriftError
 from .providers.kma import (
+    MID_TEMPERATURE_RANGE_METRICS,
     mid_land_forecast_to_weather_values,
     mid_temperature_to_weather_values,
 )
@@ -97,6 +99,10 @@ def _revision(value: Any, *, operation: str, fetched: datetime) -> datetime:
         raise ExportArtifactError("중기 tmFc가 SDK의 유효 발표 회차가 아닙니다.")
     return issued.astimezone(UTC)
 
+
+#: 중기 응답의 발표 회차를 받아들이는 최대 나이. 2026-11-27부터 18시 1회 발표라 다음 발표
+#: 조회 직전(18:10)에 받은 회차가 약 24시간 10분이다(예전 06·18시 2회 때는 18시간).
+MID_REVISION_ACCEPT_AGE = timedelta(hours=25)
 
 #: KMA 중기 응답의 마지막 예보일과 반나절(오전/오후) 구간의 마지막 날.
 _MID_LAST_DAY = 10
@@ -173,6 +179,25 @@ def _checked_values(descriptor, item, record, revision):
         slots = {key: set() for key in expected}
         for value in values:
             identity = (value.metric_key, value.target_at)
+            if (
+                descriptor.source_part == "temperature"
+                and value.metric_key in MID_TEMPERATURE_RANGE_METRICS
+            ):
+                # 범위 키(taMin5Low 등)는 2026-12부터 생긴 선택 정보다. 필수 구간 템플릿에는
+                # 넣지 않고 시각·identity·숫자 범위만 같은 규칙으로 증명한다. Map 중기 reader는
+                # TMN/TMX만 읽으므로 공개 계약은 바뀌지 않는다.
+                number = value.value_number
+                if (
+                    identity in identities
+                    or value.issued_at.astimezone(UTC) != revision
+                    or value.target_at <= value.issued_at
+                    or number is None
+                    or not number.is_finite()
+                    or not -90 <= number <= 65
+                ):
+                    raise ExportArtifactError("중기 기온 범위의 시각·identity·숫자가 다릅니다.")
+                identities.add(identity)
+                continue
             if (
                 value.metric_key not in metrics
                 or identity in identities
@@ -271,7 +296,8 @@ def _prove_mid_source(descriptor: MidScopeDescriptor, record: Mapping[str, Any])
         ):
             raise ExportArtifactError("중기 지역·첫 페이지 요청 증거가 다릅니다.")
         revision = _revision(request["tmFc"], operation=operation, fetched=fetched)
-        if revision > fetched or fetched - revision > timedelta(hours=18):
+        # 하루 1회(18시) 발표라 낮 재시도는 전날 18시 회차를 받는다(최대 약 24시간 10분).
+        if revision > fetched or fetched - revision > MID_REVISION_ACCEPT_AGE:
             raise ExportArtifactError("중기 발표가 조회 이후이거나 수용 기간을 벗어납니다.")
         if (metadata.get("base_date") is not None or metadata.get("base_time") is not None) and (
             metadata.get("base_date") != request["tmFc"][:8]
@@ -305,6 +331,9 @@ def _prove_mid_source(descriptor: MidScopeDescriptor, record: Mapping[str, Any])
         )
     except ExportArtifactError:
         raise
+    except ProviderSchemaDriftError as exc:
+        # 저장 raw의 중기 키 묶음이 사라진 것은 증명 실패다(run 실패가 아니라 그 원천만 거절).
+        raise ExportArtifactError("중기 원천 raw의 형식이 정규화 표와 다릅니다.") from exc
     except (ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
         raise ExportArtifactError("중기 원천의 요청·응답 재해석 증명이 불완전합니다.") from exc
 

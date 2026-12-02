@@ -4,6 +4,8 @@ import ts from "typescript";
 import * as jsxRuntime from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { abbreviateWeatherRegionName, weatherRepresentatives, weatherSelectionLoading } from "../lib/weather-regions";
+import { boundaryForSelection } from "../lib/weather-boundary";
 
 
 // 실제 effect callback을 실행한다. DOM/지도 대신 React의 cleanup→새 effect 순서만 명시한다.
@@ -22,7 +24,7 @@ describe("지역 대표 카드의 화면 충돌", () => {
   type Rect = { left: number; top: number; width: number; height: number };
   const layout = new Function(`${ts.transpileModule(node.getText(tree).replace("export ", ""), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText}; return layoutWeatherRegionCards;`)() as
     (cards: Rect[], width: number, height: number, reserved: Rect[]) => { x: number; y: number; placed: boolean }[];
-  it.each([[1120, 832], [351, 787]])("%sx%s에서도 상세/통계를 피하고 공간 부족을 목록에 알린다", (width, height) => {
+  it.each([[1120, 832], [351, 787]])("%sx%s에서도 상세/통계를 피하고 공간이 없으면 배치하지 않는다", (width, height) => {
     const cards = Array.from({ length: 29 }, () => ({ left: 200, top: 240, width: 132, height: 48 }));
     const obstacle = width > 400 ? { left: width - 360, top: 8, width: 350, height: height - 16 }
       : { left: 8, top: 8, width: width - 16, height: 100 };
@@ -41,7 +43,9 @@ describe("지역 대표 카드의 화면 충돌", () => {
     else expect(placed).toHaveLength(cards.length);
     expect(cards.every(card => card.left === 200 && card.top === 240)).toBe(true);
   });
-  it("같은 effect에서 목록을 접으면 mutation/resize가 다시 열지 않고 새 화면에서는 다시 자동 연다", () => {
+  // 지역 목록(「지역 날씨 모두 보기」)은 2026-11-19 삭제했다. 자리가 없어 숨긴 카드는 키보드에서도 빠지고,
+  // 그 안에 있던 포커스는 아직 보이는 지역 카드로, 없으면 지도 캔버스로 옮긴다.
+  it.each([["보이는 지역 카드", true], ["지도 캔버스", false]] as const)("숨겨진 카드의 포커스를 %s로 옮긴다", (_target, hasVisible) => {
     let effect: ts.Expression | undefined;
     function find(node: ts.Node) {
       if (ts.isCallExpression(node) && node.expression.getText(tree) === "useEffect" && node.arguments[0]?.getText(tree).includes("const offsets = layoutWeatherRegionCards")) effect = node.arguments[0];
@@ -50,28 +54,34 @@ describe("지역 대표 카드의 화면 충돌", () => {
     find(tree);
     if (!effect) throw new Error("실제 지역 배치 effect가 필요합니다.");
     const frames: (() => void)[] = [];
-    const mutations: (() => void)[] = [];
-    class Observer { constructor(callback: () => void) { mutations.push(callback); } observe() {} disconnect() {} }
-    const setOpen = vi.fn();
+    class Observer { observe() {} disconnect() {} }
     const button = { offsetWidth: 130, offsetHeight: 130, tabIndex: 0 };
+    const attributes = new Map<string, string>();
     const host = { getBoundingClientRect: () => ({ left: 0, top: 0 }), querySelector: (selector: string) => selector.includes("button") ? button : null,
-      style: { setProperty() {} }, dataset: {}, setAttribute() {}, removeAttribute() {}, contains: () => false };
-    const root = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }), querySelectorAll: () => [host], closest: () => null };
+      style: { setProperty() {} }, dataset: {} as Record<string, string>, setAttribute: (key: string, value: string) => attributes.set(key, value),
+      removeAttribute: (key: string) => attributes.delete(key), contains: () => true };
+    const visible = { focus: vi.fn() };
+    const canvas = { focus: vi.fn() };
+    const queried: string[] = [];
+    const root = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }), querySelectorAll: () => [host], closest: () => null,
+      querySelector: (selector: string) => { queried.push(selector); return hasVisible ? visible : null; } };
     const code = ts.transpileModule(`const effect = ${effect.getText(tree)}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-    const run = () => new Function("map", "mapReady", "mode", "regionLevel", "markers", "setRegionListOpen", "layoutWeatherRegionCards", "requestAnimationFrame", "cancelAnimationFrame", "MutationObserver", "ResizeObserver", "document", `${code}; return effect();`)(
-      { current: { getContainer: () => root, on() {}, off() {} } }, true, "map", "sido", [1], setOpen, layout,
-      (callback: () => void) => { frames.push(callback); return frames.length; }, () => {}, Observer, Observer, { activeElement: null },
+    const cleanup = new Function("map", "mapReady", "mode", "regionLevel", "markers", "layoutWeatherRegionCards", "requestAnimationFrame", "cancelAnimationFrame", "MutationObserver", "ResizeObserver", "document", `${code}; return effect();`)(
+      { current: { getContainer: () => root, getCanvas: () => canvas, on() {}, off() {} } }, true, "map", "sido", [1], layout,
+      (callback: () => void) => { frames.push(callback); return frames.length; }, () => {}, Observer, Observer, { activeElement: {} },
     ) as () => void;
-    const cleanup = run(); frames.shift()!();
-    expect(setOpen.mock.calls).toEqual([[true]]);
-    setOpen(false);
-    mutations[0](); frames.shift()!();
-    mutations[1](); frames.shift()!();
-    expect(setOpen.mock.calls).toEqual([[true], [false]]);
-    cleanup(); const cleanupNext = run(); frames.shift()!();
-    expect(setOpen.mock.calls.at(-1)).toEqual([true]); cleanupNext();
+    try {
+      frames.shift()!();
+      expect(host.dataset.regionOverflow).toBe("true");
+      expect(button.tabIndex).toBe(-1);
+      expect(attributes.get("aria-hidden")).toBe("true");
+      expect(frames).toHaveLength(0); // 다음 frame까지 BODY에 방치하지 않는다.
+      expect(queried).toEqual(['.weather-region-marker:not([aria-hidden="true"]) .vworld-weather-marker-button']);
+      expect(visible.focus).toHaveBeenCalledTimes(hasVisible ? 1 : 0);
+      expect(canvas.focus).toHaveBeenCalledTimes(hasVisible ? 0 : 1);
+    } finally { cleanup(); }
   });
-  it("형제인 지역 목록 높이가 바뀌면 같은 effect에서 이동한 접기 버튼을 피해 다시 배치한다", () => {
+  it("지도 통계 요약 높이가 바뀌면 같은 effect에서 이동한 요약을 피해 다시 배치한다", () => {
     let effect: ts.Expression | undefined;
     function find(node: ts.Node) {
       if (ts.isCallExpression(node) && node.expression.getText(tree) === "useEffect" && node.arguments[0]?.getText(tree).includes("const offsets = layoutWeatherRegionCards")) effect = node.arguments[0];
@@ -85,29 +95,25 @@ describe("지역 대표 카드의 화면 충돌", () => {
     class Mutation { observe() {} disconnect() {} }
     class Resize { constructor(callback: () => void) { resized = callback; } observe(target: unknown) { observed.add(target); } disconnect() {} }
     const offsets = new Map<string, string>();
-    const access = {};
     let controlTop = 100;
     const control = { getBoundingClientRect: () => ({ left: 8, top: controlTop, width: 180, height: 44 }) };
-    const stage = { querySelectorAll: (selector: string) => selector.includes(".weather-region-access > button") ? [control]
-      : selector.includes(".weather-region-access") ? [access] : [] };
+    const stage = { querySelectorAll: (selector: string) => selector.includes(".kt-map-stage-summary") ? [control] : [] };
     const button = { offsetWidth: 120, offsetHeight: 48, tabIndex: 0 };
     const host = { getBoundingClientRect: () => ({ left: 10, top: 300 }), querySelector: (selector: string) => selector.includes("button") ? button : null,
       style: { setProperty: (key: string, value: string) => offsets.set(key, value) }, dataset: {}, setAttribute() {}, removeAttribute() {}, contains: () => false };
     const root = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 351, height: 400 }), querySelectorAll: () => [host], closest: () => stage };
-    const setOpen = vi.fn();
     const code = ts.transpileModule(`const effect = ${effect.getText(tree)}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-    const cleanup = new Function("map", "mapReady", "mode", "regionLevel", "markers", "setRegionListOpen", "layoutWeatherRegionCards", "requestAnimationFrame", "cancelAnimationFrame", "MutationObserver", "ResizeObserver", "document", `${code}; return effect();`)(
-      { current: { getContainer: () => root, on() {}, off() {} } }, true, "map", "sido", [1], setOpen, layout,
+    const cleanup = new Function("map", "mapReady", "mode", "regionLevel", "markers", "layoutWeatherRegionCards", "requestAnimationFrame", "cancelAnimationFrame", "MutationObserver", "ResizeObserver", "document", `${code}; return effect();`)(
+      { current: { getContainer: () => root, on() {}, off() {} } }, true, "map", "sido", [1], layout,
       (callback: () => void) => { frames.push(callback); return frames.length; }, () => {}, Mutation, Resize, { activeElement: null },
     ) as () => void;
     try {
       frames.shift()!(); expect(offsets.get("--weather-region-y")).toBe("0px");
-      // 목록은 map container의 형제이므로 높이 변경은 관찰 대상에 포함됐을 때만 콜백을 보낸다.
+      // 요약은 map container의 형제이므로 높이 변경은 관찰 대상에 포함됐을 때만 콜백을 보낸다.
       controlTop = 300;
-      if (observed.has(access)) resized();
+      if (observed.has(control)) resized();
       expect(frames).toHaveLength(1); frames.shift()!();
       expect(Number.parseFloat(offsets.get("--weather-region-y")!)).toBeLessThan(0);
-      expect(setOpen).not.toHaveBeenCalled();
     } finally { cleanup(); }
   });
   it("portal 자식이 제거된 빈 marker host를 건너뛰고 남은 정상 카드의 측정과 배치를 유지한다", () => {
@@ -129,8 +135,8 @@ describe("지역 대표 카드의 화면 충돌", () => {
       style: { setProperty: validWrite } };
     const root = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 351, height: 400 }), querySelectorAll: () => [stale, valid], closest: () => null };
     const code = ts.transpileModule(`const effect = ${effect.getText(tree)}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-    const cleanup = new Function("map", "mapReady", "mode", "regionLevel", "markers", "setRegionListOpen", "layoutWeatherRegionCards", "requestAnimationFrame", "cancelAnimationFrame", "MutationObserver", "ResizeObserver", "document", `${code}; return effect();`)(
-      { current: { getContainer: () => root, on() {}, off() {} } }, true, "map", "sido", [1, 2], vi.fn(), layout,
+    const cleanup = new Function("map", "mapReady", "mode", "regionLevel", "markers", "layoutWeatherRegionCards", "requestAnimationFrame", "cancelAnimationFrame", "MutationObserver", "ResizeObserver", "document", `${code}; return effect();`)(
+      { current: { getContainer: () => root, on() {}, off() {} } }, true, "map", "sido", [1, 2], layout,
       (callback: () => void) => { frames.push(callback); return frames.length; }, () => {}, Observer, Observer, { activeElement: null },
     ) as () => void;
     try {
@@ -144,19 +150,34 @@ describe("지역 대표 카드의 화면 충돌", () => {
   });
 });
 
-describe("지도와 대체 목록의 같은 날씨 표시", () => {
+it("카탈로그가 같은 지점의 좌표를 바꾸면 이전 행정 도형을 표시하지 않는다", () => {
+  let expression: string | undefined;
+  function find(node: ts.Node) {
+    if (ts.isVariableDeclaration(node) && node.name.getText(tree) === "displayedBoundary") expression = node.initializer?.getText(tree);
+    ts.forEachChild(node, find);
+  }
+  find(tree);
+  if (!expression) throw new Error("실제 경계 선택 판정이 필요합니다");
+  const request = { latitude: 37, longitude: 127, level: "sigungu" };
+  expect(evaluateModelExpression(expression, { mode: "map", boundaryRequest: request, model: { detailOpen: true, selected: { latitude: 37, longitude: 127 } } })).toBe(request);
+  expect(evaluateModelExpression(expression, { mode: "map", boundaryRequest: request, model: { detailOpen: true, selected: { latitude: 37, longitude: 128 } } })).toBeNull();
+  expect(evaluateModelExpression(expression, { mode: "list", boundaryRequest: request, model: { detailOpen: true, selected: request } })).toBeNull();
+});
+
+describe("지도 마커의 날씨 표시", () => {
   const source = readFileSync(new URL("./vworld-map-view.tsx", import.meta.url), "utf8");
   const ast = ts.createSourceFile("map.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const node = ast.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === "WeatherMarkerLabel");
-  if (!node) throw new Error("지도와 목록에서 공유할 표시 컴포넌트가 필요합니다.");
+  if (!node) throw new Error("지도 마커 표시 컴포넌트가 필요합니다.");
   const code = ts.transpileModule(node.getText(ast), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
-  const label = new Function("require", "weatherConditionIcon", "weatherConditionLabel", `const exports = {}; ${code}; return exports.WeatherMarkerLabel;`)(
-    () => jsxRuntime, () => "?", () => "정보 없음",
+  const label = new Function("require", "weatherConditionIcon", "weatherConditionLabel", "abbreviateWeatherRegionName", `const exports = {}; ${code}; return exports.WeatherMarkerLabel;`)(
+    () => jsxRuntime, () => "?", () => "정보 없음", abbreviateWeatherRegionName,
   ) as (props: { temperature: number | null; condition: string; alertCount: number; regionLabel: string }) => React.ReactElement;
   it.each([null, 21.7])("온도%s의 결측/반올림·대표 지역명·미확인 상태·특보 수를 보존한다", temperature => {
     const html = renderToStaticMarkup(label({ temperature, condition: "unknown", alertCount: 2, regionLabel: "서울특별시 중구" }));
     expect(html).toContain(temperature === null ? "—" : "22°");
-    expect(html).toContain("서울특별시 중구"); expect(html).toContain("정보 없음"); expect(html).toContain("특보 2건");
+    expect(html).toContain("서울특별시 중구"); expect(html).toContain(">서울 중구</small>");
+    expect(html).toContain("정보 없음"); expect(html).toContain("특보 2건");
   });
 });
 describe("마커 모델 참조 보존", () => {
@@ -164,14 +185,15 @@ describe("마커 모델 참조 보존", () => {
     if (!markerMemo) throw new Error("marker 모델의 useMemo가 필요합니다.");
     const render = new Function(
       "regionLevel", "regional", "useMemo", "mapLocations", "selectedId", "summaries", "setSelectedId",
-      "markerState", "markerTemperature", "markerCondition", "markerRefreshRef", "providerFilter", "refreshToken", "kindFilter", "setDetailOpen", "requestAnimationFrame", "detailRef",
+      "markerState", "markerTemperature", "markerCondition", "setDetailOpen", "requestAnimationFrame", "detailRef",
+      "markerBoundaryLevel", "setBoundaryRequest", "setDetailCollapsed",
       ts.transpileModule("return " + markerMemo.getText(tree), {
         compilerOptions: { target: ts.ScriptTarget.ES2022 },
       }).outputText,
     );
     let previous: unknown[] | undefined;
     let value: unknown;
-    const useMemo = (factory: () => unknown, deps: unknown[]) => {
+    const memoize = (factory: () => unknown, deps: unknown[]) => {
       if (!previous || deps.some((dep, index) => !Object.is(dep, previous![index]))) {
         previous = deps;
         value = factory();
@@ -180,20 +202,23 @@ describe("마커 모델 참조 보존", () => {
     };
     const emptyRegions: unknown[] = [];
     const select = vi.fn();
+    const boundary = vi.fn();
+    const collapse = vi.fn();
     const locations = [
       { location_id: "a", name: "가", longitude: 127, latitude: 37 },
       { location_id: "b", name: "나", longitude: 128, latitude: 36 },
     ];
     const call = (selectedId = "a", summaries = {}, points = locations) => render(
-      null, emptyRegions, useMemo, points, selectedId, summaries, select,
+      null, emptyRegions, memoize, points, selectedId, summaries, select,
       () => ({ kind: "clear", label: "맑음" }),
       (summary: { temperature?: number } | undefined) => summary?.temperature ?? null,
-      (kind: string) => kind, { current: JSON.stringify([0, undefined, undefined]) }, undefined, 0, undefined, vi.fn(), vi.fn(), { current: null },
+      (kind: string) => kind, vi.fn(), vi.fn(), { current: null },
+      "sigungu", boundary, collapse,
     ) as Array<{
       id: string; selected: boolean; temperature: number | null;
       lngLat: number[]; title: string; onClick: () => void;
     }>;
-    return { call, locations, select };
+    return { call, locations, select, boundary, collapse };
   }
 
   it("상세·제공처 등 무관한 렌더는 같은 배열을 유지하고 summary 변경은 반영한다", () => {
@@ -215,6 +240,8 @@ describe("마커 모델 참조 보존", () => {
     expect(selected.map((marker) => marker.selected)).toEqual([false, true]);
     selected[1].onClick();
     expect(view.select).toHaveBeenCalledWith("b");
+    expect(view.collapse).toHaveBeenCalledWith(false);
+    expect(view.boundary).toHaveBeenCalledWith({ latitude: 36, longitude: 128, level: "sigungu" });
     const moved = view.call("b", summaries, [{ ...view.locations[1], name: "새 이름", longitude: 129 }]);
     expect(moved).not.toBe(selected);
     expect(moved[0].lngLat).toEqual([129, 36]);
@@ -234,6 +261,87 @@ describe("조회 실패의 미확인 상태", () => {
   });
 });
 
+function modelVariable(name: string): ts.VariableDeclaration | undefined {
+  let found: ts.VariableDeclaration | undefined;
+  const model = tree.statements.find(node => ts.isFunctionDeclaration(node)
+    && node.name?.text === "useWeatherMapModel");
+  function visit(node: ts.Node) {
+    if (found) return;
+    if (ts.isVariableDeclaration(node) && node.name.getText(tree) === name) found = node;
+    else ts.forEachChild(node, visit);
+  }
+  if (model) visit(model);
+  return found;
+}
+
+function evaluateModelExpression(expression: string, scope: Record<string, unknown>): unknown {
+  scope = { weatherSelectionLoading, boundaryForSelection, ...scope };
+  const code = ts.transpileModule(`return (${expression});`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  return new Function(...Object.keys(scope), code)(...Object.values(scope));
+}
+
+describe("대표 캐시 로딩 오류 회귀", () => {
+  const a = { location_id: "a", name: "A", longitude: 127, latitude: 37,
+    nx: null, ny: null, region_code: null, enabled: true, metadata: {},
+    sido_name: "경기도", sigungu_name: "수원시" };
+  const b = { ...a, location_id: "b", name: "B" };
+  const regionProjection = { ready: true, calculated_at: null, items: [
+    { level: "sido", region_key: "province", label: "경기도", member_count: 1, location: a },
+  ] };
+  const resolve = new Function(ts.transpileModule(
+    declaration("resolveSelection") + "\nreturn resolveSelection;",
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+  ).outputText)();
+  function selection(visibleLocations: typeof a[], state: Record<string, unknown>) {
+    const selected = modelVariable("selected")?.initializer;
+    if (!selected || !ts.isCallExpression(selected)) throw new Error("실제 선택 표현식이 필요합니다");
+    const scope = { regionProjection, visibleLocations, selectedId: "a", locations: [],
+      heldSourceLocations: visibleLocations, resolveSelection: resolve, ...state };
+    const loading = modelVariable("selectionLoading")?.initializer?.getText(tree)
+      ?? selected.arguments[2].getText(tree);
+    return evaluateModelExpression(selected.getText(tree), {
+      ...scope, selectionLoading: evaluateModelExpression(loading, scope),
+    });
+  }
+  it("필터 목록이 먼저 완료되면 전역 목록 대기 중에도 제외된 캐시 선택을 대체한다", () => {
+    expect(selection([b], { catalogLoading: true, sourceLoading: false,
+      needsSourceCatalog: true, catalogError: null, query: "" })).toBe(b);
+  });
+  it("전체 목록 실패 뒤에도 무필터 캐시 선택의 상세를 유지한다", () => {
+    expect(selection([], { catalogLoading: false, sourceLoading: false,
+      needsSourceCatalog: false, catalogError: "fixture failure", query: "" })).toBe(a);
+  });
+  it("전체 목록 실패 뒤에도 무필터 저배율의 캐시 대표를 표시한다", () => {
+    const expression = modelVariable("regional")?.initializer?.getText(tree);
+    if (!expression) throw new Error("실제 대표 memo가 필요합니다");
+    const evaluateMemo = (body: () => unknown) => body();
+    expect(evaluateModelExpression(expression, {
+      useMemo: evaluateMemo, weatherRepresentatives,
+      visibleLocations: [], mapViewport: { zoom: 7 }, initialCamera: { zoom: 6 },
+      regionLevel: "sido",
+      catalogLoading: false, needsSourceCatalog: false, query: "", regionProjection,
+      catalogError: "fixture failure",
+    })).toEqual([{ location: a, label: "경기도" }]);
+  });
+  it("같은 행정 단계의 작은 줌 변화는 대표 위치를 다시 구성하지 않는다", () => {
+    const expression = modelVariable("regional")?.initializer?.getText(tree);
+    if (!expression) throw new Error("실제 대표 memo가 필요합니다");
+    let previous: unknown[] | undefined; let value: unknown;
+    const memoize = (factory: () => unknown, deps: unknown[]) => {
+      if (!previous || deps.some((item, index) => item !== previous![index])) { value = factory(); previous = deps; }
+      return value;
+    };
+    const visibleLocations = [a];
+    const scope = { useMemo: memoize, weatherRepresentatives, visibleLocations, regionLevel: "sido", catalogLoading: false,
+      catalogError: null, needsSourceCatalog: false, query: "", regionProjection: null, initialCamera: { zoom: 6 } };
+    const first = evaluateModelExpression(expression, { ...scope, mapViewport: { zoom: 6.5 } });
+    expect(evaluateModelExpression(expression, { ...scope, mapViewport: { zoom: 7.9 } })).toBe(first);
+    expect(evaluateModelExpression(expression, { ...scope, regionLevel: "sigungu", mapViewport: { zoom: 8 } })).not.toBe(first);
+  });
+});
+
 function declaration(name: string) {
   const node = tree.statements.find((statement) => (ts.isFunctionDeclaration(statement) && statement.name?.text === name)
     || (ts.isVariableStatement(statement) && statement.declarationList.declarations.some((item) => item.name.getText(tree) === name)));
@@ -246,7 +354,7 @@ function effectWith(deps: string, names: string[], prelude: string[] = []) {
   let found: ts.ArrowFunction | undefined;
   function find(node: ts.Node) {
     if (ts.isCallExpression(node) && node.expression.getText(tree) === "useEffect"
-      && node.arguments[1]?.getText(tree) === deps) found = node.arguments[0] as ts.ArrowFunction;
+      && node.arguments[1]?.getText(tree).replace(/\s+/g, "").replace(/,]/g, "]") === deps.replace(/\s+/g, "")) found = node.arguments[0] as ts.ArrowFunction;
     ts.forEachChild(node, find);
   }
   find(tree);
@@ -259,13 +367,13 @@ function effectWith(deps: string, names: string[], prelude: string[] = []) {
 }
 
 describe("필터 변경 중 선택·상세·카메라 보존", () => {
-  const reconcile = effectWith("[catalogLoading, selectedId, sourceLoading, visibleLocations]", [
-    "catalogLoading", "sourceLoading", "visibleLocations", "selectedId", "setSelectedId",
-    "setDetailOpen", "automaticSelectionRef",
+  const reconcile = effectWith("[selectionLoading, selectedId, visibleLocations, regionProjection?.ready]", [
+    "selectionLoading", "visibleLocations", "selectedId", "setSelectedId",
+    "setDetailOpen", "automaticSelectionRef", "regionProjection",
   ]);
-  function run(visibleLocations: { location_id: string }[], selectedId: string, sourceLoading = false) {
+  function run(visibleLocations: { location_id: string }[], selectedId: string, sourceLoading = false, regionalReady = false) {
     const view = { setSelectedId: vi.fn(), setDetailOpen: vi.fn(), automaticSelectionRef: { current: null as string | null } };
-    reconcile(false, sourceLoading, visibleLocations, selectedId, view.setSelectedId, view.setDetailOpen, view.automaticSelectionRef);
+    reconcile(sourceLoading, visibleLocations, selectedId, view.setSelectedId, view.setDetailOpen, view.automaticSelectionRef, { ready: regionalReady });
     return view;
   }
 
@@ -286,6 +394,8 @@ describe("필터 변경 중 선택·상세·카메라 보존", () => {
     const initial = run([{ location_id: "b" }], "");
     expect(initial.setSelectedId).toHaveBeenCalledWith("b");
     expect(initial.automaticSelectionRef.current).toBeNull();
+    const afterRegionalMap = run([{ location_id: "b" }], "", false, true);
+    expect(afterRegionalMap.automaticSelectionRef.current).toBe("b");
     const empty = run([], "a");
     expect(empty.setSelectedId).toHaveBeenCalledWith("");
     expect(empty.setDetailOpen).toHaveBeenCalledWith(false);

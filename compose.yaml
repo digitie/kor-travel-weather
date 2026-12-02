@@ -70,6 +70,10 @@ x-dagster-environment: &dagster-environment
   KOR_TRAVEL_WEATHER_RETENTION_DAYS: ${KOR_TRAVEL_WEATHER_RETENTION_DAYS:-2}
   KOR_TRAVEL_WEATHER_RETENTION_AHEAD_DAYS: ${KOR_TRAVEL_WEATHER_RETENTION_AHEAD_DAYS:-7}
   KOR_TRAVEL_WEATHER_SHORT_FORECAST_RETENTION_BUDGET_SECONDS: ${KOR_TRAVEL_WEATHER_SHORT_FORECAST_RETENTION_BUDGET_SECONDS:-150}
+  # ADR-107 상세 상태 writer. 비우면 writer schedule이 run을 만들지 않는다
+  # (docs/runbooks/detail-state-valkey.md).
+  KOR_TRAVEL_WEATHER_VALKEY_URL: ${KOR_TRAVEL_WEATHER_VALKEY_URL:-}
+  KOR_TRAVEL_WEATHER_VALKEY_PASSWORD: ${KOR_TRAVEL_WEATHER_VALKEY_PASSWORD:-}
 
 services:
   db:
@@ -120,6 +124,10 @@ services:
       KOR_TRAVEL_WEATHER_ADMIN_TOKEN: ${KOR_TRAVEL_WEATHER_ADMIN_TOKEN:?set KOR_TRAVEL_WEATHER_ADMIN_TOKEN in .env}
       KOR_TRAVEL_WEATHER_METRICS_TOKEN: ${KOR_TRAVEL_WEATHER_METRICS_TOKEN:?set KOR_TRAVEL_WEATHER_METRICS_TOKEN in .env}
       KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY: ${KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY:-}
+      # ADR-107 상세 읽기 token과 Valkey. 비우면 /v1/service/weather/*는 404, 상세는 DB에서 읽는다.
+      KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN: ${KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN:-}
+      KOR_TRAVEL_WEATHER_VALKEY_URL: ${KOR_TRAVEL_WEATHER_VALKEY_URL:-}
+      KOR_TRAVEL_WEATHER_VALKEY_PASSWORD: ${KOR_TRAVEL_WEATHER_VALKEY_PASSWORD:-}
       KOR_TRAVEL_WEATHER_CORS_ORIGINS: '${KOR_TRAVEL_WEATHER_CORS_ORIGINS:-["https://weather.digitie.mywire.org","http://127.0.0.1:14105"]}'
       KOR_TRAVEL_WEATHER_API_BASE_URL: ${KOR_TRAVEL_WEATHER_API_BASE_URL:-https://weather-api.digitie.mywire.org}
       KOR_TRAVEL_WEATHER_DATA_GO_KR_SERVICE_KEY: ${KOR_TRAVEL_WEATHER_DATA_GO_KR_SERVICE_KEY:-}
@@ -146,6 +154,13 @@ services:
       # 두 실행 표면이 같은 승인 파일을 읽는다. 활성화는 수용 gate 이후 별도 수행한다.
       KOR_TRAVEL_WEATHER_SERVICE_EXPORTS_ENABLED: ${KOR_TRAVEL_WEATHER_SERVICE_EXPORTS_ENABLED:-false}
       KOR_TRAVEL_WEATHER_SERVICE_EXPORT_ARTIFACT_ROOT: /var/lib/kor-travel-weather/exports
+      # Map 표준 프로필 사전 구성(호출 검토 A3). API 요청 경로와 dagster-code-server builder가 같은
+      # 값을 받아야 한다(끄면 둘 다 꺼진다). 기본값은 settings.py와 같은 true다.
+      KOR_TRAVEL_WEATHER_SERVICE_EXPORT_PREBUILD_ENABLED: ${KOR_TRAVEL_WEATHER_SERVICE_EXPORT_PREBUILD_ENABLED:-true}
+      # 시작 직후 관리 지도 읽기 경로를 한 번 데우는 읽기 전용 warmup(최대30초, 포트는 바로 연다).
+      # 진행 상태는 GET /ready가 보인다. 코드 기본값도 production에서 켜짐이지만 명시해 둔다.
+      # 끄려면 .env에 false를 둔다.
+      KOR_TRAVEL_WEATHER_API_PREWARM_ENABLED: ${KOR_TRAVEL_WEATHER_API_PREWARM_ENABLED:-true}
     volumes:
       - type: volume
         source: weather-export-artifacts
@@ -238,8 +253,10 @@ services:
       KOR_TRAVEL_WEATHER_SERVICE_EXPORT_ARTIFACT_ROOT: /var/lib/kor-travel-weather/exports
       # publisher sensor 예산과 artifact GC(delete|dry_run|off). 기본값은 settings.py에 있다.
       KOR_TRAVEL_WEATHER_SERVICE_EXPORT_PUBLISHER_BUDGET_SECONDS: ${KOR_TRAVEL_WEATHER_SERVICE_EXPORT_PUBLISHER_BUDGET_SECONDS:-30}
-      KOR_TRAVEL_WEATHER_SERVICE_EXPORT_ARTIFACT_GC: ${KOR_TRAVEL_WEATHER_SERVICE_EXPORT_ARTIFACT_GC:-dry_run}
+      KOR_TRAVEL_WEATHER_SERVICE_EXPORT_ARTIFACT_GC: ${KOR_TRAVEL_WEATHER_SERVICE_EXPORT_ARTIFACT_GC:-delete}
       KOR_TRAVEL_WEATHER_SERVICE_EXPORT_ARTIFACT_RETENTION_HOURS: ${KOR_TRAVEL_WEATHER_SERVICE_EXPORT_ARTIFACT_RETENTION_HOURS:-24}
+      # 사전 구성 builder job(:23·:38). api 서비스와 같은 값이어야 한다.
+      KOR_TRAVEL_WEATHER_SERVICE_EXPORT_PREBUILD_ENABLED: ${KOR_TRAVEL_WEATHER_SERVICE_EXPORT_PREBUILD_ENABLED:-true}
     expose:
       - "14106"
       - "14103"
@@ -464,6 +481,9 @@ services:
       # session-only; Basic Auth is reserved for the Dagster gateway.
       WEATHER_UI_PASSWORD_HASH: ${WEATHER_UI_PASSWORD_HASH:-}
       WEATHER_UI_SESSION_SECRET: ${WEATHER_UI_SESSION_SECRET:?set WEATHER_UI_SESSION_SECRET in .env}
+      # 세션 폐기 확인의 active 판정을 프로세스 메모리에 재사용하는 초(0이면 끔, GET/HEAD만).
+      # 다른 replica에서 한 로그아웃은 읽기에 최대 이 시간만큼 늦게 반영된다. write는 매번 확인한다.
+      WEATHER_UI_SESSION_CHECK_CACHE_SECONDS: ${WEATHER_UI_SESSION_CHECK_CACHE_SECONDS:-10}
       # Enable only when the front proxy strips and rewrites forwarding headers.
       WEATHER_UI_TRUST_PROXY: ${WEATHER_UI_TRUST_PROXY:-false}
       # CSRF accepts browser Origins only from this explicit public allowlist.
@@ -472,6 +492,19 @@ services:
       WEATHER_UI_PUBLIC_ORIGIN: ${WEATHER_UI_PUBLIC_ORIGIN:-http://127.0.0.1:14105}
     ports:
       - "127.0.0.1:14105:14105"
+    healthcheck:
+      # 자격증명 없이 /login만 GET한다(세션 cookie가 없으면 API를 부르지 않는다). 첫 점검이
+      # Next route 모듈과 middleware를 올려 두어 첫 사용자 요청의 적재 비용을 줄인다.
+      # redirect를 따라가지 않고 200만 정상으로 본다.
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:14105/login',{redirect:'manual',signal:AbortSignal.timeout(4000)}).then((r)=>process.exit(r.status===200?0:1),()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
 
 volumes:
   weather-postgres:

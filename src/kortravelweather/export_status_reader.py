@@ -81,7 +81,8 @@ def _max_age(dataset: str) -> timedelta:
                    "krex_restarea_weather"}:
         return timedelta(hours=36)
     if dataset == "kma_mid_forecast":
-        return timedelta(hours=18)
+        # source_max_age와 같은 값(2026-11-27부터 하루 1회 18시 발표).
+        return timedelta(hours=30)
     if dataset == "kma_short_forecast":
         return timedelta(hours=6)
     if dataset in {"kma_ultra_short_nowcast", "kma_ultra_short_forecast"}:

@@ -27,11 +27,17 @@ TEST_DATABASE_URL = os.environ.get(
     "postgresql+psycopg://weather:weather@127.0.0.1:15432/weather_test",
 )
 
+# 원천이 보내는 키 집합은 갖추고(형식 변경 검사), 값은 둘만 채워 위치당 fact 2개를 유지한다.
 _PAYLOAD = {
     "current": {
         "time": "2026-08-30T03:00:00Z",
         "temperature_2m": 25,
         "relative_humidity_2m": 50,
+        "apparent_temperature": None,
+        "precipitation": None,
+        "wind_speed_10m": None,
+        "wind_direction_10m": None,
+        "weather_code": None,
     }
 }
 

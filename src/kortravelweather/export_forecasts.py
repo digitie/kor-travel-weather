@@ -2,7 +2,9 @@
 
 import json
 from collections import defaultdict
+from copy import copy
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -17,10 +19,14 @@ from .export_capacity import (
     bounded_manifest_digest,
     read_generation_refs,
 )
+from .export_database_artifacts import MAX_ARTIFACT_READ_BYTES
 from .export_heads import ScopeDescriptor, _digest
-from .export_inventory_selection import approved_source_selection, catalog_source_projection
+from .export_inventory_selection import catalog_source_projection
+from .export_read_window import ArtifactReadWindow, forecast_candidates
 from .export_snapshots import (
+    MAX_PAGE_ARTIFACTS,
     MAX_PAGE_BYTES,
+    MAX_PAGE_SCOPES,
     MAX_SNAPSHOT_LOCATIONS,
     PAGE_META_RESERVE,
     ExportCursorInvalid,
@@ -30,14 +36,23 @@ from .export_snapshots import (
     ensure_snapshot_files,
     snapshot_expires_at,
 )
+from .read_performance import measured_stage, read_stage
+
+MAX_PAGE_INPUT_BYTES = MAX_ARTIFACT_READ_BYTES
 
 
 def _freshness(heads, now):
-    """snapshot meta의 수집·revision 시각. 신선도 창 안 승인만 센다(없으면 전체)."""
+    """snapshot meta의 수집·revision 시각. 신선도 창 안 승인만 센다(없으면 전체).
+
+    승인 inventory head는 ``dataset_key``로 원천별 창을 쓴다. 예전 head 경로는 원천을 싣지 않아
+    공통 창이다.
+    """
     from .export_inventory_selection import counts_for_freshness
 
     heads = list(heads)
-    fresh = [h for h in heads if counts_for_freshness(h.source_collected_at, now)] or heads
+    fresh = [h for h in heads if counts_for_freshness(
+        h.source_collected_at, now, dataset=getattr(h, "dataset_key", None),
+    )] or heads
     return {
         "source_collected_at": min(h.source_collected_at for h in fresh),
         "data_revision_at": min(h.data_revision_at for h in fresh),
@@ -83,6 +98,19 @@ class FrozenForecastExports(FrozenCurrentExports):
                 self.selection["provider_signature"] = _digest(self.current_providers)
         self.resource = f"forecasts:{style}:{_digest(self.selection)}"
 
+    def _catalog_source(self, catalog):
+        # KMA 단기/초단기 anchor는 좌표와 grid만 쓴다. SDK/mid JSON은 그대로 둔다.
+        expected = {("python-kma-api", self.dataset)}
+        if (
+            self.source_inventory and self.style in {"short", "ultra_short"}
+            and self.current_providers == ("python-kma-api",)
+            and set(self.expected_sources) == expected
+            and set(self.optional_sources).issubset(expected)
+        ):
+            return catalog, []
+        return catalog_source_projection(catalog)
+
+    @measured_stage("freeze")
     def _freeze_forecasts(self):
         now = datetime.now(UTC)
         anchor = now.replace(minute=0, second=0, microsecond=0)
@@ -101,7 +129,7 @@ class FrozenForecastExports(FrozenCurrentExports):
                 raise ExportCursorInvalid("아직 발급되지 않은 publication watermark입니다.")
             catalog = self.heads.metadata.tables["weather_locations"]
             source_from, source_columns = (
-                catalog_source_projection(catalog) if self.source_inventory else (catalog, [])
+                self._catalog_source(catalog) if self.source_inventory else (catalog, [])
             )
             roster = c.execute(
                 select(
@@ -345,31 +373,36 @@ class FrozenForecastExports(FrozenCurrentExports):
         return self._page_guarded(limit=limit, cursor=cursor)
 
     def _page_guarded(self, *, limit, cursor):
+        fresh_health = None
         if cursor:
             state = self._decode(cursor)
             if state["r"] != self.resource or state["l"] != limit:
                 raise ExportCursorInvalid("예보 style/since/limit은 cursor 도중 바꿀 수 없습니다.")
-            with self.heads._transaction() as s:
-                row = (
-                    s.execute(
-                        select(self.snapshots).where(self.snapshots.c.snapshot_id == state["s"])
-                    )
-                    .mappings()
-                    .one_or_none()
-                )
+            row = self._read_cursor_snapshot(state["s"])
             if row is None or row["expires_at"] <= datetime.now(UTC):
                 raise ExportSnapshotExpired("예보 cursor가 만료됐습니다.")
-            frozen = dict(row)
+            frozen = self._renew_reused(dict(row, _reused=True))
         else:
             def issue():
+                self._fresh_forecast_health = None
+                capture = getattr(self, "_capture_forecast_health", False)
+                self._capture_forecast_health = capture or (
+                    getattr(self, "revalidate_first_page", False)
+                    and self.style in {"short", "ultra_short"}
+                )
                 try:
                     return self._freeze_forecasts()
                 except ExportCapacityExceeded:
+                    self._fresh_forecast_health = None
                     return self._capacity_fallback(self._previous_forecasts())
                 except ExportSnapshotUnavailable:
+                    self._fresh_forecast_health = None
                     return self._previous_forecasts()
+                finally:
+                    self._capture_forecast_health = capture
 
             frozen = ensure_snapshot_files(self.artifacts, issue)
+            fresh_health = self._fresh_forecast_health
             frozen = self._renew_reused(frozen)
             state = {
                 "v": 1,
@@ -380,16 +413,26 @@ class FrozenForecastExports(FrozenCurrentExports):
                 "p": 0,
             }
         manifest, now = frozen["manifest"], datetime.now(UTC)
+        read_started = monotonic()
         if manifest["selection"] != self.selection:
             raise ExportCursorInvalid("cursor의 예보 selection이 다릅니다.")
+        self.reuse_snapshot = (frozen["snapshot_id"], frozen["manifest_digest"])
+        self.reuse_generations.update(scope["generation_id"] for scope in manifest["scopes"])
+        self.reuse_namespaces.update(scope["namespace"] for scope in manifest["scopes"])
         self._expired_omitted = False
         output, more = self._page_items(manifest, state, limit, now)
+        targets = [datetime.fromisoformat(target)
+                   for item in output for target in item["target_at"]]
+        # wall/monotonic을 payload 읽기 전에 묶어 느린 생성이 실제 경계를 뒤로 밀지 않게 한다.
+        boundary = min([frozen["expires_at"], *targets])
+        self.page_valid_until = read_started + max(0, (boundary - now).total_seconds())
         stale = (
             self._expired_omitted
             or bool(manifest.get("capacity_limited"))
-            or self._health(manifest, frozen, now)
+            or self._health_after_freeze(manifest, frozen, now, fresh_health)
         )
         status = "stale" if stale else "ok"
+        self.cached_source_status = status
         page = {
             "items": output,
             "meta": {
@@ -408,6 +451,56 @@ class FrozenForecastExports(FrozenCurrentExports):
         etag = 'W/"' + _digest([frozen["snapshot_id"], cursor, limit, status, output]) + '"'
         return page, etag
 
+    def validate_cached_first_page(self, cached):
+        """첫 조건부 페이지도 새 승인/실패를 즉시 확인하되 immutable payload는 재독하지 않는다."""
+        from .export_page_cache import PageReuseExpired
+
+        fresh = copy(self)
+        fresh.reuse_generations, fresh.reuse_namespaces, fresh.reuse_artifacts = set(), set(), set()
+        fresh.selection_deadline = fresh.reuse_snapshot = fresh.reuse_liveness = None
+        fresh.begin_page_reuse()
+        fresh._capture_forecast_health = True
+        def issue():
+            fresh._fresh_forecast_health = None
+            try:
+                return fresh._freeze_forecasts()
+            except ExportCapacityExceeded:
+                fresh._fresh_forecast_health = None
+                return fresh._capacity_fallback(fresh._previous_forecasts())
+            except ExportSnapshotUnavailable:
+                fresh._fresh_forecast_health = None
+                return fresh._previous_forecasts()
+
+        with read_stage("metadata"):
+            frozen = ensure_snapshot_files(fresh.artifacts, issue)
+            if (frozen["snapshot_id"], frozen["manifest_digest"]) != cached.reuse_snapshot:
+                raise PageReuseExpired()
+            now = datetime.now(UTC)
+            stale = fresh._health_after_freeze(
+                frozen["manifest"], frozen, now, fresh._fresh_forecast_health,
+            )
+        status = "stale" if (stale or cached._expired_omitted
+                             or frozen["manifest"].get("capacity_limited")) else "ok"
+        if status != cached.cached_source_status:
+            raise PageReuseExpired()
+        # 새 source/health 판정 뒤에도 기존 본문의 snapshot·삭제 epoch·실제 ref를 모두 검산한다.
+        # cached 자체를 갱신하지 않아 실패/경합/만료에서 이전 proof 수명을 연장하지 않는다.
+        proof = copy(cached)
+        proof.selection_checked_after = fresh.selection_checked_after
+        proof.reuse_wall_started = fresh.reuse_wall_started
+        proof.selection_deadline = fresh.selection_deadline
+        proof.validate_reusable_page()
+        return proof
+
+    def _health_after_freeze(self, manifest, frozen, now, health):
+        # 같은 요청의 RR freeze에서 모든 위치·head/owner/run/cohort를 이미 확인했다.
+        # 본문 생성 뒤 실제 clock이 경계를 넘거나 fallback이면 기존 전체 health로 돌아간다.
+        checked_now = datetime.now(UTC)
+        if (health is not None and health[0] is not None and checked_now >= health[0]
+                and (health[1] is None or checked_now < health[1])):
+            return health[2]
+        return self._health(manifest, frozen, now)
+
     def _prepare_manifest(self, manifest):
         """특수 source 조합도 완결을 검증한 뒤 불변 manifest로 보존한다."""
         return manifest
@@ -418,7 +511,17 @@ class FrozenForecastExports(FrozenCurrentExports):
         scopes = manifest["scopes"]
         if state["g"] > len(scopes):
             raise ExportCursorInvalid("cursor 위치가 올바르지 않습니다.")
+        scope_reads, artifact_reads = 0, 0
+        # forecast는 evidence 등 미출력 필드의 mutable 복사가 필요 없다.
+        # DB reader는 projection 전에 chunk 전체의 무결성과 JSON 형식을 검증한다.
+        artifact_window = ArtifactReadWindow(self.artifacts, fields=(
+            "provider", "forecast_style", "location_id", "target_at",
+            "metric_key", "value_number", "value_text", "known_at",
+        ), max_bytes=MAX_PAGE_INPUT_BYTES)
         while state["g"] < len(scopes):
+            if scope_reads >= MAX_PAGE_SCOPES or len(output) >= limit:
+                return output, True
+            scope_reads += 1
             scope = scopes[state["g"]]
             if self.since and datetime.fromisoformat(scope["published_at"]) <= self.since:
                 state["g"], state["p"] = state["g"] + 1, 0
@@ -426,8 +529,6 @@ class FrozenForecastExports(FrozenCurrentExports):
             keys = scope["location_ids"]
             if state["p"] > len(keys):
                 raise ExportCursorInvalid("cursor 위치가 올바르지 않습니다.")
-            # 하나의 chunk를 최대 한 번 읽고 그 안의 소수 위치만 묶는다.
-            # chunk당 <=5,000 point이며 전체 격자 값을 유지하지 않는다.
             cached_ref, cached = None, None
             while state["p"] < len(keys):
                 key = keys[state["p"]]
@@ -437,13 +538,26 @@ class FrozenForecastExports(FrozenCurrentExports):
                         "위치가 단일 bounded chunk에 있지 않습니다."
                     )
                 ref = refs[0]
+                if len(output) >= limit:
+                    return output, True
                 if cached_ref != ref["artifact_digest"]:
+                    if (artifact_reads >= MAX_PAGE_ARTIFACTS
+                            or not artifact_window.can_read(ref)):
+                        return output, True
+                    # 같은 scope 안에서도 현재 ref부터 소진된 window를 보충한다.
+                    artifact_window.prepare(
+                        ref,
+                        lambda scope_reads=scope_reads: forecast_candidates(
+                            scopes, state["g"], state["p"], locations=limit - len(output),
+                            max_scopes=MAX_PAGE_SCOPES - scope_reads + 1, since=self.since,
+                        ), remaining_reads=MAX_PAGE_ARTIFACTS - artifact_reads,
+                    )
+                    artifact_reads += 1
+                    self.reuse_artifacts.add((
+                        ref["artifact_digest"], ref["byte_count"], ref["point_count"],
+                    ))
                     cached = defaultdict(list)
-                    for point in self.artifacts.read_shared(
-                        ref["artifact_digest"],
-                        byte_count=ref["byte_count"],
-                        point_count=ref["point_count"],
-                    ):
+                    for point in artifact_window.read(ref):
                         if (
                             point["provider"] != scope.get("provider", "python-kma-api")
                             or point["forecast_style"]
@@ -585,17 +699,23 @@ class FrozenForecastExports(FrozenCurrentExports):
         )
 
     def _inventory_forecast_health(self, manifest, frozen, now):
-        from .export_artifacts import ExportArtifactError
+        from .export_artifacts import ExportArtifactError, ExportGuardTimeout
         from .export_inventory_selection import counts_for_freshness, source_max_age
 
         stale = bool(manifest.get("unconfirmed_sources"))
         stale |= any(
             now - datetime.fromisoformat(scope[key]) > source_max_age(scope["dataset_key"])
             for scope in manifest["scopes"]
-            if counts_for_freshness(datetime.fromisoformat(scope["source_collected_at"]), now)
+            if counts_for_freshness(
+                datetime.fromisoformat(scope["source_collected_at"]), now,
+                dataset=scope["dataset_key"],
+            )
             for key in ("source_collected_at", "data_revision_at")
         ) or not any(
-            counts_for_freshness(datetime.fromisoformat(scope["source_collected_at"]), now)
+            counts_for_freshness(
+                datetime.fromisoformat(scope["source_collected_at"]), now,
+                dataset=scope["dataset_key"],
+            )
             for scope in manifest["scopes"]
         )
         with (
@@ -606,7 +726,7 @@ class FrozenForecastExports(FrozenCurrentExports):
         ):
             c.execute(text("SET LOCAL statement_timeout = '5s'"))
             catalog = self.heads.metadata.tables["weather_locations"]
-            source_from, source_columns = catalog_source_projection(catalog)
+            source_from, source_columns = self._catalog_source(catalog)
             locations = c.execute(select(
                 catalog.c.location_id, catalog.c.latitude, catalog.c.longitude,
                 catalog.c.nx, catalog.c.ny, *source_columns,
@@ -616,16 +736,20 @@ class FrozenForecastExports(FrozenCurrentExports):
             if len(locations) > MAX_SNAPSHOT_LOCATIONS:
                 return True
             try:
-                selected = approved_source_selection(
-                    c, self.heads.metadata, locations,
-                    expected=self.expected_sources, optional=self.optional_sources,
-                )
+                # cursor 페이지는 앱 공용 승인 선택(최대 60초, #215)을 쓴다.
+                # 예전에는 페이지마다 전체 선택을 다시 계산했다
+                # (odroid 2026-11-10 6~16초/페이지).
+                selected = self._approved_selection(c, locations)
                 stale |= selected.unconfirmed
                 actual = {(scope.descriptor.namespace, scope.location_ids)
                           for scope in selected.scopes}
                 wanted = {(scope["namespace"], tuple(scope["location_ids"]))
                           for scope in manifest["scopes"]}
                 stale |= actual != wanted
+            except ExportGuardTimeout:
+                # 공용 캐시의 대기·수명 초과는 current와 같이 503이다
+                # (stale로 숨기지 않는다).
+                raise
             except (ExportArtifactError, KeyError, ValueError, TypeError):
                 stale = True
         return stale
