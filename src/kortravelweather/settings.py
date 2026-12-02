@@ -217,6 +217,26 @@ class WeatherSettings(BaseSettings):
         default=None,
         validation_alias="KOR_TRAVEL_WEATHER_METRICS_TOKEN",
     )
+    # ADR-107 소비자 상세 읽기(``/v1/service/weather/*``) 전용 읽기 token. admin token과 다른
+    # 값이어야 하고 admin token으로는 이 표면을 열 수 없다. 비우면 production에서 그 표면은 404다.
+    service_read_token: SecretStr | None = Field(
+        default=None,
+        validation_alias="KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN",
+    )
+    # ADR-107 상세 상태 캐시. ``redis://``·``rediss://`` URL(``redis://127.0.0.1:12204/0``).
+    # 비밀번호는 URL에 넣거나 아래 별도 변수로 준다(별도 변수가 이긴다). 비우면 writer는
+    # 돌지 않고 API는 DB에서 읽는다.
+    valkey_url: SecretStr | None = Field(
+        default=None, validation_alias="KOR_TRAVEL_WEATHER_VALKEY_URL",
+    )
+    valkey_password: SecretStr | None = Field(
+        default=None, validation_alias="KOR_TRAVEL_WEATHER_VALKEY_PASSWORD",
+    )
+    # API의 Valkey 왕복 하나(연결·응답)의 상한(초). 넘으면 그 요청은 DB에서 읽는다.
+    valkey_timeout_seconds: float = Field(
+        default=0.5, gt=0, le=10,
+        validation_alias="KOR_TRAVEL_WEATHER_VALKEY_TIMEOUT_SECONDS",
+    )
     data_go_kr_service_key: SecretStr | None = Field(
         default=None, validation_alias="KOR_TRAVEL_WEATHER_DATA_GO_KR_SERVICE_KEY"
     )
@@ -685,6 +705,9 @@ class WeatherSettings(BaseSettings):
         "admin_token",
         "credential_encryption_key",
         "metrics_token",
+        "service_read_token",
+        "valkey_url",
+        "valkey_password",
         "data_go_kr_service_key",
         "airkorea_api_key",
         "krex_api_key",
@@ -751,6 +774,36 @@ class WeatherSettings(BaseSettings):
                 f"{METRICS_TOKEN_MIN_LENGTH}자 이상의 admin token과 다른 무작위 값을 "
                 "설정해야 합니다."
             )
+        return value
+
+    def require_service_read_token(self) -> str | None:
+        """상세 읽기 token. 없으면 None(production 표면은 404, development는 열림).
+
+        production에서 값이 있으면 길이·약한 값·admin/metrics token과의 중복을 거부한다 — 같은
+        값이면 읽기 소비자가 admin 표면까지 열 수 있다.
+        """
+        value = (
+            self.service_read_token.get_secret_value().strip()
+            if self.service_read_token else ""
+        )
+        if not value:
+            return None
+        if self.is_production:
+            normalized = value.lower().replace("_", "-").replace(" ", "-")
+            others = {
+                secret.get_secret_value().strip()
+                for secret in (self.admin_token, self.metrics_token) if secret is not None
+            }
+            if (
+                len(value) < ADMIN_TOKEN_MIN_LENGTH
+                or normalized in _WEAK_ADMIN_TOKENS
+                or value in others
+            ):
+                raise RuntimeError(
+                    "production에서는 KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN에 "
+                    f"{ADMIN_TOKEN_MIN_LENGTH}자 이상의 admin·metrics token과 다른 무작위 값을 "
+                    "설정해야 합니다."
+                )
         return value
 
     def require_credential_encryption_key(self) -> str:

@@ -24,6 +24,8 @@ dependencies = [
   "uvicorn[standard]==0.54.0",
   "cryptography>=42",
   "prometheus-client>=0.20,<1",
+  # ADR-107 소비자 상세 상태 캐시(Valkey, Redis 프로토콜 호환). Map ADR-114와 같은 client다.
+  "redis>=7.1,<8",
   "python-kma-api @ git+https://github.com/digitie/python-kma-api.git@8995d870a125f1d7bef72e269499dfa0ef48d02e",
   "python-airkorea-api",
   "python-khoa-api @ git+https://github.com/digitie/python-khoa-api.git@9c952bb8613472ccd4e532d1267680ab23d66dbd",
