@@ -186,6 +186,7 @@ class KrexResource(ConfigurableResource):
                 "python-krex-api", settings=runtime, repository=repository
             ),
             timeout=runtime.provider_http_timeout_seconds,
+            schema_drift=runtime.schema_drift_mode,
         )
 
 

@@ -34,9 +34,16 @@ groups:
 
       # 원천 응답 형식 변경(schema drift). 한 번이라도 보이면 원천이 필드를 바꿨다는 뜻이라
       # `for:` 없이 바로 울린다 — 격리된 한 위치·격자, warn 모드로 게시된 응답도 센다.
+      # 두 번째 갈래: 형식 변경으로 run이 실패한 상태(ktw_sync_failing의 cause가
+      # *SchemaDriftError)가 이어지는 동안은 counter 창과 무관하게 켜져 있다 — 지역 원천처럼
+      # 하루 몇 번 도는 수집이 실패를 이어가도 매시 울렸다 풀렸다 하지 않는다.
       - alert: KorTravelWeatherProviderSchemaDrift
         expr: |
-          sum by (provider, dataset) (increase(ktw_provider_schema_drift_total[30m])) > 0
+          (sum by (provider, dataset) (increase(ktw_provider_schema_drift_total[30m])) > 0)
+          or
+          (max by (provider, dataset) (ktw_sync_failing{job="kor-travel-weather-api",cause=~".*SchemaDriftError.*"}) == 1)
+        # scrape 하나가 빠져도(상태 조회 5초 timeout, API 재시작) 풀렸다 다시 울리지 않게 한다.
+        keep_firing_for: 15m
         labels:
           severity: warning
         annotations:
@@ -82,15 +89,33 @@ groups:
           summary: "weather_values retention has not dropped a day for two nights"
           description: "The oldest dated weather_values partition is {{ $value }} days old; RETENTION_DAYS is 7 and the nightly weather_retention_job keeps it at 7-8. Check that job's runs: deferred or overdue partitions are listed in its metadata."
 
+      # 상태 경보: provider/dataset의 가장 최근에 끝난 run이 failed·partial인 동안 켜져 있다
+      # (API가 weather_sync_runs에서 매 scrape 계산하는 ktw_sync_failing). 같은 원인이 이어지면
+      # 한 번 울리고 그대로 머문다. 원인 서명(cause)이 바뀌면 다른 series라 새로 울리고, 성공
+      # run이 끝나면 풀린다. 예전 counter 증가 규칙은 매시 실패마다 울렸다 풀렸다 했다.
       - alert: KorTravelWeatherSyncFailed
         expr: |
-          sum(increase(ktw_sync_runs_finished_total{status=~"failed|partial"}[15m])) > 0
+          max by (provider, dataset, cause) (ktw_sync_failing{job="kor-travel-weather-api"}) == 1
         for: 5m
+        # scrape 하나가 빠져 series가 잠깐 없어도(상태 조회 5초 timeout, API 재시작) 풀렸다 다시
+        # 울리지 않는다. 대가: 성공·원인 변경 뒤 옛 경보가 15분 더 켜져 있다. Prometheus ≥2.42
+        # (운영 Manager 2.53.1·3.5.0).
+        keep_firing_for: 15m
         labels:
           severity: warning
         annotations:
           summary: "A weather sync run failed or was partial"
-          description: "Inspect the sync-run catalog and provider coverage before the next hourly run."
+          description: "The latest {{ $labels.provider }}/{{ $labels.dataset }} sync run ended failed or partial (cause {{ $labels.cause }}) and no run has succeeded since. Inspect weather_sync_runs.error and provider coverage."
+
+      - alert: KorTravelWeatherSyncStateUnknown
+        expr: |
+          absent(ktw_sync_state_pairs{job="kor-travel-weather-api"})
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The API has not reported weather sync run states"
+          description: "The API omits ktw_sync_failing and ktw_sync_state_pairs when its sync-run read fails (see ktw_metrics_errors_total{operation=\"sync_state\"}), which would silence KorTravelWeatherSyncFailed."
 
       # Both skip-value rules take the counter minus its value a window ago,
       # not increase().  The Dagster sum is merged from per-worker mmap files,

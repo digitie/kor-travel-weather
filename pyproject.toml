@@ -29,8 +29,8 @@ dependencies = [
   "python-kma-api @ git+https://github.com/digitie/python-kma-api.git@666ad76f2593693c1cb6fe1bbfdcdd975d0bca00",
   "python-airkorea-api @ git+https://github.com/digitie/python-airkorea-api.git@62f9b316c68060ead7ba6ee30f53d04ef6d25aef",
   "python-khoa-api @ git+https://github.com/digitie/python-khoa-api.git@008f65ef3b9bf9bcee254c99f5227d85b1a0505d",
-  "python-krforest-api @ git+https://github.com/digitie/python-krforest-api.git@70814c9f21532b931151a0a667cb94a2afa13dd8",
-  "python-krex-api @ git+https://github.com/digitie/python-krex-api.git@989dfebfea38c6da35c491b8d728c94a5258c3b1",
+  "python-krforest-api @ git+https://github.com/digitie/python-krforest-api.git@b9435e09863a3ad16bb0c0465a09ee720ae00530",
+  "python-krex-api @ git+https://github.com/digitie/python-krex-api.git@c5b31609006bdd96fba7e84fdd5abf39dca41957",
   "pyproj>=3.5",
 ]
 

@@ -946,6 +946,64 @@ def oldest_partition_age_exposition(days: int | None) -> bytes:
     return generate_latest(registry)
 
 
+SYNC_FAILING_METRIC = "ktw_sync_failing"
+SYNC_STATE_PAIRS_METRIC = "ktw_sync_state_pairs"
+_FAILING_STATUSES = frozenset({"failed", "partial"})
+
+
+def sync_failing_exposition(
+    states: Iterable[tuple[str, str, str, str | None]],
+) -> bytes:
+    """One scrape's ``ktw_sync_failing{provider,dataset,cause}``, for the API only.
+
+    상태 gauge다: provider/dataset의 가장 최근에 끝난 run이 failed·partial이면 1, 아니면 0.
+    같은 원인으로 실패가 이어지는 동안 1로 머물러 경보가 한 번 울리고 계속 켜져 있으며, 성공
+    run이 끝나면 0이 되어 풀린다. ``cause``는 run 오류 앞의 원인 서명
+    (:mod:`kortravelweather.sync_failure`)이라 원인이 바뀌면 다른 series — 새 경보 — 가 된다.
+    서명 없는 failed run은 ``unclassified``, partial은 ``partial``, 정상은 ``none``이다.
+    run 행(DB)에서 매 scrape 계산하므로 Dagster 재시작·worker 교체와 무관하다.
+    ``forward_partition_days_exposition``과 같은 이유로 공유 registry의 Gauge가 아니다.
+    ``ktw_sync_state_pairs``는 읽은 provider/dataset 수로, 조회가 실패해 둘 다 빠지면
+    ``absent()`` 경보가 잡는다.
+    """
+    from kortravelweather.sync_failure import UNCLASSIFIED, signature_of
+
+    merged: dict[tuple[str, str, str], int] = {}
+    pairs = 0
+    for provider, dataset, status, error in states:
+        pairs += 1
+        if status in _FAILING_STATUSES:
+            cause = (
+                "partial" if status == "partial" else (signature_of(error) or UNCLASSIFIED)
+            )
+            value = 1
+        else:
+            cause, value = "none", 0
+        key = (provider_label(provider), dataset_label(dataset), cause)
+        merged[key] = max(merged.get(key, 0), value)
+    registry = CollectorRegistry(auto_describe=False)
+
+    class _SyncFailing:
+        def collect(self) -> Iterator[GaugeMetricFamily]:
+            family = GaugeMetricFamily(
+                SYNC_FAILING_METRIC,
+                "1 while the latest finished sync run of a provider/dataset failed or was "
+                "partial, labelled with its failure signature; 0 after a success.",
+                labels=("provider", "dataset", "cause"),
+            )
+            for (provider, dataset, cause), value in sorted(merged.items()):
+                family.add_metric((provider, dataset, cause), value)
+            yield family
+            yield GaugeMetricFamily(
+                SYNC_STATE_PAIRS_METRIC,
+                "Provider/dataset pairs read for ktw_sync_failing in this scrape.",
+                value=pairs,
+            )
+
+    registry.register(_SyncFailing())
+    return generate_latest(registry)
+
+
 def metrics_payload() -> bytes:
     """Serialize the isolated registry for an HTTP scrape."""
     cleanup_dead_multiprocess_gauges()
@@ -1016,6 +1074,9 @@ def _is_blocked(blocked: Callable[[BaseException], bool], exc: BaseException) ->
 
 
 __all__ = [
+    "SYNC_FAILING_METRIC",
+    "SYNC_STATE_PAIRS_METRIC",
+    "sync_failing_exposition",
     "PROVIDER_OUTCOMES",
     "REGISTRY",
     "change_http_in_flight",

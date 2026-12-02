@@ -98,27 +98,52 @@ AirKorea는 시도 묶음 응답(17개 안팎)이 단위다. 라이브러리 형
 해석 실패(`AirKoreaParseError`)는 게이트웨이 오류 페이지(XML SERVICETIMEOUT)나 행 하나의 문제일 수 있어
 종전처럼 그 묶음의 `request_error`(일시 오류)다.
 
-지역 원천(khoa·krex·krforest)은 전국 응답 하나라 형식 변경이 곧 run 실패다. W4 opt-in이 꺼진 배포에서는
+지역 원천(khoa·krex·krforest)은 전국 응답 하나라 형식 변경이 곧 run 실패다(`is_schema_drift`로 분기하지
+않는다 — 어떤 예외든 run을 failed로 닫고, 네트워크 계열만 재시도한다). W4 opt-in이 꺼진 배포에서는
 run 행을 게시 단계에서야 만들므로, 그 앞 fetch 실패는 `_record_fetch_failure`가 failed run 행을 따로
-남긴다. 같은 원인이 이어지는 동안(차단·인증·할당량처럼 tick마다 같은 실패)은 직전 run이 같은 오류로
-failed면 다시 남기지 않고, DNS·연결·timeout 같은 일시 오류는 재시도를 다 쓴 마지막 시도에서만 남긴다.
+남긴다. 같은 원인이 이어져도 실패마다 남긴다(감사 기록) — 다시 울리지 않게 하는 것은 상태 경보다.
+DNS·연결·timeout 같은 일시 오류는 재시도를 다 쓴 마지막 시도에서만 남긴다. 지역 원천의 failed run 오류는
+늘 **원인 서명**(`[예외클래스:failure_kind|code]`, `kortravelweather.sync_failure`)으로 시작하고 그 뒤에 가린
+메시지가 온다 — 메시지에는 행 수·page가 섞여 매번 달라 서명으로 원인을 묶는다.
+
+라이브러리별 분류: `*SchemaDriftError`(krex `ENVELOPE_DRIFT` 포함)는 형식 변경이다. krforest envelope
+(`ForestParseError(failure_kind="envelope")`, `totalCount>0`인데 page가 빔)은 AirKorea envelope처럼 형식 변경이
+아닌 해석 실패로 둔다(게이트웨이 오류 페이지일 수 있다). 청정넷 client는 늘 `warn`이다: 측정값 key가 값이
+비면 빠지는데 weather는 최신 시각만 담긴 짧은 마지막 page를 읽어, raise면 거짓 실패가 날 수 있다.
+warn은 라이브러리의 빈 page(envelope) 검사도 경고로 낮추므로 weather가 직접 본다: 관측소 목록·이어지는
+page·`totalCount` 안의 측정 page가 비면 `DustPageEmpty`, 게시 값이 0건이면 `NothingPublished`로 run이 failed다.
+**받아들인 공백**: 청정넷 측정값 key 하나가 원천에서 정말 사라져도 다른 값이 게시되면 run은 success이고 그
+값만 빠진다. 잡는 경보가 없다(`ValuesMissing`·`ValuesInvalid`는 KMA 전용) — `krforest` logger의 drift
+WARNING이 유일한 신호다.
 
 ### 드러나는 곳
 
-- `ktw_provider_schema_drift_total{provider,dataset}`: 형식 변경을 볼 때마다(격리됐든, run을 실패시켰든,
-  warn 모드로 게시됐든) 1 증가. KMA 중기·특보처럼 요청은 성공하고 weather 쪽 검사에서 걸린 것도 여기 센다
-  (`ktw_provider_requests_total`의 그 요청은 `success`다). 경보 `KorTravelWeatherProviderSchemaDrift`는
-  `for:` 없이 30분 창에 한 번이라도 늘면 울린다.
-- run을 실패시킨 경우 `weather_sync_runs.error`에 사라진 필드가 남고 `ktw_sync_runs_finished_total
-  {status="failed"}`와 그 경보로도 드러난다. 다른 provider·job은 영향받지 않는다.
+- `ktw_provider_schema_drift_total{provider,dataset}`: weather 자체 검사가 형식 변경을 볼 때마다(격리됐든,
+  run을 실패시켰든, warn 모드로 게시됐든) 1 증가. KMA 중기·특보처럼 요청은 성공하고 weather 쪽 검사에서 걸린
+  것도 여기 센다(`ktw_provider_requests_total`의 그 요청은 `success`다). 라이브러리 검사(`schema_drift=`)는
+  지역 원천 수집이 그 예외로 **실패할 때만** 센다 — warn 모드에서 라이브러리가 경고로 넘긴 형식 변경은
+  라이브러리 logger(`krforest`·`krex`·`kma` …) WARNING에만 남는다. 경보 `KorTravelWeatherProviderSchemaDrift`는
+  `for:` 없이 30분 창에 한 번이라도 늘거나, `ktw_sync_failing`의 cause가 `*SchemaDriftError`인 실패 상태가
+  이어지는 동안 켜져 있다.
+- run을 실패시킨 경우 `weather_sync_runs.error`에 원인이 남고, 상태 경보 `KorTravelWeatherSyncFailed`
+  (`ktw_sync_failing{provider,dataset,cause}` — 가장 최근에 끝난 run이 failed·partial이면 1)가 원인 서명별로
+  한 번 울려 성공 run까지 켜져 있다(`keep_firing_for: 15m` — scrape 하나가 빠져도 풀리지 않는다). 다른
+  provider·job은 영향받지 않는다.
 
 ### 비상 끄개: `KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE`
 
 결정(2026-12-02): 기본은 `raise`다 — 조용히 None을 게시하는 것보다 수집 실패로 드러나는 편이 낫다(정확성
 우선). 원천이 바뀌었는데 고치기 전까지 남은 값이라도 게시해야 하면 `warn`으로 바꾼다. 그러면 weather 자체
-검사와 python-kma-api·python-airkorea-api·python-khoa-api client(`schema_drift=`)가 실패 대신 경고 로그와
-`ktw_provider_schema_drift_total`만 남긴다(경보는 계속 울린다). 사라진 필드는 None인 채 게시되므로 원인을
-고치면 `raise`로 되돌린다. provider 하나만 끄려면 `KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS`에서 뺀다.
+검사는 실패 대신 경고 로그와 `ktw_provider_schema_drift_total`을 남기고(경보는 계속 울린다),
+python-kma-api·python-airkorea-api·python-khoa-api·python-krforest-api(산악기상)·python-krex-api
+client(`schema_drift=`)는 라이브러리 logger 경고만 남긴다(metric은 늘지 않는다). 사라진 필드는 None인 채
+게시되므로 원인을 고치면 `raise`로 되돌린다.
+
+**끄개가 덮지 못하는 실패**: krex `ENVELOPE_DRIFT`(성공 코드·양수 건수인데 page가 빔)는 모드와 무관하게
+예외다. krforest envelope은 `warn`에서 경고로 낮아지지만 `raise`에선 실패다. 청정넷 client는 이미 늘 `warn`이다.
+envelope 실패가 이어지는데 끌 수 없으면 그 provider를 `KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS`에서 뺀다
+(provider 하나만 끄는 일반 방법도 같다). 상태 경보는 그 provider의 run이 더 생기지 않아도 최근 48시간 안의
+마지막 run이 failed인 동안 켜져 있다 — 끈 것을 확인했으면 경보를 silence한다.
 
 실제 응답 표본(`tests/fixtures/provider_responses/`, 2026-12-02 읽기 전용 GET, 목록 앞 3개만)이 지금
 키 집합으로 drift 없이 정규화되는지 시험이 고정한다.

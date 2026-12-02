@@ -121,7 +121,7 @@ source·projection lock은 여전히 ingest `lock_timeout`과 재시도 아래�
   counter를 올린다. 별도 table/column은 두지 않았다(migration 없이).
 - **상태**: 건너뛴 location이 `ALERT_PARTIAL_MIN_SKIPPED`(5)곳 이상**이고** 비율이
   `ALERT_PARTIAL_SKIP_SHARE`(10%)를 넘거나, starved location이 있으면 run은 `partial`로
-  끝난다 — `KorTravelWeatherSyncFailed`(status=~"failed|partial")가 그대로 알린다. 그 밖에는
+  끝난다 — `KorTravelWeatherSyncFailed`(최신 run이 failed·partial인 상태, `ktw_sync_failing`)가 그대로 알린다. 그 밖에는
   `success`. 최소 개수는 조용한 시간대(지역 특보 하나가 몇 곳에만 걸린 때)의 routine skip
   하나가 20%·100%로 부풀어 알리지 않게 한다 — 그런 location이 tick마다 잡혀 있으면
   starvation이 잡는다. run이 `failed`가 되는 것은 특보 location을 **하나도** publish하지

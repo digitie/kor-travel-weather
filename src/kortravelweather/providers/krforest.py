@@ -26,6 +26,7 @@ from kortravelweather.providers.base import (
     jsonable,
     make_source_record,
     safe_location_suffix,
+    schema_drift_mode,
 )
 
 KRFOREST_PROVIDER = "python-krforest-api"
@@ -195,7 +196,10 @@ async def _fetch_mountain_weather(
     # Named ``client_timeout`` rather than ``timeout``: it configures the HTTP
     # client, it is not a deadline on this coroutine, and calling it ``timeout``
     # makes ruff's ASYNC109 read it as one.
-    async with ForestClient(api_key=api_key, timeout=client_timeout) as client:
+    # KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE(비상 끄개)를 라이브러리 형식 검사에도 적용한다.
+    async with ForestClient(
+        api_key=api_key, timeout=client_timeout, schema_drift=schema_drift_mode()
+    ) as client:
         mark = now.replace(second=0, microsecond=0)
         mark -= timedelta(minutes=mark.minute % _LOOKBACK_STEP_MINUTES)
         for step in range(_MAX_LOOKBACK_STEPS):

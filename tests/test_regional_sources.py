@@ -789,6 +789,42 @@ def test_the_mountain_fetch_names_an_observation_time() -> None:
     )
 
 
+@pytest.mark.parametrize("mode", ["raise", "warn", None])
+def test_the_forest_clients_take_the_schema_drift_switch(monkeypatch, mode: str | None) -> None:
+    """``KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE`` reaches python-krforest-api's own check.
+
+    Both forest sources build their own ``ForestClient``.  Mountain weather
+    follows the emergency switch (default ``raise``); 청정넷 dust always passes
+    ``warn`` because its value keys vanish when a reading is empty and the
+    fetch reads the newest, possibly short, last page.
+    """
+    from kortravelweather.providers import krforest, krforest_dust
+
+    # None = 변수 없음: 기본은 raise다.
+    if mode is None:
+        monkeypatch.delenv("KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE", raising=False)
+    else:
+        monkeypatch.setenv("KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE", mode)
+    seen: list[dict[str, Any]] = []
+
+    class _Stop(Exception):
+        pass
+
+    def _client(**kwargs: Any) -> Any:
+        seen.append(kwargs)
+        raise _Stop
+
+    monkeypatch.setattr(krforest, "ForestClient", _client)
+    monkeypatch.setattr(krforest_dust, "ForestClient", _client)
+    now = datetime(2026, 9, 10, 9, 4, tzinfo=UTC)
+    with pytest.raises(_Stop):
+        krforest.fetch_mountain_weather(api_key="k", now=now)
+    with pytest.raises(_Stop):
+        krforest_dust.fetch_dust(api_key="k", now=now)
+    # 산악기상은 끄개를 따르고(기본 raise), 청정넷은 늘 warn이다(krforest_dust 주석).
+    assert [kwargs["schema_drift"] for kwargs in seen] == [mode or "raise", "warn"]
+
+
 def test_the_mountain_fetch_walks_back_past_marks_with_no_readings() -> None:
     """A mark that exists but carries no readings is the same as no mark.
 
@@ -1164,9 +1200,9 @@ def test_regional_missing_values_are_distinct_from_missing_coordinates() -> None
 @pytest.mark.parametrize(
     ("kind", "final_attempt", "expected_rows"),
     [
-        ("drift", False, 1),  # 결정적 실패는 시도와 무관하게 남는다
+        ("drift", False, 2),  # 결정적 실패는 시도와 무관하게 tick마다 남는다
         ("network", False, 0),  # 일시 오류는 재시도가 남아 있으면 남기지 않는다
-        ("network", True, 1),  # 재시도를 다 쓴 마지막 시도면 남긴다
+        ("network", True, 2),  # 재시도를 다 쓴 마지막 시도면 남긴다
     ],
 )
 def test_fetch_failure_before_the_run_row_is_still_a_failed_run(
@@ -1175,7 +1211,7 @@ def test_fetch_failure_before_the_run_row_is_still_a_failed_run(
     """W4 opt-in이 꺼진 배포에서도 전국 fetch 실패(형식 변경 등)는 failed run으로 남는다.
 
     예전에는 run 행을 게시 단계에서야 만들어 fetch 실패가 Dagster에만 남았다. 같은 원인이
-    이어지는 동안(차단·인증처럼 tick마다 같은 실패)은 한 번만 남긴다.
+    이어져도 tick마다 남긴다(감사 기록) — 다시 울리지 않게 하는 것은 상태 경보의 몫이다.
     """
     from kortravelweather_dagster import regional_sources
     from kortravelweather_dagster.transient_retry import FINAL_TRANSIENT_ATTEMPT
@@ -1215,3 +1251,218 @@ def test_fetch_failure_before_the_run_row_is_still_a_failed_run(
     assert all(run.status == "failed" for run in runs)
     if kind == "drift":
         assert "tm2m" in (runs[0].error or "")
+
+
+def test_a_persistent_cause_alerts_once_a_new_cause_again_and_success_clears(
+    monkeypatch,
+) -> None:
+    """같은 원인이 이어지면 상태 gauge가 같은 cause의 1에 머문다(failed run은 tick마다 남는다).
+
+    krforest envelope 메시지는 ``totalCount``·page가 매 run 달라도 원인 서명은 같다.
+    원인이 바뀌면 새 cause, 성공하면 0.
+    라이브러리 형식 변경(krex ``ENVELOPE_DRIFT`` 포함)은 ``ktw_provider_schema_drift_total``도 센다.
+    """
+    from kortravelweather_dagster import regional_sources
+    from krex.exceptions import KrexSchemaDriftError
+    from krforest.exceptions import ForestParseError
+
+    from kortravelweather.metrics import sync_failing_exposition
+
+    repository = WeatherRepository(TEST_DATABASE_URL)
+    repository.create_schema()
+    settings = WeatherSettings.model_construct(
+        enabled_providers=[krforest.KRFOREST_PROVIDER],
+        service_exports_enabled=False,
+        service_export_artifact_root=None,
+    )
+    counted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        regional_sources, "observe_schema_drift", lambda p, d: counted.append((p, d))
+    )
+    failures = iter([
+        ForestParseError("envelope: totalCount=40 page 1 empty", failure_kind="envelope"),
+        ForestParseError("envelope: totalCount=41 page 1 empty", failure_kind="envelope"),
+        KrexSchemaDriftError(
+            "count=187 but page 1 has no rows", endpoint="/x",
+            missing_fields={"items": ("list",)}, code="ENVELOPE_DRIFT",
+        ),
+        KrexSchemaDriftError(
+            "count=190 but page 1 has no rows", endpoint="/x",
+            missing_fields={"items": ("list",)}, code="ENVELOPE_DRIFT",
+        ),
+    ])
+
+    def _failing_fetch(**_: Any) -> Any:
+        raise next(failures)
+
+    def _states() -> dict[str, float]:
+        """cause → 값(산악기상 series만)."""
+        exposition = sync_failing_exposition(repository.latest_sync_states()).decode()
+        states: dict[str, float] = {}
+        for line in exposition.splitlines():
+            if line.startswith("ktw_sync_failing{") and "krforest_mountain_weather" in line:
+                labels, value = line.rsplit(" ", 1)
+                cause = labels.split('cause="', 1)[1].split('"', 1)[0]
+                states[cause] = float(value)
+        return states
+
+    monkeypatch.setattr(regional_sources, "fetch_mountain_weather", _failing_fetch)
+    for _ in range(2):
+        with pytest.raises(ForestParseError):
+            regional_sources.run_krforest_mountain_sync(
+                repository=repository, api_key="k", max_records=10, max_values=10,
+                settings=settings,
+            )
+    runs = repository.list_sync_runs(limit=10, provider=krforest.KRFOREST_PROVIDER)
+    assert len(runs) == 2, "every failed tick is an audit record"
+    assert (runs[0].error or "").startswith("[ForestParseError:envelope] ")
+    assert "totalCount=41" in (runs[0].error or ""), "the last message stays visible"
+    assert _states() == {"ForestParseError:envelope": 1.0}
+    assert counted == [], "an envelope ForestParseError is not schema drift"
+
+    for _ in range(2):
+        with pytest.raises(KrexSchemaDriftError):
+            regional_sources.run_krforest_mountain_sync(
+                repository=repository, api_key="k", max_records=10, max_values=10,
+                settings=settings,
+            )
+    runs = repository.list_sync_runs(limit=10, provider=krforest.KRFOREST_PROVIDER)
+    assert len(runs) == 4
+    assert _states() == {"KrexSchemaDriftError:ENVELOPE_DRIFT": 1.0}
+    assert counted == [(krforest.KRFOREST_PROVIDER, krforest.KRFOREST_MOUNTAIN_DATASET)] * 2
+
+    run = repository.start_sync_run(
+        provider=krforest.KRFOREST_PROVIDER, dataset_key=krforest.KRFOREST_MOUNTAIN_DATASET
+    )
+    repository.finish_sync_run(run.run_id, status="success")
+    assert _states() == {"none": 0.0}
+
+
+def test_a_failure_older_than_the_state_window_still_reads_as_failing(monkeypatch) -> None:
+    """같은 원인의 failed run이 48시간 창 밖에만 있어도, 지금 실패가 새 행을 남겨 상태가 1이다.
+
+    원인 서명으로 행을 건너뛰면 마지막 failed run이 창 밖으로 밀려나 ``ktw_sync_failing``이
+    사라지고, 성공 없이 경보가 풀렸다(델타 리뷰 High).
+    """
+    from kortravelweather_dagster import regional_sources
+    from krforest.exceptions import ForestParseError
+
+    from kortravelweather.metrics import sync_failing_exposition
+
+    repository = WeatherRepository(TEST_DATABASE_URL)
+    repository.create_schema()
+    old = repository.start_sync_run(
+        provider=krforest.KRFOREST_PROVIDER, dataset_key=krforest.KRFOREST_MOUNTAIN_DATASET
+    )
+    repository.finish_sync_run(
+        old.run_id, status="failed", error="[ForestParseError:envelope] totalCount=40"
+    )
+    with repository.engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE weather_sync_runs SET started_at = now() - interval '49 hours', "
+                "finished_at = now() - interval '49 hours' WHERE run_id = :run_id"
+            ),
+            {"run_id": old.run_id},
+        )
+    assert "krforest_mountain_weather" not in sync_failing_exposition(
+        repository.latest_sync_states()
+    ).decode()
+
+    def _failing_fetch(**_: Any) -> Any:
+        raise ForestParseError("envelope: totalCount=42 page 1 empty", failure_kind="envelope")
+
+    monkeypatch.setattr(regional_sources, "fetch_mountain_weather", _failing_fetch)
+    settings = WeatherSettings.model_construct(
+        enabled_providers=[krforest.KRFOREST_PROVIDER],
+        service_exports_enabled=False,
+        service_export_artifact_root=None,
+    )
+    with pytest.raises(ForestParseError):
+        regional_sources.run_krforest_mountain_sync(
+            repository=repository, api_key="k", max_records=10, max_values=10,
+            settings=settings,
+        )
+    exposition = sync_failing_exposition(repository.latest_sync_states()).decode()
+    assert (
+        'ktw_sync_failing{cause="ForestParseError:envelope",dataset="krforest_mountain_weather",'
+        'provider="python-krforest-api"} 1.0'
+    ) in exposition
+
+
+class _EmptyPageDustClient(_PagedDustClient):
+    """``totalCount``는 행이 있다는데 지정한 page가 비어 온다(warn이면 라이브러리가 경고만 낸다)."""
+
+    def __init__(self, rows: list[Any], stations: list[Any], empty_pages: set[int]) -> None:
+        super().__init__(rows, stations)
+        self._empty = empty_pages
+
+    async def dust_measurements(self, *, page_no: int = 1, num_of_rows: int = 10, **kw: Any) -> Any:
+        page = await super().dust_measurements(page_no=page_no, num_of_rows=num_of_rows, **kw)
+        if page_no in self._empty and num_of_rows > 1:
+            page.items = ()
+        return page
+
+
+@pytest.mark.parametrize(
+    "empty_pages",
+    [{3}, {2}],
+    ids=["newest-page-empty", "middle-page-empty"],
+)
+def test_an_empty_dust_page_inside_total_count_fails_the_fetch(empty_pages: set[int]) -> None:
+    """warn client는 빈 envelope을 경고로 넘기므로 weather가 직접 실패시킨다.
+
+    가장 최근 page가 비면 측정이 0건으로, 중간 page가 비면 더 오래된 시각이 조용히 잘린 채
+    success로 끝났다.
+    """
+    from kortravelweather.providers import krforest_dust
+
+    now = datetime(2026, 9, 10, 12, 40, tzinfo=UTC)
+    rows = [
+        _dust(observed_at=now - timedelta(minutes=i), station_code="0011")
+        for i in reversed(range(50))
+    ]
+    client = _EmptyPageDustClient(rows, [_dust_station()], empty_pages)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(krforest_dust, "ForestClient", lambda **_: client)
+        with pytest.raises(krforest_dust.DustPageEmpty):
+            krforest_dust.fetch_dust(api_key="k", hours=24, max_records=50, page_size=20, now=now)
+
+
+def test_an_empty_dust_station_catalog_fails_the_fetch() -> None:
+    from kortravelweather.providers import krforest_dust
+
+    now = datetime(2026, 9, 10, 12, 40, tzinfo=UTC)
+    client = _PagedDustClient([_dust(observed_at=now, station_code="0011")], [])
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(krforest_dust, "ForestClient", lambda **_: client)
+        with pytest.raises(krforest_dust.DustPageEmpty):
+            krforest_dust.fetch_dust(api_key="k", hours=3, max_records=10, page_size=20, now=now)
+
+
+def test_a_dust_run_that_publishes_nothing_is_a_failed_run(monkeypatch) -> None:
+    """측정이 왔지만 관측소와 하나도 짝이 안 맞으면(게시 0건) success가 아니라 failed다."""
+    from kortravelweather_dagster import regional_sources
+
+    from kortravelweather.providers import krforest_dust
+
+    repository = WeatherRepository(TEST_DATABASE_URL)
+    repository.create_schema()
+    now = datetime.now(UTC)
+    monkeypatch.setattr(
+        regional_sources,
+        "fetch_dust",
+        lambda **_: ({}, [_dust(observed_at=now, station_code="0011")]),
+    )
+    with pytest.raises(regional_sources.NothingPublished):
+        regional_sources.run_krforest_dust_sync(
+            repository=repository, api_key="k", hours=3, max_records=10, max_values=10,
+            settings=WeatherSettings.model_construct(
+                enabled_providers=[krforest_dust.KRFOREST_PROVIDER],
+                service_exports_enabled=False,
+                service_export_artifact_root=None,
+            ),
+        )
+    runs = repository.list_sync_runs(limit=5, provider=krforest_dust.KRFOREST_PROVIDER)
+    assert [run.status for run in runs] == ["failed"]
+    assert (runs[0].error or "").startswith("[NothingPublished:nothing_published] ")

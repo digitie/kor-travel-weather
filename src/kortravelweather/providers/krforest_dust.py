@@ -38,6 +38,8 @@ from kortravelweather.providers.base import (
 )
 
 KRFOREST_PROVIDER = "python-krforest-api"
+#: 청정넷 client의 형식 검사 모드. 이유는 ``_fetch_dust`` 주석.
+DUST_SCHEMA_DRIFT_MODE = "warn"
 KRFOREST_DUST_DATASET = "krforest_dust"
 
 #: The station catalog this source cannot work without.
@@ -60,6 +62,18 @@ class DustCatalogUnavailable(RuntimeError):
     Distinct from an outage on purpose: the caller reports this as a skip and
     keeps running, because the remedy is a 활용신청 that takes days.
     """
+
+
+class DustPageEmpty(RuntimeError):
+    """청정넷 응답이 있어야 할 행 없이 비었다 — run을 실패시킨다.
+
+    client를 warn으로 두면 라이브러리의 빈 page(envelope) 검사도 경고로 낮아진다. 그래서 이 fetch가
+    직접 본다: 관측소 목록이 비었거나, 이어지는 page가 비었거나, ``totalCount>0``인데 측정 page가
+    비었으면 조용히 빈 결과로 끝내지 않는다(빈 결과는 success·게시 0건으로 보였다 — krforest 513개
+    관측소가 좌표 없이 success였던 사고와 같은 모양). ``failure_kind``는 원인 서명에 쓰인다.
+    """
+
+    failure_kind = "empty_page"
 
 
 def station_location(station: ForestDustStation) -> WeatherLocation | None:
@@ -185,7 +199,16 @@ async def _fetch_dust(
     client_timeout: float | None,
     now: datetime,
 ) -> tuple[dict[str, ForestDustStation], list[ForestDustMeasurement]]:
-    async with ForestClient(api_key=api_key, timeout=client_timeout) as client:
+    # 청정넷은 라이브러리 형식 검사를 늘 warn으로 둔다(KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE와 무관).
+    # 측정값 key는 값이 비면 key째 빠지는데(라이브러리 표 주석, 1행 page 실측), 검증 표본은 page 1
+    # 20행뿐이다. 이 fetch는 가장 최근 시각만 담긴 마지막 page(행 수 1~page_size)부터 읽으므로,
+    # 그 page의 3행 이상이 모두 같은 측정값(pm01·avoc_* 등)을 비우면 raise에선 run 전체가 실패한다.
+    # 원천 형식 변경은 krforest logger WARNING으로 남고, 사라진 값은 게시되지 않는다
+    # (None은 값 없음).
+    # 라이브러리가 측정값 key를 미검증으로 내리면 다시 schema_drift_mode()로 되돌린다.
+    async with ForestClient(
+        api_key=api_key, timeout=client_timeout, schema_drift=DUST_SCHEMA_DRIFT_MODE
+    ) as client:
         try:
             stations = await _fetch_stations(client, page_size=page_size)
         except ForestAuthError as exc:
@@ -219,7 +242,10 @@ async def _fetch_stations(
         page = await client.safety.dust_stations(page_no=page_no, num_of_rows=page_size)
         items = list(page.items)
         if not items:
-            break
+            # 첫 page가 비었거나, 앞 page가 다음 page가 있다고 했는데 비었다.
+            raise DustPageEmpty(
+                f"청정넷 운영현황({STATION_DATASET_ID}) page {page_no}가 비었습니다."
+            )
         for station in items:
             code = (station.station_code or "").strip()
             if code:
@@ -266,7 +292,10 @@ async def _fetch_measurements(
         )
         items = list(page.items)
         if not items:
-            break
+            # totalCount 안의 page가 비면 더 오래된 시각을 조용히 잘라 먹지 않는다(중간 page 포함).
+            raise DustPageEmpty(
+                f"청정넷 측정 page {page_no}(totalCount={total})가 비었습니다."
+            )
         collected.extend(items)
         page_no -= 1
     return collected[:max_records]

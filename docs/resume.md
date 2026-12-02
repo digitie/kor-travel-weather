@@ -1,3 +1,9 @@
+## 2026-12-03 — krforest·krex pin 형식 변경 감지판 + sync 실패 상태 경보, 배포 대기
+
+python-krforest-api `b9435e0`·python-krex-api `c5b3160`으로 올렸다(산악기상·krex는 끄개 따라 기본 raise, 청정넷은 늘
+warn). `KorTravelWeatherSyncFailed`를 API가 run 행에서 계산하는 `ktw_sync_failing{cause}` 상태 경보로 바꿨다. 다음 한
+작업: API·Dagster 배포 뒤 세 지역 job 수동 실행 → 최신 run success·drift metric 0·drift WARNING 없음 확인. [상세](journal.md)
+
 ## 2026-12-02 — 소비자 상세 상태 Valkey(ADR-107) 구현, odroid Valkey 기동 대기
 
 PinVi 서버 상세 읽기용 `/v1/service/weather/{locations/batch,resolve,status}`(전용 읽기 token)와 weather 자체

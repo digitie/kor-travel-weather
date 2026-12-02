@@ -10,9 +10,9 @@ permissions:
 
 jobs:
   common-policy:
-    uses: digitie/kor-travel-common/.github/workflows/frontend-consumer-guard.yml@73761c5d0a14e3df409e5b1c86f954eb219dae66
+    uses: digitie/kor-travel-common/.github/workflows/frontend-consumer-guard.yml@b9971a00a0fe6f1f8e6f29729f2f45296a6c6d11
     with:
-      common-ref: 73761c5d0a14e3df409e5b1c86f954eb219dae66
+      common-ref: b9971a00a0fe6f1f8e6f29729f2f45296a6c6d11
       frontends: >-
         [{"package":"packages/kor-travel-weather-admin/frontend/package.json","lock":"packages/kor-travel-weather-admin/frontend/package-lock.json","workspace":"","profile":"web"}]
       toolchain-manifests: '[]'
@@ -30,12 +30,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: digitie/kor-travel-common
-          ref: 73761c5d0a14e3df409e5b1c86f954eb219dae66
+          ref: b9971a00a0fe6f1f8e6f29729f2f45296a6c6d11
           path: common-policy
           persist-credentials: false
       - name: Check used shared backend source and lock
         run: |
-          test "$(git -C common-policy rev-parse HEAD)" = 73761c5d0a14e3df409e5b1c86f954eb219dae66
+          test "$(git -C common-policy rev-parse HEAD)" = b9971a00a0fe6f1f8e6f29729f2f45296a6c6d11
           python3 -B common-policy/tools/check_versions.py "$GITHUB_WORKSPACE/consumer" \
             --registry "$GITHUB_WORKSPACE/common-policy/versions.json" \
             --repo kor-travel-weather --strict-python-application \

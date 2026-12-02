@@ -546,6 +546,9 @@ class WeatherValueRow(Base):
     )
 
 
+#: ``latest_sync_states``가 보는 창(시간). 가장 드문 정규 수집(지역 원천 하루 두 번)보다 넉넉하다.
+SYNC_STATE_WINDOW_HOURS = 48
+
 _MARKER_METRIC_KEYS = ("TEMP", "T1H", "TMP", "WEATHER_CODE", "SKY", "PTY")
 _PROVIDER_MARKER_PREDICATE = "metric_key IN ('TEMP', 'T1H', 'TMP', 'WEATHER_CODE', 'SKY', 'PTY')"
 _MARKER_CURRENT_PREDICATE = (
@@ -6207,6 +6210,43 @@ class WeatherRepository:
         with self.engine.begin() as connection:
             connection.execute(text("SET LOCAL statement_timeout = '5s'"))
             return forward_partition_days(connection, today=kst_now().date())
+
+    def latest_sync_states(
+        self, *, window_hours: int = SYNC_STATE_WINDOW_HOURS
+    ) -> list[tuple[str, str, str, str | None]]:
+        """provider/dataset마다 가장 최근에 끝난 run의 ``(provider, dataset, status, error)``.
+
+        ``ktw_sync_failing`` 상태 gauge의 원천이다. metrics scrape마다 읽으므로 최근
+        ``window_hours`` 안에 시작한 run만 본다(``ix_weather_sync_runs_started``) — 그보다 오래
+        run이 없는 dataset은 빠진다. 수집이 아예 멈춘 것(run이 생기지 않음)을 잡는 경보는 지금
+        없다. 지역 원천은 실패마다 failed run을 남기므로, 실패가 이어지는 동안은 창 밖으로 밀려나지
+        않는다.
+        5초 안에 못 끝내면 취소하고, 호출부가 실패를 센다.
+        """
+        since = kst_now() - timedelta(hours=window_hours)
+        with self.engine.begin() as connection:
+            connection.execute(text("SET LOCAL statement_timeout = '5s'"))
+            rows = connection.execute(
+                select(
+                    SyncRunRow.provider,
+                    SyncRunRow.dataset_key,
+                    SyncRunRow.status,
+                    SyncRunRow.error,
+                )
+                .where(
+                    SyncRunRow.started_at >= since,
+                    SyncRunRow.status != "running",
+                    SyncRunRow.finished_at.is_not(None),
+                )
+                .distinct(SyncRunRow.provider, SyncRunRow.dataset_key)
+                .order_by(
+                    SyncRunRow.provider,
+                    SyncRunRow.dataset_key,
+                    SyncRunRow.finished_at.desc(),
+                    SyncRunRow.run_id.desc(),
+                )
+            ).all()
+        return [(row[0], row[1], row[2], row[3]) for row in rows]
 
     def heartbeat_sync_run(self, run_id: str) -> bool:
         """Refresh a running sync lease using an atomic status check."""

@@ -107,9 +107,12 @@ class WeatherSettings(BaseSettings):
     # 알 수 없는 값도 dry_run으로 둔다.
     service_export_artifact_gc: Literal["off", "dry_run", "delete"] = "delete"
     # 원천 응답 형식 변경(schema drift) 처리. raise(기본)는 그 응답·run을 실패로 드러내고, warn은
-    # 비상 끄개로 경고 로그와 ktw_provider_schema_drift_total만 남긴 채 게시한다. python-kma-api·
-    # python-airkorea-api·python-khoa-api client의 ``schema_drift``와 weather 자체 검사
-    # (``providers.base.schema_drift_mode``, 같은 환경 변수)에 같이 쓴다.
+    # 비상 끄개로 실패 대신 경고 로그를 남긴 채 게시한다. weather 자체 검사(``providers.base.
+    # schema_drift_mode``)는 warn에서도 ktw_provider_schema_drift_total을 세지만, 라이브러리 검사
+    # (python-kma-api·python-airkorea-api·python-khoa-api·python-krforest-api 산악기상·
+    # python-krex-api client의 ``schema_drift``)는 warn이면 라이브러리 logger 경고만 남고 metric은
+    # 늘지 않는다.
+    # 끄개가 닿지 않는 것: krex ``ENVELOPE_DRIFT``(모드와 무관하게 예외), 청정넷 client(늘 warn).
     schema_drift_mode: Literal["raise", "warn"] = "raise"
     # 현재 head/승인 inventory/대기 receipt/frozen snapshot 밖의 공개 세대 파일을 지키는 시간.
     service_export_artifact_retention_hours: int = SERVICE_EXPORT_ARTIFACT_RETENTION_DEFAULT
