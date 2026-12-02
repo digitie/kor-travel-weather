@@ -27,7 +27,7 @@ dependencies = [
   # ADR-107 소비자 상세 상태 캐시(Valkey, Redis 프로토콜 호환). Map ADR-114와 같은 client다.
   "redis>=7.1,<8",
   "python-kma-api @ git+https://github.com/digitie/python-kma-api.git@8995d870a125f1d7bef72e269499dfa0ef48d02e",
-  "python-airkorea-api @ git+https://github.com/digitie/python-airkorea-api.git@8a43798de7c1d5b93a99ddb2dec173f58e0b6802",
+  "python-airkorea-api @ git+https://github.com/digitie/python-airkorea-api.git@62f9b316c68060ead7ba6ee30f53d04ef6d25aef",
   "python-khoa-api @ git+https://github.com/digitie/python-khoa-api.git@9c952bb8613472ccd4e532d1267680ab23d66dbd",
   "python-krforest-api @ git+https://github.com/digitie/python-krforest-api.git@70814c9f21532b931151a0a667cb94a2afa13dd8",
   "python-krex-api @ git+https://github.com/digitie/python-krex-api.git@989dfebfea38c6da35c491b8d728c94a5258c3b1",

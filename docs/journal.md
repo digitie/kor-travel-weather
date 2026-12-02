@@ -8,9 +8,14 @@
 - 갈라짐 확인: `src/airkorea` 15개 파일은 upstream `origin/main`(`8a43798`)과 줄 끝만 다르고 내용이 같다.
   복사본에만 있던 것은 `tests/__init__.py`(weather pytest가 그 tests를 수집하지 않으므로 불필요)와
   `WEATHER_VENDOR.md`, 그리고 upstream보다 오래된 문서 4개뿐이다. upstream으로 옮길 코드는 없었다.
-- pin은 `8a43798de7c1d5b93a99ddb2dec173f58e0b6802`(upstream main). import 이름 `airkorea`는 그대로라 adapter
-  코드는 바뀌지 않는다. `deploy/Dockerfile.python`의 복사본 COPY와 `[tool.uv.sources]` path 항목을 지웠다.
-- upstream에 열린 형식 변경(schema drift) 감지 PR이 머지되면 pin을 다시 올린다.
+- pin은 `62f9b316c68060ead7ba6ee30f53d04ef6d25aef`(upstream main, python-airkorea-api#12 형식 변경 감지 포함).
+  import 이름 `airkorea`는 그대로라 adapter 코드는 바뀌지 않는다. `deploy/Dockerfile.python`의 복사본 COPY와
+  `[tool.uv.sources]` path 항목을 지웠다.
+- #12의 호환성 변화 확인: `unhealthy_stations()` 반환 모델 변경 — weather는 호출하지 않는다. raw `call()`/`iter_pages()`
+  envelope 엄격화 — weather는 이 둘을 직접 쓰지 않고 `stations`·`sido_measurements`·`latest_station_measurement`·
+  `parse_measurement`만 쓴다. 이 경로의 새 예외(`AirKoreaSchemaDriftError`, envelope `AirKoreaParseError`)는 지금
+  `airkorea_weather`에서 시도 묶음·측정소 단위 `request_error`로 잡힌다. drift를 run 실패로 올리는 처리는 별도
+  형식 변경 감지 PR(`fix/provider-schema-drift`)에 있다.
 
 ## 2026-12-02 — ADR-107 PR #324 리뷰 반영
 
