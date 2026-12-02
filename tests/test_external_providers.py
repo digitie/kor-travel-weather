@@ -491,18 +491,10 @@ def test_a_sweep_publishes_in_batches_without_holding_it_all(tmp_path: Any) -> N
     assert len(result["source_record_keys"]) == len(targets)
 
 
-def test_schema_drift_stops_the_sweep_and_fails_only_this_run() -> None:
-    """형식 변경은 위치 격리 대상이 아니다 — 첫 위치에서 멈추고 run을 failed로 닫는다."""
-    from kortravelweather.providers import ProviderSchemaDriftError
-
-    drifted = {
-        "current": {"time": "2026-08-30T03:00:00Z", "temp": 25, "rh": 50},
-        "current_units": {},
-    }
+def _drift_targets(count: int) -> tuple[list[ProviderLocation], WeatherRepository]:
     targets = [
-        ProviderLocation(f"drift-{index}", 37.0 + index / 100, 127.0, {}) for index in range(3)
+        ProviderLocation(f"drift-{index}", 37.0 + index / 100, 127.0, {}) for index in range(count)
     ]
-    transport = FixtureTransport(*[FakeResponse(drifted) for _ in targets])
     repository = WeatherRepository(TEST_DATABASE_URL)
     repository.create_schema()
     for target in targets:
@@ -514,6 +506,34 @@ def test_schema_drift_stops_the_sweep_and_fails_only_this_run() -> None:
                 longitude=target.longitude,
             )
         )
+    return targets, repository
+
+
+_DRIFTED = {"current": {"time": "2026-08-30T03:00:00Z", "temp": 25, "rh": 50}}
+
+
+def test_schema_drift_on_one_location_is_isolated_and_counted() -> None:
+    """응답 하나 단위 판정이라 한 위치의 이상한 응답만으로 run을 실패시키지 않는다."""
+    targets, repository = _drift_targets(6)
+    transport = FixtureTransport(
+        FakeResponse(_DRIFTED), *[FakeResponse(_open_meteo_current()) for _ in targets[1:]]
+    )
+    result = run_external_weather_sync(
+        repository=repository,
+        provider=OpenMeteoProvider(transport=transport),
+        targets=targets,
+        dataset_key="open_meteo_current",
+    )
+    assert result["status"] == "success"
+    assert result["location_failure_counts"] == {"schema_drift": 1}
+
+
+def test_schema_drift_on_five_locations_stops_the_sweep_and_fails_only_this_run() -> None:
+    """서로 다른 위치 5곳에서 나오면 원천 형식이 바뀐 것이다 — 멈추고 run을 failed로 닫는다."""
+    from kortravelweather.providers import ProviderSchemaDriftError
+
+    targets, repository = _drift_targets(8)
+    transport = FixtureTransport(*[FakeResponse(_DRIFTED) for _ in targets])
     with pytest.raises(ProviderSchemaDriftError) as error:
         run_external_weather_sync(
             repository=repository,
@@ -521,7 +541,7 @@ def test_schema_drift_stops_the_sweep_and_fails_only_this_run() -> None:
             targets=targets,
             dataset_key="open_meteo_current",
         )
-    assert len(transport.calls) == 1
+    assert len(transport.calls) == 5
     assert "TEMP(temperature_2m|temperature)" in str(error.value)
     runs = [
         run
@@ -530,6 +550,31 @@ def test_schema_drift_stops_the_sweep_and_fails_only_this_run() -> None:
     ]
     assert runs[0].status == "failed"
     assert "schema drift" in (runs[0].error or "")
+
+
+def test_unverified_provider_table_only_warns() -> None:
+    """표본 없이 문서로만 만든 표(weatherstack 등)는 형식 변경을 세고 경고만 한다."""
+    payload = {
+        "location": {"timezone_id": "Asia/Seoul", "localtime": "2026-08-30 12:00"},
+        "current": {"observation_time": "12:00 PM", "temperature": 25},
+    }
+    response = WeatherstackProvider(
+        api_key="k", transport=FixtureTransport(FakeResponse(payload))
+    ).fetch(LOCATION)
+    assert [value.metric_key for value in response.values] == ["TEMP"]
+
+
+def test_schema_drift_mode_warn_is_the_emergency_off_switch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE", "warn")
+    response = OpenMeteoProvider(
+        transport=FixtureTransport(
+            FakeResponse({"current": {"time": "2026-08-30T03:00:00Z", "temperature_2m": 25}})
+        )
+    ).fetch(LOCATION)
+    assert [value.metric_key for value in response.values] == ["TEMP"]
+    assert WeatherSettings(_env_file=None).schema_drift_mode == "warn"
 
 
 def test_a_provider_that_never_answers_ends_its_own_run(tmp_path: Any) -> None:

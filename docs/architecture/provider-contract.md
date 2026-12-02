@@ -46,6 +46,8 @@ camelCase와 snake_case fixture를 모두 허용하되 필수 필드 누락은 �
 함께 보존한다. 중기 육상(`wf3Am`, `rnSt3Am`)과 기온(`taMin3`, `taMax3`)은 day/period
 window로 fan-out한다. 기온 범위 키(`taMin5Low`/`taMin5High`/`taMax5Low`/`taMax5High`, 2026-12 실측)는
 같은 날의 `TMN_LOW`/`TMN_HIGH`/`TMX_LOW`/`TMX_HIGH` fact로 함께 저장한다(TMN/TMX fact는 그대로).
+`low <= 기준값 <= high`일 때만 내고, 하한이 자리표시 0(기준값이 0에서 1℃ 넘게 먼데 `Low=0`, 실측 8~10일)인
+날은 그날 범위를 모두 건너뛰고 `kma_mid_forecast:range_placeholder:{TMN|TMX}`로 센다.
 중기 export는 이를 증명 대상에 포함하되 필수 구간으로 요구하지 않고, Map 중기 reader는 TMN/TMX만 낸다.
 
 중기예보의 첫 예보일은 발표 시각에 따라 다르다(`export_mid._mid_first_day`): 18시 발표는 5일 뒤,
@@ -67,25 +69,56 @@ window로 fan-out한다. 기온 범위 키(`taMin5Low`/`taMin5High`/`taMax5Low`/
   것은 희소 필드라 정상이다. 시각 필드와 상위 블록(`forecast`, `hourly`, `list` 등)도 검사한다 —
   사라지면 값이 "지금"으로 찍히거나 예보가 통째로 빠지기 때문이다.
 - 원천 문서상 조건부로만 오는 필드는 provider별 optional로 명시해 뺀다(예: OpenWeatherMap
-  `rain`은 비가 올 때만, Tomorrow.io realtime·Weatherbit/AccuWeather 현재 관측에는 강수확률·누적
+  `rain`·`snow`는 올 때만, Tomorrow.io realtime·Weatherbit/AccuWeather 현재 관측에는 강수확률·누적
   강수가 없다).
-- Open-Meteo는 응답의 `*_units`가 환산 가정(풍속 km/h 등)과 다르면 같은 코드로 실패한다.
+- 응답이 밝힌 단위가 환산 가정과 다르면 같은 코드다: Open-Meteo `*_units`(풍속 km/h 등),
+  AccuWeather `Temperature.Unit`=`C`·`Wind.Speed.Unit`=`km/h`(`metric=true` 누락 감지).
 - 예외 메시지에는 provider·dataset·endpoint(query 제외)·사라진 필드와 alias·처음 보는 키(최대 12개)만
   싣고 값은 싣지 않는다. 새 키가 보이는 것만으로는 실패하지 않는다.
 - 국내 provider 라이브러리(`python-*-api`)의 `*SchemaDriftError`도 `is_schema_drift()`로 같은
-  결정적 실패로 다룬다.
+  형식 변경으로 다룬다.
+- **실측 표본이 없는 표는 경고만**: tomorrow_io·weatherbit·weatherstack·accuweather는 운영 key가 없어
+  표가 공식 문서 기준이다(`schema_verified = False`). 형식 변경을 세고 경고 로그만 남긴다. 실제 응답
+  표본을 `tests/fixtures/provider_responses/`에 남기면 `True`로 올린다.
+- 강수 누적 구간은 원천·필드마다 다르다. 값·metric 키·단위는 그대로 두고 metric 이름에 구간을 적는다
+  (`PRECIP_WINDOW_NAMES`: OWM 현재 `rain.1h` 직전 1시간·예보 `rain.3h` 3시간 누적, Open-Meteo 현재 직전
+  15분·시간별 직전 1시간). OWM 적설(`snow.1h`/`snow.3h`)은 `SNOW`(물 환산 mm)로 같은 규칙.
 
-실패 경로: 외부 provider는 `schema_drift`가 위치 격리 대상(`client`·`schema`·`server`·`network`)이
-아니라 첫 위치에서 sweep을 멈추고 그 dataset run을 failed로 닫는다(받은 응답은 게시). provider
-asset은 다음 dataset을 계속하고, 모두 실패하면 그 provider run만 실패한다. KMA는 격자 하나의 parse
-실패로 미루지 않고 그 dataset run(중기·특보·초단기 등 job별)을 failed로 닫는다. AirKorea는 형식 변경과
-envelope·행 해석 실패(`AirKoreaParseError`: body·items 없음, `totalCount>0`인데 items 없음 등)를
-측정소별 `request_error`(일시 오류)로 세지 않고 측정 run을 failed로 닫는다. 지역 원천(khoa·krex·krforest)은
-W4 opt-in이 꺼진 배포에서 run 행을 게시 단계에서야 만들므로, 그 앞 전국 fetch의 결정적 실패(형식 변경
-포함)는 `_record_fetch_failure`가 failed run 행을 따로 남긴다(DNS·연결·timeout 같은 일시 오류는 Dagster가
-다시 시도하므로 남기지 않는다). 어느 경우든 `weather_sync_runs.error`에 원인이 남고
-`ktw_provider_requests_total{outcome="error"}`·`ktw_sync_runs_finished_total{status="failed"}`와 그 경보로
-드러난다. 다른 provider·job은 영향받지 않는다.
+### 한 응답이 아니라 반복될 때 실패 (격리 상한)
+
+검사는 응답 하나 단위다. 초단기실황은 격자마다 응답 하나(~1,450개), 외부 current는 위치마다 행 하나라,
+한 격자·위치의 이상한 응답만으로 run 전체를 실패시키지 않는다. 그 격자·위치·발표관서만 건너뛰고
+(`schema_drift` / `PROVIDER_SCHEMA_DRIFT`로 세어 run 결과와 `deferred_grid_ids`에 남김), **서로 다른
+5곳**(외부 `MAX_CONSECUTIVE_LOCATION_FAILURES`, KMA `MAX_SCHEMA_DRIFT_GRIDS`)에서 나오면 원천 형식이
+바뀐 것으로 보고 그 run을 failed로 닫는다. 외부 provider는 받은 응답을 게시한 뒤 닫고, provider asset은
+다음 dataset을 계속한다. KMA 중기(격자가 아닌 지역 묶음)는 바로 실패한다.
+
+AirKorea는 시도 묶음 응답(17개 안팎)이 단위다. 라이브러리 형식 변경(`AirKoreaSchemaDriftError`)이면 남은
+묶음은 묻지 않고, 이미 받은 묶음을 게시한 뒤 측정 run을 failed로 닫는다. 형식 변경이 아닌 envelope·행
+해석 실패(`AirKoreaParseError`)는 게이트웨이 오류 페이지(XML SERVICETIMEOUT)나 행 하나의 문제일 수 있어
+종전처럼 그 묶음의 `request_error`(일시 오류)다.
+
+지역 원천(khoa·krex·krforest)은 전국 응답 하나라 형식 변경이 곧 run 실패다. W4 opt-in이 꺼진 배포에서는
+run 행을 게시 단계에서야 만들므로, 그 앞 fetch 실패는 `_record_fetch_failure`가 failed run 행을 따로
+남긴다. 같은 원인이 이어지는 동안(차단·인증·할당량처럼 tick마다 같은 실패)은 직전 run이 같은 오류로
+failed면 다시 남기지 않고, DNS·연결·timeout 같은 일시 오류는 재시도를 다 쓴 마지막 시도에서만 남긴다.
+
+### 드러나는 곳
+
+- `ktw_provider_schema_drift_total{provider,dataset}`: 형식 변경을 볼 때마다(격리됐든, run을 실패시켰든,
+  warn 모드로 게시됐든) 1 증가. KMA 중기·특보처럼 요청은 성공하고 weather 쪽 검사에서 걸린 것도 여기 센다
+  (`ktw_provider_requests_total`의 그 요청은 `success`다). 경보 `KorTravelWeatherProviderSchemaDrift`는
+  `for:` 없이 30분 창에 한 번이라도 늘면 울린다.
+- run을 실패시킨 경우 `weather_sync_runs.error`에 사라진 필드가 남고 `ktw_sync_runs_finished_total
+  {status="failed"}`와 그 경보로도 드러난다. 다른 provider·job은 영향받지 않는다.
+
+### 비상 끄개: `KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE`
+
+결정(2026-12-02): 기본은 `raise`다 — 조용히 None을 게시하는 것보다 수집 실패로 드러나는 편이 낫다(정확성
+우선). 원천이 바뀌었는데 고치기 전까지 남은 값이라도 게시해야 하면 `warn`으로 바꾼다. 그러면 weather 자체
+검사와 python-kma-api·python-airkorea-api·python-khoa-api client(`schema_drift=`)가 실패 대신 경고 로그와
+`ktw_provider_schema_drift_total`만 남긴다(경보는 계속 울린다). 사라진 필드는 None인 채 게시되므로 원인을
+고치면 `raise`로 되돌린다. provider 하나만 끄려면 `KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS`에서 뺀다.
 
 실제 응답 표본(`tests/fixtures/provider_responses/`, 2026-12-02 읽기 전용 GET, 목록 앞 3개만)이 지금
 키 집합으로 drift 없이 정규화되는지 시험이 고정한다.

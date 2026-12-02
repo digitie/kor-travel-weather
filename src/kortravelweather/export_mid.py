@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .export_artifacts import ExportArtifactError
 from .export_receipts import source_scope_key
 from .models import KST, WeatherValue
+from .providers.base import ProviderSchemaDriftError
 from .providers.kma import (
     MID_TEMPERATURE_RANGE_METRICS,
     mid_land_forecast_to_weather_values,
@@ -330,6 +331,9 @@ def _prove_mid_source(descriptor: MidScopeDescriptor, record: Mapping[str, Any])
         )
     except ExportArtifactError:
         raise
+    except ProviderSchemaDriftError as exc:
+        # 저장 raw의 중기 키 묶음이 사라진 것은 증명 실패다(run 실패가 아니라 그 원천만 거절).
+        raise ExportArtifactError("중기 원천 raw의 형식이 정규화 표와 다릅니다.") from exc
     except (ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
         raise ExportArtifactError("중기 원천의 요청·응답 재해석 증명이 불완전합니다.") from exc
 

@@ -76,6 +76,11 @@ rule·알람을 새 이름으로 함께 전환한다.
   provider(`python-khoa-api`·`python-krforest-api`·`python-krex-api`)와 그 dataset은 label
   allow-list에 들어 있다(전에는 모두 `other`였다)
 - `ktw_provider_request_duration_seconds{provider,dataset}`
+- `ktw_provider_schema_drift_total{provider,dataset}` — 원천 응답 형식 변경(선언 필드가 응답의 모든 행에서
+  키째 사라짐, 응답 단위 변경)을 볼 때마다 1 증가한다. 격리된 한 위치·격자, run 실패, warn 모드 게시를 가리지
+  않고 센다. 요청은 성공했는데 weather 쪽 검사(KMA 중기·특보)에서 걸린 것도 여기 센다. 경보
+  `KorTravelWeatherProviderSchemaDrift`는 `for:` 없이 30분 창에 한 번이라도 늘면 울린다. 규칙과 비상 끄개
+  (`KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE`)는 [provider-contract.md](provider-contract.md)
 - `ktw_sync_runs_{started,finished,active}`
 - `ktw_sync_{requests,source_records,values}_total`
 - `ktw_sync_stale_recovered_total`

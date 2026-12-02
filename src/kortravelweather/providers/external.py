@@ -28,6 +28,7 @@ from .base import (
     make_source_record,
     make_value,
     parse_datetime,
+    report_schema_drift,
     request_json,
 )
 from .catalog import provider_spec
@@ -50,6 +51,7 @@ CLOUD_COVER = "CLOUD_COVER"
 VISIBILITY = "VISIBILITY"
 UV_INDEX = "UV_INDEX"
 WEATHER_CODE = "WEATHER_CODE"
+SNOW = "SNOW"
 
 METRIC_NAMES = {
     TEMP: "기온",
@@ -64,6 +66,18 @@ METRIC_NAMES = {
     VISIBILITY: "가시거리",
     UV_INDEX: "자외선 지수",
     WEATHER_CODE: "날씨 코드",
+    SNOW: "강설량(물 환산)",
+}
+
+#: 누적 구간이 원천·필드마다 다른 강수 metric은 이름에 구간을 적는다(값·키·단위는 그대로).
+#: ``(provider, dataset 종류, 원천 필드)`` → metric 이름. dataset 종류는 current/forecast.
+PRECIP_WINDOW_NAMES: dict[tuple[str, str, str], str] = {
+    ("openweathermap", "current", "rain.1h"): "강수량(직전 1시간)",
+    ("openweathermap", "forecast", "rain.3h"): "강수량(3시간 누적)",
+    ("openweathermap", "current", "snow.1h"): "강설량(물 환산, 직전 1시간)",
+    ("openweathermap", "forecast", "snow.3h"): "강설량(물 환산, 3시간 누적)",
+    ("open_meteo", "current", "precipitation"): "강수량(직전 15분)",
+    ("open_meteo", "forecast", "precipitation"): "강수량(직전 1시간)",
 }
 
 
@@ -115,11 +129,21 @@ def _field_spec(
     return spec
 
 
+_OBSERVATION_CLOCK_SKEW = timedelta(minutes=15)
+
+
+def _local_obs_datetime(value: Any, *, tz: ZoneInfo) -> datetime:
+    """wttr.in ``localObsDateTime``("2026-12-02 08:57 PM", 그 지역 시각)을 UTC로."""
+    parsed = datetime.strptime(str(value).strip(), "%Y-%m-%d %I:%M %p")
+    return parsed.replace(tzinfo=tz).astimezone(UTC)
+
+
 def _utc_clock(value: Any, *, at: datetime) -> datetime:
     """``"10:57 AM"``처럼 날짜 없는 UTC 시계를 ``at``에 가장 가까운 UTC 시각으로 만든다.
 
     weatherstack·wttr.in의 ``observation_time``은 UTC다(지역 시각이 아니다). 날짜가 없으므로
-    기준 시각의 UTC 날짜를 붙이고, 그 결과가 기준보다 12시간 넘게 미래면 하루 전으로 본다.
+    기준 시각의 UTC 날짜를 붙인다. 관측은 미래일 수 없으므로 결과가 기준보다 15분 넘게 뒤면
+    (시계 오차 허용) 하루 전 날짜로 본다.
     """
     text = str(value).strip()
     reference = at.astimezone(UTC)
@@ -129,10 +153,8 @@ def _utc_clock(value: Any, *, at: datetime) -> datetime:
         except ValueError:
             continue
         candidate = datetime.combine(reference.date(), clock, tzinfo=UTC)
-        if candidate - reference > timedelta(hours=12):
+        if candidate - reference > _OBSERVATION_CLOCK_SKEW:
             candidate -= timedelta(days=1)
-        elif reference - candidate > timedelta(hours=12):
-            candidate += timedelta(days=1)
         return candidate
     raise ValueError(f"provider UTC 시계 형식 오류: {text!r}")
 
@@ -164,6 +186,9 @@ def _parse_local_clock(value: Any, date_text: Any, *, tz: ZoneInfo, fallback: da
 class HttpWeatherProvider:
     provider_key = ""
     default_base_url = ""
+    #: 필드 표를 실제 응답 표본으로 확인했는가. False(공식 문서로만 안다)면 형식 변경을 세고
+    #: 경고만 한다 — 표가 틀렸을 때 실제로 잘 되는 수집을 막지 않는다. 표본을 얻으면 True로 올린다.
+    schema_verified = True
 
     def __init__(
         self,
@@ -174,6 +199,7 @@ class HttpWeatherProvider:
         timeout: float = 15.0,
         retries: int = 1,
         max_payload_bytes: int = 16 * 1024 * 1024,
+        schema_drift: str | None = None,
     ) -> None:
         if max_payload_bytes <= 0:
             raise ValueError("provider max_payload_bytes는 양수여야 합니다.")
@@ -183,6 +209,8 @@ class HttpWeatherProvider:
         self.timeout = timeout
         self.retries = retries
         self.max_payload_bytes = max_payload_bytes
+        #: None이면 ``KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE``(기본 raise)를 따른다.
+        self.schema_drift = schema_drift
 
     def close(self) -> None:
         close = getattr(self.transport, "close", None)
@@ -225,7 +253,41 @@ class HttpWeatherProvider:
             dataset_key=dataset_key,
             endpoint=str(metadata.get("endpoint", self.base_url)),
             optional=optional,
+            mode=self._drift_mode(),
         )
+
+    def _drift_mode(self) -> str | None:
+        return "warn" if not self.schema_verified else self.schema_drift
+
+    def _check_units(
+        self,
+        dataset_key: str,
+        metadata: Mapping[str, Any],
+        rows: Sequence[Any],
+        expected: Mapping[str, str],
+    ) -> None:
+        """응답이 밝힌 단위가 환산 가정과 다르면 형식 변경으로 낸다(키가 없으면 보지 않는다)."""
+        mismatched: dict[str, str] = {}
+        for row in rows:
+            if not isinstance(row, Mapping):
+                continue
+            for path, unit in expected.items():
+                if has_path(row, path):
+                    actual = _read_path(row, path)
+                    if actual is not None and str(actual) != unit:
+                        mismatched[path] = f"{actual}≠{unit}"
+        if mismatched:
+            report_schema_drift(
+                ProviderError(
+                    f"{self.provider_key}/{dataset_key} 응답 단위가 바뀌었습니다(schema drift): "
+                    f"{dict(sorted(mismatched.items()))}; endpoint="
+                    f"{str(metadata.get('endpoint', self.base_url)).split('?', 1)[0]}",
+                    code="schema_drift",
+                ),
+                provider=self.provider_key,
+                dataset_key=dataset_key,
+                mode=self._drift_mode(),
+            )
 
     def _request(
         self,
@@ -288,7 +350,14 @@ class HttpWeatherProvider:
                 unit=unit,
                 target_at=target,
                 source_metric_key=source_metric,
-                metric_name=METRIC_NAMES.get(metric),
+                metric_name=PRECIP_WINDOW_NAMES.get(
+                    (
+                        self.provider_key,
+                        "forecast" if "forecast" in dataset_key else "current",
+                        source_metric or "",
+                    ),
+                    METRIC_NAMES.get(metric),
+                ),
                 forecast_style=ForecastStyle.SHORT
                 if "forecast" in dataset_key or "timeline" in dataset_key
                 else ForecastStyle.OBSERVED,
@@ -366,13 +435,15 @@ OPENWEATHERMAP_CURRENT_FIELDS: tuple[Field, ...] = (
     # 현재 날씨(/weather)의 강수는 ``rain.1h``다. 예전에는 예보와 같은 ``rain.3h``를 읽어
     # 비가 와도 PRECIP가 한 번도 붙지 않았다.
     (PRECIP, "rain.1h", "mm"),
+    (SNOW, "snow.1h", "mm"),
 )
 OPENWEATHERMAP_FORECAST_FIELDS: tuple[Field, ...] = (
-    *OPENWEATHERMAP_CURRENT_FIELDS[:-1],
+    *OPENWEATHERMAP_CURRENT_FIELDS[:-2],
     (PRECIP, "rain.3h", "mm"),
+    (SNOW, "snow.3h", "mm"),
 )
-#: 강수(``rain``)는 비가 올 때만 온다 — 맑은 날 응답에는 키째 없다(2026-12-02 실측).
-OPENWEATHERMAP_OPTIONAL = (PRECIP,)
+#: 강수(``rain``)·적설(``snow``)은 올 때만 온다 — 맑은 날 응답에는 키째 없다(2026-12-02 실측).
+OPENWEATHERMAP_OPTIONAL = (PRECIP, SNOW)
 OPEN_METEO_CURRENT_FIELDS: tuple[Field, ...] = (
     # ``temperature``는 옛 ``current_weather`` 블록의 이름이다.
     (TEMP, ("temperature_2m", "temperature"), "deg_c"),
@@ -476,6 +547,11 @@ ACCUWEATHER_FIELDS: tuple[Field, ...] = (
 )
 #: 현재 관측에는 강수확률이 없다(공식 문서). 시간별 예보에만 있다.
 ACCUWEATHER_CURRENT_OPTIONAL = (PRECIP_PROB,)
+ACCUWEATHER_CURRENT_UNITS = {
+    "Temperature.Metric.Unit": "C",
+    "Wind.Speed.Metric.Unit": "km/h",
+}
+ACCUWEATHER_FORECAST_UNITS = {"Temperature.Unit": "C", "Wind.Speed.Unit": "km/h"}
 WTTR_IN_CURRENT_FIELDS: tuple[Field, ...] = (
     (TEMP, "temp_C", "deg_c"),
     (FEELS_LIKE, "FeelsLikeC", "deg_c"),
@@ -707,10 +783,16 @@ def _check_open_meteo_units(
         if name in units and str(units[name]) != expected
     }
     if mismatched:
-        raise ProviderError(
-            f"{provider.provider_key}/{dataset_key} 응답 단위가 바뀌었습니다(schema drift): "
-            f"{mismatched}; endpoint={str(metadata.get('endpoint', provider.base_url))}",
-            code="schema_drift",
+        report_schema_drift(
+            ProviderError(
+                f"{provider.provider_key}/{dataset_key} 응답 단위가 바뀌었습니다(schema drift): "
+                f"{mismatched}; endpoint="
+                f"{str(metadata.get('endpoint', provider.base_url)).split('?', 1)[0]}",
+                code="schema_drift",
+            ),
+            provider=provider.provider_key,
+            dataset_key=dataset_key,
+            mode=provider._drift_mode(),
         )
 
 
@@ -900,6 +982,8 @@ class VisualCrossingProvider(HttpWeatherProvider):
 
 class TomorrowIoProvider(HttpWeatherProvider):
     provider_key = "tomorrow_io"
+    #: 운영 key가 없어 실제 응답 표본이 없다 — 필드 표는 공식 문서 기준이라 경고만 한다.
+    schema_verified = False
     default_base_url = "https://api.tomorrow.io/v4"
 
     def fetch(
@@ -967,6 +1051,8 @@ class TomorrowIoProvider(HttpWeatherProvider):
 
 class WeatherbitProvider(HttpWeatherProvider):
     provider_key = "weatherbit"
+    #: 운영 key가 없어 실제 응답 표본이 없다 — 필드 표는 공식 문서 기준이라 경고만 한다.
+    schema_verified = False
     default_base_url = "https://api.weatherbit.io/v2.0"
 
     def fetch(
@@ -1025,6 +1111,8 @@ class WeatherbitProvider(HttpWeatherProvider):
 
 class WeatherstackProvider(HttpWeatherProvider):
     provider_key = "weatherstack"
+    #: 운영 key가 없어 실제 응답 표본이 없다 — 필드 표는 공식 문서 기준이라 경고만 한다.
+    schema_verified = False
     # The API key is sent as a query parameter; never put it on cleartext HTTP.
     default_base_url = "https://api.weatherstack.com"
 
@@ -1070,6 +1158,8 @@ class WeatherstackProvider(HttpWeatherProvider):
 
 class AccuWeatherProvider(HttpWeatherProvider):
     provider_key = "accuweather"
+    #: 운영 key가 없어 실제 응답 표본이 없다 — 필드 표는 공식 문서 기준이라 경고만 한다.
+    schema_verified = False
     default_base_url = "https://dataservice.accuweather.com"
 
     def fetch(
@@ -1111,6 +1201,13 @@ class AccuWeatherProvider(HttpWeatherProvider):
             rows,
             _field_spec(ACCUWEATHER_FIELDS, TIME=("DateTime", "EpochTime")),
             optional=() if forecast else ACCUWEATHER_CURRENT_OPTIONAL,
+        )
+        # metric=true가 빠지면 화씨·mph가 와도 키는 같다 — 단위로만 드러난다.
+        self._check_units(
+            dataset,
+            metadata,
+            rows,
+            ACCUWEATHER_FORECAST_UNITS if forecast else ACCUWEATHER_CURRENT_UNITS,
         )
         values = []
         for row in rows:
@@ -1180,16 +1277,12 @@ class WttrInProvider(HttpWeatherProvider):
             )
             reference = at or datetime.now(UTC)
             if current.get("localObsDateTime"):
-                date_text = (
-                    _nested(payload, "weather", 0, "date")
-                    or datetime.now(timezone).date().isoformat()
-                )
-                target = _parse_local_clock(
-                    current.get("localObsDateTime"),
-                    date_text,
-                    tz=timezone,
-                    fallback=reference,
-                )
+                try:
+                    target = _local_obs_datetime(current.get("localObsDateTime"), tz=timezone)
+                except ValueError as exc:
+                    raise ProviderError(
+                        "wttr.in localObsDateTime 형식을 읽지 못했습니다.", code="schema"
+                    ) from exc
             else:
                 # ``observation_time``("10:57 AM")은 UTC다(2026-12-02 실측: 11:17Z에
                 # "10:57 AM"). 예전에는 지역 시각으로 읽어 9시간 이르게 찍혔다.

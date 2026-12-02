@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import os
 import re
 import time
 from collections.abc import Iterable, Mapping, Sequence
@@ -24,6 +26,8 @@ from email.utils import parsedate_to_datetime
 from typing import Any, Protocol
 
 from kortravelweather.models import ForecastStyle, TimelineBucket, WeatherValue, kst_now
+
+logger = logging.getLogger(__name__)
 
 
 class ProviderError(RuntimeError):
@@ -81,6 +85,8 @@ class CredentialError(ProviderError):
 
 #: 형식 변경 예외 메시지에 싣는 "처음 보는 키"의 최대 개수.
 SCHEMA_DRIFT_UNKNOWN_KEYS_MAX = 12
+SCHEMA_DRIFT_MODE_ENV = "KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE"
+SCHEMA_DRIFT_MODES = ("raise", "warn")
 
 
 class ProviderSchemaDriftError(ProviderError):
@@ -163,6 +169,7 @@ def check_schema_drift(
     dataset_key: str,
     endpoint: str,
     optional: Iterable[str] = (),
+    mode: str | None = None,
 ) -> None:
     """응답 한 개(페이지)의 행들에서 선언 필드가 모두 키째 사라졌으면 형식 변경으로 낸다.
 
@@ -186,14 +193,50 @@ def check_schema_drift(
     known = {alias.split(".", 1)[0] for aliases in fields.values() for alias in aliases}
     known.update(alias for aliases in fields.values() for alias in aliases)
     seen = sorted({str(key) for row in mappings for key in row} - known)
-    raise ProviderSchemaDriftError(
+    report_schema_drift(
+        ProviderSchemaDriftError(
+            provider=provider,
+            dataset_key=dataset_key,
+            endpoint=_endpoint_without_query(endpoint),
+            missing_fields=missing,
+            unknown_keys=tuple(seen[:SCHEMA_DRIFT_UNKNOWN_KEYS_MAX]),
+            rows=len(mappings),
+        ),
         provider=provider,
         dataset_key=dataset_key,
-        endpoint=_endpoint_without_query(endpoint),
-        missing_fields=missing,
-        unknown_keys=tuple(seen[:SCHEMA_DRIFT_UNKNOWN_KEYS_MAX]),
-        rows=len(mappings),
+        mode=mode,
     )
+
+
+def schema_drift_mode() -> str:
+    """``KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE``(``raise``|``warn``, 기본 ``raise``).
+
+    비상 끄개다: ``warn``이면 형식 변경을 실패시키지 않고 경고 로그와
+    ``ktw_provider_schema_drift_total``만 남긴 채 게시한다(값이 None으로 빠진 채일 수 있다).
+    ``WeatherSettings.schema_drift_mode``가 같은 변수를 검증하고 라이브러리 client에도 넘긴다.
+    """
+    value = os.environ.get(SCHEMA_DRIFT_MODE_ENV, "raise").strip().lower()
+    return value if value in SCHEMA_DRIFT_MODES else "raise"
+
+
+def report_schema_drift(
+    exc: ProviderError,
+    *,
+    provider: str,
+    dataset_key: str,
+    mode: str | None = None,
+) -> None:
+    """형식 변경 하나를 세고, 모드에 따라 raise하거나 경고만 남긴다."""
+    from kortravelweather.metrics import observe_schema_drift
+
+    observe_schema_drift(provider, dataset_key)
+    if (mode or schema_drift_mode()) == "warn":
+        logger.warning(
+            "provider_schema_drift_ignored provider=%s dataset=%s detail=%s",
+            provider, dataset_key, exc,
+        )
+        return
+    raise exc
 
 
 class ProviderResponseLike(Protocol):

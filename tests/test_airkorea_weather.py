@@ -774,49 +774,69 @@ class AirKoreaSchemaDriftError(ValueError):
     """python-airkorea-api#12의 예외와 이름만 같은 대역(판정은 이름 접미사)."""
 
 
-@pytest.mark.parametrize(
-    "drift",
-    [
-        AirKoreaSchemaDriftError("getCtprvnRltmMesureDnsty: pm10Value 없음"),
-        # envelope 형식 문제(body·items 없음)도 일시 오류가 아니다.
-        AirKoreaParseError("response.body.items must be an object or list; pm10Value"),
-    ],
-    ids=["schema_drift", "envelope"],
-)
-def test_library_format_errors_fail_the_measurement_run(monkeypatch, drift) -> None:
-    """라이브러리의 형식 문제 예외는 측정소별 일시 오류(request_error)로 세지 않는다.
+def test_library_schema_drift_publishes_bound_sidos_then_fails_the_run(monkeypatch) -> None:
+    """형식 변경은 측정소별 일시 오류(request_error)로 세지 않는다.
 
     모든 시도 묶음이 같은 이유로 실패하므로 측정소마다 세면 native success·값 0의 "부분"
-    run으로 보인다. run을 failed로 닫고 원인을 오류로 남긴다.
+    run으로 보인다. 남은 묶음은 묻지 않고, 이미 받은 묶음은 게시한 뒤 run을 failed로 닫는다.
     """
-
     finished: list[dict] = []
+    asked: list[str] = []
 
     class Recorder(_MeasurementRecorder):
         def finish_sync_run(self, *args, **kwargs):
             finished.append(kwargs)
 
-    locations = [_anchor(0, "종로구", "서울 종로구 종로35가길 19")]
-    with pytest.raises(type(drift)):
-        catalog = [(locations[0], {
-            "source_record_key": "catalog-0", "provider": "python-airkorea-api",
-            "dataset_key": "airkorea_station_catalog", "source_entity_type": "airkorea_station",
-            "source_entity_id": locations[0].location_id, "payload": {},
-            "fetched_at": datetime.now(UTC),
-        })]
+    locations = [
+        _anchor(0, "좌천동", "부산 동구 좌천로 1"),
+        _anchor(1, "종로구", "서울 종로구 종로35가길 19"),
+        _anchor(2, "구월동", "인천 남동구 구월로 1"),
+    ]
+    catalog = [(location, {
+        "source_record_key": f"catalog-{location.location_id}", "provider": "python-airkorea-api",
+        "dataset_key": "airkorea_station_catalog", "source_entity_type": "airkorea_station",
+        "source_entity_id": location.location_id, "payload": {},
+        "fetched_at": datetime.now(UTC),
+    }) for location in locations]
 
-        class FakeClient(_EntersAndCloses):
-            async def sido_measurements(self, sido_name: str, *, page_no: int, num_of_rows: int):
-                raise drift
+    class FakeClient(_EntersAndCloses):
+        async def sido_measurements(self, sido_name: str, *, page_no: int, num_of_rows: int):
+            asked.append(sido_name)
+            if sido_name == "부산":
+                return [_row("좌천동", "부산", 21.0)]
+            raise AirKoreaSchemaDriftError("getCtprvnRltmMesureDnsty: pm10Value 없음")
 
-        monkeypatch.setattr(
-            airkorea_weather, "fetch_station_catalog", lambda *a, **k: _resolved(catalog)
-        )
+        async def latest_station_measurement(self, station_name: str):
+            raise AssertionError("bulk-capable client must not issue station requests")
+
+    monkeypatch.setattr(
+        airkorea_weather, "fetch_station_catalog", lambda *a, **k: _resolved(catalog)
+    )
+    repository = Recorder(locations)
+    with pytest.raises(AirKoreaSchemaDriftError):
         airkorea_weather.run_airkorea_weather_sync(
-            repository=Recorder(locations), client=FakeClient(), max_stations=10, max_values=100
+            repository=repository, client=FakeClient(), max_stations=10, max_values=100
         )
+    assert asked == ["부산", "서울"]  # 형식 변경 뒤의 묶음(인천)은 묻지 않는다.
+    assert repository.pm10_by_location() == {"airkorea-0": 21.0}
     assert finished and finished[-1]["status"] == "failed"
     assert "pm10Value" in finished[-1]["error"]
+
+
+def test_envelope_parse_error_stays_a_per_sido_request_error(monkeypatch) -> None:
+    """게이트웨이 오류 페이지(XML SERVICETIMEOUT)·행 하나의 해석 실패일 수 있다 — 그 묶음만 실패."""
+    locations = [
+        _anchor(0, "좌천동", "부산 동구 좌천로 1"),
+        _anchor(1, "종로구", "서울 종로구 종로35가길 19"),
+    ]
+    result, repository = _run_bulk_sync(monkeypatch, locations, {
+        "부산": [_row("좌천동", "부산", 21.0)],
+        "서울": AirKoreaParseError("failed to parse JSON response"),
+    })
+    assert repository.pm10_by_location() == {"airkorea-0": 21.0}
+    assert result["status"] == "partial"
+    assert result["station_failure_reasons"] == {"request_error": 1}
+    assert result["stations_failed_transient"] == 1
 
 
 def test_station_fallback_sido_mismatch_is_deterministic(monkeypatch) -> None:

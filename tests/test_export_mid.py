@@ -105,8 +105,11 @@ def test_public_sdk_raw_replay_and_stable_namespace(source):
     proof = prove_mid_source(descriptor, record)
     assert proof.revision == datetime(2026, 10, 23, 9, tzinfo=UTC)
     assert proof.source_collected_at == FETCHED
-    # D+5 시작: land는 D+5~7 오전·오후와 D+8~10 하루씩 9구간 × SKY/POP, 기온은 6일 × TMN/TMX.
-    assert len(proof.values) == (36 if descriptor.source_part == "land" else 24)
+    # D+5 시작: land는 D+5~7 오전·오후와 D+8~10 하루씩 9구간 × SKY/POP, 기온은 6일 × TMN/TMX에
+    # 범위 키(taMin5Low 등) 6일 × 네 범위(TMN_LOW/HIGH·TMX_LOW/HIGH)가 더해진다. 위치 2곳.
+    assert len(proof.values) == (36 if descriptor.source_part == "land" else 24 + 48)
+    if descriptor.source_part == "temperature":
+        assert sum(v.metric_key in {"TMN", "TMX"} for v in proof.values) == 24
     assert {v.location_id for v in proof.values} == {"a", "b"}
     assert all(v.source_record_key == record["source_record_key"] for v in proof.values)
     old_namespace = descriptor.namespace

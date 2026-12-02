@@ -20,13 +20,21 @@
   - OpenWeatherMap 현재 날씨: 강수는 `rain.1h`인데 예보의 `rain.3h`를 읽어 PRECIP가 붙은 적이 없었다.
   - AccuWeather 시간별 예보: `Temperature.Value` 모양인데 현재 관측 경로(`Temperature.Metric.Value`)만 읽어
     기온·체감·풍속이 없었고, details=true가 없어 바람·습도도 오지 않았다. key가 없어 실측은 못 했다(문서 기준).
-- 실패 경로: 외부 provider는 첫 위치에서 dataset run failed, KMA는 격자 격리 대신 run failed, AirKorea는 형식
-  변경·envelope 해석 실패(`AirKoreaParseError`)를 측정소별 `request_error` 대신 run failed. 지역 원천은 W4가 꺼진
-  배포에서도 run 행 생성 전 fetch의 결정적 실패를 failed run 행으로 남긴다(일시 네트워크 오류 제외). 다른
-  provider·job은 계속한다.
+- 실패 경로(리뷰 반영): 검사는 응답 하나 단위라 한 격자·위치·발표관서의 이상한 응답은 그곳만 건너뛰고
+  세며, 서로 다른 5곳에서 나오면 그 run을 실패시킨다(외부·KMA 초단기/단기·특보). KMA 중기는 바로 실패.
+  AirKorea는 라이브러리 형식 변경이면 받은 묶음을 게시하고 측정 run을 실패시키고, 형식 변경이 아닌
+  `AirKoreaParseError`(게이트웨이 오류 페이지 등)는 종전처럼 묶음별 `request_error`. 지역 원천은 W4가 꺼진
+  배포에서도 run 행 생성 전 fetch 실패를 failed run으로 남긴다(같은 원인 연속은 한 번, 일시 오류는 마지막 재시도만).
+- `ktw_provider_schema_drift_total{provider,dataset}`와 경보 `KorTravelWeatherProviderSchemaDrift`(`for:` 없음).
+- 비상 끄개 `KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE=raise|warn`(기본 raise): weather 자체 검사와 kma·airkorea·khoa
+  client의 `schema_drift`에 같이 쓴다. python-khoa-api pin `9c952bb` → `008f65e`(#16 형식 변경 감지, `schema_drift` 인자).
+- 실측 표본이 없는 표(tomorrow_io·weatherbit·weatherstack·accuweather)는 경고만. AccuWeather 단위(`C`·`km/h`) 검사.
+- 강수 누적 구간을 metric 이름에 적는다(OWM 1시간/3시간, Open-Meteo 15분/1시간), OWM `snow.1h/3h` → `SNOW`.
+- 중기 기온 범위는 `low <= 기준값 <= high`이고 자리표시 0이 아닐 때만 낸다(실측 8~10일 `Low=0`).
+- wttr `localObsDateTime`은 `%Y-%m-%d %I:%M %p`로 읽고, UTC 시계는 관측을 미래로 두지 않는다(15분 넘으면 전날).
+- 저장 raw 재정규화의 형식 변경은 export에서 `ExportArtifactError`(그 원천만 거절)다.
 - **동작 변경**: KMA 초단기·단기의 모르는 category는 run 실패가 아니라 `unknown_category`로 세고 건너뛴다.
-- python-kma-api pin `8995d87` → `666ad76`(#35 형식 변경 감지). `KmaSchemaDriftError`는 `failure_kind="parse"`라
-  격자 격리 전에 `is_schema_drift()`로 run을 실패시킨다.
+- python-kma-api pin `8995d87` → `666ad76`(#35 형식 변경 감지).
 
 ## 2026-12-02 — `python-airkorea-api` 복사본을 걷어내고 외부 라이브러리 SHA pin으로
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import json
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -310,16 +311,25 @@ def _mid_rows(name: str) -> list[dict[str, Any]]:
 def test_mid_forecast_samples_from_day_five_parse_without_drift() -> None:
     land = mid_land_forecast_to_weather_values(_mid_rows("kma_getMidLandFcst"), location_id="g")
     assert {value.source_metric_key for value in land} >= {"wf5Am", "rnSt10"}
-    temperature = mid_temperature_to_weather_values(_mid_rows("kma_getMidTa"), location_id="g")
+    skipped: Counter[str] = Counter()
+    temperature = mid_temperature_to_weather_values(
+        _mid_rows("kma_getMidTa"), location_id="g", skipped=skipped
+    )
     assert {value.source_metric_key for value in temperature} >= {"taMin5", "taMax10"}
-    # 2026-12 새 범위 키(taMin5Low 등)도 읽는다 — 버리지 않는다.
+    # 2026-12 새 범위 키(taMin5Low 등)도 읽는다 — 버리지 않는다. 표본의 5~7일은 정상 범위
+    # (taMin5Low=8 ≤ taMin5=9 ≤ taMin5High=10), 8~10일은 Low가 자리표시 0(taMax8Low=0, taMax8=8).
     ranges = {
         (value.metric_key, value.source_metric_key)
         for value in temperature
         if value.metric_key.endswith(("_LOW", "_HIGH"))
     }
-    assert ("TMN_LOW", "taMin5Low") in ranges and ("TMX_HIGH", "taMax10High") in ranges
-    assert len(ranges) == 4 * 6  # 5~10일 × 네 범위 키
+    assert ("TMN_LOW", "taMin5Low") in ranges and ("TMX_HIGH", "taMax7High") in ranges
+    assert len(ranges) == 4 * 3  # 5~7일 × 네 범위 키
+    assert not any(source.endswith(("8Low", "9Low", "10Low")) for _, source in ranges)
+    assert skipped == Counter({
+        "kma_mid_forecast:range_placeholder:TMN": 3,
+        "kma_mid_forecast:range_placeholder:TMX": 3,
+    })
 
 
 def test_mid_forecast_renamed_keys_are_drift() -> None:

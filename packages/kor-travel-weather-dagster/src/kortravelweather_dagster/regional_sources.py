@@ -68,7 +68,7 @@ from kortravelweather.repository import WeatherRepository
 from kortravelweather.settings import WeatherSettings
 
 from . import chunked_publish
-from .transient_retry import is_transient_network_error
+from .transient_retry import FINAL_TRANSIENT_ATTEMPT, is_transient_network_error
 
 logger = logging.getLogger(__name__)
 
@@ -82,13 +82,18 @@ def _record_fetch_failure(
     Dagster 실패와 provider 요청 metric에만 남고 ``weather_sync_runs``·
     ``ktw_sync_runs_finished_total{status="failed"}``·그 경보에는 드러나지 않았다. 기록 실패가
     원래 오류를 가리지 않게 한다. DNS·연결·timeout 같은 일시 오류는 Dagster가 다시 시도하므로
-    (``transient_retry``) 시도마다 failed run 경보를 만들지 않도록 기록하지 않는다.
+    (``transient_retry``) 마지막 시도에서만 남긴다.
+
+    같은 원인이 이어지는 동안(차단·인증·할당량처럼 tick마다 같은 실패)에는 직전 run이 이미 같은
+    오류로 failed면 다시 남기지 않는다 — 원인이 바뀌거나 성공 run이 끼면 다시 남긴다.
     """
+    error = str(redact_secrets(str(exc)))[:1000]
     try:
+        previous = repository.list_sync_runs(limit=1, provider=provider, dataset_key=dataset)
+        if previous and previous[0].status == "failed" and previous[0].error == error:
+            return
         run = repository.start_sync_run(provider=provider, dataset_key=dataset)
-        repository.finish_sync_run(
-            run.run_id, status="failed", error=str(redact_secrets(str(exc)))[:1000]
-        )
+        repository.finish_sync_run(run.run_id, status="failed", error=error)
     except Exception as record_error:
         logger.warning(
             "regional_fetch_failure_record_failed provider=%s dataset=%s error=%s",
@@ -118,7 +123,10 @@ def _regional_source_attempt(provider: str, dataset: str):
                         isinstance(repository, WeatherRepository)
                         and provider in settings.enabled_providers
                         and not getattr(exc, "weather_sync_run_recorded", False)
-                        and not is_transient_network_error(exc)
+                        and (
+                            not is_transient_network_error(exc)
+                            or FINAL_TRANSIENT_ATTEMPT.get()
+                        )
                     ):
                         _record_fetch_failure(repository, provider, dataset, exc)
                     raise

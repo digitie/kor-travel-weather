@@ -329,6 +329,14 @@ PROVIDER_REQUESTS = Counter(
     ("provider", "dataset", "outcome"),
     registry=_INSTRUMENTATION_REGISTRY,
 )
+#: 원천 응답 형식 변경(schema drift) 감지 횟수. 응답 하나에서 선언 필드가 모든 행에서 키째 사라졌을
+#: 때 1 증가한다 — 그 응답이 실패로 격리됐든, run을 실패시켰든, warn 모드라 게시됐든 같다.
+PROVIDER_SCHEMA_DRIFT = Counter(
+    "ktw_provider_schema_drift_total",
+    "Provider responses whose declared fields vanished from every row (schema drift).",
+    ("provider", "dataset"),
+    registry=_INSTRUMENTATION_REGISTRY,
+)
 EXPORT_GUARD_HOLD = Histogram(
     "ktw_export_guard_exclusive_hold_seconds",
     "Exclusive export artifact guard hold time by holder.",
@@ -711,6 +719,14 @@ def observe_provider_request(
     )
 
 
+def observe_schema_drift(provider: object, dataset: object) -> None:
+    safe_provider, safe_dataset = provider_label(provider), dataset_label(dataset)
+    _safe(
+        "schema_drift",
+        lambda: PROVIDER_SCHEMA_DRIFT.labels(provider=safe_provider, dataset=safe_dataset).inc(),
+    )
+
+
 def observe_sync_started(provider: object, dataset: object) -> None:
     safe_provider, safe_dataset = provider_label(provider), dataset_label(dataset)
 
@@ -1009,6 +1025,7 @@ __all__ = [
     "observe_alert_rows_reconciled",
     "observe_http_request",
     "observe_provider_request",
+    "observe_schema_drift",
     "observe_stale_recovered",
     "observe_sync_finished",
     "observe_sync_locations_skipped",
