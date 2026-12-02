@@ -28,7 +28,12 @@ from dagster import (
 )
 from dagster._core.events import JobFailureData, RunFailureReason
 from dagster._utils.schedules import schedule_execution_time_iterator
-from kortravelweather_dagster import alert_schedule, export_maintenance, export_prebuild
+from kortravelweather_dagster import (
+    alert_schedule,
+    detail_state,
+    export_maintenance,
+    export_prebuild,
+)
 from kortravelweather_dagster import definitions as definitions
 from kortravelweather_dagster.recovery import (
     INFRA_RETRY_ENABLED_ENV,
@@ -148,6 +153,8 @@ def test_priority_follows_the_scheduled_period() -> None:
     assert seen["krforest_mountain_job"] == (timedelta(hours=12), 5)
     # :23·:38 사이 가장 긴 간격은 45분이다. 값은 주기가 아니라 소유자 예외에서 온다.
     assert seen["weather_export_prebuild_job"] == (timedelta(minutes=45), 10)
+    assert seen["weather_detail_state_current_job"] == (timedelta(hours=1), 5)
+    assert seen["weather_detail_state_forecast_job"] == (timedelta(hours=1), 5)
     # schedule이 없는 외부 provider는 관리자 수동 실행 전용이다. 지금은 여섯이 있다 — 모두
     # slow 집합으로 옮기면 이 고정을 함께 지운다.
     unscheduled = {
@@ -221,6 +228,8 @@ def test_every_schedule_tick_leaves_the_job_priority_in_place(monkeypatch, histo
     monkeypatch.setattr(export_maintenance, "publisher_sensor_running", lambda instance: True)
     # export 사전 구성 schedule도 같은 조건(+ 사전 구성 설정)에서만 run을 만든다.
     monkeypatch.setattr(export_prebuild, "prebuild_enabled", lambda settings: True)
+    # 상세 상태 writer(ADR-107)는 Valkey와 export가 설정된 곳에서만 run을 만든다.
+    monkeypatch.setattr(detail_state, "detail_state_enabled", lambda settings: True)
     monkeypatch.setattr(alert_schedule, "_read_history", lambda database_url: rows)
     # 차단기 gauge(프로세스 전역)를 열린 채 남기지 않는다.
     monkeypatch.setattr(alert_schedule, "set_alert_collection_breaker", lambda **kwargs: None)
