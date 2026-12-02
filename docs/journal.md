@@ -1,3 +1,21 @@
+## 2026-12-02 — ADR-107 PR #324 리뷰 반영
+
+- `/resolve`가 공개 `/v1/weather/resolve`와 같은 원천 집합(가장 가까운 측정소 + `max(5 km, d+5 km)` 안 격자)을
+  `sources`로 내고 부분별 선택을 더한다. 전에는 기준이 가장 가까운 아무 위치라 격자가 측정소보다 가까우면
+  측정소(PM10·PM2.5)가 `source_location_ids`에서 빠졌다. 위치 값에 `station`, 세대에 측정소 GEO 키를 더했다(writer가
+  catalog `measurement_point`로 채움). DB 경로는 공개 경로의 `_resolve_anchor`를 그대로 쓴다. Valkey 단계 1초 상한,
+  후보 값 읽기는 부분 전체를 한 pipeline으로.
+- 교체 스크립트 호출이 연결 오류로 끝나면 포인터를 다시 읽어 새 세대가 이미 지금 세대면 성공으로 본다(전에는 살아
+  있는 새 세대를 지울 수 있었다). 포인터도 못 읽으면 키를 build TTL에 맡긴다.
+- sweep은 TTL 없는 키만 지운다(grace 중 세대를 값이 같은 확인 run이 끊던 문제). meta가 깨지면 그 데이터셋은 없는
+  것처럼 다룬다(`/status`·`/resolve` 500 대신).
+- writer 잠금 TTL = run 상한 1,200초 + 300초. 상한보다 오래 쥔 잠금은 `locked_stale`로 run 실패.
+- DB 경로가 활성 provider를 export 선택과 같은 규칙으로 적용하고, 신선도를 이 위치 값의 가장 늦은 `known_at`(일별
+  요약은 checkpoint)으로 계산한다. 값이 없으면 `freshness=null`.
+- `sections`·`forecast_styles` 빈 목록 422, `forecast_from`에도 15일 상한, batch `missing`에 `feature_id: null`.
+- 관측 writer를 Map W2 1분 뒤 :26·:41로 옮겨(공통 규칙상 priority 10) 배지와 팝업이 같은 승인 관측을 본다.
+- runbook: 비밀 값 생성(`openssl rand -hex 32`), PinVi env 이름, argv에 비밀 없는 확인, digest 확인, 되돌리기 순서.
+
 ## 2026-12-02 — 소비자 상세 상태 Valkey와 `/v1/service/weather/*`(ADR-107)
 
 소유자 결정(2026-12-02): PinVi 상세 날씨는 PinVi 서버가 weather에서 직접 읽고(Map ADR-135, PinVi ADR-086), weather가

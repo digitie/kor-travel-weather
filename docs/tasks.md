@@ -11,7 +11,8 @@
   `info memory` 최고점으로 설계 문서 §4 메모리 표와 `maxmemory 256mb`를 고친다. batch(50곳)·resolve p95를 Valkey/DB
   경로별로 잰다.
 - [ ] **W-DETAIL-PINVI-20261202 / P1 (PinVi 저장소)** — PinVi 서버 상세 경로를 Map `/v1/service/weather/*`에서 weather
-  `/v1/service/weather/*`로(Map 묶음 parser의 `feature_id` 선택화, 읽기 token, `source_location_ids` 재해석). 계약은
+  `/v1/service/weather/*`로(Map 묶음 parser의 `MapWeatherLocation`·`MapWeatherSource` `feature_id` 선택화,
+  서버 env `PINVI_KOR_TRAVEL_WEATHER_SERVICE_TOKEN`, `/resolve`의 `source_location_ids`를 장소별 보관). 계약은
   [`weather-api.md`](architecture/weather-api.md) "소비자 상세 읽기".
 - [ ] **W-DETAIL-ALERT-CACHE-20261202 / P3** — 특보 부분은 지금 요청 때 DB에서 읽는다. 운영 지연을 보고 데이터셋으로 올릴지 정한다.
 

@@ -13,7 +13,7 @@
 ```
 수집 run 성공 → export 승격(ADR-104) → publisher 일별 요약
         │
-        ▼ (매시 :48 관측 묶음, :18 예보 묶음 — Dagster writer)
+        ▼ (:26·:41 위치·관측·요약 — Map W2 1분 뒤, 매시 :18 예보 — Dagster writer)
 export reader(W1·W2·W3·W5, API와 같은 build_export_reader)로 끝까지 순회
         │  위치별 상태 JSON으로 묶기(detail_state)
         ▼
@@ -44,8 +44,8 @@ API `routers/service_weather.py`, Dagster `detail_state.py`.
 
 `max_age`는 Map(ADR-114 W4)과 같다. `max_lag`는 writer가 세대를 마지막으로 확인한 시각(`checked_at`)
 기준이다. 둘을 나눈 이유: KMA 격자는 4시간 남짓에 한 바퀴 돌아 원천 나이는 늘 3시간을 넘을 수
-있지만, 그때 DB로 가도 같은 값이다. writer가 멈췄을 때만 DB로 간다. writer는 매시 돌고 값이 같아도
-`checked_at`을 갱신하므로 3시간은 연속 두 번 이상 실패/누락을 뜻한다.
+있지만, 그때 DB로 가도 같은 값이다. writer가 멈췄을 때만 DB로 간다. writer는 관측 묶음을 15·45분 간격, 예보를 매시 돌고 값이 같아도
+`checked_at`을 갱신하므로 3시간은 연속 여러 번 실패/누락을 뜻한다.
 
 예보 시각 자르기(지금·`forecast_from` 이전, `forecast_to` 이후)와 세 구간 요약의 `partial`·전날 비교는
 **읽을 때** 계산한다(Map W5·W7과 같은 규칙). 저장 값에는 export가 준 그대로 둔다.
@@ -59,8 +59,12 @@ API `routers/service_weather.py`, Dagster `detail_state.py`.
 | `{p}:{ds}:current` | STRING(세대 id) | 없음 |
 | `{p}:{ds}:g:{gen}:meta` | STRING(JSON: count·digest·bytes·loaded_at·checked_at·source_collected_at·source_status·snapshot_ids·has_geo) | 쓰는 동안 3,600초, 교체 뒤 없음, 물러나면 120초 |
 | `{p}:{ds}:g:{gen}:items` | HASH(location_id → 값 JSON). 0건 세대에는 없다 | 〃 |
-| `{p}:locations:g:{gen}:geo` | GEO(location_id) | 〃 |
-| `{p}:{ds}:lock` | STRING(writer token) | 3,600초 |
+| `{p}:locations:g:{gen}:geo` | GEO(좌표 있는 모든 location_id) | 〃 |
+| `{p}:locations:g:{gen}:geo_station` | GEO(측정소 location_id — 공개 /resolve 기준점 규칙) | 〃 |
+| `{p}:{ds}:lock` | STRING(writer token) | run 상한 1,200초 + 300초 = 1,500초 |
+
+위치 값에는 `station`(측정소 여부)이 있다. W1 export에는 이 표지가 없어 writer가 catalog
+`metadata.measurement_point.station_name`(공개 `measurement_point_out`과 같은 판정)으로 채운다.
 
 교체 순서(데이터셋마다, writer 잠금 안):
 
@@ -71,8 +75,15 @@ API `routers/service_weather.py`, Dagster `detail_state.py`.
 3. 새 세대 키를 500개씩 pipeline으로 쓴다(build TTL). meta를 마지막에 쓴다.
 4. Lua 하나가 compare-and-set(포인터가 읽은 값 그대로)·새 키 존재 확인 → 새 키 `PERSIST` → 포인터 교체
    → 옛 세대 키 `EXPIRE 120`을 원자적으로 한다. 어긋나면 새 키를 지우고 `DetailSwapConflict`.
-5. `SCAN {p}:{ds}:g:*`로 지금·직전 세대 밖의 키를 모두 `UNLINK`한다. **Map은 grace TTL만 걸어 TTL 없는
-   옛 키가 남을 수 있었다(Map 세대 누수) — 여기서는 매 교체·확인마다 지운다.**
+   교체 호출이 연결 오류로 끝나면(스크립트는 돌았고 응답만 잃었을 수 있다) 포인터를 다시 읽는다: 새 세대를
+   가리키면 성공으로 보고, 아니면 새 키를 지우고, 포인터도 못 읽으면 아무 것도 지우지 않는다(교체 전이면
+   build TTL로, 교체됐으면 그대로가 맞다). 살아 있는 세대를 지우는 길이 없다.
+5. `SCAN {p}:{ds}:g:*`로 지금·직전 세대 밖에서 **TTL이 없는** 키만 `UNLINK`한다. grace 중인 물러난 세대와
+   쓰는 중인 세대는 TTL이 있어 저절로 사라지므로 읽는 요청을 끊지 않는다(값이 같은 확인 run도 같은 규칙).
+   **Map은 TTL 없는 옛 키가 남을 수 있었다(Map 세대 누수) — 여기서는 매 교체·확인마다 지운다.**
+
+writer 잠금은 `SET NX EX 1500`이다. 잠금을 못 잡으면 남은 TTL로 잡은 지 얼마인지 보고, run 상한(1,200초)
+안이면 `locked`(정상 건너뜀), 넘었으면 `locked_stale`(run 실패 — 정규 run이 빠졌다는 경보)이다.
 
 읽기는 포인터를 한 번 읽고 그 세대 키만 읽으므로 섞여 보이지 않는다. 포인터를 읽은 뒤 세대가 사라진
 드문 경우(grace 120초 초과 지연)는 한 번 다시 읽는다.
@@ -107,7 +118,9 @@ open_meteo 380·openweathermap 350·weatherapi 150곳 상한.
 | 값 모양 깨짐 | 그 부분 `unavailable`(빈 데이터로 꾸미지 않는다) |
 | `noeviction` OOM | writer 데이터셋 실패(`detail_store_oom`)·직전 세대 유지·run 실패. API 읽기는 계속된다 |
 | export 미준비(`not_ready`) | 직전 세대 유지, run은 정상 |
-| writer 동시 실행 | 잠금(`SET NX EX`)으로 뒤의 것이 건너뛴다(`locked`). 잠금 TTL이 끝나면 다음 run이 쓴다 |
+| writer 동시 실행 | 잠금(`SET NX EX`)으로 뒤의 것이 건너뛴다(`locked`). 잠금이 run 상한보다 오래면 `locked_stale`로 run 실패. 잠금 TTL(1,500초)이 끝나면 다음 run이 쓴다 |
+| meta 값 깨짐 | 그 데이터셋은 없는 것처럼(`/status` loaded=false, 요청은 DB). writer는 새 세대로 덮는다 |
+| `/resolve`의 Valkey 단계가 1초를 넘음 | 그 요청은 Valkey 결과를 버리고 DB 경로(`valkey=unavailable`) |
 | DB도 실패 | 위치를 못 읽으면 503 `DETAIL_UNAVAILABLE`(Retry-After 5), 부분만 못 읽으면 그 부분 `unavailable` |
 
 ## 6. DB 경로와 Valkey 값의 차이
@@ -117,6 +130,11 @@ dataset만, `(provider, metric)`당 최신)과 일별 요약은 Valkey 값과 �
 W3가 "provider별 승인 발표 하나"인 것과 달리 위치×style×provider의 지금 projection을 묶으므로 서로 다른
 발표의 시각이 한 묶음에 섞일 수 있고, `known_at`·`published_at`은 묶음 안 최댓값이다. 위치당 4,000행을
 가까운 시각부터 읽어 넘치면 먼 미래부터 빠진다. 응답의 `freshness.served_from=database`가 이를 알린다.
+
+DB 경로도 provider 범위는 export와 같다: `KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS`를 `select_export_sources`와
+같은 규칙(W2 `CURRENT`·W3 `FORECASTS` 표 ∩ 활성 provider)으로 적용한다. 신선도는 이 위치 값의 가장 늦은
+`known_at`(일별 요약은 사전 계산 checkpoint의 원천 수집 시각)으로 `age_seconds`·`stale`을 계산하고, 값이
+없어 시각을 알 수 없으면 `freshness=null`이다.
 
 ## 7. 인증
 
@@ -130,6 +148,8 @@ admin 표면처럼 열어 둔다(로컬 UI·시험).
 
 - 특보는 캐시하지 않는다(`sections`에 `alerts`를 넣을 때만 DB에서, `/markers`와 같은 투영). 상세
   팝업 하나에 위치 몇 곳이라 index 읽기로 충분하다고 봤다. 운영 지연을 보고 데이터셋으로 올릴지 정한다.
-- 수집 승격마다 즉시 쓰는 이벤트 구동(sensor)은 하지 않았다. 매시 schedule + digest 비교로 충분한지
-  운영에서 본다(관측 반영 지연 최대 약 1시간 + run 시간).
+- 수집 승격마다 즉시 쓰는 이벤트 구동(sensor)은 하지 않았다. 관측 묶음은 Map W2(`weather_state_current`
+  :25·:40) 1분 뒤 :26·:41에 같은 export를 읽어, Map 기본 화면(배지)과 상세 팝업이 같은 승인 집합을 본다
+  (두 쓰기 사이 차이는 run 시간 정도). 예보는 매시 :18이고 Map 예보 적재 시각과는 맞추지 않았다 — 예보
+  팝업과 Map 예보 배지는 최대 약 1시간(+run 시간) 다른 발표를 보일 수 있다.
 - Map `weather.daily_summaries` 퇴역은 Map 저장소 작업이다(Map ADR-135).

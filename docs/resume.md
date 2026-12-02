@@ -1,7 +1,8 @@
 ## 2026-12-02 — 소비자 상세 상태 Valkey(ADR-107) 구현, odroid Valkey 기동 대기
 
 PinVi 서버 상세 읽기용 `/v1/service/weather/{locations/batch,resolve,status}`(전용 읽기 token)와 weather 자체
-Valkey 세대 writer(매시 :18 예보·:48 위치/관측/요약)를 넣었다. Valkey가 없거나 writer가 늦으면 DB에서 같은 모양을
+Valkey 세대 writer(:26·:41 위치/관측/요약 — Map W2 1분 뒤, 매시 :18 예보)를 넣었다. PR #324 리뷰
+반영(측정소 원천 집합·교체 실패 보호·DB 경로 provider·신선도 등)까지 끝났다. Valkey가 없거나 writer가 늦으면 DB에서 같은 모양을
 낸다. 다음 한 작업: odroid에 Valkey(`127.0.0.1:12204`)·env를 넣고 writer를 한 번 돌린다
 (`W-DETAIL-VALKEY-DEPLOY-20261202`, [runbook](runbooks/detail-state-valkey.md)). [상세](journal.md)
 

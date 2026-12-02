@@ -450,9 +450,11 @@ PinVi 서버가 상세 화면(예보 팝업·"+N" 펼침·지난 날의 아침/�
 production에서 token이 설정되지 않았으면 404. admin token은 401이다. server-to-server 전용이다
 (브라우저에 token을 주지 않는다).
 
-**응답 모양.** Map `/v1/service/weather/*`(Map ADR-114 W7) 묶음과 같고 Map 전용 `feature_id`만 없다 —
-`location.feature_id`·`source.feature_id`를 읽던 PinVi Map 묶음 parser는 그 두 필드를 선택으로 바꾸면
-그대로 쓴다. 부분(`current`·`forecasts.<style>`·`daily_summaries`)마다 `status`
+**응답 모양.** Map `/v1/service/weather/*`(Map ADR-114 W7) 묶음과 같고 Map 전용 `feature_id`만 없다.
+PinVi Map 묶음 parser(`weather_map_state.py`)에서 바꿀 것은 셋이다: `MapWeatherLocation.feature_id`,
+`MapWeatherSource.feature_id`(둘 다 이 응답에 없다 — 선택으로), `MapWeatherBatchMissing.feature_id`(이 응답은
+`"feature_id": null`을 늘 싣지만 그 모델은 기본값 없는 `str | None`이라 null은 받는다 — 바꿀 필요는 없고
+`location_id`로 매칭한다). 위치에는 `station`(측정소 여부)이 더 있다(`extra="ignore"`라 무해하다). 부분(`current`·`forecasts.<style>`·`daily_summaries`)마다 `status`
 (`ok`·`not_loaded`·`unavailable`·`no_data`)·`source`·`freshness`가 따로 있다. `unavailable`·`not_loaded`는
 "모른다"이지 "없다"가 아니다. `freshness`:
 
@@ -460,9 +462,14 @@ production에서 token이 설정되지 않았으면 404. admin token은 401이�
 | --- | --- | --- |
 | `served_from` | `valkey` | `database` |
 | `generation`·`checked_at`·`writer_lag_seconds`·`item_count` | 세대 값 | null |
-| `source_collected_at`·`source_status` | export 집합의 값(위치 목록은 null) | null(알 수 없음) |
+| `source_collected_at` | export 집합의 가장 이른 원천 수집 시각 | 이 위치 값의 가장 늦은 `known_at`(일별 요약은 사전 계산 checkpoint) |
+| `source_status` | export 집합 상태(위치 목록은 null) | null |
 | `loaded_at` | 세대 교체 시각 | 이 요청이 DB를 읽은 시각 |
-| `stale` | `age_seconds > max_age_seconds` | false |
+| `stale` | `age_seconds > max_age_seconds` | 같은 식(위 `source_collected_at` 기준) |
+
+DB 경로에서 그 위치에 값이 없으면(`no_data`) 원천 시각을 알 수 없으므로 `freshness`는 null이다(stale을
+false로 꾸미지 않는다). DB 경로의 관측·예보는 `KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS`를 export 선택
+(`select_export_sources`)과 같은 규칙으로 적용한다 — 꺼진 provider 값은 나오지 않는다.
 
 `meta`에는 `served_from`(`valkey`·`database`·`mixed`)과 이 요청의 `valkey`(`ok`·`not_configured`·
 `unavailable`)가 있고 header `x-weather-detail-source`·`x-weather-detail-valkey`도 같은 값이다.
@@ -482,10 +489,10 @@ production에서 token이 설정되지 않았으면 404. admin token은 401이�
 
 - `location_ids` 1~50개, 중복 금지, weather `location_id` 형식. 활성 위치가 아니면 `data.missing`에 넣는다
   (위치를 Valkey에서 읽었으면 그 세대 기준이라 새로 켠 위치는 다음 writer run까지 missing일 수 있다).
-- `sections` 기본은 `current`·`forecasts`·`daily_summaries`다. `alerts`는 요청할 때만 DB에서 읽는다
+- `sections`를 생략하면 `current`·`forecasts`·`daily_summaries`다(빈 목록 `[]`은 422). `alerts`는 요청할 때만 DB에서 읽는다
   (`/markers`와 같은 "지금 유효한 특보" 투영, 캐시하지 않음).
-- `forecast_styles` 기본 네 가지. `forecast_from`은 지금보다 이르면 지금이다. `forecast_to`는 과거·
-  지금부터 15일 뒤는 422. 잘린 시각의 값은 같은 자리에서 뗀다.
+- `forecast_styles`를 생략하면 네 가지(빈 목록은 422). `forecast_from`은 지금보다 이르면 지금이고 지금부터
+  15일 뒤면 422. `forecast_to`는 과거·지금부터 15일 뒤면 422. 잘린 시각의 값은 같은 자리에서 뗀다.
 - `daily_days` 1~14(기본 14, 오늘 포함). 구간마다 읽는 시각 기준 `partial`과, 둘 다 끝난 구간끼리만
   `vs_previous_day`를 싣는다. 표본이 하나도 없으면 `no_data`다.
 
@@ -510,7 +517,7 @@ production에서 token이 설정되지 않았으면 404. admin token은 401이�
                           "vs_previous_day": null, "...": "..."}], "...": "..."},
       "alerts": {"status": "ok", "served_from": "database", "alert_scope_unverified": false, "items": []}
     }],
-    "missing": [{"location_id": "airkorea:111123"}]
+    "missing": [{"location_id": "airkorea:111123", "feature_id": null}]
   },
   "meta": {"request_id": "...", "generated_at": "...", "duration_ms": 4, "served_from": "valkey",
            "valkey": "ok"}
@@ -522,15 +529,26 @@ production에서 token이 설정되지 않았으면 404. admin token은 401이�
 
 ### `GET /v1/service/weather/resolve`
 
-좌표(`lat` 33~43, `lon` 124~132) 반경 `radius_m`(기본 20 km, 최대 100 km) 안의 가장 가까운 활성 위치
-(`anchor`)와, 부분마다 **값이 실제로 있는** 가장 가까운 위치를 고른다(관측·세 구간 요약은 가까운 10곳,
-예보는 50곳까지 — Map `/nearest`와 같은 규칙). 공개 `/v1/weather/resolve`(AirKorea 측정소 기준·전체
-값 묶음)를 상세용으로 대신한다.
+좌표(`lat` 33~43, `lon` 124~132) 반경 `radius_m`(기본 20 km, 최대 100 km)에서 두 가지를 준다.
+
+1. **원천 집합 `sources`** — 공개 `/v1/weather/resolve`의 `location`·`source_locations`와 같은 규칙
+   (`repository.resolve_locations`): 반경 안 가장 가까운 **측정소**(`station=true`, AirKorea 등; 없으면 가장
+   가까운 위치)가 `anchor`이고, 요청 좌표에서 `max(5 km, anchor 거리 + 5 km)` 안의 측정소가 아닌 위치가
+   거리·id 순으로 붙는다. KMA 격자가 측정소보다 가까워도 측정소(PM10·PM2.5)가 빠지지 않는다. DB 경로는
+   공개 경로와 같은 SQL 함수를 쓰고, Valkey 경로는 측정소 전용 GEO 키로 같은 규칙을 따른다(거리 계산식이
+   달라 경계에서 수 m 차이는 있을 수 있다).
+2. **부분별 선택** — 부분(관측·예보 style·세 구간 요약)마다 **값이 실제로 있는** 가장 가까운 위치
+   (관측·요약은 가까운 10곳, 예보는 50곳까지 — Map `/nearest`와 같은 규칙).
+
+공개 `/resolve`와 달리 값 묶음은 싣지 않는다 — 값은 `POST /locations/batch`로 읽는다. Valkey 단계 전체에
+1초 상한이 있고 넘으면 DB 경로로 간다(`meta.valkey=unavailable`).
 
 ```json
 {"data": {
   "requested": {"latitude": 37.57, "longitude": 126.98, "radius_m": 20000},
-  "anchor": {"location_id": "airkorea:111123", "distance_m": 412.3, "...": "..."},
+  "anchor": {"location_id": "airkorea:111123", "station": true, "distance_m": 412.3, "...": "..."},
+  "sources": [{"location_id": "airkorea:111123", "distance_m": 412.3},
+              {"location_id": "kma:60:127", "distance_m": 1180.0}],
   "current": {"status": "ok", "source": {"location_id": "airkorea:111123", "distance_m": 412.3}, "freshness": {"...": "..."}},
   "forecasts": {"ultra_short": {"status": "ok", "source": {"location_id": "kma:60:127", "distance_m": 1180.0}},
                 "short": {"...": "..."}, "mid": {"status": "no_data", "source": null}, "external": {"...": "..."}},
@@ -539,7 +557,8 @@ production에서 token이 설정되지 않았으면 404. admin token은 401이�
 }, "meta": {"...": "..."}}
 ```
 
-PinVi는 `source_location_ids`를 장소별로 보관하고 `POST /locations/batch`에 그대로 넣는다. 반경 안에
+PinVi는 `source_location_ids`(`sources` 먼저, 부분별 위치를 더해 dedupe)를 장소별로 보관하고 `POST
+/locations/batch`에 그대로 넣은 뒤 provider별로 합친다(지금 공개 `/resolve`의 `source_location_ids`와 같은 용법). 반경 안에
 위치가 없으면 404. 약한 `ETag`를 주고 `If-None-Match`가 맞으면 304다(나이 필드와 DB 경로의 읽은 시각은
 ETag에서 뺀다).
 

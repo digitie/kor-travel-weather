@@ -70,55 +70,98 @@ volumes:
   DB 경로로 가는 시간을 줄이는 용도다.
 - `maxmemory 256mb`: 설계 문서 §4 추정 최고점 약 60 MB의 4배. 배포 뒤 실측으로 고친다.
 
-## 3. API·code-server env
+## 3. 비밀 값 만들기
+
+비밀번호와 읽기 token은 서로 다른 값으로 만든다. hex라 URI unreserved 조건(`[A-Za-z0-9._~-]`)을 만족한다.
+화면에 출력하지 말고 `.env`에 바로 쓴다.
+
+```bash
+umask 077
+printf 'KOR_TRAVEL_WEATHER_VALKEY_PASSWORD=%s\n' "$(openssl rand -hex 32)" >> /opt/kor-travel-odroid/.env
+printf 'KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN=%s\n' "$(openssl rand -hex 32)" >> /opt/kor-travel-odroid/.env
+```
+
+## 4. API·code-server env
 
 `kor-travel-weather-api`와 `kor-travel-weather-dagster-code-server`(writer) 둘 다:
 
 ```dotenv
 KOR_TRAVEL_WEATHER_VALKEY_URL=redis://127.0.0.1:12204/0
-KOR_TRAVEL_WEATHER_VALKEY_PASSWORD=<URI unreserved 문자 무작위 값, 컨테이너와 같은 값>
+KOR_TRAVEL_WEATHER_VALKEY_PASSWORD=${KOR_TRAVEL_WEATHER_VALKEY_PASSWORD}   # 컨테이너와 같은 값
 ```
 
 API만:
 
 ```dotenv
-KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN=<admin·metrics token과 다른 16자 이상 무작위 값>
+KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN=${KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN}
 # 선택(기본 0.5초). 넘으면 그 요청은 DB에서 읽는다.
 KOR_TRAVEL_WEATHER_VALKEY_TIMEOUT_SECONDS=0.5
 ```
 
 writer는 `KOR_TRAVEL_WEATHER_SERVICE_EXPORTS_ENABLED=true`와
 `KOR_TRAVEL_WEATHER_SERVICE_EXPORT_ARTIFACT_ROOT`(이미 Map export 때문에 켜져 있다)도 필요하다.
-PinVi에는 같은 `KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN` 값을 서버 env로만 준다(PinVi 저장소·Manager 작업).
-값을 출력하거나 저장소에 넣지 않는다.
 
-## 4. 켜는 순서
+PinVi(n150, pinvi-api 서버 env — Manager compose의 pinvi-api 블록, PinVi·Manager 저장소 작업):
 
-1. Valkey 컨테이너 기동 → `docker inspect -f '{{.State.Health.Status}}' kor-travel-weather-valkey`가
-   `healthy`.
-2. API·code-server를 새 env로 재생성(이미지가 이 PR 이상인지 먼저 확인).
-3. Dagster UI에서 `weather_detail_state_current`·`weather_detail_state_forecast` schedule이 RUNNING인지
-   보고(기본 RUNNING, Valkey·export 설정이 없으면 run을 만들지 않는다), 두 job을 한 번씩 수동 실행한다.
-   run metadata `{dataset}.outcome`이 `swapped`(또는 export 미준비면 `not_ready`)이고 `{dataset}.bytes`를
-   기록해 설계 문서 §4를 고친다.
-4. 확인:
+```dotenv
+PINVI_KOR_TRAVEL_WEATHER_SERVICE_TOKEN=<위 KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN과 같은 값>
+# base URL은 이미 있는 값을 그대로 쓴다(odroid weather API 12201).
+PINVI_KOR_TRAVEL_WEATHER_BASE_URL=http://192.168.1.13:12201
+```
+
+값을 출력하거나 저장소에 넣지 않는다. 브라우저 쪽(web) env에는 넣지 않는다.
+
+## 5. 켜는 순서
+
+1. 이미지 확인 — 받은 이미지가 고정 digest인지 본다:
 
    ```bash
-   curl -s -H "x-kor-travel-weather-service-token: $TOKEN" \
-     http://127.0.0.1:12201/v1/service/weather/status | jq '.data'
+   docker image inspect --format '{{join .RepoDigests "\n"}}' valkey/valkey:9.0-alpine \
+     | grep -F 'sha256:187679e3bd4036959631e3f03983ab2ba503ab21e6fd0454d508e909db2ee989'
    ```
 
-   `valkey: "ok"`, 데이터셋마다 `loaded: true`·`lagging: false`. `valkey-cli -p 12204 --no-auth-warning
-   -a "$PW" info memory | grep used_memory_human`으로 메모리를 본다.
+2. Valkey 컨테이너 기동 → `docker inspect -f '{{.State.Health.Status}}' kor-travel-weather-valkey`가
+   `healthy`, `docker inspect -f '{{.Config.Image}}' kor-travel-weather-valkey`가 위 digest 참조.
+3. API·code-server를 새 env로 재생성(이미지가 이 PR 이상인지 먼저 확인 — `/version`의 `git_commit`).
+4. Dagster UI에서 `weather_detail_state_current`(:26·:41)·`weather_detail_state_forecast`(:18) schedule이
+   RUNNING인지 보고(기본 RUNNING, Valkey·export 설정이 없으면 run을 만들지 않는다), 두 job을 한 번씩 수동
+   실행한다. run metadata `{dataset}.outcome`이 `swapped`(또는 export 미준비면 `not_ready`)이고
+   `{dataset}.bytes`를 기록해 설계 문서 §4를 고친다.
+5. 확인(비밀 값을 argv·화면에 내지 않는다):
 
-## 5. 장애 대응
+   ```bash
+   # API — token은 .env에서 읽어 header 파일(stdin)로 넘긴다.
+   ( set -a; . /opt/kor-travel-odroid/.env; set +a
+     printf 'x-kor-travel-weather-service-token: %s\n' "$KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN" \
+       | curl -s -H @- http://127.0.0.1:12201/v1/service/weather/status ) | jq '.data'
+   # Valkey — 컨테이너 env(VALKEYCLI_AUTH)로 인증한다. -a를 쓰지 않는다.
+   docker exec kor-travel-weather-valkey valkey-cli -p 12204 info memory | grep used_memory_human
+   docker exec kor-travel-weather-valkey valkey-cli -p 12204 --scan --pattern 'ktw:detail:*' | wc -l
+   ```
+
+   `valkey: "ok"`, 데이터셋마다 `loaded: true`·`lagging: false`.
+6. PinVi env를 넣고 PinVi 상세 경로를 켠다(PinVi 작업). PinVi가 켜지기 전에는 이 표면을 부르는 곳이 없다.
+
+## 6. 되돌리기
+
+순서가 중요하다 — **읽기 token은 PinVi가 그 경로를 끈 뒤에만 지운다.**
+
+| 되돌릴 것 | 방법 | 영향 |
+| --- | --- | --- |
+| Valkey만 끄기(안전) | API·code-server에서 `KOR_TRAVEL_WEATHER_VALKEY_URL`을 비우고 재생성 | 상세 응답은 그대로, 모든 부분이 DB에서 읽힌다(`served_from=database`, 느려짐). writer schedule은 run을 만들지 않는다. 그 뒤 Valkey 컨테이너를 내려도 된다 |
+| Valkey 데이터만 비우기 | `docker exec kor-travel-weather-valkey valkey-cli -p 12204 flushdb` | 다음 writer run(최대 15분·1시간)까지 DB 경로. 정확성은 그대로 |
+| 상세 표면 끄기 | 먼저 PinVi `PINVI_KOR_TRAVEL_WEATHER_SERVICE_TOKEN`·상세 경로를 끄고(PinVi가 Map 경로로 돌아간다), 그 뒤 API의 `KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN`을 지운다 | token을 먼저 지우면 production에서 이 표면이 404가 되어 **PinVi 상세 날씨가 깨진다** |
+| writer만 멈추기 | Dagster에서 두 schedule을 STOPPED | 3시간 뒤부터 데이터셋별로 DB 경로. `/status`의 `lagging: true` |
+
+## 7. 장애 대응
 
 | 증상 | 확인 | 조치 |
 | --- | --- | --- |
 | `/status`의 `valkey: "unavailable"` | 컨테이너 health, 비밀번호 env 일치 | 컨테이너 재기동. 그동안 상세는 DB에서 읽힌다(느리지만 정확) |
 | `lagging: true` | 두 writer job의 최근 run | run 실패 원인(`reason`)을 본다. 3시간을 넘기면 API가 그 데이터셋을 DB에서 읽는다 |
+| writer `locked_stale` | 잠금이 run 상한(20분)보다 오래 쥐어짐 — 죽거나 멈춘 run | 그 run을 정리한다. 잠금은 25분 TTL로 풀린다 |
 | writer `detail_store_oom` | `info memory` | `maxmemory`·`mem_limit`을 올리고 재기동(데이터는 다음 run이 다시 쓴다) |
 | writer `refused` | 그 데이터셋 export가 빈 집합 | export 쪽 원인을 본다. 직전 세대가 계속 쓰인다 |
-| 키가 쌓임 | `valkey-cli --scan --pattern 'ktw:detail:*' | wc -l` | 데이터셋당 세대 둘(지금·물러나는 중) 이하가 정상. writer가 매 run 지운다 |
+| 키가 쌓임 | 위 `--scan` 개수 | 데이터셋당 세대 둘(지금·grace 중) 이하가 정상. TTL 없이 남은 세대는 writer가 매 run 지운다 |
 
 Valkey를 비워도(`FLUSHDB`) 정확성은 잃지 않는다. 다음 writer run까지 DB 경로로 읽힌다.
