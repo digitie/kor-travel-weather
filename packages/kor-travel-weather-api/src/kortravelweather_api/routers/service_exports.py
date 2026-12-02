@@ -33,14 +33,11 @@ from kortravelweather.export_cancellation import (
     export_cancellation,
 )
 from kortravelweather.export_conditional import ExportNotModified, matches_etag
-from kortravelweather.export_daily_reader import DailySummaryExports
 from kortravelweather.export_database_artifacts import export_artifact_store
-from kortravelweather.export_forecasts import FrozenForecastExports
-from kortravelweather.export_locations import FrozenLocationExports
+from kortravelweather.export_reader_factory import build_export_reader
 from kortravelweather.export_snapshots import (
     ExportCursorInvalid,
     ExportSnapshotExpired,
-    FrozenCurrentExports,
 )
 from kortravelweather.export_source_registry import select_export_sources
 from kortravelweather.export_status_reader import ExportStatusPending, read_status
@@ -494,15 +491,6 @@ async def _frozen_response(
                 return _unavailable(request, status=422, code="EXPORT_CURSOR_INVALID")
             return _unavailable(request)
     try:
-        reader_class = {
-            "forecasts": FrozenForecastExports,
-            "daily-summaries": DailySummaryExports,
-            "locations": FrozenLocationExports,
-        }.get(resource, FrozenCurrentExports)
-        if resource == "forecasts" and style == "mid":
-            from kortravelweather.export_mid_reader import FrozenMidForecastExports
-
-            reader_class = FrozenMidForecastExports
         repository = request.app.state.repository
         selection_cache = request.app.state.export_selection_cache
         # 예보는 cursor 페이지만 공용 승인 선택을 쓴다
@@ -510,28 +498,20 @@ async def _frozen_response(
         # 첫 페이지는 예전처럼 매번 새로 읽어 승인/실패를 바로 반영하고
         # 긴 freeze에 60초 상한(503)을 새로 걸지 않는다. 중기는 쓰지 않는다.
         forecast_reuse = resource == "forecasts" and style != "mid" and cursor is not None
-        shares_selection = resource in {"current", "daily-summaries", "forecasts"}
 
         def make_reader():
-            return reader_class(
+            # reader 종류·인자 규칙은 상세 상태 writer(ADR-107)와 공유한다.
+            return build_export_reader(
                 repository,
                 MeasuredArtifacts(export_artifact_store(
                     repository, settings.service_export_artifact_root,
                 )),
+                resource,
                 snapshot_cache=request.app.state.export_snapshot_cache,
                 signing_key=settings.admin_token.get_secret_value(),
-                immutable_reads=resource == "current",
-                # 삭제 epoch token: head·plan 삭제 뒤 공용 선택을 다시 읽는다.
-                page_liveness=shares_selection,
-                **({"selection_cache": selection_cache} if shares_selection else {}),
-                **(
-                    {"providers": selection.providers, "source_inventory": True,
-                     "expected_sources": selection.expected, "optional_sources": selection.optional}
-                    if selection is not None else {}
-                ),
-                **({"style": style, "since": since} if resource == "forecasts" else {}),
-                **({"days": days, "location_id": location_id}
-                   if resource == "daily-summaries" else {}),
+                selection_cache=selection_cache,
+                selection=selection,
+                style=style, since=since, days=days, location_id=location_id,
             )
 
         def page_read(reader):
