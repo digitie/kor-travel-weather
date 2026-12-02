@@ -25,12 +25,13 @@ def _first_day(tm_fc):
 
 
 def _per_location(tm_fc):
-    """위치당 fact: land는 D+first~7 오전·오후와 D+8~10 하루씩 × SKY/POP, 기온은 일수 × 2."""
+    """위치당 fact: land는 D+first~7 오전·오후와 D+8~10 하루씩 × SKY/POP, 기온은 일수 ×
+    (TMN/TMX 2 + 범위 TMN_LOW/HIGH·TMX_LOW/HIGH 4 — 이 fixture는 범위 키가 정상값이다)."""
     first = _first_day(tm_fc)
-    return 2 * (2 * (8 - first) + 3) + 2 * (11 - first)
+    return 2 * (2 * (8 - first) + 3) + 6 * (11 - first)
 
 
-#: 18시 발표(D+5 시작): land 18 + 기온 12.
+#: 18시 발표(D+5 시작): land 18 + 기온 36(12 + 범위 24).
 PER_LOCATION = _per_location(TM_FC)
 
 

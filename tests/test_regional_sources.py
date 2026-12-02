@@ -1159,3 +1159,59 @@ def test_regional_missing_values_are_distinct_from_missing_coordinates() -> None
     assert result["source_records"] == 1
     assert result["values_loaded"] > 0
     assert result["produced_nothing"] is False
+
+
+@pytest.mark.parametrize(
+    ("kind", "final_attempt", "expected_rows"),
+    [
+        ("drift", False, 1),  # 결정적 실패는 시도와 무관하게 남는다
+        ("network", False, 0),  # 일시 오류는 재시도가 남아 있으면 남기지 않는다
+        ("network", True, 1),  # 재시도를 다 쓴 마지막 시도면 남긴다
+    ],
+)
+def test_fetch_failure_before_the_run_row_is_still_a_failed_run(
+    kind: str, final_attempt: bool, expected_rows: int
+) -> None:
+    """W4 opt-in이 꺼진 배포에서도 전국 fetch 실패(형식 변경 등)는 failed run으로 남는다.
+
+    예전에는 run 행을 게시 단계에서야 만들어 fetch 실패가 Dagster에만 남았다. 같은 원인이
+    이어지는 동안(차단·인증처럼 tick마다 같은 실패)은 한 번만 남긴다.
+    """
+    from kortravelweather_dagster import regional_sources
+    from kortravelweather_dagster.transient_retry import FINAL_TRANSIENT_ATTEMPT
+
+    class ForestSchemaDriftError(ValueError):
+        pass
+
+    def _exploding_fetch(**_: Any) -> Any:
+        if kind == "drift":
+            raise ForestSchemaDriftError("mountListSearch: tm2m 없음")
+        raise ConnectionResetError("reset")
+
+    repository = WeatherRepository(TEST_DATABASE_URL)
+    repository.create_schema()
+    settings = WeatherSettings.model_construct(
+        enabled_providers=[krforest.KRFOREST_PROVIDER],
+        service_exports_enabled=False,
+        service_export_artifact_root=None,
+    )
+    token = FINAL_TRANSIENT_ATTEMPT.set(final_attempt)
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(regional_sources, "fetch_mountain_weather", _exploding_fetch)
+            for _ in range(2):  # 같은 실패가 두 tick 이어진다
+                with pytest.raises((ForestSchemaDriftError, ConnectionResetError)):
+                    regional_sources.run_krforest_mountain_sync(
+                        repository=repository, api_key="k", max_records=10, max_values=10,
+                        settings=settings,
+                    )
+    finally:
+        FINAL_TRANSIENT_ATTEMPT.reset(token)
+    runs = [
+        run for run in repository.list_sync_runs(limit=10)
+        if run.provider == krforest.KRFOREST_PROVIDER
+    ]
+    assert len(runs) == expected_rows
+    assert all(run.status == "failed" for run in runs)
+    if kind == "drift":
+        assert "tm2m" in (runs[0].error or "")

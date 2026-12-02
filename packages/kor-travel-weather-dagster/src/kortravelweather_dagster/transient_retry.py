@@ -12,6 +12,7 @@ jitter로 요청한다. 대상은 일시 네트워크 오류뿐이다. 인증·�
 
 from __future__ import annotations
 
+import contextvars
 import functools
 import random
 import socket
@@ -97,6 +98,14 @@ def is_transient_network_error(exc: BaseException) -> bool:
     return False
 
 
+#: 지금 실행이 일시 오류 재시도의 마지막 시도인가. 재시도 decorator 밖(시험·수동 호출)은 True다.
+#: 지역 원천의 fetch 실패 기록(``regional_sources._record_fetch_failure``)이 일시 오류를 재시도가
+#: 끝난 뒤에만 남기도록 읽는다.
+FINAL_TRANSIENT_ATTEMPT: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "weather_final_transient_attempt", default=True
+)
+
+
 def retries_transient_network(compute: _F) -> _F:
     """자산 함수의 일시 네트워크 오류를 backoff·jitter가 있는 op 재시도로 바꾼다.
 
@@ -108,6 +117,9 @@ def retries_transient_network(compute: _F) -> _F:
 
     @functools.wraps(compute)
     def wrapper(context: AssetExecutionContext, *args: Any, **kwargs: Any) -> Any:
+        token = FINAL_TRANSIENT_ATTEMPT.set(
+            int(getattr(context, "retry_number", 0) or 0) >= TRANSIENT_RETRY_MAX
+        )
         try:
             return compute(context, *args, **kwargs)
         except Exception as exc:
@@ -128,6 +140,8 @@ def retries_transient_network(compute: _F) -> _F:
             raise RetryRequested(
                 max_retries=TRANSIENT_RETRY_MAX, seconds_to_wait=wait
             ) from exc
+        finally:
+            FINAL_TRANSIENT_ATTEMPT.reset(token)
 
     wrapper.retries_transient_network = True  # type: ignore[attr-defined]
     return wrapper  # type: ignore[return-value]

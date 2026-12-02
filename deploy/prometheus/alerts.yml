@@ -32,6 +32,17 @@ groups:
           summary: "Weather provider requests are failing"
           description: "At least one provider request has failed for 10 minutes."
 
+      # 원천 응답 형식 변경(schema drift). 한 번이라도 보이면 원천이 필드를 바꿨다는 뜻이라
+      # `for:` 없이 바로 울린다 — 격리된 한 위치·격자, warn 모드로 게시된 응답도 센다.
+      - alert: KorTravelWeatherProviderSchemaDrift
+        expr: |
+          sum by (provider, dataset) (increase(ktw_provider_schema_drift_total[30m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Weather provider response format changed (schema drift)"
+          description: "{{ $labels.provider }}/{{ $labels.dataset }} returned responses whose declared fields vanished from every row. See weather_sync_runs.error and docs/architecture/provider-contract.md."
+
       - alert: KorTravelWeatherForwardPartitionsLow
         expr: |
           max(ktw_forward_partition_days{job="kor-travel-weather-api"}) <= 3

@@ -27,6 +27,7 @@ from kortravelweather.models import (
     WeatherValue,
     value_range_error,
 )
+from kortravelweather.providers.base import check_schema_drift
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +43,10 @@ KMA_PROVIDER_NAME = "python-kma-api"
 # 통과해 버리는 T1H/UUU/VVV(-999 °C 등)도 같다. 판정 정본은 python-kma-api의
 # ``kma.is_missing``이다(빈 값·공백 포함, NaN/Infinity는 센티널이 아니다).
 
+#: 초단기·단기 행에서 읽는 category와 단위. 표에 없는 새 category는 실패가 아니라 그 metric만
+#: ``"{dataset}:unknown_category:{code}"``로 세고 경고 로그를 남긴 뒤 건너뛴다(2026-12-02부터,
+#: 이전에는 ValueError로 run 전체 실패). 코드 체계가 통째로 바뀌는 것은 python-kma-api가 형식
+#: 변경(``KmaSchemaDriftError``)으로 잡는다.
 KMA_METRIC_UNITS: dict[str, str] = {
     "T1H": "deg_c",
     "TMP": "deg_c",
@@ -68,6 +73,10 @@ KMA_METRIC_NAMES: dict[str, str] = {
     "TMP": "기온",
     "TMN": "일 최저기온",
     "TMX": "일 최고기온",
+    "TMN_LOW": "일 최저기온 범위 하한",
+    "TMN_HIGH": "일 최저기온 범위 상한",
+    "TMX_LOW": "일 최고기온 범위 하한",
+    "TMX_HIGH": "일 최고기온 범위 상한",
     "T3H": "3시간 기온",
     "REH": "상대습도",
     "WSD": "풍속",
@@ -313,7 +322,11 @@ def _forecast_value(
     skipped: Counter[str] | None = None,
 ) -> WeatherValue | None:
     if row.category not in KMA_METRIC_UNITS:
-        raise ValueError(f"지원하지 않는 KMA category: {row.category}")
+        _skip(
+            skipped, dataset_key=dataset_key, reason="unknown_category", row=row,
+            raw_value=row.fcst_value,
+        )
+        return None
     issued = _parse_datetime(row.base_date, row.base_time)
     valid = _parse_datetime(row.fcst_date, row.fcst_time)
     # NaN/Infinity are not sentinels (is_missing is False); value_range_error
@@ -372,7 +385,11 @@ def _nowcast_value(
     skipped: Counter[str] | None = None,
 ) -> WeatherValue | None:
     if row.category not in KMA_METRIC_UNITS:
-        raise ValueError(f"지원하지 않는 KMA category: {row.category}")
+        _skip(
+            skipped, dataset_key="kma_ultra_short_nowcast", reason="unknown_category", row=row,
+            raw_value=row.obsr_value,
+        )
+        return None
     observed = _parse_datetime(row.base_date, row.base_time)
     if is_missing(row.obsr_value):
         _skip(
@@ -519,6 +536,80 @@ _MID_LAND_PERIODS: tuple[tuple[int, str | None, int, int], ...] = (
     (10, None, 0, 24),
 )
 _MID_TEMP_DAYS = (3, 4, 5, 6, 7, 8, 9, 10)
+#: getMidTa 범위 키(2026-12 실측 ``taMin5Low`` 등)의 metric.
+#: 중기 export는 증명하되 필수 구간으로 요구하지 않는다.
+MID_TEMPERATURE_RANGE_METRICS = frozenset({"TMN_LOW", "TMN_HIGH", "TMX_LOW", "TMX_HIGH"})
+
+#: 중기예보 형식 검사는 날짜별 키가 아니라 **키 묶음**(``wf*``·``rnSt*``·``taMin*``·``taMax*``)
+#: 단위다. 원천이 싣는 날짜 범위는 발표 체계에 따라 바뀐다 — 2026-11-27부터 18시 1회 발표이고
+#: 그 발표는 5일 뒤부터만 싣는다(2026-12-02 실측: ``wf5Am``~``wf10``, ``taMin5``~``taMin10``,
+#: 3·4일 키 없음). 날짜가 줄어든 것은 형식 변경이 아니지만, 묶음 전체가 사라지면(이름 변경)
+#: 값이 하나도 나오지 않으므로 형식 변경이다.
+def _mid_suffixes(day: int, period: str | None) -> tuple[str, str]:
+    camel = f"{day}{period.capitalize()}" if period else str(day)
+    snake = f"{day}_{period}" if period else str(day)
+    return camel, snake
+
+
+def _mid_land_spec() -> dict[str, tuple[str, ...]]:
+    weather: list[str] = []
+    rain: list[str] = []
+    for day, period, _start, _end in _MID_LAND_PERIODS:
+        camel, snake = _mid_suffixes(day, period)
+        weather += [f"wf{camel}", f"wf_{snake}"]
+        rain += [f"rnSt{camel}", f"rn_st_{snake}"]
+    return {"regId": ("regId", "reg_id"), "wf*": tuple(weather), "rnSt*": tuple(rain)}
+
+
+def _mid_temperature_spec() -> dict[str, tuple[str, ...]]:
+    low = [name for day in _MID_TEMP_DAYS for name in (f"taMin{day}", f"ta_min_{day}")]
+    high = [name for day in _MID_TEMP_DAYS for name in (f"taMax{day}", f"ta_max_{day}")]
+    return {"regId": ("regId", "reg_id"), "taMin*": tuple(low), "taMax*": tuple(high)}
+
+
+MID_LAND_SCHEMA = _mid_land_spec()
+MID_TEMPERATURE_SCHEMA = _mid_temperature_spec()
+#: 기상특보 목록(getWthrWrnList) 행. 제목이 사라지면 모든 특보가 "기상특보"·advisory로,
+#: 발표 시각이 사라지면 수집 시각으로 조용히 찍힌다.
+WEATHER_WARNING_SCHEMA: dict[str, tuple[str, ...]] = {
+    "title": ("title", "msg", "warning", "content"),
+    "tmFc": ("tmFc", "tm_fc"),
+    "stnId": ("stnId", "stn_id"),
+    "tmSeq": ("tmSeq", "seq"),
+}
+
+
+def check_weather_warning_schema(items: Iterable[Any]) -> None:
+    """기상특보 목록 응답 하나(발표관서 하나)의 형식 변경 검사."""
+    _check_kma_schema(
+        items,
+        WEATHER_WARNING_SCHEMA,
+        dataset_key="kma_weather_alerts",
+        endpoint="WthrWrnInfoService/getWthrWrnList",
+    )
+
+
+def _raw_rows(items: Iterable[Any]) -> list[Mapping[str, Any]]:
+    """원천 raw가 있는 행만. 속성만 있는 typed fixture는 키 존재를 판정할 수 없다."""
+    return [raw for raw in (_mapping_for(item) for item in items) if raw]
+
+
+def _check_kma_schema(
+    items: Iterable[Any],
+    spec: Mapping[str, tuple[str, ...]],
+    *,
+    dataset_key: str,
+    endpoint: str,
+    optional: frozenset[str] = frozenset(),
+) -> None:
+    check_schema_drift(
+        _raw_rows(items),
+        spec,
+        provider=KMA_PROVIDER_NAME,
+        dataset_key=dataset_key,
+        endpoint=endpoint,
+        optional=optional,
+    )
 
 
 def _mapping_for(item: Any) -> Mapping[str, Any]:
@@ -570,6 +661,13 @@ def mid_land_forecast_to_weather_values(
     known_at: datetime | None = None,
 ) -> list[WeatherValue]:
     """``getMidLandFcst`` flat ``wf3Am``/``rnSt3Am`` 필드를 day-period로 fan-out."""
+    items = list(items)
+    _check_kma_schema(
+        items,
+        MID_LAND_SCHEMA,
+        dataset_key="kma_mid_forecast",
+        endpoint="MidFcstInfoService/getMidLandFcst",
+    )
     values: list[WeatherValue] = []
     for item in items:
         tm_fc = str(_field(item, "tm_fc", "tmFc") or "")
@@ -641,14 +739,78 @@ def mid_land_forecast_to_weather_values(
     return values
 
 
+#: 범위 하한 0이 자리표시인지 가르는 기준값 거리. 기준값이 이보다 0에서 멀면 하한 0은 값이 아니다.
+_MID_RANGE_ZERO_TOLERANCE = Decimal("1")
+
+
+def _mid_number(item: Any, *names: str) -> Decimal | None:
+    raw = _field(item, *names)
+    if raw is None or str(raw).strip() == "":
+        return None
+    number, _ = _value(str(raw), "TMN")
+    return number if number is not None and number.is_finite() else None
+
+
+def _mid_valid_ranges(item: Any, day: int, *, skipped: Counter[str] | None) -> set[str]:
+    """그날 범위 fact를 낼 수 있는 기준 metric(``TMN``/``TMX``) 집합."""
+    triples = {
+        "TMN": (
+            _mid_number(item, f"ta_min_{day}_low", f"taMin{day}Low"),
+            _mid_number(item, f"ta_min_{day}", f"taMin{day}"),
+            _mid_number(item, f"ta_min_{day}_high", f"taMin{day}High"),
+        ),
+        "TMX": (
+            _mid_number(item, f"ta_max_{day}_low", f"taMax{day}Low"),
+            _mid_number(item, f"ta_max_{day}", f"taMax{day}"),
+            _mid_number(item, f"ta_max_{day}_high", f"taMax{day}High"),
+        ),
+    }
+    present = {
+        key for key, (low, _, high) in triples.items() if low is not None or high is not None
+    }
+    placeholder_day = any(
+        low == 0 and base is not None and abs(base) > _MID_RANGE_ZERO_TOLERANCE
+        for low, base, _ in triples.values()
+    )
+    valid = {
+        key
+        for key, (low, base, high) in triples.items()
+        if not placeholder_day
+        and low is not None and base is not None and high is not None
+        and low <= base <= high
+    }
+    for key in sorted(present - valid):
+        if skipped is not None:
+            skipped[f"kma_mid_forecast:range_placeholder:{key}"] += 1
+        logger.debug("kma_mid_forecast: skipped %s range for day %s", key, day)
+    return valid
+
+
 def mid_temperature_to_weather_values(
     items: Iterable[Any],
     *,
     location_id: str,
     source_record_key: str | None = None,
     known_at: datetime | None = None,
+    skipped: Counter[str] | None = None,
 ) -> list[WeatherValue]:
-    """``getMidTa``의 ``taMin3``/``taMax3``를 일별 TMN/TMX로 fan-out."""
+    """``getMidTa``의 ``taMin3``/``taMax3``를 일별 TMN/TMX로 fan-out.
+
+    범위 키(``taMin5Low``/``taMin5High``/``taMax5Low``/``taMax5High``)가 있으면 같은 날의
+    ``TMN_LOW``/``TMN_HIGH``/``TMX_LOW``/``TMX_HIGH`` fact로 함께 낸다(없는 옛 응답은 건너뛴다).
+    TMN/TMX fact 자체(payload 포함)는 바뀌지 않는다 — 같은 응답 재수집의 immutable 충돌을 피한다.
+    범위는 ``low <= 기준값 <= high``이고 자리표시 0이 아닐 때만 낸다. 2026-12-02 실측에서 8~10일의
+    ``Low``가 기준값과 무관하게 0이었다(예: ``taMax8Low=0, taMax8=8``). 그날 어느 한쪽이라도
+    자리표시면 그날 범위 넷을 모두 건너뛰고
+    ``"kma_mid_forecast:range_placeholder:{TMN|TMX}"``로 센다.
+    """
+    items = list(items)
+    _check_kma_schema(
+        items,
+        MID_TEMPERATURE_SCHEMA,
+        dataset_key="kma_mid_forecast",
+        endpoint="MidFcstInfoService/getMidTa",
+    )
     values: list[WeatherValue] = []
     for item in items:
         tm_fc = str(_field(item, "tm_fc", "tmFc") or "")
@@ -656,10 +818,17 @@ def mid_temperature_to_weather_values(
         source_key = _mid_source_key("kma_mid_forecast", location_id, item, source_record_key)
         for day in _MID_TEMP_DAYS:
             valid_from, valid_until = _mid_window(issued, day, 0, 24)
+            ranges = _mid_valid_ranges(item, day, skipped=skipped)
             for metric, camel, snake in (
                 ("TMN", f"taMin{day}", f"ta_min_{day}"),
                 ("TMX", f"taMax{day}", f"ta_max_{day}"),
+                ("TMN_LOW", f"taMin{day}Low", f"ta_min_{day}_low"),
+                ("TMN_HIGH", f"taMin{day}High", f"ta_min_{day}_high"),
+                ("TMX_LOW", f"taMax{day}Low", f"ta_max_{day}_low"),
+                ("TMX_HIGH", f"taMax{day}High", f"ta_max_{day}_high"),
             ):
+                if metric in MID_TEMPERATURE_RANGE_METRICS and metric[:3] not in ranges:
+                    continue
                 raw_value = _field(item, snake, camel)
                 if raw_value is None or str(raw_value).strip() == "":
                     continue
@@ -774,9 +943,17 @@ def weather_warning_to_weather_values(
     location_id: str,
     source_record_key: str | None = None,
     known_at: datetime | None = None,
+    check_schema: bool = True,
 ) -> list[WeatherValue]:
-    """Convert ``WthrWrnInfoService`` rows to marker-friendly alert facts."""
+    """Convert ``WthrWrnInfoService`` rows to marker-friendly alert facts.
+
+    ``check_schema=False``는 호출부가 응답 전체로 ``check_weather_warning_schema``를 이미 했을 때다
+    (행 하나씩 변환하는 수집 경로).
+    """
     fetched = known_at or datetime.now(KST)
+    items = list(items)
+    if check_schema:
+        check_weather_warning_schema(items)
     values: list[WeatherValue] = []
     for index, item in enumerate(items):
         raw = _mapping_for(item)

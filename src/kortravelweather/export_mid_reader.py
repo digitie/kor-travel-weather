@@ -22,6 +22,7 @@ from .export_snapshots import (
     ExportCursorInvalid,
     ExportSnapshotUnavailable,
 )
+from .providers.kma import MID_TEMPERATURE_RANGE_METRICS
 
 MID_SOURCE = ("python-kma-api", "kma_mid_forecast")
 
@@ -153,6 +154,13 @@ class FrozenMidForecastExports(FrozenForecastExports):
                 ):
                     raise ExportSnapshotUnavailable("중기 artifact와 승인된 원천이 다릅니다.")
                 allowed = {"SKY", "POP"} if scope["source_part"] == "land" else {"TMN", "TMX"}
+                if (
+                    scope["source_part"] == "temperature"
+                    and point["metric_key"] in MID_TEMPERATURE_RANGE_METRICS
+                ):
+                    # 기온 범위(taMin5Low 등) fact는 artifact에 증명된 채 남지만 Map 중기 계약은
+                    # TMN/TMX만 낸다.
+                    continue
                 if point["metric_key"] not in allowed:
                     raise ExportSnapshotUnavailable("중기 artifact의 metric 역할이 다릅니다.")
                 points[point["location_id"]].append(point)

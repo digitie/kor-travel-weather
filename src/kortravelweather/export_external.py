@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .export_artifacts import ExportArtifactError
 from .export_receipts import source_scope_key
-from .providers.base import ProviderLocation, parse_datetime
+from .providers.base import ProviderError, ProviderLocation, parse_datetime
 from .providers.external import OpenMeteoProvider, OpenWeatherMapProvider, WeatherApiProvider
 
 ADAPTERS = {
@@ -171,5 +171,10 @@ def normalize_external_source(descriptor: RetrievalScopeDescriptor, record: Mapp
         return response.values
     except ExportArtifactError:
         raise
+    except ProviderError as exc:
+        # 저장 raw 재정규화의 형식 변경(schema drift, 단위 변경 포함)은 증명 실패다.
+        if exc.code != "schema_drift":
+            raise
+        raise ExportArtifactError("외부 원천 raw의 형식이 정규화 표와 다릅니다.") from exc
     except (ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
         raise ExportArtifactError("외부 원천의 요청·응답 계약 증명이 불완전합니다.") from exc

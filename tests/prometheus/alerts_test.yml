@@ -376,3 +376,27 @@ tests:
       - eval_time: 115m
         alertname: KorTravelWeatherAlertCollectionBreakerOpen
         exp_alerts: []
+
+  # 형식 변경은 한 번이면 바로 울린다(`for:` 없음). 0에서 시작한 counter가 10분에 1 오르면
+  # 그 provider/dataset 라벨로 경보가 뜨고, 30분 창을 벗어나면 꺼진다.
+  - interval: 1m
+    input_series:
+      - series: 'ktw_provider_schema_drift_total{job="kor-travel-weather-dagster",provider="weatherapi",dataset="weatherapi_current"}'
+        values: '0x9 1x60'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: KorTravelWeatherProviderSchemaDrift
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: KorTravelWeatherProviderSchemaDrift
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              provider: weatherapi
+              dataset: weatherapi_current
+            exp_annotations:
+              summary: "Weather provider response format changed (schema drift)"
+              description: "weatherapi/weatherapi_current returned responses whose declared fields vanished from every row. See weather_sync_runs.error and docs/architecture/provider-contract.md."
+      - eval_time: 60m
+        alertname: KorTravelWeatherProviderSchemaDrift
+        exp_alerts: []

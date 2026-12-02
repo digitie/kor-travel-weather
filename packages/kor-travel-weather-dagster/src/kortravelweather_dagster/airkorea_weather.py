@@ -26,7 +26,7 @@ from kortravelweather.providers.airkorea import (
     measurement_source_record,
     measurement_to_weather_values,
 )
-from kortravelweather.providers.base import redact_secrets
+from kortravelweather.providers.base import is_schema_drift, redact_secrets
 from kortravelweather.repository import WeatherRepository
 
 from .chunked_publish import chunk_publications, uncited_sources
@@ -41,6 +41,7 @@ AMBIGUOUS_NAME = "ambiguous_name"
 SIDO_MISMATCH = "sido_mismatch"
 REQUEST_ERROR = "request_error"
 NORMALIZE_ERROR = "normalize_error"
+SCHEMA_DRIFT = "schema_drift"
 TRANSIENT_REASONS = frozenset({REQUEST_ERROR})
 FAILED_SAMPLE_SIZE = 20
 
@@ -251,6 +252,11 @@ async def _run_airkorea_weather_sync(
         bound_locations: dict[str, Any] = {}
         ambiguous: set[str] = set()
         failed_sidos: set[str] = set()
+        #: 원천 형식 변경(``*SchemaDriftError``). 시도 묶음 하나의 일시 오류가 아니라 provider
+        #: 전체의 결정적 실패라 남은 묶음을 묻지 않고, 이미 받은 묶음은 게시한 뒤 run을 실패시킨다.
+        #: envelope·행 해석 실패(``AirKoreaParseError``)는 게이트웨이 오류 페이지(XML
+        #: SERVICETIMEOUT 등)나 행 하나의 문제일 수 있어 종전처럼 그 묶음의 ``request_error``다.
+        drift_error: BaseException | None = None
         for sido, locations_by_name in sorted(grouped.items()):
             keep_alive(measurement_run.run_id)
             try:
@@ -269,6 +275,12 @@ async def _run_airkorea_weather_sync(
             except Exception as exc:
                 request_count += 1
                 failed_sidos.add(sido)
+                if is_schema_drift(exc):
+                    drift_error = exc
+                    for candidates in locations_by_name.values():
+                        for location in candidates:
+                            fail(location.location_id, SCHEMA_DRIFT, exc)
+                    break
                 for candidates in locations_by_name.values():
                     for location in candidates:
                         fail(location.location_id, REQUEST_ERROR, exc)
@@ -343,7 +355,7 @@ async def _run_airkorea_weather_sync(
 
         # Preserve the compatibility path for test doubles/older clients that do
         # not expose the SIDO bulk method, and for anchors lacking a valid address.
-        for location in fallback_locations:
+        for location in [] if drift_error is not None else fallback_locations:
             keep_alive(measurement_run.run_id)
             point = measurement_point_metadata(location) or {}
             try:
@@ -370,6 +382,10 @@ async def _run_airkorea_weather_sync(
                 continue
             except Exception as exc:
                 request_count += 1
+                if is_schema_drift(exc):
+                    drift_error = exc
+                    fail(location.location_id, SCHEMA_DRIFT, exc)
+                    break
                 fail(location.location_id, REQUEST_ERROR, exc)
                 continue
             if response is None:
@@ -426,6 +442,9 @@ async def _run_airkorea_weather_sync(
                     published += await asyncio.to_thread(
                         repository.ingest_batch, source_records=chunk_sources, values=chunk
                     )
+            if drift_error is not None:
+                # 이미 받은 묶음은 위에서 게시했다(external sweep과 같은 규칙). run은 실패다.
+                raise drift_error
             loaded, finished = await asyncio.to_thread(
                 repository.publish_and_finish,
                 run_id=measurement_run.run_id,

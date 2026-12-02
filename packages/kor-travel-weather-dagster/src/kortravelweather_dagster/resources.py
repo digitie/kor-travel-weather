@@ -39,6 +39,7 @@ class KmaClientResource(ConfigurableResource):
             timeout=runtime.provider_http_timeout_seconds,
             retries=runtime.provider_retries,
             max_rps=runtime.kma_max_rps,
+            schema_drift=runtime.schema_drift_mode,
         )
 
     def create_data_client(
@@ -66,6 +67,7 @@ class KmaClientResource(ConfigurableResource):
             timeout=runtime.provider_http_timeout_seconds,
             retries=runtime.provider_retries,
             max_rps=runtime.kma_max_rps,
+            schema_drift=runtime.schema_drift_mode,
         )
 
 
@@ -124,6 +126,7 @@ class AirKoreaResource(ConfigurableResource):
             # a much larger blast radius here, so this floor keeps it retrying
             # even when the shared setting is tuned low for everything else.
             retries=max(runtime.provider_retries, 3),
+            schema_drift=runtime.schema_drift_mode,
         )
 
 

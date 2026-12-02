@@ -17,6 +17,34 @@ from kortravelweather.providers.base import ProviderError, ProviderLocation
 LOCATION = ProviderLocation("export-test", 37.5, 127, {})
 AT = datetime(2026, 10, 23, 8, tzinfo=UTC)
 
+# 원천이 보내는 키 집합(형식 변경 검사 대상). 값은 비워 두어 시험이 세는 fact 수는 그대로다.
+_WEATHERAPI_KEYS = {
+    "feelslike_c": None, "pressure_mb": None, "wind_kph": None, "wind_degree": None,
+    "precip_mm": None, "cloud": None, "vis_km": None, "uv": None, "condition": {"code": None},
+    "humidity": None,
+}
+_WEATHERAPI_HOUR_KEYS = {"chance_of_rain": None}
+_OWM_KEYS = {
+    "main": {"feels_like": None, "humidity": None, "pressure": None},
+    "wind": {"speed": None, "deg": None},
+    "clouds": {"all": None},
+    "weather": [{"id": None}],
+}
+_OPEN_METEO_KEYS = {
+    "relative_humidity_2m": None, "apparent_temperature": None, "precipitation": None,
+    "wind_speed_10m": None, "wind_direction_10m": None, "weather_code": None,
+}
+
+
+def _owm(row):
+    """OWM 행에 빠진 키를 null로 채운다. 중첩 블록은 시험 값이 우선한다."""
+    merged = {key: (dict(value) if isinstance(value, dict) else value)
+              for key, value in _OWM_KEYS.items()}
+    for key, value in row.items():
+        merged[key] = {**merged[key], **value} if isinstance(value, dict) and isinstance(
+            merged.get(key), dict) else value
+    return merged
+
 
 @pytest.mark.parametrize(
     "provider,payload",
@@ -25,19 +53,22 @@ AT = datetime(2026, 10, 23, 8, tzinfo=UTC)
             WeatherApiProvider,
             {
                 "location": {"tz_id": "Asia/Seoul", "lat": 37.5, "lon": 127},
-                "current": {"last_updated_epoch": AT.timestamp(), "temp_c": 20, "humidity": 50},
+                "current": {
+                    **_WEATHERAPI_KEYS,
+                    "last_updated_epoch": AT.timestamp(), "temp_c": 20, "humidity": 50,
+                },
             },
         ),
         (
             OpenWeatherMapProvider,
-            {"coord": {"lat": 37.5, "lon": 127}, "dt": AT.timestamp(), "main": {"temp": 20}},
+            _owm({"coord": {"lat": 37.5, "lon": 127}, "dt": AT.timestamp(), "main": {"temp": 20}}),
         ),
         (
             OpenMeteoProvider,
             {
                 "latitude": 37.5,
                 "longitude": 127,
-                "current": {"time": AT.isoformat(), "temperature_2m": 20},
+                "current": {**_OPEN_METEO_KEYS, "time": AT.isoformat(), "temperature_2m": 20},
             },
         ),
     ],
@@ -84,6 +115,7 @@ def _external_payload(provider, *, forecast, at):
     hour = at.replace(minute=0, second=0, microsecond=0)
     if provider == "weatherapi":
         current = {
+            **_WEATHERAPI_KEYS,
             "last_updated_epoch": hour.timestamp(),
             "temp_c": 20,
             "humidity": 50,
@@ -98,6 +130,7 @@ def _external_payload(provider, *, forecast, at):
                         "hour": [
                             {
                                 **current,
+                                **_WEATHERAPI_HOUR_KEYS,
                                 "time_epoch": (start + timedelta(hours=i)).timestamp(),
                                 "time": (start + timedelta(hours=i)).strftime("%Y-%m-%d %H:%M"),
                             }
@@ -109,7 +142,7 @@ def _external_payload(provider, *, forecast, at):
             }
         return result
     if provider == "openweathermap":
-        base = {"main": {"temp": 20, "humidity": 50}, "wind": {"speed": 5}}
+        base = _owm({"main": {"temp": 20, "humidity": 50}, "wind": {"speed": 5}})
         if forecast:
             start = hour.replace(hour=hour.hour - hour.hour % 3) + timedelta(hours=3)
             return {
@@ -136,6 +169,7 @@ def _external_payload(provider, *, forecast, at):
         }
     else:
         result["current"] = {
+            **_OPEN_METEO_KEYS,
             "time": hour.isoformat(),
             "temperature_2m": 20,
             "relative_humidity_2m": 50,

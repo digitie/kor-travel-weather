@@ -28,6 +28,7 @@ from kortravelweather.providers.base import (
     jsonable,
     make_source_record,
     safe_location_suffix,
+    schema_drift_mode,
 )
 
 KHOA_PROVIDER = "python-khoa-api"
@@ -227,6 +228,8 @@ async def _fetch_beach_index(
         # through settings, and reading a stray file would make which key is
         # in use depend on the working directory.
         env_file=None,
+        # KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE(비상 끄개)를 라이브러리 형식 검사에도 적용한다.
+        schema_drift=schema_drift_mode(),
     ) as client:
         page_no = 1
         while len(collected) < max_places or (

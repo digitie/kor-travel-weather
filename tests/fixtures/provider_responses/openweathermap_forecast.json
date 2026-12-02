@@ -1,0 +1,137 @@
+{
+ "city": {
+  "coord": {
+   "lat": 37.5665,
+   "lon": 126.978
+  },
+  "country": "KR",
+  "id": 1835848,
+  "name": "Seoul",
+  "population": 10349312,
+  "sunrise": 1796164125,
+  "sunset": 1796199254,
+  "timezone": 32400
+ },
+ "cnt": 40,
+ "cod": "200",
+ "list": [
+  {
+   "clouds": {
+    "all": 75
+   },
+   "dt": 1796212800,
+   "dt_txt": "2026-12-02 12:00:00",
+   "main": {
+    "dew_point": 1.69,
+    "feels_like": 10.3,
+    "grnd_level": 1012,
+    "humidity": 50,
+    "pressure": 1022,
+    "sea_level": 1022,
+    "temp": 11.76,
+    "temp_kf": 0.3,
+    "temp_max": 11.76,
+    "temp_min": 11.46
+   },
+   "pop": 0.2,
+   "rain": {
+    "3h": 0.11
+   },
+   "sys": {
+    "pod": "n"
+   },
+   "visibility": 10000,
+   "weather": [
+    {
+     "description": "light rain",
+     "icon": "10n",
+     "id": 500,
+     "main": "Rain"
+    }
+   ],
+   "wind": {
+    "deg": 88,
+    "gust": 1.54,
+    "speed": 1.34
+   }
+  },
+  {
+   "clouds": {
+    "all": 83
+   },
+   "dt": 1796223600,
+   "dt_txt": "2026-12-02 15:00:00",
+   "main": {
+    "dew_point": 2.02,
+    "feels_like": 9.52,
+    "grnd_level": 1011,
+    "humidity": 54,
+    "pressure": 1022,
+    "sea_level": 1022,
+    "temp": 10.96,
+    "temp_kf": 1.6,
+    "temp_max": 10.96,
+    "temp_min": 9.36
+   },
+   "pop": 1,
+   "rain": {
+    "3h": 0.6
+   },
+   "sys": {
+    "pod": "n"
+   },
+   "visibility": 10000,
+   "weather": [
+    {
+     "description": "light rain",
+     "icon": "10n",
+     "id": 500,
+     "main": "Rain"
+    }
+   ],
+   "wind": {
+    "deg": 110,
+    "gust": 1.1,
+    "speed": 1.17
+   }
+  },
+  {
+   "clouds": {
+    "all": 92
+   },
+   "dt": 1796234400,
+   "dt_txt": "2026-12-02 18:00:00",
+   "main": {
+    "dew_point": 4.09,
+    "feels_like": 8.94,
+    "grnd_level": 1009,
+    "humidity": 66,
+    "pressure": 1020,
+    "sea_level": 1020,
+    "temp": 10.15,
+    "temp_kf": 0.81,
+    "temp_max": 10.15,
+    "temp_min": 9.34
+   },
+   "pop": 0.88,
+   "sys": {
+    "pod": "n"
+   },
+   "visibility": 10000,
+   "weather": [
+    {
+     "description": "overcast clouds",
+     "icon": "04n",
+     "id": 804,
+     "main": "Clouds"
+    }
+   ],
+   "wind": {
+    "deg": 103,
+    "gust": 1.17,
+    "speed": 1.24
+   }
+  }
+ ],
+ "message": 0
+}

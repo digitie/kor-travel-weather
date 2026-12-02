@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import os
 from datetime import UTC
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -56,112 +58,94 @@ class FixtureTransport:
 
 
 LOCATION = ProviderLocation("seoul", 37.5665, 126.978, {})
+SAMPLES = Path(__file__).parent / "fixtures" / "provider_responses"
+
+
+def _sample(name: str) -> Any:
+    return json.loads((SAMPLES / f"{name}.json").read_text(encoding="utf-8"))
+
+
+def _wapi_current(**overrides: Any) -> dict[str, Any]:
+    """실제 WeatherAPI current 행에서 시각·값만 바꾼다(필드 집합은 원천 그대로)."""
+    current = dict(_sample("weatherapi_current")["current"])
+    current.pop("last_updated_epoch", None)
+    current["last_updated"] = "2026-08-30 12:00"
+    current.update(overrides)
+    return current
+
+
+def _wapi_hour(**overrides: Any) -> dict[str, Any]:
+    hour = dict(_sample("weatherapi_forecast")["forecast"]["forecastday"][0]["hour"][0])
+    hour.pop("time_epoch", None)
+    hour.update(overrides)
+    return hour
+
+
+def _open_meteo_current() -> dict[str, Any]:
+    payload = _sample("open_meteo_current")
+    payload["current"]["time"] = "2026-08-30T03:00:00Z"
+    return payload
+
+
+#: ``_open_meteo_current`` 한 응답이 내는 값 수(현재 블록의 7개 metric).
+OPEN_METEO_CURRENT_VALUES = 7
+
+
+# 실제 응답 표본이 없는 provider(운영 key 없음)는 공식 문서의 필드 모양으로 둔다. 선언한 metric
+# 필드가 하나라도 응답 전체에서 빠지면 형식 변경(schema drift)으로 실패하기 때문이다.
+_TOMORROW_VALUES = {
+    "temperature": 25, "temperatureApparent": 26, "humidity": 50, "windSpeed": 2,
+    "windDirection": 180, "precipitationProbability": 0, "weatherCode": 1000,
+}
+_WEATHERBIT_ROW = {
+    "ts": 1788091200, "ob_time": "2026-08-30 03:00", "temp": 25, "app_temp": 26, "rh": 50,
+    "pres": 1010, "wind_spd": 2, "wind_dir": 180, "precip": 0, "vis": 10,
+    "weather": {"code": 800},
+}
+_WEATHERSTACK_CURRENT = {
+    "observation_time": "12:00 PM", "temperature": 25, "feelslike": 26, "humidity": 50,
+    "pressure": 1010, "wind_speed": 7, "wind_degree": 180, "precip": 0, "cloudcover": 10,
+    "visibility": 10, "uv_index": 3, "weather_code": 113,
+}
+_ACCUWEATHER_CURRENT = {
+    "LocalObservationDateTime": "2026-08-30T12:00:00+09:00", "EpochTime": 1788058800,
+    "WeatherIcon": 1, "Temperature": {"Metric": {"Value": 25}},
+    "RealFeelTemperature": {"Metric": {"Value": 26}}, "RelativeHumidity": 50,
+    "Wind": {"Speed": {"Metric": {"Value": 7}}, "Direction": {"Degrees": 180}},
+    "PrecipitationSummary": {"PastHour": {"Metric": {"Value": 0}}},
+}
 
 
 @pytest.mark.parametrize(
     ("provider_type", "payload", "key", "metadata"),
     [
-        (
-            WeatherApiProvider,
-            {
-                "location": {"tz_id": "Asia/Seoul"},
-                "current": {
-                    "last_updated": "2026-08-30 12:00",
-                    "temp_c": 25,
-                    "humidity": 50,
-                    "wind_kph": 36,
-                    "condition": {"code": 1000},
-                },
-            },
-            "weather-api-secret",
-            {},
-        ),
-        (
-            OpenWeatherMapProvider,
-            {
-                "dt": 1788091200,
-                "main": {"temp": 25, "humidity": 50},
-                "wind": {"speed": 2},
-                "weather": [{"id": 1}],
-            },
-            "owm-secret",
-            {},
-        ),
-        (
-            OpenMeteoProvider,
-            {
-                "current": {
-                    "time": "2026-08-30T03:00:00Z",
-                    "temperature_2m": 25,
-                    "relative_humidity_2m": 50,
-                }
-            },
-            None,
-            {},
-        ),
-        (
-            VisualCrossingProvider,
-            {
-                "timezone": "Asia/Seoul",
-                "currentConditions": {
-                    "datetime": "12:00:00",
-                    "datetimeEpoch": 1788066000,
-                    "temp": 25,
-                },
-            },
-            "vc-secret",
-            {},
-        ),
+        (WeatherApiProvider, _sample("weatherapi_current"), "weather-api-secret", {}),
+        (OpenWeatherMapProvider, _sample("openweathermap_current"), "owm-secret", {}),
+        (OpenMeteoProvider, _sample("open_meteo_current"), None, {}),
+        (VisualCrossingProvider, _sample("visual_crossing_timeline"), "vc-secret", {}),
         (
             TomorrowIoProvider,
-            {
-                "data": {
-                    "time": "2026-08-30T03:00:00Z",
-                    "values": {"temperature": 25, "humidity": 50},
-                }
-            },
+            {"data": {"time": "2026-08-30T03:00:00Z", "values": _TOMORROW_VALUES}},
             "tomorrow-secret",
             {},
         ),
-        (
-            WeatherbitProvider,
-            {"data": [{"ts": 1788091200, "temp": 25, "rh": 50}]},
-            "weatherbit-secret",
-            {},
-        ),
+        (WeatherbitProvider, {"data": [_WEATHERBIT_ROW]}, "weatherbit-secret", {}),
         (
             WeatherstackProvider,
             {
                 "location": {"timezone_id": "Asia/Seoul", "localtime": "2026-08-30 12:00"},
-                "current": {"observation_time": "12:00 PM", "temperature": 25, "humidity": 50},
+                "current": _WEATHERSTACK_CURRENT,
             },
             "stack-secret",
             {},
         ),
         (
             AccuWeatherProvider,
-            [
-                {
-                    "DateTime": "2026-08-30T03:00:00Z",
-                    "Temperature": {"Metric": {"Value": 25}},
-                    "RelativeHumidity": 50,
-                }
-            ],
+            [_ACCUWEATHER_CURRENT],
             "accu-secret",
             {"accuweather_location_key": "123"},
         ),
-        (
-            WttrInProvider,
-            {
-                "nearest_area": [{"timezone": [{"value": "Asia/Seoul"}]}],
-                "weather": [{"date": "2026-08-30"}],
-                "current_condition": [
-                    {"observation_time": "12:00 PM", "temp_C": 25, "humidity": 50}
-                ],
-            },
-            None,
-            {},
-        ),
+        (WttrInProvider, _sample("wttr_in"), None, {}),
     ],
 )
 def test_external_fixture_adapters_return_common_values(
@@ -186,10 +170,7 @@ def test_external_fixture_adapters_return_common_values(
 def test_common_unit_conversion_and_weather_value_round_trip() -> None:
     transport = FixtureTransport(
         FakeResponse(
-            {
-                "location": {"tz_id": "Asia/Seoul"},
-                "current": {"last_updated": "2026-08-30 12:00", "temp_c": 25, "wind_kph": 36},
-            }
+            {"location": {"tz_id": "Asia/Seoul"}, "current": _wapi_current(wind_kph=36)}
         )
     )
     result = WeatherApiProvider(api_key="secret", transport=transport).fetch(LOCATION)
@@ -203,24 +184,12 @@ def test_common_unit_conversion_and_weather_value_round_trip() -> None:
 def test_forecast_overlap_prefers_hourly_row_without_duplicate_identity() -> None:
     payload = {
         "location": {"tz_id": "Asia/Seoul"},
-        "current": {
-            "last_updated": "2026-08-30 12:00",
-            "temp_c": 25,
-            "humidity": 50,
-            "condition": {"code": 1000},
-        },
+        "current": _wapi_current(temp_c=25),
         "forecast": {
             "forecastday": [
                 {
                     "date": "2026-08-30",
-                    "hour": [
-                        {
-                            "time": "2026-08-30 12:00",
-                            "temp_c": 26,
-                            "humidity": 51,
-                            "condition": {"code": 1000},
-                        }
-                    ],
+                    "hour": [_wapi_hour(time="2026-08-30 12:00", temp_c=26)],
                 }
             ]
         },
@@ -322,7 +291,7 @@ def test_retry_only_retries_transient_http_status() -> None:
         FakeResponse(
             {
                 "location": {"tz_id": "Asia/Seoul"},
-                "current": {"last_updated": "2026-08-30 12:00", "temp_c": 25},
+                "current": _wapi_current(),
             }
         ),
     )
@@ -344,8 +313,7 @@ def _limited(retry_after: str | None = None) -> FakeResponse:
     return response
 
 
-_OK = {"location": {"tz_id": "Asia/Seoul"},
-       "current": {"last_updated": "2026-08-30 12:00", "temp_c": 25}}
+_OK = {"location": {"tz_id": "Asia/Seoul"}, "current": _wapi_current()}
 
 
 def test_rate_limit_waits_once_for_a_short_retry_after(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -424,13 +392,7 @@ def test_configured_factory_requires_paid_provider_credential() -> None:
 
 
 def test_external_dagster_boundary_is_atomic_and_idempotent(tmp_path: Any) -> None:
-    payload = {
-        "current": {
-            "time": "2026-08-30T03:00:00Z",
-            "temperature_2m": 25,
-            "relative_humidity_2m": 50,
-        }
-    }
+    payload = _open_meteo_current()
     transport = FixtureTransport(FakeResponse(payload), FakeResponse(payload))
     provider = OpenMeteoProvider(transport=transport)
     repository = WeatherRepository(TEST_DATABASE_URL)
@@ -455,9 +417,9 @@ def test_external_dagster_boundary_is_atomic_and_idempotent(tmp_path: Any) -> No
         targets=[LOCATION],
         dataset_key="open_meteo_current",
     )
-    assert first["values_loaded"] == 2
+    assert first["values_loaded"] == OPEN_METEO_CURRENT_VALUES
     assert second["values_loaded"] == 0
-    assert len(repository.timeline("seoul", include_revisions=True)) == 2
+    assert len(repository.timeline("seoul", include_revisions=True)) == OPEN_METEO_CURRENT_VALUES
     assert len(repository.list_sync_run_sources(first["run_id"])) == 1
 
 
@@ -469,13 +431,7 @@ def test_a_sweep_publishes_in_batches_without_holding_it_all(tmp_path: Any) -> N
     *total* -- reporting only the final batch would make a working provider
     look like it collected almost nothing.
     """
-    payload = {
-        "current": {
-            "time": "2026-08-30T03:00:00Z",
-            "temperature_2m": 25,
-            "relative_humidity_2m": 50,
-        }
-    }
+    payload = _open_meteo_current()
     targets = [
         ProviderLocation(
             location_id=f"loc-{index}",
@@ -509,8 +465,8 @@ def test_a_sweep_publishes_in_batches_without_holding_it_all(tmp_path: Any) -> N
 
     repository.ingest_batch = counting_ingest_batch  # type: ignore[method-assign]
 
-    # Each fixture response yields 2 values, so a threshold of 3 flushes on
-    # every second location and leaves the fifth for publish_and_finish.
+    # Each fixture response yields 7 values, so a threshold of 3 flushes on
+    # every location.
     result = run_external_weather_sync(
         repository=repository,
         provider=provider,
@@ -519,7 +475,7 @@ def test_a_sweep_publishes_in_batches_without_holding_it_all(tmp_path: Any) -> N
         publish_batch_values=3,
     )
 
-    expected_total = 2 * len(targets)
+    expected_total = OPEN_METEO_CURRENT_VALUES * len(targets)
     run = repository.get_sync_run(result["run_id"])
     assert run is not None
 
@@ -533,6 +489,92 @@ def test_a_sweep_publishes_in_batches_without_holding_it_all(tmp_path: Any) -> N
     assert run.values_loaded == expected_total
     assert result["values_loaded"] == expected_total
     assert len(result["source_record_keys"]) == len(targets)
+
+
+def _drift_targets(count: int) -> tuple[list[ProviderLocation], WeatherRepository]:
+    targets = [
+        ProviderLocation(f"drift-{index}", 37.0 + index / 100, 127.0, {}) for index in range(count)
+    ]
+    repository = WeatherRepository(TEST_DATABASE_URL)
+    repository.create_schema()
+    for target in targets:
+        repository.upsert_location(
+            WeatherLocation(
+                location_id=target.location_id,
+                name=target.location_id,
+                latitude=target.latitude,
+                longitude=target.longitude,
+            )
+        )
+    return targets, repository
+
+
+_DRIFTED = {"current": {"time": "2026-08-30T03:00:00Z", "temp": 25, "rh": 50}}
+
+
+def test_schema_drift_on_one_location_is_isolated_and_counted() -> None:
+    """응답 하나 단위 판정이라 한 위치의 이상한 응답만으로 run을 실패시키지 않는다."""
+    targets, repository = _drift_targets(6)
+    transport = FixtureTransport(
+        FakeResponse(_DRIFTED), *[FakeResponse(_open_meteo_current()) for _ in targets[1:]]
+    )
+    result = run_external_weather_sync(
+        repository=repository,
+        provider=OpenMeteoProvider(transport=transport),
+        targets=targets,
+        dataset_key="open_meteo_current",
+    )
+    assert result["status"] == "success"
+    assert result["location_failure_counts"] == {"schema_drift": 1}
+
+
+def test_schema_drift_on_five_locations_stops_the_sweep_and_fails_only_this_run() -> None:
+    """서로 다른 위치 5곳에서 나오면 원천 형식이 바뀐 것이다 — 멈추고 run을 failed로 닫는다."""
+    from kortravelweather.providers import ProviderSchemaDriftError
+
+    targets, repository = _drift_targets(8)
+    transport = FixtureTransport(*[FakeResponse(_DRIFTED) for _ in targets])
+    with pytest.raises(ProviderSchemaDriftError) as error:
+        run_external_weather_sync(
+            repository=repository,
+            provider=OpenMeteoProvider(transport=transport),
+            targets=targets,
+            dataset_key="open_meteo_current",
+        )
+    assert len(transport.calls) == 5
+    assert "TEMP(temperature_2m|temperature)" in str(error.value)
+    runs = [
+        run
+        for run in repository.list_sync_runs(limit=10)
+        if run.provider == "open_meteo" and run.dataset_key == "open_meteo_current"
+    ]
+    assert runs[0].status == "failed"
+    assert "schema drift" in (runs[0].error or "")
+
+
+def test_unverified_provider_table_only_warns() -> None:
+    """표본 없이 문서로만 만든 표(weatherstack 등)는 형식 변경을 세고 경고만 한다."""
+    payload = {
+        "location": {"timezone_id": "Asia/Seoul", "localtime": "2026-08-30 12:00"},
+        "current": {"observation_time": "12:00 PM", "temperature": 25},
+    }
+    response = WeatherstackProvider(
+        api_key="k", transport=FixtureTransport(FakeResponse(payload))
+    ).fetch(LOCATION)
+    assert [value.metric_key for value in response.values] == ["TEMP"]
+
+
+def test_schema_drift_mode_warn_is_the_emergency_off_switch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE", "warn")
+    response = OpenMeteoProvider(
+        transport=FixtureTransport(
+            FakeResponse({"current": {"time": "2026-08-30T03:00:00Z", "temperature_2m": 25}})
+        )
+    ).fetch(LOCATION)
+    assert [value.metric_key for value in response.values] == ["TEMP"]
+    assert WeatherSettings(_env_file=None).schema_drift_mode == "warn"
 
 
 def test_a_provider_that_never_answers_ends_its_own_run(tmp_path: Any) -> None:

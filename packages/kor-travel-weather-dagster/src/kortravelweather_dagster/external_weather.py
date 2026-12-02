@@ -39,7 +39,12 @@ logger = logging.getLogger(__name__)
 #: weatherapi는 2026-11-10~21 odroid에서 150곳 sweep 중 한 위치의 HTTP 4xx
 #: ("provider client 오류입니다.", 1~136번째 요청)로 이미 게시한 batch까지 실패 run이 됐다(7건).
 #: 인증·rate limit·credential은 provider 전체의 문제라 여기 없다 — 바로 sweep을 멈춘다.
-LOCATION_SCOPED_PROVIDER_ERRORS = frozenset({"client", "schema", "server", "network"})
+#: 형식 변경(``schema_drift``)은 응답 하나 단위로 판정하므로 한 위치의 이상한 응답일 수도 있다.
+#: 그 위치만 건너뛰고 세다가, 서로 다른 위치 ``MAX_CONSECUTIVE_LOCATION_FAILURES``곳에서 나오면
+#: 원천 형식이 바뀐 것으로 보고 sweep을 멈춘다(``ktw_provider_schema_drift_total``은 매번 증가).
+LOCATION_SCOPED_PROVIDER_ERRORS = frozenset(
+    {"client", "schema", "server", "network", "schema_drift"}
+)
 #: 연속으로 이만큼 위치가 실패하면 위치 문제가 아니라 장애다. sweep을 멈춘다.
 MAX_CONSECUTIVE_LOCATION_FAILURES = 5
 #: 전체 대상 중 실패 위치 비율이 이를 넘으면 실패 run이다. 그때까지 받은 응답은 게시한다
@@ -173,6 +178,7 @@ def run_external_weather_sync(
     sent_at: float | None = None
     failed_locations: dict[str, int] = {}
     consecutive_failures = 0
+    drift_locations = 0
     export_collector, prepared = None, None
     if exports_requested:
         try:
@@ -227,6 +233,8 @@ def run_external_weather_sync(
                 code = f"{exc.code}:{exc.status_code}" if exc.status_code else exc.code
                 failed_locations[code] = failed_locations.get(code, 0) + 1
                 consecutive_failures += 1
+                if exc.code == "schema_drift":
+                    drift_locations += 1
                 if prepared is not None:
                     # 위치 격리는 사실값 게시와 run 성공까지만 지킨다. HTTP 전에 선언한 cohort
                     # roster에는 이 위치가 남고 그 attempt는 failed라, 이 run의 cohort는 승인
@@ -234,7 +242,10 @@ def run_external_weather_sync(
                     # 다음 완전 sweep까지 source_status=stale이다(docs/architecture/weather-api.md).
                     export_collector._reject(prepared.identity, "SOURCE_LOCATION_FAILED")
                     prepared = None
-                if consecutive_failures >= MAX_CONSECUTIVE_LOCATION_FAILURES:
+                if (
+                    consecutive_failures >= MAX_CONSECUTIVE_LOCATION_FAILURES
+                    or drift_locations >= MAX_CONSECUTIVE_LOCATION_FAILURES
+                ):
                     raise
                 logger.warning(
                     "external_location_skipped provider=%s dataset=%s location=%s code=%s",

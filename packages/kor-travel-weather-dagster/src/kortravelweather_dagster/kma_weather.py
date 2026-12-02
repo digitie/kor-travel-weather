@@ -30,10 +30,12 @@ from kortravelweather.metrics import (
 )
 from kortravelweather.models import WeatherLocation, WeatherValue, kst_now
 from kortravelweather.partitions import is_lock_conflict
+from kortravelweather.providers.base import ProviderSchemaDriftError, is_schema_drift
 from kortravelweather.providers.kma import (
     KMA_PROVIDER_NAME,
     KmaForecastRow,
     KmaNowcastRow,
+    check_weather_warning_schema,
     mid_land_forecast_to_weather_values,
     mid_temperature_to_weather_values,
     parse_weather_extra_points,
@@ -144,6 +146,9 @@ LEFTOVER_REJECT_SECONDS = 10
 # 대기 응답은 합계 raw JSON 32MiB·정규화 fact 20,000개 이내다.
 GRID_FETCH_CONCURRENCY = 4
 GRID_RESPONSE_ROWS = 5_000
+#: 형식 변경을 격자 하나의 이상으로 보고 미루는 상한. 서로 다른 격자 이만큼에서 나오면 run 실패.
+#: 외부 provider의 위치 상한(``external_weather.MAX_CONSECUTIVE_LOCATION_FAILURES``)과 같은 5.
+MAX_SCHEMA_DRIFT_GRIDS = 5
 GRID_RESPONSE_VALUES = 5_000
 GRID_RESPONSE_BYTES = 8 * 1024 * 1024
 
@@ -864,6 +869,7 @@ async def stage_grid(
             location_id=location.location_id,
             source_record_key=temp_key,
             known_at=fetched,
+            skipped=skipped,
         )
         staged.append(
             StagedResponse(
@@ -1259,6 +1265,8 @@ async def _stage_and_publish_weather(
             sources.clear()
             values.clear()
 
+        drift_grids: set[str] = set()
+
         async def fetch_group(
             group_targets: Sequence[WeatherTarget],
             include_mid_for_group: bool,
@@ -1290,9 +1298,25 @@ async def _stage_and_publish_weather(
                 skipped=skipped,
                 timings=phase_timings,
                 )
-            except (KmaError, KmaGridNoDataError) as exc:
+            except (KmaError, KmaGridNoDataError, ProviderSchemaDriftError) as exc:
                 # SDK의 유한 재시도가 끝난 한 격자만 격리한다. 인증·할당량·요청
                 # 오류 및 모르는 예외는 전체 원인이므로 후속 요청을 중단한다.
+                # 형식 변경(라이브러리 ``*SchemaDriftError``·weather 중기 검사)은 응답 하나
+                # 단위라 격자 하나의 이상일 수도 있다. 그 격자만 PROVIDER_SCHEMA_DRIFT로
+                # 미루고 세다가, 서로 다른 격자 MAX_SCHEMA_DRIFT_GRIDS개에서 나오면 원천
+                # 형식이 바뀐 것으로 보고 run을 failed로 닫는다. 격자가 아닌 중기 묶음은 바로 실패.
+                if is_schema_drift(exc):
+                    drift_grids.add(source_entity_id)
+                    if (
+                        not source_entity_id.startswith("grid:")
+                        or len(drift_grids) >= MAX_SCHEMA_DRIFT_GRIDS
+                    ):
+                        raise
+                    logger.warning(
+                        "kma_grid_schema_drift_isolated grid=%s count=%d",
+                        source_entity_id, len(drift_grids),
+                    )
+                    return GridFetchFailure(source_entity_id, "PROVIDER_SCHEMA_DRIFT")
                 code = (
                     "PROVIDER_NO_DATA" if isinstance(exc, KmaGridNoDataError)
                     else {
@@ -1581,6 +1605,7 @@ async def _stage_and_publish_weather(
             # unbounded historical response. Each target group is tied to its
             # configured issuing office; Seoul warnings are never fanned out to
             # a target configured for another office.
+            alert_drift_stations: set[str] = set()
             for station, station_targets in alert_targets.items():
                 keep_alive()
                 alert_to = kst_now()
@@ -1598,15 +1623,31 @@ async def _stage_and_publish_weather(
                         num_of_rows=min(100, max_response_rows),
                     )
 
-                warning_items = _bounded_rows(
-                    await _kma_provider_call(
-                        fetch_warnings,
-                        dataset="kma_weather_alerts",
-                        retries=retries,
-                    ),
-                    limit=max_response_rows - response_rows_total,
-                    label="기상특보",
-                )
+                try:
+                    warning_items = _bounded_rows(
+                        await _kma_provider_call(
+                            fetch_warnings,
+                            dataset="kma_weather_alerts",
+                            retries=retries,
+                        ),
+                        limit=max_response_rows - response_rows_total,
+                        label="기상특보",
+                    )
+                    # 형식 검사는 발표관서 응답 하나 단위로 한다(행마다가 아니다).
+                    check_weather_warning_schema(warning_items)
+                except Exception as exc:
+                    # 형식 변경은 한 발표관서 응답의 이상일 수도 있다. 그 관서만 건너뛰고 세다가
+                    # 서로 다른 관서 MAX_SCHEMA_DRIFT_GRIDS곳에서 나오면 run을 실패시킨다.
+                    if not is_schema_drift(exc):
+                        raise
+                    alert_drift_stations.add(station)
+                    if len(alert_drift_stations) >= MAX_SCHEMA_DRIFT_GRIDS:
+                        raise
+                    logger.warning(
+                        "kma_alert_schema_drift_isolated station=%s count=%d",
+                        station, len(alert_drift_stations),
+                    )
+                    continue
                 alert_groups += 1
                 alert_rows_total += len(warning_items)
                 response_rows_total += len(warning_items)
@@ -1617,7 +1658,7 @@ async def _stage_and_publish_weather(
                         await flush_alert_batch()
                     entity_id = f"kma-alert:{station}"
                     template = weather_warning_to_weather_values(
-                        [item], location_id=entity_id, known_at=alert_to
+                        [item], location_id=entity_id, known_at=alert_to, check_schema=False
                     )
                     if not template:
                         continue

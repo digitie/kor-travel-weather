@@ -1,0 +1,45 @@
+{
+ "base": "stations",
+ "clouds": {
+  "all": 75
+ },
+ "cod": 200,
+ "coord": {
+  "lat": 37.5665,
+  "lon": 126.978
+ },
+ "dt": 1796209896,
+ "id": 1835848,
+ "main": {
+  "feels_like": 10.3,
+  "grnd_level": 1013,
+  "humidity": 50,
+  "pressure": 1022,
+  "sea_level": 1022,
+  "temp": 11.76,
+  "temp_max": 11.76,
+  "temp_min": 11.76
+ },
+ "name": "Seoul",
+ "sys": {
+  "country": "KR",
+  "id": 8105,
+  "sunrise": 1796164125,
+  "sunset": 1796199254,
+  "type": 1
+ },
+ "timezone": 32400,
+ "visibility": 10000,
+ "weather": [
+  {
+   "description": "light rain",
+   "icon": "10n",
+   "id": 500,
+   "main": "Rain"
+  }
+ ],
+ "wind": {
+  "deg": 320,
+  "speed": 2.06
+ }
+}

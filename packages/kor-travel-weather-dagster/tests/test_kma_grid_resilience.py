@@ -89,6 +89,60 @@ def test_common_provider_refusal_remains_fatal_and_stops_new_requests(kind, stat
     assert repository.runs[-1].status == "failed" and not repository.values
 
 
+def _drift_error(message):
+    """python-kma-api#35의 ``KmaSchemaDriftError``(``KmaParseError`` 하위, parse·재시도 불가)."""
+    from kma.exceptions import KmaParseError
+
+    try:
+        from kma.exceptions import KmaSchemaDriftError
+    except ImportError:  # 옛 pin 호환 — 이름 접미사로 판정하므로 같은 모양이면 된다.
+        class KmaSchemaDriftError(KmaParseError):  # type: ignore[no-redef]
+            pass
+
+    error = KmaSchemaDriftError.__new__(KmaSchemaDriftError)
+    KmaError.__init__(error, message, failure_kind="parse")
+    return error
+
+
+def test_schema_drift_on_one_grid_is_isolated_and_counted():
+    """초단기실황은 격자마다 응답 하나다. 한 격자의 T1H 부재로 매시 run 전체를 죽이지 않는다."""
+    repository = Repository()
+
+    class Client(_Client):
+        async def now(self, **kwargs):
+            if kwargs["nx"] == 52:
+                raise _drift_error("getUltraSrtNcst: T1H 없음")
+            return await super().now(**kwargs)
+
+    result = kma_weather.run_weather_sync(
+        repository=repository, client=Client(), targets=_targets(6, 2),
+        base_datasets=frozenset({kma_weather.KMA_ULTRA_SHORT_NOWCAST}),
+    )
+    assert result["status"] == "partial"
+    assert result["grid_failure_counts"] == {"PROVIDER_SCHEMA_DRIFT": 1}
+    assert result["deferred_grid_ids"] == ["grid:52:127"]
+
+
+def test_schema_drift_on_five_grids_fails_the_run():
+    """서로 다른 격자 MAX_SCHEMA_DRIFT_GRIDS개에서 나오면 원천 형식이 바뀐 것이다."""
+    repository, calls = Repository(), []
+
+    class Client(_Client):
+        async def now(self, **kwargs):
+            calls.append(kwargs["nx"])
+            raise _drift_error("getUltraSrtNcst: T1H 없음")
+
+    with pytest.raises(KmaError) as caught:
+        kma_weather.run_weather_sync(
+            repository=repository, client=Client(), targets=_targets(12, 1),
+            base_datasets=frozenset({kma_weather.KMA_ULTRA_SHORT_NOWCAST}),
+        )
+    assert type(caught.value).__name__ == "KmaSchemaDriftError"
+    assert kma_weather.MAX_SCHEMA_DRIFT_GRIDS <= len(calls) < 12  # 남은 격자를 다 묻지 않는다.
+    assert repository.runs[-1].status == "failed" and not repository.values
+    assert "T1H" in (repository.runs[-1].error or "")
+
+
 @pytest.mark.asyncio
 async def test_cancel_after_recoverable_failure_joins_all_remaining_fetches():
     repository, started, active = Repository(), asyncio.Event(), set()

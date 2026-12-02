@@ -489,8 +489,20 @@ def test_each_open_meteo_request_costs_one_call() -> None:
     back into reach. So this reads the params the provider actually sends.
     """
     transport = _RecordingTransport(
-        {"current": {"time": "2026-09-14T00:00:00Z", "temperature_2m": 20}},
-        {"hourly": {"time": ["2026-09-14T00:00:00Z"], "temperature_2m": [20]}},
+        {"current": {
+            "time": "2026-09-14T00:00:00Z", "temperature_2m": 20,
+            **dict.fromkeys(
+                ("relative_humidity_2m", "apparent_temperature", "precipitation",
+                 "wind_speed_10m", "wind_direction_10m", "weather_code"),
+            ),
+        }},
+        {"hourly": {
+            "time": ["2026-09-14T00:00:00Z"], "temperature_2m": [20],
+            **{key: [None] for key in (
+                "relative_humidity_2m", "apparent_temperature", "precipitation_probability",
+                "precipitation", "wind_speed_10m", "wind_direction_10m", "weather_code",
+            )},
+        }},
     )
     provider = OpenMeteoProvider(transport=transport)
 
