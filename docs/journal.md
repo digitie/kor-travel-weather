@@ -1,3 +1,42 @@
+## 2026-12-02 — ADR-107 PR #324 리뷰 반영
+
+- `/resolve`가 공개 `/v1/weather/resolve`와 같은 원천 집합(가장 가까운 측정소 + `max(5 km, d+5 km)` 안 격자)을
+  `sources`로 내고 부분별 선택을 더한다. 전에는 기준이 가장 가까운 아무 위치라 격자가 측정소보다 가까우면
+  측정소(PM10·PM2.5)가 `source_location_ids`에서 빠졌다. 위치 값에 `station`, 세대에 측정소 GEO 키를 더했다(writer가
+  catalog `measurement_point`로 채움). DB 경로는 공개 경로의 `_resolve_anchor`를 그대로 쓴다. Valkey 단계 1초 상한,
+  후보 값 읽기는 부분 전체를 한 pipeline으로.
+- 교체 스크립트 호출이 연결 오류로 끝나면 포인터를 다시 읽어 새 세대가 이미 지금 세대면 성공으로 본다(전에는 살아
+  있는 새 세대를 지울 수 있었다). 포인터도 못 읽으면 키를 build TTL에 맡긴다.
+- sweep은 TTL 없는 키만 지운다(grace 중 세대를 값이 같은 확인 run이 끊던 문제). meta가 깨지면 그 데이터셋은 없는
+  것처럼 다룬다(`/status`·`/resolve` 500 대신).
+- writer 잠금 TTL = run 상한 1,200초 + 300초. 상한보다 오래 쥔 잠금은 `locked_stale`로 run 실패.
+- DB 경로가 활성 provider를 export 선택과 같은 규칙으로 적용하고, 신선도를 이 위치 값의 가장 늦은 `known_at`(일별
+  요약은 checkpoint)으로 계산한다. 값이 없으면 `freshness=null`.
+- `sections`·`forecast_styles` 빈 목록 422, `forecast_from`에도 15일 상한, batch `missing`에 `feature_id: null`.
+- 관측 writer를 Map W2 1분 뒤 :26·:41로 옮겨(공통 규칙상 priority 10) 배지와 팝업이 같은 승인 관측을 본다.
+- runbook: 비밀 값 생성(`openssl rand -hex 32`), PinVi env 이름, argv에 비밀 없는 확인, digest 확인, 되돌리기 순서.
+
+## 2026-12-02 — 소비자 상세 상태 Valkey와 `/v1/service/weather/*`(ADR-107)
+
+소유자 결정(2026-12-02): PinVi 상세 날씨는 PinVi 서버가 weather에서 직접 읽고(Map ADR-135, PinVi ADR-086), weather가
+그 읽기를 위한 자기 Valkey를 갖는다. Map `weather.daily_summaries`는 Map에서 퇴역한다.
+
+- writer(`detail_builder`)는 API와 같은 export reader(`export_reader_factory.build_export_reader`로 라우터에서 떼어냈다)로
+  W1·W2·W3(네 style)·W5(14일)를 끝까지 읽어 위치별 JSON을 데이터셋 세대로 쓴다. Lua 하나로 포인터를 바꾸고 지금·직전 밖의
+  세대 키를 `UNLINK`한다(Map 세대 누수 대응). 값 digest가 같으면 `checked_at`만 바꾼다. 채워진 세대를 빈 집합으로 바꾸면
+  거부한다(외부 예보 제외).
+- API는 데이터셋마다 Valkey(writer 지연 3시간 이내)→DB(`detail_fallback`)→늦은 Valkey 순으로 고르고 `served_from`을 싣는다.
+  응답은 Map W7 묶음에서 `feature_id`만 뺀 모양이다. 특보는 요청할 때만 DB에서 읽는다.
+- 인증은 새 `KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN`(header `x-kor-travel-weather-service-token`), admin token 불가,
+  production 미설정 404. Dagster job 둘(:18·:48, priority 5)은 Valkey·export가 설정된 곳에서만 run을 만든다.
+- 새 schema 이름은 모두 `Detail` 접두다(기존 `LocationOut`과 겹치면 FastAPI가 기존 component 이름을 바꾼다). OpenAPI는
+  경로 셋·schema 추가만이다.
+
+시험: `tests/test_detail_state.py`(순수 규칙·DB 경로 변환·token 규칙), `tests/test_detail_store.py`(실제 Valkey: 세대 교체·
+sweep·unchanged·refused·잠금·CAS 충돌·옛 버전 정리), API `test_service_weather_detail.py`(token·DB 경로·writer→Valkey 왕복에서
+export W2·DB 경로와 값 대조·W5 세 구간 대조·writer 지연/Valkey 장애 시 DB·resolve·ETag 304·OpenAPI), Dagster
+`test_detail_state_job.py`. CI python job에 Valkey service(Map과 같은 digest)를 더했다. 운영 Valkey 기동·메모리 실측은 남았다.
+
 ## 2026-12-01 — 보충 gate는 정규 tick 뒤에 만들어진 run만 센다(단기예보 보충 run이 다음 정규 tick을 합침)
 
 #322 배포(odroid, pause 약 11:01–11:25 KST)로 단기예보 11:15 정규 tick이 기록 없이 빠졌다. 08:15 run은 10:27에

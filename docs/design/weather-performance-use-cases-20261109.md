@@ -172,7 +172,7 @@ public marker/latest의 현재 투영과 service export의 **terminal 성공 전
 | immutable 완료 페이지+작은 상태 head | U4/U5의 최초 freeze·해석·전체 manifest 반복 | P0 우선. 기존 snapshot/refs/liveness를 재사용하고 새 표는 입증된 누락만 채운다. |
 | 관리 통계 테이블 | 홈 반복 count·대시보드 요약 | 동등한 묶음 조회보다 비쌀 때만. 상태/실패 반영과 집계 watermark를 구분한다. |
 | request 내 memo / 검증된 bounded LRU | 같은 객체의 중복 해석·검증·압축 | 이미 적용한 것과 중복하지 않는다. bytes·TTL·세대·삭제/정책 무효화·다중 worker를 검증한다. |
-| Valkey/Redis 공용 캐시 | API worker 간 중복 구성 | Weather에 새 의존성·장애면을 추가하므로 로컬 immutable 페이지로 부족할 때만. Map은 이미 Valkey 세대 저장소를 사용한다. Map 캐시를 더해 Weather 최초 구성 시간을 없앴다고 쓰지 않는다. |
+| Valkey/Redis 공용 캐시 | API worker 간 중복 구성 | Weather에 새 의존성·장애면을 추가하므로 로컬 immutable 페이지로 부족할 때만. Map은 이미 Valkey 세대 저장소를 사용한다. Map 캐시를 더해 Weather 최초 구성 시간을 없앴다고 쓰지 않는다. **2026-12-02 갱신:** PinVi 서버의 상세 읽기(다른 소비자의 위치 몇 곳 읽기)에 한해 weather 자체 Valkey를 채택했다([ADR-107](../adr/107-detail-state-valkey.md), [설계](weather-detail-state-cache.md)). export 페이지 캐시 대체는 아니다. |
 | 일반/CONCURRENT MV | 관리자용 낮은 빈도 통계 | 전체 갱신 비용이 작고 최신성 요구가 맞을 때만. CONCURRENTLY도 전체 쿼리를 실행하고 적합한 UNIQUE index·기존 populated 상태가 필요하며 같은 MV 동시 refresh는1개다. 요청 중 refresh는 금지. [PG:MV] |
 | 복합/부분/covering index·확장 통계 | 실제 WHERE/ORDER/JOIN의 잘못된 계획 | 실제 kinds 명시/미지정·대표/전체·generic/custom 계획과 BUFFERS로 선택한다. 기존 index·0038 투영부터 확인. live/dead 추정만으로 삭제하지 않는다. [PG:EXPLAIN] |
 | partition·Timescale·별도 읽기 DB | 큰 history 정비/자원 격리 | 현재 최초 export는 history 전량 GROUP BY 문제가 아님. 별도 근거 전 보류. 복제 지연·성공/GC proof가 다른 DB에서 섞이지 않아야 한다. |

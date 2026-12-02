@@ -2285,6 +2285,249 @@
         ]
       }
     },
+    "/v1/service/weather/locations/batch": {
+      "post": {
+        "tags": [
+          "service weather detail"
+        ],
+        "summary": "weather 위치 최대 50곳의 상세 묶음(관측·예보·세 구간 요약·선택적 특보)",
+        "operationId": "detail_batch_v1_service_weather_locations_batch_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DetailBatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DetailBatchResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "code=DETAIL_UNAVAILABLE: 위치를 Valkey·DB 어느 쪽에서도 읽지 못했다. Retry-After 뒤 다시.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Service read authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "production에서 service read token이 설정되지 않음(표면 꺼짐)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ServiceReadToken": []
+          }
+        ]
+      }
+    },
+    "/v1/service/weather/resolve": {
+      "get": {
+        "tags": [
+          "service weather detail"
+        ],
+        "summary": "좌표 → 공개 /resolve와 같은 원천 위치 집합과 부분별 위치 id",
+        "operationId": "resolve_v1_service_weather_resolve_get",
+        "parameters": [
+          {
+            "name": "lat",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "number",
+              "maximum": 43,
+              "minimum": 33,
+              "description": "위도.",
+              "title": "Lat"
+            },
+            "description": "위도."
+          },
+          {
+            "name": "lon",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "number",
+              "maximum": 132,
+              "minimum": 124,
+              "description": "경도.",
+              "title": "Lon"
+            },
+            "description": "경도."
+          },
+          {
+            "name": "radius_m",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "maximum": 100000.0,
+              "exclusiveMinimum": 0,
+              "description": "찾는 반경(m, 기본 20 km, 최대 100 km).",
+              "default": 20000.0,
+              "title": "Radius M"
+            },
+            "description": "찾는 반경(m, 기본 20 km, 최대 100 km)."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DetailResolveResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "code=DETAIL_UNAVAILABLE: 위치를 Valkey·DB 어느 쪽에서도 읽지 못했다. Retry-After 뒤 다시.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "If-None-Match가 지금 ETag와 같음(본문 없음)."
+          },
+          "404": {
+            "description": "반경 안에 활성 위치가 없다.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Service read authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ServiceReadToken": []
+          }
+        ]
+      }
+    },
+    "/v1/service/weather/status": {
+      "get": {
+        "tags": [
+          "service weather detail"
+        ],
+        "summary": "Valkey 연결과 데이터셋별 세대·writer 지연(DB는 읽지 않는다)",
+        "operationId": "detail_status_v1_service_weather_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DetailStatusResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Service read authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "production에서 service read token이 설정되지 않음(표면 꺼짐)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ServiceReadToken": []
+          }
+        ]
+      }
+    },
     "/v1/weather/alert-events": {
       "get": {
         "tags": [
@@ -2600,6 +2843,1361 @@
           "longitude"
         ],
         "title": "CoordinateRequestOut"
+      },
+      "DetailAddress": {
+        "properties": {
+          "sido_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sido Name"
+          },
+          "sigungu_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sigungu Name"
+          },
+          "bjd_code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{10}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bjd Code"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "DetailAddress",
+        "description": "weather가 저장한 역주소(W1 ``legal_dong_code``·시도·시군구)."
+      },
+      "DetailAlertSection": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "served_from": {
+            "type": "string",
+            "const": "database",
+            "title": "Served From",
+            "default": "database"
+          },
+          "alert_scope_unverified": {
+            "type": "boolean",
+            "title": "Alert Scope Unverified",
+            "description": "행정구역 근거를 확인하지 못한 특보가 있어 빈 목록을 해제로 읽으면 안 된다."
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WeatherValueOut"
+            },
+            "type": "array",
+            "title": "Items",
+            "description": "이 위치에 지금 유효한 특보(/markers와 같은 투영)."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "alert_scope_unverified",
+          "items"
+        ],
+        "title": "DetailAlertSection"
+      },
+      "DetailBatchData": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DetailBundle"
+            },
+            "type": "array",
+            "title": "Items",
+            "description": "요청 순서(중복 없음). 없는 id는 missing."
+          },
+          "missing": {
+            "items": {
+              "$ref": "#/components/schemas/DetailBatchMissing"
+            },
+            "type": "array",
+            "title": "Missing",
+            "description": "활성 위치에 없는 id(요청 순서)."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "missing"
+        ],
+        "title": "DetailBatchData"
+      },
+      "DetailBatchMissing": {
+        "properties": {
+          "location_id": {
+            "type": "string",
+            "title": "Location Id"
+          },
+          "feature_id": {
+            "type": "null",
+            "title": "Feature Id",
+            "description": "언제나 null. Map 묶음 parser(MapWeatherBatchMissing) 호환용 자리다."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "location_id"
+        ],
+        "title": "DetailBatchMissing"
+      },
+      "DetailBatchRequest": {
+        "properties": {
+          "location_ids": {
+            "items": {
+              "type": "string",
+              "maxLength": 120,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Location Ids"
+          },
+          "sections": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "current",
+                    "forecasts",
+                    "daily_summaries",
+                    "alerts"
+                  ]
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sections",
+            "description": "담을 부분. 없으면 current·forecasts·daily_summaries(alerts 제외)."
+          },
+          "forecast_styles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "ultra_short",
+                    "short",
+                    "mid",
+                    "external"
+                  ]
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forecast Styles",
+            "description": "담을 예보 style. 생략하면 네 가지 전부(빈 목록은 422)."
+          },
+          "forecast_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forecast From",
+            "description": "예보 target_at 하한(지금보다 이르면 지금, 지금부터 15일 이내)."
+          },
+          "forecast_to": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forecast To",
+            "description": "예보 target_at 상한(지금부터 15일 이내)."
+          },
+          "daily_days": {
+            "type": "integer",
+            "maximum": 14.0,
+            "minimum": 1.0,
+            "title": "Daily Days",
+            "description": "세 구간 요약 일수(오늘 포함 최근 N일).",
+            "default": 14
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "location_ids"
+        ],
+        "title": "DetailBatchRequest",
+        "description": "위치 최대 50곳의 상세 묶음. 시각은 timezone이 있어야 한다."
+      },
+      "DetailBatchResponse": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/DetailBatchData"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/DetailMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "DetailBatchResponse"
+      },
+      "DetailBundle": {
+        "properties": {
+          "location": {
+            "$ref": "#/components/schemas/DetailLocationOut"
+          },
+          "location_freshness": {
+            "$ref": "#/components/schemas/DetailFreshness"
+          },
+          "current": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DetailCurrentSection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "sections에 없으면 null."
+          },
+          "forecasts": {
+            "$ref": "#/components/schemas/DetailForecastSections",
+            "description": "forecast_styles에 든 style만 채운다."
+          },
+          "daily_summaries": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DetailDailySection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "sections에 없으면 null."
+          },
+          "alerts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DetailAlertSection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "sections에 alerts가 있을 때만."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "location",
+          "location_freshness",
+          "current",
+          "forecasts",
+          "daily_summaries"
+        ],
+        "title": "DetailBundle"
+      },
+      "DetailCoordinate": {
+        "properties": {
+          "lon": {
+            "type": "number",
+            "title": "Lon"
+          },
+          "lat": {
+            "type": "number",
+            "title": "Lat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "lon",
+          "lat"
+        ],
+        "title": "DetailCoordinate"
+      },
+      "DetailCurrentSection": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "not_loaded",
+              "unavailable",
+              "no_data"
+            ],
+            "title": "Status",
+            "description": "ok · not_loaded(Valkey 세대가 아직 없고 DB 경로도 쓸 수 없음) · unavailable(읽지 못했거나 저장 값이 깨짐) · no_data(읽었으나 이 위치에 항목이 없음)."
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DetailSectionSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "freshness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DetailFreshness"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "observations": {
+            "items": {
+              "$ref": "#/components/schemas/DetailObservation"
+            },
+            "type": "array",
+            "title": "Observations"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "source",
+          "freshness",
+          "observations"
+        ],
+        "title": "DetailCurrentSection"
+      },
+      "DetailDailySection": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "not_loaded",
+              "unavailable",
+              "no_data"
+            ],
+            "title": "Status",
+            "description": "ok · not_loaded(Valkey 세대가 아직 없고 DB 경로도 쓸 수 없음) · unavailable(읽지 못했거나 저장 값이 깨짐) · no_data(읽었으나 이 위치에 항목이 없음)."
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DetailSectionSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "freshness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DetailFreshness"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "slots": {
+            "items": {
+              "$ref": "#/components/schemas/DetailDailySlotOut"
+            },
+            "type": "array",
+            "title": "Slots",
+            "description": "최근 daily_days일의 (date, slot) 오름차순."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "source",
+          "freshness",
+          "slots"
+        ],
+        "title": "DetailDailySection"
+      },
+      "DetailDailySlotOut": {
+        "properties": {
+          "date": {
+            "type": "string",
+            "format": "date",
+            "title": "Date"
+          },
+          "slot": {
+            "type": "string",
+            "enum": [
+              "morning",
+              "noon",
+              "evening"
+            ],
+            "title": "Slot"
+          },
+          "temp_min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temp Min"
+          },
+          "temp_max": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temp Max"
+          },
+          "temp_avg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temp Avg"
+          },
+          "humidity_avg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Humidity Avg"
+          },
+          "precip_sum_mm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Precip Sum Mm"
+          },
+          "precip_occurred": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Precip Occurred"
+          },
+          "sky_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sky Code"
+          },
+          "wind_speed_avg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wind Speed Avg"
+          },
+          "sample_count": {
+            "type": "integer",
+            "maximum": 6.0,
+            "minimum": 0.0,
+            "title": "Sample Count"
+          },
+          "source_providers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Source Providers"
+          },
+          "partial": {
+            "type": "boolean",
+            "title": "Partial"
+          },
+          "vs_previous_day": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DetailSlotDelta"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "전날 같은 구간과 비교. 전날 구간이 없거나 둘 중 하나가 sample_count=0이거나 partial이면 null. partial은 읽는 시각으로 다시 계산한 값이다."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "date",
+          "slot",
+          "sample_count",
+          "source_providers",
+          "partial"
+        ],
+        "title": "DetailDailySlotOut"
+      },
+      "DetailDatasetStatus": {
+        "properties": {
+          "dataset": {
+            "type": "string",
+            "title": "Dataset"
+          },
+          "loaded": {
+            "type": "boolean",
+            "title": "Loaded"
+          },
+          "lagging": {
+            "type": "boolean",
+            "title": "Lagging",
+            "description": "writer 지연이 상한을 넘어 API가 DB에서 읽는다."
+          },
+          "freshness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DetailFreshness"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "dataset",
+          "loaded",
+          "lagging",
+          "freshness"
+        ],
+        "title": "DetailDatasetStatus"
+      },
+      "DetailForecastGroup": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "title": "Provider"
+          },
+          "known_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Known At"
+          },
+          "published_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Published At"
+          },
+          "target_at": {
+            "items": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "type": "array",
+            "title": "Target At"
+          },
+          "metrics": {
+            "additionalProperties": {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Metrics"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "provider",
+          "known_at",
+          "published_at",
+          "target_at",
+          "metrics"
+        ],
+        "title": "DetailForecastGroup",
+        "description": "위치×provider 예보 묶음(W3). ``metrics``의 배열은 ``target_at``과 길이가 같다."
+      },
+      "DetailForecastSection": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "not_loaded",
+              "unavailable",
+              "no_data"
+            ],
+            "title": "Status",
+            "description": "ok · not_loaded(Valkey 세대가 아직 없고 DB 경로도 쓸 수 없음) · unavailable(읽지 못했거나 저장 값이 깨짐) · no_data(읽었으나 이 위치에 항목이 없음)."
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DetailSectionSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "freshness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DetailFreshness"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/DetailForecastGroup"
+            },
+            "type": "array",
+            "title": "Groups",
+            "description": "provider별 묶음. forecast_from(기본 지금)보다 이른·forecast_to 뒤 시각은 뗐다."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "source",
+          "freshness",
+          "groups"
+        ],
+        "title": "DetailForecastSection"
+      },
+      "DetailForecastSections": {
+        "properties": {
+          "ultra_short": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DetailForecastSection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "short": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DetailForecastSection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mid": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DetailForecastSection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "external": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DetailForecastSection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "DetailForecastSections"
+      },
+      "DetailFreshness": {
+        "properties": {
+          "dataset": {
+            "type": "string",
+            "title": "Dataset"
+          },
+          "served_from": {
+            "type": "string",
+            "enum": [
+              "valkey",
+              "database"
+            ],
+            "title": "Served From",
+            "description": "이 부분 값의 출처."
+          },
+          "generation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation",
+            "description": "Valkey 세대 id. database면 null."
+          },
+          "source_collected_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Collected At",
+            "description": "valkey: export 원천 수집 시각(페이지 중 가장 이른 값). database: 이 위치 값의 가장 늦은 known_at(일별 요약은 사전 계산 checkpoint). 위치 목록은 null."
+          },
+          "source_status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "ok",
+                  "stale"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Status",
+            "description": "export 집합 상태. database·위치 목록은 null(해당 없음)."
+          },
+          "loaded_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Loaded At",
+            "description": "valkey: 이 세대로 교체한 시각. database: 이 요청이 DB를 읽은 시각."
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At",
+            "description": "writer가 이 세대를 마지막으로 확인한 시각(바뀌지 않았어도 갱신). database는 null."
+          },
+          "writer_lag_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Writer Lag Seconds",
+            "description": "지금 − checked_at. 데이터셋 상한을 넘으면 DB에서 읽는다. database는 null."
+          },
+          "age_seconds": {
+            "type": "integer",
+            "title": "Age Seconds",
+            "description": "source_collected_at(없으면 checked_at·loaded_at)부터 지금까지. database는 이 위치 값의 가장 늦은 known_at(일별 요약은 사전 계산 checkpoint)부터."
+          },
+          "max_age_seconds": {
+            "type": "integer",
+            "title": "Max Age Seconds"
+          },
+          "stale": {
+            "type": "boolean",
+            "title": "Stale",
+            "description": "age_seconds > max_age_seconds. stale이어도 값은 준다."
+          },
+          "item_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Item Count",
+            "description": "Valkey 세대 항목 수. database는 null."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "dataset",
+          "served_from",
+          "generation",
+          "source_collected_at",
+          "source_status",
+          "loaded_at",
+          "checked_at",
+          "writer_lag_seconds",
+          "age_seconds",
+          "max_age_seconds",
+          "stale",
+          "item_count"
+        ],
+        "title": "DetailFreshness"
+      },
+      "DetailLocationOut": {
+        "properties": {
+          "location_id": {
+            "type": "string",
+            "title": "Location Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "coord": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DetailCoordinate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "address": {
+            "$ref": "#/components/schemas/DetailAddress"
+          },
+          "station": {
+            "type": "boolean",
+            "title": "Station",
+            "description": "측정소 위치(``metadata.measurement_point.station_name``이 비어 있지 않음, AirKorea 등). 공개 ``/v1/weather/resolve``의 기준 위치 규칙과 같은 판정이다.",
+            "default": false
+          },
+          "distance_m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Distance M",
+            "description": "/resolve일 때 요청 좌표와의 거리."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "location_id",
+          "name",
+          "coord",
+          "address"
+        ],
+        "title": "DetailLocationOut"
+      },
+      "DetailMeta": {
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          },
+          "generated_at": {
+            "type": "string",
+            "title": "Generated At"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "title": "Duration Ms"
+          },
+          "served_from": {
+            "type": "string",
+            "enum": [
+              "valkey",
+              "database",
+              "mixed"
+            ],
+            "title": "Served From",
+            "description": "응답 부분들의 출처 요약(위치 포함)."
+          },
+          "valkey": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "not_configured",
+              "unavailable"
+            ],
+            "title": "Valkey",
+            "description": "이 요청에서 본 Valkey 상태."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "request_id",
+          "generated_at",
+          "duration_ms",
+          "served_from",
+          "valkey"
+        ],
+        "title": "DetailMeta"
+      },
+      "DetailObservation": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "title": "Provider"
+          },
+          "metric_key": {
+            "type": "string",
+            "title": "Metric Key"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "target_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Target At"
+          },
+          "known_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Known At"
+          },
+          "forecast_style": {
+            "type": "string",
+            "enum": [
+              "observed",
+              "nowcast"
+            ],
+            "title": "Forecast Style"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "provider",
+          "metric_key",
+          "value",
+          "target_at",
+          "known_at",
+          "forecast_style"
+        ],
+        "title": "DetailObservation",
+        "description": "위치×provider×metric 최신 관측 1값(W2)."
+      },
+      "DetailResolveData": {
+        "properties": {
+          "requested": {
+            "$ref": "#/components/schemas/DetailResolveRequested"
+          },
+          "anchor": {
+            "$ref": "#/components/schemas/DetailLocationOut",
+            "description": "공개 /resolve와 같은 기준: 반경 안 가장 가까운 측정소(없으면 가장 가까운 위치)."
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/DetailSectionSource"
+            },
+            "type": "array",
+            "title": "Sources",
+            "description": "공개 /resolve의 source_locations와 같은 원천 집합: anchor + 요청 좌표에서 max(5 km, anchor 거리 + 5 km) 안의 측정소가 아닌 위치(거리·id 순)."
+          },
+          "location_freshness": {
+            "$ref": "#/components/schemas/DetailFreshness"
+          },
+          "current": {
+            "$ref": "#/components/schemas/DetailResolvePick",
+            "description": "관측이 있는 가장 가까운 위치(가까운 10곳). 측정소 값은 sources에도 있다."
+          },
+          "forecasts": {
+            "$ref": "#/components/schemas/DetailResolveForecastPicks"
+          },
+          "daily_summaries": {
+            "$ref": "#/components/schemas/DetailResolvePick"
+          },
+          "source_location_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Source Location Ids",
+            "description": "sources(anchor 먼저)와 부분별 위치를 순서 보존 dedupe한 목록. POST /locations/batch에 그대로 넣고 provider별로 합친다."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "requested",
+          "anchor",
+          "sources",
+          "location_freshness",
+          "current",
+          "forecasts",
+          "daily_summaries",
+          "source_location_ids"
+        ],
+        "title": "DetailResolveData"
+      },
+      "DetailResolveForecastPicks": {
+        "properties": {
+          "ultra_short": {
+            "$ref": "#/components/schemas/DetailResolvePick"
+          },
+          "short": {
+            "$ref": "#/components/schemas/DetailResolvePick"
+          },
+          "mid": {
+            "$ref": "#/components/schemas/DetailResolvePick"
+          },
+          "external": {
+            "$ref": "#/components/schemas/DetailResolvePick"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ultra_short",
+          "short",
+          "mid",
+          "external"
+        ],
+        "title": "DetailResolveForecastPicks"
+      },
+      "DetailResolvePick": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "not_loaded",
+              "unavailable",
+              "no_data"
+            ],
+            "title": "Status",
+            "description": "ok · not_loaded(Valkey 세대가 아직 없고 DB 경로도 쓸 수 없음) · unavailable(읽지 못했거나 저장 값이 깨짐) · no_data(읽었으나 이 위치에 항목이 없음)."
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DetailSectionSource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "이 부분을 읽을 위치(가장 가까운 쓸 수 있는 곳)."
+          },
+          "freshness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DetailFreshness"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "source",
+          "freshness"
+        ],
+        "title": "DetailResolvePick"
+      },
+      "DetailResolveRequested": {
+        "properties": {
+          "latitude": {
+            "type": "number",
+            "title": "Latitude"
+          },
+          "longitude": {
+            "type": "number",
+            "title": "Longitude"
+          },
+          "radius_m": {
+            "type": "number",
+            "title": "Radius M"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "latitude",
+          "longitude",
+          "radius_m"
+        ],
+        "title": "DetailResolveRequested"
+      },
+      "DetailResolveResponse": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/DetailResolveData"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/DetailMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "DetailResolveResponse"
+      },
+      "DetailSectionSource": {
+        "properties": {
+          "location_id": {
+            "type": "string",
+            "title": "Location Id"
+          },
+          "distance_m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Distance M",
+            "description": "/resolve일 때 요청 좌표에서의 거리."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "location_id",
+          "distance_m"
+        ],
+        "title": "DetailSectionSource"
+      },
+      "DetailSlotDelta": {
+        "properties": {
+          "previous_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Previous Date"
+          },
+          "temp_min_delta": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temp Min Delta"
+          },
+          "temp_max_delta": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temp Max Delta"
+          },
+          "temp_avg_delta": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temp Avg Delta"
+          },
+          "humidity_avg_delta": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Humidity Avg Delta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "previous_date",
+          "temp_min_delta",
+          "temp_max_delta",
+          "temp_avg_delta",
+          "humidity_avg_delta"
+        ],
+        "title": "DetailSlotDelta",
+        "description": "전날 같은 구간 대비 차이(이쪽 − 전날). 둘 중 하나가 없으면 null."
+      },
+      "DetailStatusData": {
+        "properties": {
+          "valkey": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "not_configured",
+              "unavailable"
+            ],
+            "title": "Valkey"
+          },
+          "datasets": {
+            "items": {
+              "$ref": "#/components/schemas/DetailDatasetStatus"
+            },
+            "type": "array",
+            "title": "Datasets"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "valkey",
+          "datasets"
+        ],
+        "title": "DetailStatusData"
+      },
+      "DetailStatusResponse": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/DetailStatusData"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/DetailMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "DetailStatusResponse"
       },
       "Envelope_AddressRefreshSummary_": {
         "properties": {
@@ -4177,6 +5775,53 @@
         ],
         "title": "PageMeta"
       },
+      "Problem": {
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "default": "about:blank",
+            "title": "Type",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "integer"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "errors": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Errors",
+            "type": "array"
+          }
+        },
+        "required": [
+          "title",
+          "status",
+          "detail",
+          "code",
+          "request_id"
+        ],
+        "title": "Problem",
+        "type": "object"
+      },
       "ProviderCredentialOut": {
         "properties": {
           "provider": {
@@ -5285,53 +6930,6 @@
         ],
         "title": "WeatherValueOut"
       },
-      "Problem": {
-        "additionalProperties": false,
-        "properties": {
-          "type": {
-            "default": "about:blank",
-            "title": "Type",
-            "type": "string"
-          },
-          "title": {
-            "title": "Title",
-            "type": "string"
-          },
-          "status": {
-            "title": "Status",
-            "type": "integer"
-          },
-          "detail": {
-            "title": "Detail",
-            "type": "string"
-          },
-          "code": {
-            "title": "Code",
-            "type": "string"
-          },
-          "request_id": {
-            "title": "Request Id",
-            "type": "string"
-          },
-          "errors": {
-            "items": {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            "title": "Errors",
-            "type": "array"
-          }
-        },
-        "required": [
-          "title",
-          "status",
-          "detail",
-          "code",
-          "request_id"
-        ],
-        "title": "Problem",
-        "type": "object"
-      },
       "WeatherMarkerAlertOut": {
         "additionalProperties": false,
         "description": "``view=compact`` 마커의 특보 행. 배지 수와 특보 이름·등급 표시에 쓰는 필드만 담는다.",
@@ -5525,6 +7123,12 @@
         "in": "header",
         "name": "x-admin-token",
         "description": "관리자 API token (server-side only)"
+      },
+      "ServiceReadToken": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "x-kor-travel-weather-service-token",
+        "description": "ADR-107 상세 읽기 전용 token(server-side only). admin token으로는 열리지 않는다. production에서 설정되지 않았으면 이 표면은 404다."
       }
     }
   }

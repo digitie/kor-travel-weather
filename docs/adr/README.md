@@ -71,6 +71,7 @@
 | [104](104-export-success-snapshot-promotion.md) | 서비스 export는 성공한 수집만 불변 snapshot으로 승격한다 | 채택 |
 | [105](105-kma-short-forecast-retention.md) | KMA 단기예보는 지난 대상시각 기준으로 정리하고 미래 예보는 보호한다 | 채택 |
 | [106](106-provider-quota-bounds-collection.md) | 외부 provider 수집 범위는 무료 quota 안에서 정한다 | 채택 |
+| [107](107-detail-state-valkey.md) | 소비자 상세 읽기를 위해 weather가 자기 Valkey 상태 캐시를 갖는다 | 제안 |
 
 ### 다른 저장소의 결정 (링크만)
 
@@ -80,6 +81,7 @@
 | Manager ADR-69 | 공용 Dagster instance의 호스트별 동시 실행 상한 |
 | Map ADR-105 | Map DB에 날씨를 저장하지 않는다(Map ADR-114가 Valkey로 부분 대체) |
 | Map ADR-114 | Map은 Weather export를 읽어 Valkey 세대로 교체한다. weather 쪽 결정은 [ADR-104](104-export-success-snapshot-promotion.md) |
+| Map ADR-135 · PinVi ADR-086 | PinVi 상세 날씨는 PinVi 서버가 weather에서 직접 읽는다. weather 쪽 결정은 [ADR-107](107-detail-state-valkey.md) |
 
 ## ADR이 아닌 소유자 운영 결정 (기록)
 

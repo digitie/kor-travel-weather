@@ -61,6 +61,11 @@ from .address_refresh import address_refresh_job, address_refresh_sensor
 from .airkorea_weather import run_airkorea_weather_sync
 from .alert_events import AlertCollectionError, run_alert_event_sync
 from .alert_schedule import build_regional_alert_events_schedule
+from .detail_state import (
+    DETAIL_STATE_JOBS,
+    DETAIL_STATE_SCHEDULES,
+    detail_state_policy,
+)
 from .export_maintenance import (
     maintenance_policy,
     weather_export_maintenance_job,
@@ -979,6 +984,9 @@ def _job_policy(job_name: str) -> RecoveryPolicy:
     if job_name == weather_export_prebuild_job.name:
         # 사전 구성 job의 상한·태그는 그 모듈이 정한다(job 정의의 tags와 같은 객체).
         return prebuild_policy()
+    if job_name in {job.name for job in DETAIL_STATE_JOBS}:
+        # 상세 상태 writer(ADR-107)도 상한·태그를 그 모듈이 정한다.
+        return detail_state_policy()
     return RecoveryPolicy(seconds, idempotent=True, infrastructure_retries=1)
 
 
@@ -1914,6 +1922,11 @@ JOB_PRIORITIES: Mapping[str, int] = MappingProxyType({
     # 첫 페이지보다 늦으면 쓸모가 없고 run은 1분 안팎·시간당 2개다. tag는 export_prebuild가 job
     # 정의에 직접 단다(정리 job과 같은 이유).
     weather_export_prebuild_job.name: PRIORITY_REALTIME,
+    # 상세 상태 Valkey 적재(ADR-107). tag는 detail_state가 job 정의에 직접 단다.
+    # 10 — 위치·관측·요약(:26·:41, Map W2 1분 뒤): 1시간 미만 주기 상태 적재(공통 규칙).
+    "weather_detail_state_current_job": PRIORITY_REALTIME,
+    # 5 — 예보(매시 :18).
+    "weather_detail_state_forecast_job": PRIORITY_HOURLY,
     # 0 — 6개월 주소 갱신(10분 sensor가 대상 유무만 본다). job·sensor는 common
     # ``address_refresh_definitions``가 만들어 여기서 tag를 달 수 없다 — tag 생략 = 0이다.
     "address_refresh_job": PRIORITY_BATCH,
@@ -1932,6 +1945,10 @@ if weather_export_prebuild_job.tags.get(RUN_PRIORITY_TAG) != str(
     JOB_PRIORITIES[weather_export_prebuild_job.name]
 ):
     raise RuntimeError("export 사전 구성 job의 dagster/priority가 JOB_PRIORITIES와 다릅니다.")
+if any(
+    job.tags.get(RUN_PRIORITY_TAG) != str(JOB_PRIORITIES[job.name]) for job in DETAIL_STATE_JOBS
+):
+    raise RuntimeError("상세 상태 job의 dagster/priority가 JOB_PRIORITIES와 다릅니다.")
 
 
 #: 모든 작업이 같은 asset graph를 사용하도록 자산을 한 번만 선언한다.
@@ -2308,6 +2325,8 @@ defs = Definitions(
         hourly_airkorea_weather_schedule,
         # job은 이 schedule로 등록된다(Map W2 직전 사전 구성, 호출 검토 A3).
         weather_export_prebuild_schedule,
+        # job은 이 schedule로 등록된다(ADR-107 상세 상태 Valkey 적재).
+        *DETAIL_STATE_SCHEDULES,
         *external_weather_schedules,
         *regional_weather_schedules,
         daily_weather_retention_schedule,
