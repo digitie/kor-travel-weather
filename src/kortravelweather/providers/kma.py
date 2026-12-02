@@ -27,6 +27,7 @@ from kortravelweather.models import (
     WeatherValue,
     value_range_error,
 )
+from kortravelweather.providers.base import check_schema_drift
 
 logger = logging.getLogger(__name__)
 
@@ -520,6 +521,67 @@ _MID_LAND_PERIODS: tuple[tuple[int, str | None, int, int], ...] = (
 )
 _MID_TEMP_DAYS = (3, 4, 5, 6, 7, 8, 9, 10)
 
+#: 중기예보 형식 검사는 날짜별 키가 아니라 **키 묶음**(``wf*``·``rnSt*``·``taMin*``·``taMax*``)
+#: 단위다. 원천이 싣는 날짜 범위는 발표 체계에 따라 바뀐다 — 2026-11-27부터 18시 1회 발표이고
+#: 그 발표는 5일 뒤부터만 싣는다(2026-12-02 실측: ``wf5Am``~``wf10``, ``taMin5``~``taMin10``,
+#: 3·4일 키 없음). 날짜가 줄어든 것은 형식 변경이 아니지만, 묶음 전체가 사라지면(이름 변경)
+#: 값이 하나도 나오지 않으므로 형식 변경이다.
+def _mid_suffixes(day: int, period: str | None) -> tuple[str, str]:
+    camel = f"{day}{period.capitalize()}" if period else str(day)
+    snake = f"{day}_{period}" if period else str(day)
+    return camel, snake
+
+
+def _mid_land_spec() -> dict[str, tuple[str, ...]]:
+    weather: list[str] = []
+    rain: list[str] = []
+    for day, period, _start, _end in _MID_LAND_PERIODS:
+        camel, snake = _mid_suffixes(day, period)
+        weather += [f"wf{camel}", f"wf_{snake}"]
+        rain += [f"rnSt{camel}", f"rn_st_{snake}"]
+    return {"regId": ("regId", "reg_id"), "wf*": tuple(weather), "rnSt*": tuple(rain)}
+
+
+def _mid_temperature_spec() -> dict[str, tuple[str, ...]]:
+    low = [name for day in _MID_TEMP_DAYS for name in (f"taMin{day}", f"ta_min_{day}")]
+    high = [name for day in _MID_TEMP_DAYS for name in (f"taMax{day}", f"ta_max_{day}")]
+    return {"regId": ("regId", "reg_id"), "taMin*": tuple(low), "taMax*": tuple(high)}
+
+
+MID_LAND_SCHEMA = _mid_land_spec()
+MID_TEMPERATURE_SCHEMA = _mid_temperature_spec()
+#: 기상특보 목록(getWthrWrnList) 행. 제목이 사라지면 모든 특보가 "기상특보"·advisory로,
+#: 발표 시각이 사라지면 수집 시각으로 조용히 찍힌다.
+WEATHER_WARNING_SCHEMA: dict[str, tuple[str, ...]] = {
+    "title": ("title", "msg", "warning", "content"),
+    "tmFc": ("tmFc", "tm_fc"),
+    "stnId": ("stnId", "stn_id"),
+    "tmSeq": ("tmSeq", "seq"),
+}
+
+
+def _raw_rows(items: Iterable[Any]) -> list[Mapping[str, Any]]:
+    """원천 raw가 있는 행만. 속성만 있는 typed fixture는 키 존재를 판정할 수 없다."""
+    return [raw for raw in (_mapping_for(item) for item in items) if raw]
+
+
+def _check_kma_schema(
+    items: Iterable[Any],
+    spec: Mapping[str, tuple[str, ...]],
+    *,
+    dataset_key: str,
+    endpoint: str,
+    optional: frozenset[str] = frozenset(),
+) -> None:
+    check_schema_drift(
+        _raw_rows(items),
+        spec,
+        provider=KMA_PROVIDER_NAME,
+        dataset_key=dataset_key,
+        endpoint=endpoint,
+        optional=optional,
+    )
+
 
 def _mapping_for(item: Any) -> Mapping[str, Any]:
     raw = getattr(item, "raw", None)
@@ -570,6 +632,13 @@ def mid_land_forecast_to_weather_values(
     known_at: datetime | None = None,
 ) -> list[WeatherValue]:
     """``getMidLandFcst`` flat ``wf3Am``/``rnSt3Am`` 필드를 day-period로 fan-out."""
+    items = list(items)
+    _check_kma_schema(
+        items,
+        MID_LAND_SCHEMA,
+        dataset_key="kma_mid_forecast",
+        endpoint="MidFcstInfoService/getMidLandFcst",
+    )
     values: list[WeatherValue] = []
     for item in items:
         tm_fc = str(_field(item, "tm_fc", "tmFc") or "")
@@ -648,7 +717,17 @@ def mid_temperature_to_weather_values(
     source_record_key: str | None = None,
     known_at: datetime | None = None,
 ) -> list[WeatherValue]:
-    """``getMidTa``의 ``taMin3``/``taMax3``를 일별 TMN/TMX로 fan-out."""
+    """``getMidTa``의 ``taMin3``/``taMax3``를 일별 TMN/TMX로 fan-out.
+
+    ``taMin5Low``/``taMin5High``(범위) 키는 읽지 않는다 — 형식 검사의 "처음 보는 키"에만 나온다.
+    """
+    items = list(items)
+    _check_kma_schema(
+        items,
+        MID_TEMPERATURE_SCHEMA,
+        dataset_key="kma_mid_forecast",
+        endpoint="MidFcstInfoService/getMidTa",
+    )
     values: list[WeatherValue] = []
     for item in items:
         tm_fc = str(_field(item, "tm_fc", "tmFc") or "")
@@ -777,6 +856,13 @@ def weather_warning_to_weather_values(
 ) -> list[WeatherValue]:
     """Convert ``WthrWrnInfoService`` rows to marker-friendly alert facts."""
     fetched = known_at or datetime.now(KST)
+    items = list(items)
+    _check_kma_schema(
+        items,
+        WEATHER_WARNING_SCHEMA,
+        dataset_key="kma_weather_alerts",
+        endpoint="WthrWrnInfoService/getWthrWrnList",
+    )
     values: list[WeatherValue] = []
     for index, item in enumerate(items):
         raw = _mapping_for(item)

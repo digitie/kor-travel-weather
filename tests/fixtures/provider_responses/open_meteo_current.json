@@ -1,0 +1,31 @@
+{
+ "current": {
+  "apparent_temperature": 5.9,
+  "interval": 900,
+  "precipitation": 0.0,
+  "relative_humidity_2m": 66,
+  "temperature_2m": 8.3,
+  "time": "2026-12-02T11:00",
+  "weather_code": 1,
+  "wind_direction_10m": 52,
+  "wind_speed_10m": 4.1
+ },
+ "current_units": {
+  "apparent_temperature": "°C",
+  "interval": "seconds",
+  "precipitation": "mm",
+  "relative_humidity_2m": "%",
+  "temperature_2m": "°C",
+  "time": "iso8601",
+  "weather_code": "wmo code",
+  "wind_direction_10m": "°",
+  "wind_speed_10m": "km/h"
+ },
+ "elevation": 34.0,
+ "generationtime_ms": 0.12671947479248047,
+ "latitude": 37.55,
+ "longitude": 127.0,
+ "timezone": "GMT",
+ "timezone_abbreviation": "GMT",
+ "utc_offset_seconds": 0
+}

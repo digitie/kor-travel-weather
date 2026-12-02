@@ -45,7 +45,8 @@ def test_export_flag_on_preserves_actual_mid_and_alert_asset_collection(
         async def mid_land_forecast(self, *, reg_id, tm_fc=None):
             calls.append("land")
             issues.append(tm_fc)
-            return [{"tmFc": tm_fc or "202601010600", "regId": reg_id, "wf3Am": "맑음"}]
+            return [{"tmFc": tm_fc or "202601010600", "regId": reg_id, "wf3Am": "맑음",
+                     "rnSt3Am": "20"}]
 
         async def mid_temperature_forecast(self, *, reg_id, tm_fc=None):
             calls.append("temperature")

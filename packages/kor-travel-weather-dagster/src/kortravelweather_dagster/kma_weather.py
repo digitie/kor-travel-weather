@@ -30,6 +30,7 @@ from kortravelweather.metrics import (
 )
 from kortravelweather.models import WeatherLocation, WeatherValue, kst_now
 from kortravelweather.partitions import is_lock_conflict
+from kortravelweather.providers.base import is_schema_drift
 from kortravelweather.providers.kma import (
     KMA_PROVIDER_NAME,
     KmaForecastRow,
@@ -1293,6 +1294,10 @@ async def _stage_and_publish_weather(
             except (KmaError, KmaGridNoDataError) as exc:
                 # SDK의 유한 재시도가 끝난 한 격자만 격리한다. 인증·할당량·요청
                 # 오류 및 모르는 예외는 전체 원인이므로 후속 요청을 중단한다.
+                # 형식 변경(라이브러리 ``*SchemaDriftError``)은 모든 격자에 같으므로
+                # 격자 하나의 parse 실패로 미루지 않고 run을 failed로 닫는다.
+                if is_schema_drift(exc):
+                    raise
                 code = (
                     "PROVIDER_NO_DATA" if isinstance(exc, KmaGridNoDataError)
                     else {

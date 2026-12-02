@@ -89,6 +89,37 @@ def test_common_provider_refusal_remains_fatal_and_stops_new_requests(kind, stat
     assert repository.runs[-1].status == "failed" and not repository.values
 
 
+def test_library_schema_drift_is_not_isolated_as_one_grid_parse_failure():
+    """python-kma-api#35의 ``KmaSchemaDriftError``는 ``failure_kind="parse"``다. 원천 형식
+    변경은 모든 격자에 같으므로 격자 하나의 PROVIDER_PARSE로 미루지 않고 run을 failed로 닫는다."""
+    from kma.exceptions import KmaParseError
+
+    try:
+        from kma.exceptions import KmaSchemaDriftError
+    except ImportError:  # 옛 pin 호환 — 이름 접미사로 판정하므로 같은 모양이면 된다.
+        class KmaSchemaDriftError(KmaParseError):  # type: ignore[no-redef]
+            pass
+
+    repository, calls = Repository(), []
+
+    class Client(_Client):
+        async def now(self, **kwargs):
+            calls.append(kwargs["nx"])
+            error = KmaSchemaDriftError.__new__(KmaSchemaDriftError)
+            KmaError.__init__(error, "getUltraSrtNcst: T1H 없음", failure_kind="parse")
+            raise error
+
+    with pytest.raises(KmaError) as caught:
+        kma_weather.run_weather_sync(
+            repository=repository, client=Client(), targets=_targets(8, 1),
+            base_datasets=frozenset({kma_weather.KMA_ULTRA_SHORT_NOWCAST}),
+        )
+    assert type(caught.value).__name__ == "KmaSchemaDriftError"
+    assert len(calls) < 8  # 남은 격자를 계속 묻지 않는다.
+    assert repository.runs[-1].status == "failed" and not repository.values
+    assert "T1H" in (repository.runs[-1].error or "")
+
+
 @pytest.mark.asyncio
 async def test_cancel_after_recoverable_failure_joins_all_remaining_fetches():
     repository, started, active = Repository(), asyncio.Event(), set()

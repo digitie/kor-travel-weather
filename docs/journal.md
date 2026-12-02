@@ -1,3 +1,26 @@
+## 2026-12-02 — provider 응답 형식 변경(schema drift) 감지
+
+배경: 휴게소 표준데이터가 필드 이름을 바꿨는데 python-krex-api가 옛 이름만 읽어 6주간 노선·방향이 None이었다
+(python-krex-api#22). 같은 부류를 이 저장소가 원천 키를 직접 읽는 곳에서 막는다. 규칙은
+`docs/architecture/provider-contract.md` "형식 변경 감지".
+
+- `ProviderSchemaDriftError`(`code="schema_drift"`)와 `check_schema_drift`/`is_schema_drift`를 `providers/base.py`에
+  더했다. 외부 9종은 metric 표를 모듈 상수로 올리고 응답마다 검사한다. KMA 중기예보(`wf*`·`rnSt*`·`taMin*`·`taMax*`)와
+  기상특보 행도 같다.
+- 실제 응답 표본 10개를 `tests/fixtures/provider_responses/`에 남겼다(open_meteo·openweathermap·weatherapi·
+  visual_crossing·wttr_in, KMA getMidLandFcst/getMidTa). 키가 있는 provider만, 읽기 전용 GET 한두 번.
+- 표본 대조로 찾은, 이미 어긋나 있던 해석을 고쳤다.
+  - KMA 중기예보: 2026-11-27 이후 18시 발표는 5일부터다(`wf5Am`~`wf10`, `taMin5`~`taMin10`). 3·4일 키가 없어
+    그 4개 기간·2일은 조용히 값이 없었다(잘못된 값은 아님). 그래서 중기 형식 검사는 날짜별 키가 아니라 키 묶음
+    (`wf*`·`rnSt*`·`taMin*`·`taMax*`) 단위다. `taMin5Low/High` 범위 키는 새로 생겼으나 읽지 않는다.
+  - wttr.in·weatherstack: `observation_time`은 UTC인데 지역 시각(Asia/Seoul)으로 읽어 현재 관측 시각이 9시간
+    이르게 찍혔다. wttr.in j1에는 `localObsDateTime`도 `nearest_area[].timezone`도 없다. 둘 다 운영 schedule 밖.
+  - OpenWeatherMap 현재 날씨: 강수는 `rain.1h`인데 예보의 `rain.3h`를 읽어 PRECIP가 붙은 적이 없었다.
+  - AccuWeather 시간별 예보: `Temperature.Value` 모양인데 현재 관측 경로(`Temperature.Metric.Value`)만 읽어
+    기온·체감·풍속이 없었고, details=true가 없어 바람·습도도 오지 않았다. key가 없어 실측은 못 했다(문서 기준).
+- 실패 경로: 외부 provider는 첫 위치에서 dataset run failed, KMA는 격자 격리 대신 run failed, AirKorea는 측정소별
+  `request_error` 대신 run failed. 다른 provider·job은 계속한다.
+
 ## 2026-12-02 — `python-airkorea-api` 복사본을 걷어내고 외부 라이브러리 SHA pin으로
 
 소유자 결정(2026-12-02): weather는 `packages/python-airkorea-api` 복사본 대신 다른 provider client와 같이

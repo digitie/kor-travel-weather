@@ -7,7 +7,7 @@ import logging
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from kortravelweather.metrics import provider_request
 from kortravelweather.models import WeatherValue
@@ -26,7 +26,7 @@ from kortravelweather.providers.airkorea import (
     measurement_source_record,
     measurement_to_weather_values,
 )
-from kortravelweather.providers.base import redact_secrets
+from kortravelweather.providers.base import is_schema_drift, redact_secrets
 from kortravelweather.repository import WeatherRepository
 
 from .chunked_publish import chunk_publications, uncited_sources
@@ -43,6 +43,23 @@ REQUEST_ERROR = "request_error"
 NORMALIZE_ERROR = "normalize_error"
 TRANSIENT_REASONS = frozenset({REQUEST_ERROR})
 FAILED_SAMPLE_SIZE = 20
+
+
+def _fail_on_schema_drift(
+    repository: WeatherRepository, run_id: str, request_count: int, exc: BaseException
+) -> NoReturn:
+    """원천 형식 변경은 측정소별 일시 오류(``request_error``)가 아니다 — run을 failed로 닫는다.
+
+    모든 시도 묶음이 같은 이유로 실패하므로 측정소마다 재시도 대상으로 세면 "부분 성공"
+    (native success·값 0)으로 보인다. 오류 문자열에 사라진 필드가 남는다.
+    """
+    repository.finish_sync_run(
+        run_id,
+        status="failed",
+        requests_fetched=request_count,
+        error=str(redact_secrets(str(exc)))[:1000],
+    )
+    raise exc
 
 
 def run_airkorea_weather_sync(
@@ -268,6 +285,8 @@ async def _run_airkorea_weather_sync(
                 request_count += 1
             except Exception as exc:
                 request_count += 1
+                if is_schema_drift(exc):
+                    _fail_on_schema_drift(repository, measurement_run.run_id, request_count, exc)
                 failed_sidos.add(sido)
                 for candidates in locations_by_name.values():
                     for location in candidates:
@@ -370,6 +389,8 @@ async def _run_airkorea_weather_sync(
                 continue
             except Exception as exc:
                 request_count += 1
+                if is_schema_drift(exc):
+                    _fail_on_schema_drift(repository, measurement_run.run_id, request_count, exc)
                 fail(location.location_id, REQUEST_ERROR, exc)
                 continue
             if response is None:

@@ -11,7 +11,7 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 
@@ -77,6 +77,123 @@ def retry_after_seconds(
 class CredentialError(ProviderError):
     def __init__(self, provider: str) -> None:
         super().__init__(f"{provider} credential이 설정되지 않았습니다.", code="credential_missing")
+
+
+#: 형식 변경 예외 메시지에 싣는 "처음 보는 키"의 최대 개수.
+SCHEMA_DRIFT_UNKNOWN_KEYS_MAX = 12
+
+
+class ProviderSchemaDriftError(ProviderError):
+    """응답 형식이 바뀌었다 — 선언한 필드가 응답의 모든 행에서 키째 사라졌다.
+
+    값이 비어 있는 것(``""``·null)은 정상이다. 키 자체가 한 행에도 없을 때만 낸다.
+    메시지와 속성에는 필드·키 이름만 싣고 값은 싣지 않는다(개인정보·credential 노출 방지).
+    한 위치의 문제가 아니라 provider 전체의 문제라 ``code="schema_drift"``는
+    위치 격리 대상이 아니다 — 그 dataset의 sweep을 멈추고 run을 failed로 닫는다.
+    """
+
+    def __init__(
+        self,
+        *,
+        provider: str,
+        dataset_key: str,
+        endpoint: str,
+        missing_fields: Mapping[str, tuple[str, ...]],
+        unknown_keys: tuple[str, ...] = (),
+        rows: int = 0,
+    ) -> None:
+        self.provider = provider
+        self.dataset_key = dataset_key
+        self.endpoint = endpoint
+        self.missing_fields = dict(missing_fields)
+        self.unknown_keys = unknown_keys
+        self.rows = rows
+        missing = ", ".join(
+            f"{name}({'|'.join(aliases)})" for name, aliases in self.missing_fields.items()
+        )
+        unknown = ", ".join(unknown_keys) if unknown_keys else "없음"
+        super().__init__(
+            f"{provider}/{dataset_key} 응답 형식이 바뀌었습니다(schema drift): "
+            f"{rows}행 모두에 없는 필드 {missing}; 처음 보는 키 {unknown}; endpoint={endpoint}",
+            code="schema_drift",
+        )
+
+
+def is_schema_drift(exc: BaseException) -> bool:
+    """이 저장소 또는 provider 라이브러리(``*SchemaDriftError``)의 형식 변경 예외인가.
+
+    라이브러리마다 이름이 다르고(``KrexSchemaDriftError`` 등) 서로 의존하지 않으므로 클래스
+    이름 접미사로 판정한다. 형식 변경은 한 위치·격자의 일시 오류가 아니라 provider 전체의
+    결정적 실패라, 호출부는 격리·재시도 대신 그 run을 failed로 닫는다.
+    """
+    if isinstance(exc, ProviderSchemaDriftError):
+        return True
+    return any(cls.__name__.endswith("SchemaDriftError") for cls in type(exc).__mro__)
+
+
+def has_path(mapping: Any, path: str) -> bool:
+    """``path``(점 구분, 숫자는 list index) 끝의 키가 있는가. 값이 None이어도 있음이다."""
+    if isinstance(mapping, Mapping) and path in mapping:
+        return True
+    current: Any = mapping
+    for part in path.split("."):
+        if isinstance(current, Mapping):
+            if part not in current:
+                return False
+            current = current[part]
+        elif isinstance(current, list) and part.isdigit():
+            index = int(part)
+            if index >= len(current):
+                return False
+            current = current[index]
+        else:
+            return False
+    return True
+
+
+def _endpoint_without_query(endpoint: str) -> str:
+    return redact_secrets(endpoint.split("?", 1)[0])
+
+
+def check_schema_drift(
+    rows: Sequence[Any],
+    fields: Mapping[str, Sequence[str]],
+    *,
+    provider: str,
+    dataset_key: str,
+    endpoint: str,
+    optional: Iterable[str] = (),
+) -> None:
+    """응답 한 개(페이지)의 행들에서 선언 필드가 모두 키째 사라졌으면 형식 변경으로 낸다.
+
+    ``fields``는 "필드 이름 → 원천 키 alias 목록"이다. alias는 점으로 중첩 경로를 쓴다.
+    행이 없으면 검사하지 않는다(빈 응답은 각 경로의 기존 규칙이 다룬다). 일부 행에만 없는
+    필드는 희소 필드라 정상이다. ``optional``은 원천 문서상 통째로 없을 수 있는 필드다.
+    알려진 alias 밖의 새 키는 실패 사유가 아니고, 실패할 때 메시지에만 싣는다.
+    """
+    mappings = [row for row in rows if isinstance(row, Mapping)]
+    if not mappings:
+        return
+    skip = set(optional)
+    missing = {
+        name: tuple(aliases)
+        for name, aliases in fields.items()
+        if name not in skip
+        and not any(has_path(row, alias) for row in mappings for alias in aliases)
+    }
+    if not missing:
+        return
+    known = {alias.split(".", 1)[0] for aliases in fields.values() for alias in aliases}
+    known.update(alias for aliases in fields.values() for alias in aliases)
+    seen = sorted({str(key) for row in mappings for key in row} - known)
+    raise ProviderSchemaDriftError(
+        provider=provider,
+        dataset_key=dataset_key,
+        endpoint=_endpoint_without_query(endpoint),
+        missing_fields=missing,
+        unknown_keys=tuple(seen[:SCHEMA_DRIFT_UNKNOWN_KEYS_MAX]),
+        rows=len(mappings),
+    )
 
 
 class ProviderResponseLike(Protocol):

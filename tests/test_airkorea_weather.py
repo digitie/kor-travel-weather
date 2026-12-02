@@ -769,6 +769,46 @@ def test_unresolved_merged_anchor_requires_one_sido(
     assert result["station_failure_reasons"] == expected_reasons
 
 
+def test_library_schema_drift_fails_the_measurement_run(monkeypatch) -> None:
+    """라이브러리의 형식 변경 예외는 측정소별 일시 오류(request_error)로 세지 않는다.
+
+    모든 시도 묶음이 같은 이유로 실패하므로 측정소마다 세면 native success·값 0의 "부분"
+    run으로 보인다. run을 failed로 닫고 사라진 필드를 오류로 남긴다.
+    """
+
+    class AirKoreaSchemaDriftError(ValueError):
+        pass
+
+    finished: list[dict] = []
+
+    class Recorder(_MeasurementRecorder):
+        def finish_sync_run(self, *args, **kwargs):
+            finished.append(kwargs)
+
+    locations = [_anchor(0, "종로구", "서울 종로구 종로35가길 19")]
+    drift = AirKoreaSchemaDriftError("getCtprvnRltmMesureDnsty: pm10Value 없음")
+    with pytest.raises(AirKoreaSchemaDriftError):
+        catalog = [(locations[0], {
+            "source_record_key": "catalog-0", "provider": "python-airkorea-api",
+            "dataset_key": "airkorea_station_catalog", "source_entity_type": "airkorea_station",
+            "source_entity_id": locations[0].location_id, "payload": {},
+            "fetched_at": datetime.now(UTC),
+        })]
+
+        class FakeClient(_EntersAndCloses):
+            async def sido_measurements(self, sido_name: str, *, page_no: int, num_of_rows: int):
+                raise drift
+
+        monkeypatch.setattr(
+            airkorea_weather, "fetch_station_catalog", lambda *a, **k: _resolved(catalog)
+        )
+        airkorea_weather.run_airkorea_weather_sync(
+            repository=Recorder(locations), client=FakeClient(), max_stations=10, max_values=100
+        )
+    assert finished and finished[-1]["status"] == "failed"
+    assert "pm10Value" in finished[-1]["error"]
+
+
 def test_station_fallback_sido_mismatch_is_deterministic(monkeypatch) -> None:
     # bulk가 없는 client의 측정소별 경로도 시도 대조 실패를 결정적 실패로 남긴다.
     location = _anchor(0, "종로구", "서울 종로구 종로35가길 19")

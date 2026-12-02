@@ -39,6 +39,9 @@ logger = logging.getLogger(__name__)
 #: weatherapi는 2026-11-10~21 odroid에서 150곳 sweep 중 한 위치의 HTTP 4xx
 #: ("provider client 오류입니다.", 1~136번째 요청)로 이미 게시한 batch까지 실패 run이 됐다(7건).
 #: 인증·rate limit·credential은 provider 전체의 문제라 여기 없다 — 바로 sweep을 멈춘다.
+#: 형식 변경(``schema_drift``, ``ProviderSchemaDriftError``)도 같다 — 원천 형식이 바뀌면 모든
+#: 위치가 같은 이유로 실패하므로 첫 위치에서 멈추고 run을 failed로 닫는다(오류 문자열에
+#: 사라진 필드가 남고 ``ktw_sync_runs_finished_total{status="failed"}`` 경보로 드러난다).
 LOCATION_SCOPED_PROVIDER_ERRORS = frozenset({"client", "schema", "server", "network"})
 #: 연속으로 이만큼 위치가 실패하면 위치 문제가 아니라 장애다. sweep을 멈춘다.
 MAX_CONSECUTIVE_LOCATION_FAILURES = 5
