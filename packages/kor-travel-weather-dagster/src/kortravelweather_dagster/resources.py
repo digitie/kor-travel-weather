@@ -92,7 +92,7 @@ class WeatherRepositoryResource(ConfigurableResource):
 
 
 class AirKoreaResource(ConfigurableResource):
-    """Construct the vendored python-airkorea-api client at run time."""
+    """Construct the python-airkorea-api client at run time."""
 
     def create_client(
         self,

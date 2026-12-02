@@ -987,7 +987,7 @@ requires-dist = [
     { name = "pyproj", specifier = ">=3.5" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.23" },
-    { name = "python-airkorea-api", directory = "packages/python-airkorea-api" },
+    { name = "python-airkorea-api", git = "https://github.com/digitie/python-airkorea-api.git?rev=8a43798de7c1d5b93a99ddb2dec173f58e0b6802" },
     { name = "python-khoa-api", git = "https://github.com/digitie/python-khoa-api.git?rev=9c952bb8613472ccd4e532d1267680ab23d66dbd" },
     { name = "python-kma-api", git = "https://github.com/digitie/python-kma-api.git?rev=8995d870a125f1d7bef72e269499dfa0ef48d02e" },
     { name = "python-krex-api", git = "https://github.com/digitie/python-krex-api.git?rev=989dfebfea38c6da35c491b8d728c94a5258c3b1" },
@@ -2050,27 +2050,12 @@ wheels = [
 [[package]]
 name = "python-airkorea-api"
 version = "0.4.0"
-source = { directory = "packages/python-airkorea-api" }
+source = { git = "https://github.com/digitie/python-airkorea-api.git?rev=8a43798de7c1d5b93a99ddb2dec173f58e0b6802#8a43798de7c1d5b93a99ddb2dec173f58e0b6802" }
 dependencies = [
     { name = "httpx" },
     { name = "pydantic" },
     { name = "pyproj" },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "httpx", specifier = ">=0.27" },
-    { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.10" },
-    { name = "pandas", marker = "extra == 'debug-ui'", specifier = ">=2" },
-    { name = "pydantic", specifier = ">=2.7" },
-    { name = "pyproj", specifier = ">=3.5" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
-    { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.23" },
-    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.5" },
-    { name = "streamlit", marker = "extra == 'debug-ui'", specifier = ">=1.36" },
-]
-provides-extras = ["dev", "debug-ui"]
 
 [[package]]
 name = "python-dateutil"
