@@ -62,6 +62,7 @@ from .address_refresh import address_refresh_job, address_refresh_sensor
 from .airkorea_weather import run_airkorea_weather_sync
 from .alert_events import AlertCollectionError, run_alert_event_sync
 from .alert_schedule import build_regional_alert_events_schedule
+from .capacity import capacity_tags
 from .detail_state import (
     DETAIL_STATE_JOBS,
     DETAIL_STATE_SCHEDULES,
@@ -1005,6 +1006,8 @@ def _job_tags(job_name: str) -> dict[str, str]:
     return {
         **_job_policy(job_name).tags(project="weather", job_name=job_name),
         RUN_PRIORITY_TAG: str(priority),
+        # 예약 job(5분 특보 등)이 아니면 batch 상한을 받는다(capacity.py).
+        **capacity_tags(job_name),
     }
 
 
