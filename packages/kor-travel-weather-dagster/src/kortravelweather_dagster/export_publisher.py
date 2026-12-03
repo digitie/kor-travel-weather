@@ -2,9 +2,17 @@
 
 한 tick의 순서는 다음과 같다. 이미 처리한 진행(cursor)은 보존한다.
 
-1. 가장 최근에 SUCCESS로 끝난 run의 현재 소유 attempt부터 승격(fresh phase)
+1. 가장 최근에 SUCCESS로 끝난 run의 현재 소유 attempt부터 승격(fresh phase) — 매 tick
 2. 남은 예산으로 attempt_id keyset sweep(재시도·죽은 worker 복구·나머지 후보)
 3. 일별 집계(별도 예산)
+
+sweep과 일별 집계는 매 tick이 아니라 ``SLOW_STAGE_INTERVAL_SECONDS``(5분)마다 돈다. 다만 앞
+실행이 실패했거나 일이 남았으면(``has_more``·tick 상한으로 건너뜀) 다음 tick에 바로 다시 돈다 —
+밀린 일과 실패는 예전처럼 매 tick 이어지고, 연속 실패 판정(``FAILING_TICKS_BEFORE_ERROR``)도
+그대로다. 신선도는 fresh가 맡는다: 끝난 run의 새 회차는 여전히 1분 안에 공개된다(Map
+current는 weather 공개 :20·:35 뒤 :25·:40에 읽는다). 2026-12-03 odroid tick은 평균 33초
+(fresh 23초·sweep 7.5초·daily 2~5초)로 60초마다 돌아 duty 55%였고, sweep은 대부분 아직
+준비 안 된(NOT_READY) 같은 후보를 매분 다시 판정했다.
 
 일괄 퇴역과 참조 없는 artifact GC는 이 tick에 없다. ``export_maintenance``의 매시 job이
 돈다(그 모듈 docstring의 2026-11-21..23 odroid 실측). 승격은 sensor에 남긴다: 승격은 하루
@@ -71,6 +79,8 @@ TICK_DEADLINE_SECONDS = 40
 DAILY_BUDGET_SECONDS = 5
 #: 단계 실패가 이만큼 연속이면 tick을 실패로 올린다(1분 tick이면 약 3분).
 FAILING_TICKS_BEFORE_ERROR = 3
+#: sweep·일별 집계의 기본 주기(초). 실패했거나 일이 남은 단계는 다음 tick에 바로 다시 돈다.
+SLOW_STAGE_INTERVAL_SECONDS = 300
 #: 이 process에서 연속으로 단계 실패가 난 tick 수. 정상 tick이면 0으로 돌아간다.
 _FAILING_TICKS = [0]
 
@@ -159,6 +169,10 @@ class _Tick:
         self.sweep_ok = True
         self.daily: Mapping[str, Any] = {"processed": 0}
         self.stages: dict[str, float] = {}
+        #: 이번 tick에 주기가 아니라 건너뛴 느린 단계(sweep·daily).
+        self.idle: list[str] = []
+        #: 이번 tick에 돌았고, 실패하지도 일이 남지도 않은 느린 단계 — 다음 실행은 주기 뒤다.
+        self.settled: list[str] = []
 
     @contextmanager
     def stage(self, name: str) -> Iterator[None]:
@@ -196,6 +210,8 @@ class _Tick:
             detail.append("stages=" + ",".join(
                 f"{name}:{seconds:.1f}" for name, seconds in self.stages.items()
             ))
+        if self.idle:
+            detail.append("idle=" + ",".join(self.idle))
         # 같은 후보를 fresh와 sweep이 둘 다 지나가도 한 번만 센다.
         return (
             f"export publisher: {len(self.tally.seen)}개 후보 확인, "
@@ -203,11 +219,15 @@ class _Tick:
         )
 
 
-def _run_tick(tick: _Tick, repository, root, settings) -> None:
+def _run_tick(
+    tick: _Tick, repository, root, settings, *, due: frozenset[str] = frozenset({"sweep", "daily"}),
+) -> None:
     """tick 전체를 ``TICK_DEADLINE_SECONDS`` 안에 둔다.
 
     source 예산은 일별 집계·정리의 최악 시간을 tick 상한에서 뺀 만큼만 쓴다. 마지막 후보의
-    초과 대기로 상한이 가까워지면 일별 집계를 다음 tick으로 미룬다.
+    초과 대기로 상한이 가까워지면 일별 집계를 다음 tick으로 미룬다. ``due``에 없는 느린
+    단계(sweep·daily)는 이번 tick에 돌지 않는다(모듈 docstring). sweep이 쉬는 tick은 source
+    예산 전부를 fresh가 쓸 수 있다.
     """
     started = time.monotonic()
     hard = started + TICK_DEADLINE_SECONDS
@@ -220,7 +240,10 @@ def _run_tick(tick: _Tick, repository, root, settings) -> None:
         dagster_status_lookup(tick.context.instance),
         dagster_status_batch(tick.context.instance),
     )
-    fresh_budget = min(budget * FRESH_SHARE, source_deadline - time.monotonic())
+    sweep_due = "sweep" in due
+    fresh_budget = min(
+        budget * FRESH_SHARE if sweep_due else budget, source_deadline - time.monotonic(),
+    )
     if fresh_budget > 0:
         with tick.stage("fresh"):
             try:
@@ -231,37 +254,53 @@ def _run_tick(tick: _Tick, repository, root, settings) -> None:
                 ).processed
             except Exception as exc:
                 tick.defer("fresh", failure_reason(exc))
-    with tick.stage("sweep"):
-        while tick.fresh + tick.swept < MAX_TICK_ATTEMPTS and not tick.tally.stopped:
-            remaining = source_deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            try:
-                progress = publish_pending_exports(
-                    repository, root, cursor=tick.after,
-                    limit=min(CANDIDATE_PAGE, MAX_TICK_ATTEMPTS - tick.fresh - tick.swept),
-                    budget_seconds=min(remaining, 60), dagster_status=probe, tally=tick.tally,
-                )
-            except Exception as exc:
-                tick.sweep_ok = False
-                tick.defer("sweep", failure_reason(exc))
-                break
-            tick.swept += progress.processed
-            tick.after = progress.next_cursor
-            if not progress.has_more or progress.processed == 0:
-                break
-    # source의 마지막 SQL/IO가 늦어져도 tick 상한 전이면 daily 기회를 빼앗지 않는다.
-    remaining = hard - time.monotonic()
-    if remaining > 0:
-        with tick.stage("daily"):
-            tick.daily = refresh_publisher_daily(
-                repository, root, deadline=time.monotonic() + min(DAILY_BUDGET_SECONDS, remaining),
-                hard_deadline=hard,
-            )
-        if tick.daily.get("error"):
-            tick.defer("daily", str(tick.daily["error"]))
+    if sweep_due:
+        drained = False
+        with tick.stage("sweep"):
+            while tick.fresh + tick.swept < MAX_TICK_ATTEMPTS and not tick.tally.stopped:
+                remaining = source_deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                try:
+                    progress = publish_pending_exports(
+                        repository, root, cursor=tick.after,
+                        limit=min(CANDIDATE_PAGE, MAX_TICK_ATTEMPTS - tick.fresh - tick.swept),
+                        budget_seconds=min(remaining, 60), dagster_status=probe, tally=tick.tally,
+                    )
+                except Exception as exc:
+                    tick.sweep_ok = False
+                    tick.defer("sweep", failure_reason(exc))
+                    break
+                tick.swept += progress.processed
+                tick.after = progress.next_cursor
+                if not progress.has_more:
+                    drained = True
+                    break
+                if progress.processed == 0:
+                    break
+        # 한 바퀴를 끝냈을 때만 쉰다. 예산·총량 상한에 걸려 멈췄으면 다음 tick에 잇는다.
+        if drained and tick.sweep_ok and tick.after is None:
+            tick.settled.append("sweep")
     else:
-        tick.stage_reasons["daily:tick_deadline"] += 1
+        tick.idle.append("sweep")
+    if "daily" not in due:
+        tick.idle.append("daily")
+    else:
+        # source의 마지막 SQL/IO가 늦어져도 tick 상한 전이면 daily 기회를 빼앗지 않는다.
+        remaining = hard - time.monotonic()
+        if remaining > 0:
+            with tick.stage("daily"):
+                tick.daily = refresh_publisher_daily(
+                    repository, root,
+                    deadline=time.monotonic() + min(DAILY_BUDGET_SECONDS, remaining),
+                    hard_deadline=hard,
+                )
+            if tick.daily.get("error"):
+                tick.defer("daily", str(tick.daily["error"]))
+            elif not tick.daily.get("has_more", True):
+                tick.settled.append("daily")
+        else:
+            tick.stage_reasons["daily:tick_deadline"] += 1
     tick.context.log.info(
         f"weather_export_publisher_tick total={time.monotonic() - started:.1f}s "
         + " ".join(f"{name}={seconds:.1f}s" for name, seconds in tick.stages.items())
@@ -288,8 +327,13 @@ def build_export_publisher_sensor(
     *,
     settings_factory: Callable = WeatherSettings,
     repository_factory: Callable = _repository,
+    slow_stage_interval_seconds: float = SLOW_STAGE_INTERVAL_SECONDS,
 ) -> SensorDefinition:
     """factory는 새 repository 소유권을 넘긴다. 모든 경로에서 dispose한다.
+
+    ``slow_stage_interval_seconds``는 sweep·일별 집계의 주기다(모듈 docstring). 마지막으로
+    "한 바퀴를 끝낸" 시각은 이 sensor 정의의 process 메모리에 둔다. process가 다시 시작되면
+    첫 tick은 모든 단계를 돈다.
 
     source 예산(설정, 기본·상한 30초)과 daily 5초는 협력 예산이다. tick 전체는
     ``TICK_DEADLINE_SECONDS``(40초) 안에 둔다. 상한이 가까우면 일별 집계를 다음 tick으로
@@ -299,6 +343,15 @@ def build_export_publisher_sensor(
     # 실패 tick이 진행한 sweep 위치: (그 tick이 읽은 저장 cursor 원문, 끝난 sweep 위치).
     # Dagster가 실패 tick의 cursor를 저장하지 않으므로 이 sensor 정의의 process 메모리에 둔다.
     unsaved: list[tuple[str | None, str | None] | None] = [None]
+    # 느린 단계가 마지막으로 한 바퀴를 끝낸(실패·남은 일 없이) monotonic 시각.
+    settled_at: dict[str, float] = {}
+
+    def due_stages() -> frozenset[str]:
+        now = time.monotonic()
+        return frozenset(
+            name for name in ("sweep", "daily")
+            if name not in settled_at or now - settled_at[name] >= slow_stage_interval_seconds
+        )
 
     @sensor(
         name="weather_export_publisher",
@@ -335,7 +388,14 @@ def build_export_publisher_sensor(
                 if not leased:
                     return SkipReason("다른 publisher가 실행 중이거나 lease가 불명확합니다.")
                 tick = _Tick(context, after)
-                _run_tick(tick, repository, root, settings)
+                _run_tick(tick, repository, root, settings, due=due_stages())
+            finished = time.monotonic()
+            for name in ("sweep", "daily"):
+                if name in tick.settled:
+                    settled_at[name] = finished
+                elif name not in tick.idle:
+                    # 돌았지만 실패했거나 일이 남았다: 다음 tick에 다시 돈다.
+                    settled_at.pop(name, None)
             failure = _verdict(tick)
             if failure is not None:
                 # 실패 tick은 cursor가 저장되지 않는다(모듈 docstring). 분류만 남긴다.
