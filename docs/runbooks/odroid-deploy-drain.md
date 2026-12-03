@@ -62,10 +62,22 @@ $Q restore --snapshot "$S"
 $Q status
 ```
 
-- `pause-long`은 연속 tick 간격이 `--short-max-minutes`(기본 15) 이하인 schedule과 `--keep NAME`(여러 번)을 남긴다. sensor는
-  기본으로 멈춘다. 특보 경보에 필요한 sensor가 있으면 `--keep`으로 남긴다.
-- `drain-long`은 1단계에서 멈춘 schedule의 run, 손으로 띄운 run, 출처 불명 run을 기다린다. 계속 도는 짧은 주기 schedule이 낸
-  run(`dagster/schedule_name` tag)은 기다리지 않는다.
+- `pause-long`이 1단계에 남기는 것(transport 스크립트가 자동으로 고른다 — 출력의 "계속 도는 짧은 주기"로 확인):
+  - schedule: `regional_alert_events_every_five_minutes`(`*/5`, 특보), `short_forecast_retention_every_ten_minutes`(`*/10`).
+  - sensor: `weather_sync_recovery`(끼인 sync run 정산 — 특보 run이 끼면 이것이 푼다, 겨누는 job 없음),
+    `weather_native_incarnation_recovery`(설정돼 있으면, 겨누는 job 없음), `weather_export_publisher`(RUNNING이면; run을 내지 않아
+    drain에 영향 없음).
+  - 멈추는 것: `weather_infrastructure_retry`(켜져 있으면) — 특보 job과 함께 2시간 `kma_short_forecast_job` 등 긴 job 전부를 겨누므로
+    남기면 1단계 동안 긴 run 재시도를 다시 띄울 수 있다. 그동안 특보 run의 인프라 재시도는 없지만 다음 5분 tick이 최신 특보를 다시
+    읽는다. address refresh sensor도 멈춘다.
+  - `--keep NAME`으로 더 남길 수 있다(없는 이름·schedule/sensor 동명은 거절, STOPPED는 경고). 남긴 sensor가 긴 job run을 내면
+    `drain-long`은 그 run도 기다린다(run의 job으로 가른다).
+- `drain-long`은 짧은 job(지금 RUNNING인 schedule의 job)이 아닌 run — 1단계에서 멈춘 schedule의 run, 손으로 띄운 run, job을 모르는
+  run, 출처 불명 run — 을 기다린다.
+- `--code-server`는 **필수**다(기본값은 transport 컨테이너라, 빠뜨리면 weather worker가 살아 있어도 drain이 통과할 수 있었다 —
+  이제 스크립트가 거절한다). snapshot이 code-server를 적어 두므로 다른 값으로 부른 drain·check·restore는 거절된다.
+- **종료 코드 2는 멈춤 신호다**(snapshot 뒤 instigator drift, 잘못된 `--keep`, code-server 불일치, GraphQL 오류). 다음 단계로
+  가지 말고 원인을 본 뒤 `restore`로 되돌린다. 종료 코드 3은 drain 상한 초과다.
 - **모두 멈춘 창 = 2단계 drain(짧은 run, 보통 1~3분) + apply(Manager factory: 정지·state archive·weather DB dump·필요 시
   migration·새 컨테이너 시작·health) + restore.** factory의 DB dump·migration이 이 창 안에 있으므로, 창을 더 줄이려면 그 시간을
   따로 재서 기록한다(후속: Manager에 "dump를 pause 전에" 선택지를 요청할지 판단).
