@@ -3,6 +3,7 @@
 - [docker-app](docker-app.md): local/production startup order
 - [dagster-recovery](dagster-recovery.md): Dagster 실패·정지 복구
 - [detail-state-valkey](detail-state-valkey.md): 상세 상태 Valkey 기동·env·장애 대응(ADR-107)
+- [current-values-bloat](current-values-bloat.md): 현재값 포인터 색인 비대 정리(`REINDEX CONCURRENTLY`)·남은 색인 결정
 - [odroid-deploy-drain](odroid-deploy-drain.md): odroid 배포 2단계 drain(특보 유지)·CPU 비중
 - [common-ui-web-release-20261111](common-ui-web-release-20261111.md): 공통 UI 전환 뒤 웹 단독 배포
 - [dev-environment](../dev-environment.md): local package commands
