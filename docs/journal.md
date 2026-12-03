@@ -1,3 +1,17 @@
+## 2026-12-04 — `weather_export_attempts` RI 검사 47배 이상치는 PG 18 pg_stat_statements 집계 착시
+
+- 증상(12-03 읽기 전용 측정): `SELECT 1 FROM ONLY weather_export_attempts x ... FOR KEY SHARE OF x`가 83초에 13,362회인데
+  export 자식 표 4개 INSERT는 283행·UPDATE 0.
+- 원인: PG 18 query jumbling은 relation을 OID가 아니라 이름(별칭)으로 섞는다. RI 문장은 모두 별칭 `x`라, 참조 열 모양
+  (attnum 1·varchar 1열)이 같은 FK 검사가 부모 표와 상관없이 한 queryid로 합쳐지고 표시 문장만 처음 등록된
+  `weather_export_attempts`였다. 로컬 PG 18.6 재현: `weather_export_attempts`←1행 + 다른 부모(`other_parent(location_id varchar PK)`)←500행
+  INSERT → 표시 문장 `weather_export_attempts` 한 행에 calls 501.
+- 운영 대조(odroid, 읽기 전용, 22:37→22:46 UTC 약 9분): RI calls +16,995. 같은 모양 FK 자식 `n_tup_ins` 합 +19,332 중
+  `weather_values_*`(행마다 `weather_locations`·`weather_source_records` 2회) +18,140, export 수령 표 4개 +87. 누적(11-17 reset 뒤)
+  1.93억 회도 export 자식 INSERT 248만과 무관하고 weather_values 적재량과 맞는다. 단기예보 때 두 배가 되는 것도 이 때문이다.
+- 결론: export 경로 버그 없음, 코드 변경 없음. 실제 비용은 ingest FK 검사(weather_values 2개 FK)이며 그 문제는 weather_values
+  쪽 작업 범위다. 측정 함정을 `docs/architecture/observability.md` "pg_stat_statements로 FK(RI) 검사 세기"에 적었다.
+
 ## 2026-12-03 — 5분 특보에 weather run 슬롯 하나 예약(`kortravelweather/capacity=batch`)
 
 - 실측(읽기 전용, odroid 공용 GraphQL, 24시간): 특보 run 218회의 생성→시작 대기 p50 145초·p90 422초·최대 879초(실제 작업
