@@ -20,9 +20,7 @@ autocommit 블록에서 명시적으로 늘린다. 재시도 헬퍼는 migration
 
 from __future__ import annotations
 
-import os
-
-from sqlalchemy.engine import make_url
+from .guc import startup_options
 
 #: migration 연결의 기본 ``lock_timeout``. Map 호출 검토 권고값.
 MIGRATION_LOCK_TIMEOUT = "5s"
@@ -37,13 +35,4 @@ def migration_connect_args(database_url: str) -> dict[str, str]:
     기본값보다 우선한다. URL이 환경변수보다 뒤인 것은 libpq 자신의 우선순위(연결 문자열이
     환경변수를 이긴다)와 같다.
     """
-    parts = [f"-c lock_timeout={MIGRATION_LOCK_TIMEOUT}"]
-    environment = os.environ.get("PGOPTIONS", "").strip()
-    if environment:
-        parts.append(environment)
-    given = make_url(database_url).query.get("options")
-    if isinstance(given, tuple):
-        given = " ".join(given)
-    if given:
-        parts.append(given)
-    return {"options": " ".join(parts)}
+    return startup_options(database_url, (f"-c lock_timeout={MIGRATION_LOCK_TIMEOUT}",))
