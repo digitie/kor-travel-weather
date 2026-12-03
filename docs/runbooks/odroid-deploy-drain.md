@@ -16,20 +16,23 @@ location 불변, weather active run 0, code-server worker 0 — Manager `docs/se
 
 ## 1. CPU 설정(odroid 호스트 compose, 1회)
 
-`/opt/kor-travel-odroid/compose.yml`(저장소 밖, root 소유)의 weather 두 서비스를 Manager `docs/cpu-weights.md` 규칙에 맞춘다.
+`/opt/kor-travel-odroid/compose.yml`(저장소 밖, root 소유, project `kor-travel-odroid`)을 Manager `docs/cpu-weights.md` 규칙에
+맞춘다. 공용 daemon·webserver도 이 파일에 있다(약 738·805행) — Manager compose 변경은 odroid에 닿지 않는다.
 
-- `kor-travel-weather-dagster-code-server`: `cpu_shares: 4096` 삭제, `cpus: 2` 추가.
-- `kor-travel-weather-api`: `cpu_shares: 4096` 삭제(API는 기본 비중).
+- `kor-travel-dagster-daemon`·`kor-travel-dagster-webserver`: `cpu_shares: 2048` 추가(cgroup v2에서 기본 대비 약 1.74배).
+- `kor-travel-weather-dagster-code-server`: `cpu_shares: 4096` 삭제(기본). **`cpus:` 상한은 두지 않는다** — weather batch는
+  I/O 위주(단기예보 약 0.34코어)라 상한은 CPU를 아끼지 못하고 run이 슬롯을 더 오래 쥐어 특보 큐 대기를 키운다.
+- `kor-travel-weather-api`: `cpu_shares: 4096` **유지**.
 
 재생성 없이 바로 적용하려면(실행 중 run에 영향 없음, 다음 재생성 때 compose 값이 이어받는다):
 
 ```bash
-docker update --cpu-shares 1024 --cpus 2 kor-travel-weather-dagster-code-server-latest
-docker update --cpu-shares 1024 kor-travel-weather-api-latest
+docker update --cpu-shares 2048 kor-travel-dagster-daemon kor-travel-dagster-webserver
+docker update --cpu-shares 1024 kor-travel-weather-dagster-code-server-latest
 ```
 
-공용 daemon·webserver의 2048은 odroid Manager 설치본이 다음 plane 수렴에서 붙인다(Manager PR). 그 전에 바로 붙이려면
-`docker update --cpu-shares 2048 kor-travel-dagster-daemon kor-travel-dagster-webserver`.
+특보 지연의 실제 원인은 run 큐다(tick은 제시간, 생성→시작 p50 145초) — 해법은 weather 슬롯 예약(weather
+`capacity.py` + Manager `hosts.odroid` `kortravelweather/capacity=batch`)이다.
 
 ## 2. 배포 순서
 
@@ -44,8 +47,15 @@ S=$D/weather-quiesce-$(date -u +%Y%m%dT%H%M%SZ).json   # 배포마다 새 파일
 ls $D/weather-quiesce-*.json   # 앞선 배포가 남긴 snapshot이 있으면 그것으로 restore부터
 
 # 0단계 — 이미지 빌드·적재, receipt 준비, apply --dry-run은 여기서 끝낸다(아무것도 멈추지 않은 상태).
+# 0'. 다른 배포 도구와 겹치지 않는다(아래 §2.1). 스크립트도 snapshot·pause-long·pause에서 같은 검사로 거절한다.
+pgrep -af 'apply-when-ready|rollout\.py' && echo "중단: 다른 배포 도구가 돈다"
+systemctl list-units --no-legend --plain 'codex-*'      # 출력이 있으면 중단
 $Q status
-$Q snapshot --out "$S"
+# 원래 STOPPED 세 개(2026-12-03 odroid 실측)를 정확히 준다 — 집합이 다르면 거절(앞선 pause 잔재 보호).
+$Q snapshot --out "$S" \
+  --expect-stopped three_hourly_open_meteo_current_weather \
+  --expect-stopped three_hourly_open_meteo_forecast_weather \
+  --expect-stopped weather_native_incarnation_recovery
 
 # 1단계 — 긴 것만 멈추고 긴 run을 기다린다. 특보(*/5)·짧은 보존(*/10) 같은 15분 이하 주기는 계속 돈다.
 $Q pause-long --snapshot "$S"     # 출력의 "계속 도는 짧은 주기"에 regional alert schedule이 있는지 확인한다
@@ -78,6 +88,9 @@ $Q status
   이제 스크립트가 거절한다). snapshot이 code-server를 적어 두므로 다른 값으로 부른 drain·check·restore는 거절된다.
 - **종료 코드 2는 멈춤 신호다**(snapshot 뒤 instigator drift, 잘못된 `--keep`, code-server 불일치, GraphQL 오류). 다음 단계로
   가지 말고 원인을 본 뒤 `restore`로 되돌린다. 종료 코드 3은 drain 상한 초과다.
+- `snapshot`이 STOPPED 집합 불일치로 거절하면(위 세 개 말고 STOPPED가 있거나 셋 중 하나가 RUNNING) 앞선 배포의 pause 잔재다 —
+  앞선 snapshot으로 `restore`부터 하거나 마지막 배포자와 확인한다. 이름을 늘려 우회하지 않는다.
+- `weather_export_publisher` sensor는 run을 내지 않으므로 1단계에도 기본으로 계속 돈다(export 발행 공백 없음).
 - **모두 멈춘 창 = 2단계 drain(짧은 run, 보통 1~3분) + apply(Manager factory: 정지·state archive·weather DB dump·필요 시
   migration·새 컨테이너 시작·health) + restore.** factory의 DB dump·migration이 이 창 안에 있으므로, 창을 더 줄이려면 그 시간을
   따로 재서 기록한다(후속: Manager에 "dump를 pause 전에" 선택지를 요청할지 판단).
@@ -85,6 +98,18 @@ $Q status
   tick은 다음 5분 tick이 최신 특보를 읽어 메운다.
 - 실패 처리는 transport와 같다(transport `docs/runbooks/deployment.md` "Odroid 배포 전후 Transport pause·drain·restore"): apply가
   `--confirm`까지 갔으면 성공이든 실패든 끝난 뒤 `restore`, 배포를 접을 때도 `restore`.
+
+### 2.1 다른 배포 도구와 절대 함께 돌리지 않는다
+
+Codex의 `apply-when-ready.sh`·`rollout.py`(와 `codex-*` systemd unit)는 **자체 pause→drain→restore**를 한다. 이 2단계 절차와
+겹치면 한쪽이 다른 쪽의 pause를 "원래 상태"로 snapshot하거나(restore가 영영 켜지 않는다), 상대가 멈춘 것을 restore로
+되살린다(교체 중 run이 뜬다). 둘 중 하나만 쓴다.
+
+- 시작 전: `pgrep -af 'apply-when-ready|rollout\.py'`와 `systemctl list-units --no-legend --plain 'codex-*'`가 모두 비어야 한다.
+- quiesce 스크립트의 `snapshot`·`pause-long`·`pause`는 같은 검사를 하고 무엇이 있거나 확인할 수 없으면 거절한다(종료 2).
+  `drain`·`check`·`restore`는 막지 않는다 — 사고 중에도 되돌릴 수 있어야 한다.
+- 이 절차로 바꾼다면 Codex 도구의 대기 helper(예: 2026-12-03 `deploy-evidence/weather-wsl-a114e057-20261203/apply-when-ready.sh`)를
+  먼저 끝내고(그 도구의 restore까지) 시작한다.
 
 ## 3. 쓰지 않는 대안과 이유
 

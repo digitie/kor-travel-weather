@@ -7,6 +7,10 @@
   pause-long(15분 이하 주기 유지) → drain-long → pause → drain(600초) → apply → restore. odroid 호스트 compose CPU 적용 포함.
 - `compose.yaml` code-server: `cpu_shares: 4096` → 기본 비중 + `cpus: 2`(local-dev 사본, prod 정본은 Manager/호스트 compose).
   `deploy/n150.md`의 옛 근거에 뒤집힌 이유를 달았다. 정본 규칙은 Manager `docs/cpu-weights.md`.
+- 운영 리뷰 반영: code-server `cpus: 2` 철회(I/O 위주 batch라 상한은 슬롯 점유만 늘린다 — 특보 지연은 큐 대기), weather API 4096
+  유지, daemon·webserver 2048은 odroid 호스트 compose 단계로. 원래 STOPPED 세 개(open_meteo 3시간 schedule 둘·native 회수)를
+  `--expect-stopped`로 정확히 준다. Codex `apply-when-ready.sh`·`rollout.py`와 동시 실행 금지·사전 검사. `deploy/n150.md`의
+  "odroid cgroup v1" → v2 정정.
 - 리뷰 반영: 1단계에 남는 sensor(`weather_sync_recovery`·native 회수·export publisher)와 멈추는 sensor(`weather_infrastructure_retry` —
   긴 job까지 겨눔)를 runbook에 적고, `--code-server` 필수·종료 코드 2 = 멈추고 restore를 적었다(transport #346 스크립트 변경과 짝).
 

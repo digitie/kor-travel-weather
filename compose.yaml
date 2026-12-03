@@ -298,17 +298,15 @@ services:
         "--inject-env-vars-from-instance",
       ]
     working_dir: /app
-    # CPU: default weight (1024, so no `cpu_shares`) plus a 2-core CFS cap.
+    # CPU: default weight (1024, so no `cpu_shares`) and no `cpus:` cap.
     # This container is where batch run workers execute (e.g. the ~2 h
-    # kma_short_forecast_job). The old `cpu_shares: 4096` was meant to protect
-    # it from unrelated n150 load, but once Dagster scheduling moved to the
-    # shared daemon (Manager ADR-54) the thing that needs protecting is the
-    # daemon that ticks the 5-minute alert schedule: on a saturated 4-core
-    # odroid (2026-12-03, 96.5% CPU) 4096 made batch work outrank it 4:1.
-    # Policy (daemon/webserver 2048, batch code-servers default + `cpus: 2`)
-    # lives in kor-travel-docker-manager `docs/cpu-weights.md`; the local
-    # daemon/webserver below keep 2048. See deploy/n150.md.
-    cpus: 2
+    # kma_short_forecast_job). The old `cpu_shares: 4096` protected it from
+    # unrelated n150 load; on the shared Dagster plane (Manager ADR-54) the
+    # thing to protect is the shared daemon (2048). No cap either: weather
+    # batch is I/O/DB-bound (~0.34 core for the short forecast), so a cap
+    # saves no CPU but makes runs hold their run slot longer and slows run
+    # worker start-up -- the 5-minute alert's real delay is queue wait
+    # (2026-12-03 odroid). Policy: kor-travel-docker-manager docs/cpu-weights.md.
     mem_reservation: 2g
     mem_limit: 4g
     mem_swappiness: 10
