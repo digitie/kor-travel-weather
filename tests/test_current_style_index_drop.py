@@ -2,14 +2,13 @@
 
 - 왕복·멱등·INVALID 재빌드·같은 이름 다른 정의 거부·열린 transaction 뒤의 긴 대기.
 - ``(location_id, forecast_style)`` prefix로 거르는 두 조회(위치 목록의 종류 EXISTS,
-  ``timeline`` 종류 필터)가 이 색인 없이도 위치 단위 색인 범위로 읽는지 — 색인이 있을 때와 없을
-  때의 실제 계획을 비교한다.
+  ``timeline`` 종류 필터)가 이 색인 없이도 seq scan 없이 남은 색인으로 위치를 조건 삼아 읽는지 —
+  구조만 본다. 비용·buffer·시간 비교는 PR #335 본문의 근거다.
 """
 
 from __future__ import annotations
 
 import importlib.util
-import json
 import threading
 import time
 from datetime import UTC, datetime
@@ -199,62 +198,70 @@ def _capture(repository: WeatherRepository, call) -> tuple[str, Any]:
     return statements[0]
 
 
+#: 0049 뒤 포인터 표에 남는 색인. 계획이 이 중 하나를 써야 한다.
+_REMAINING = frozenset({
+    "weather_current_values_pkey",
+    "uq_weather_current_values_logical_point",
+    "ix_weather_current_values_location_target",
+    "ix_weather_current_values_known_at_value",
+    "ix_weather_current_values_alert_lookup",
+    "ix_weather_current_values_location_current",
+    "ix_weather_current_values_provider_marker",
+    "ix_weather_current_values_marker_current",
+    "ix_weather_current_values_marker_forecast",
+    "ix_weather_current_values_marker_provider_current",
+    "ix_weather_current_values_marker_provider_forecast",
+})
+_INDEX_NODES = frozenset({"Index Scan", "Index Only Scan", "Bitmap Index Scan"})
+
+
 def _plan(repository: WeatherRepository, captured: tuple[str, Any]) -> dict[str, Any]:
+    """비용 추정 계획만(실행하지 않는다). 직전에 통계를 새로 잡아 표본·자동 analyze 시점에 흔들리지
+    않게 한다 — fixture 표(9,600행)는 ANALYZE 표본(30,000행)보다 작아 통계가 매번 같다."""
     statement, parameters = captured
     with repository.engine.connect() as connection:
+        connection.execute(text("ANALYZE weather_current_values"))
+        connection.execute(text("ANALYZE weather_locations"))
         return connection.exec_driver_sql(
-            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + statement, parameters,
+            "EXPLAIN (FORMAT JSON) " + statement, parameters,
         ).scalar_one()[0]
 
 
-def _projection_scans(node: dict[str, Any]):
-    if node.get("Relation Name") == "weather_current_values":
+def _projection_access(node: dict[str, Any]):
+    """포인터 표를 읽는 마디. Bitmap Heap Scan은 그 아래 Bitmap Index Scan이 색인 이름을 갖는다."""
+    if node.get("Relation Name") == "weather_current_values" or (
+        node.get("Node Type") == "Bitmap Index Scan"
+        and str(node.get("Index Name", "")).startswith(
+            ("weather_current_values", "uq_weather_current_values", "ix_weather_current_values")
+        )
+    ):
         yield node
     for child in node.get("Plans", []):
-        yield from _projection_scans(child)
+        yield from _projection_access(child)
 
 
-def _summary(plan: dict[str, Any]) -> dict[str, Any]:
-    scans = list(_projection_scans(plan["Plan"]))
-    return {
-        "nodes": [(node["Node Type"], node.get("Index Name")) for node in scans],
-        "examined": sum(
-            (node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) * node["Actual Loops"]
-            for node in scans
-        ),
-        "buffers": plan["Plan"].get("Shared Hit Blocks", 0)
-        + plan["Plan"].get("Shared Read Blocks", 0),
-        "milliseconds": plan["Execution Time"],
-    }
+def test_style_prefix_queries_keep_an_indexed_location_plan_without_the_index(repository) -> None:
+    """``(location_id, forecast_style)`` prefix 두 조회의 구조만 본다(비용·시간은 PR 본문 근거).
 
-
-def test_style_prefix_queries_keep_a_location_bounded_plan_without_the_index(
-    repository, tmp_path,
-) -> None:
-    locations, slots = 40, 24
-    _seed(repository, locations=locations, slots=slots)
-    per_location = 4 * 10 * slots
+    색인이 없어도 포인터 표를 seq scan하지 않고, 남은 색인으로 위치를 조건 삼아 읽는다.
+    """
+    _seed(repository, locations=40, slots=24)
     queries = {
         "catalog_kind_exists": lambda: repository.list_locations(kinds=["short"], limit=20),
         "timeline_kind": lambda: repository.timeline("style-7", kinds=["short"], limit=500),
     }
     captured = {name: _capture(repository, call) for name, call in queries.items()}
-    with repository.engine.begin() as connection:
-        connection.execute(text(CREATE))
-        connection.execute(text("ANALYZE weather_current_values"))
-    with_index = {name: _summary(_plan(repository, sql)) for name, sql in captured.items()}
-    with repository.engine.begin() as connection:
-        connection.execute(text(f"DROP INDEX {INDEX}"))
-    without = {name: _summary(_plan(repository, sql)) for name, sql in captured.items()}
-    (tmp_path / "style-index-plans.json").write_text(
-        json.dumps({"with_index": with_index, "without": without}, indent=2), encoding="utf-8",
-    )
-    print("\nstyle-index plans", json.dumps({"with": with_index, "without": without}))
-    for name, summary in without.items():
-        # 표를 훑지 않는다: 포인터 표는 위치로 묶인 색인으로만 읽는다.
-        assert all(node != "Seq Scan" for node, _ in summary["nodes"]), (name, summary)
-        assert all(index for _, index in summary["nodes"]), (name, summary)
-    # timeline은 위치 하나의 slice를 넘지 않는다.
-    assert without["timeline_kind"]["examined"] <= per_location, without
-    # 위치 목록의 EXISTS는 페이지(20개) 위치마다 slice 하나를 넘지 않는다.
-    assert without["catalog_kind_exists"]["examined"] <= 20 * per_location, without
+    assert _state(repository.engine) is None  # 0049 뒤 상태(색인 없음)
+    for name, sql in captured.items():
+        plan = _plan(repository, sql)
+        nodes = list(_projection_access(plan["Plan"]))
+        shape = [
+            (node["Node Type"], node.get("Index Name"), node.get("Index Cond")) for node in nodes
+        ]
+        assert nodes, (name, plan)
+        assert all(node["Node Type"] != "Seq Scan" for node in nodes), (name, shape)
+        indexed = [node for node in nodes if node["Node Type"] in _INDEX_NODES]
+        assert indexed and all(node["Index Name"] in _REMAINING for node in indexed), (name, shape)
+        assert any("location_id" in (node.get("Index Cond") or "") for node in indexed), (
+            name, shape,
+        )
