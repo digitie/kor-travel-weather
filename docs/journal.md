@@ -1,3 +1,13 @@
+## 2026-12-03 — odroid 배포 2단계 drain 절차와 code-server CPU 비중 정리
+
+- 실측(읽기 전용): 5분 주기 특보 schedule의 35~90분 공백 8/8이 배포의 code-server 교체와 겹쳤다. 옛 절차가 weather instigator를
+  전부 멈춘 채 2시간 `kma_short_forecast_job` 같은 긴 run을 30~50분 기다렸다. odroid CPU 96.5%, code-server `cpu_shares: 4096`이
+  공용 daemon(기본 1024)을 4:1로 앞섰다.
+- 새 runbook `docs/runbooks/odroid-deploy-drain.md`: transport `dagster-transport-quiesce.py --location kortravelweather_dagster.definitions`로
+  pause-long(15분 이하 주기 유지) → drain-long → pause → drain(600초) → apply → restore. odroid 호스트 compose CPU 적용 포함.
+- `compose.yaml` code-server: `cpu_shares: 4096` → 기본 비중 + `cpus: 2`(local-dev 사본, prod 정본은 Manager/호스트 compose).
+  `deploy/n150.md`의 옛 근거에 뒤집힌 이유를 달았다. 정본 규칙은 Manager `docs/cpu-weights.md`.
+
 ## 2026-12-03 — 건너뜀 신호 `ktw_sync_skipped`·`KorTravelWeatherCredentialMissing`, 0046 시험(#329 후속)
 
 - #329 검증 리뷰 후속. 수집 정지 경보가 의도된 건너뜀을 살아 있음으로 세면서, 운영 key를 잃어 run 없이 건너뛰는
