@@ -3,13 +3,16 @@
 ``ktw_sync_failing``(상태 경보)은 끝난 run이 실패해야 울린다. run이 아예 생기지 않으면(schedule이
 멈춤, daemon·code-server가 tick을 못 냄, job이 늘 시작 전에 죽음) 아무것도 실패하지 않아 조용하고,
 48시간 창이 지나면 그 provider/dataset은 상태 gauge에서 사라진다. 그래서 API가 정규 schedule로
-도는 provider/dataset마다 **마지막 성공 run이 끝난 뒤 지난 시간**을 매 scrape 계산하고
+도는 provider/dataset마다 **마지막으로 살아 있던 때(성공·partial run 시작, 또는 의도된 건너뜀) 뒤
+지난 시간**을 매 scrape 계산하고
 (``ktw_sync_last_success_age_seconds``), 그 dataset의 임계(``ktw_sync_stall_threshold_seconds``)를
 넘으면 ``KorTravelWeatherCollectionStalled``가 울린다.
 
 임계의 정본은 이 표 하나다(경보 규칙은 두 gauge를 비교만 한다). ``interval_seconds``는 정규
-schedule에서 **가장 긴 tick 간격**이고 임계는 그 3배, 최소 30분이다 — 정규 tick 둘을 연달아
-놓쳐도(배포 중 schedule pause, 일시 장애) 울리지 않고, 셋째도 성공하지 못하면 울린다.
+schedule에서 **가장 긴 tick 간격**이고 임계는 그 3배, 최소 90분이다 — 정규 tick 둘을 연달아
+놓쳐도(배포 중 schedule pause, 일시 장애) 울리지 않고, 셋째도 살아 있지 못하면 울린다. 하한 90분은
+5분 주기 발표 관측 때문이다: daemon CPU 포화로 tick이 35~90분 비는 일이 운영 8일에 9번
+있었다(수집이 늦었을 뿐 멈추지 않았다).
 보충 tick(catch-up)은 간격에 넣지 않는다: 정규 tick 하나가 실패해도 보충이 채우지만, 임계는
 보충이 없다고 보고 잡는다.
 
@@ -27,12 +30,15 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime
+from typing import NamedTuple
 
 #: 임계 = 정규 tick 최대 간격 × 이 배수.
 STALL_INTERVAL_MULTIPLIER = 3
-#: 임계 하한(초). 5분 주기 발표 수집도 30분은 기다린다.
-STALL_MIN_SECONDS = 30 * 60
-#: 한 번도 성공하지 못한 provider/dataset의 "켠 시각"을 첫 run에서 찾을 때 보는 창(시간).
+#: 임계 하한(초). 5분 주기 발표 관측도 90분은 기다린다(모듈 설명).
+STALL_MIN_SECONDS = 90 * 60
+#: 살아 있던 때로 믿는 창(시간). 이보다 오래전에만 살아 있던 pair(한 번도 살아 있지 못했거나,
+#: 오래 꺼졌다 다시 켠 provider)는 이 창 안 첫 run과 API 시작 중 이른 쪽을 "켠 시각"으로 본다.
 #: 가장 큰 임계(하루 1회 중기예보 72시간)보다 길어야 한다 — 시험이 고정한다.
 FIRST_RUN_WINDOW_HOURS = 7 * 24
 
@@ -74,15 +80,16 @@ SCHEDULED_DATASETS: tuple[ScheduledDataset, ...] = (
     ScheduledDataset(KMA, "kma_weather_alerts", _HOUR),
     # 단기예보 발표 시각(02·05·…·23시 :15) — 3시간 간격.
     ScheduledDataset(KMA, "kma_short_forecast", 3 * _HOUR),
-    # 중기예보 하루 1회(18:30). 중기 지역 target이 없으면 run 없이 건너뛴다(운영은 21곳 설정).
+    # 중기예보 하루 1회(18:30). 중기 지역 target이 없으면 run 없이 건너뛰고 건너뜀을 남긴다.
     ScheduledDataset(KMA, "kma_mid_forecast", 24 * _HOUR),
-    # 지역별 발표 관측 5분 주기. 같은 오류가 이어지면 schedule이 간격을 늘리지만(최대 60분),
-    # 그동안은 성공이 없으니 정지로 본다.
+    # 지역별 발표 관측 5분 주기 → 임계는 하한 90분. 같은 오류가 이어지면 schedule이 간격을
+    # 늘리지만(최대 60분), 그동안은 살아 있는 run이 없으니 정지로 본다.
     ScheduledDataset(KMA, "kma_regional_alert_events", 5 * 60),
     # 매시 :35. 한 run이 관측소 목록과 측정값 두 run 행을 남긴다.
     ScheduledDataset(AIRKOREA, "airkorea_station_catalog", _HOUR),
     ScheduledDataset(AIRKOREA, "airkorea_realtime_measurement", _HOUR),
-    # 실제로 sweep하는(slow 그룹) 외부 provider만 schedule이 있다. 3시간 주기.
+    # 실제로 sweep하는(slow 그룹) 외부 provider만 schedule이 있다. 3시간 주기. credential이 없으면
+    # run 없이 건너뛰고 건너뜀을 남긴다(compose 기본값은 key 없이 weatherapi·openweathermap을 켠다).
     *_external("open_meteo", 3 * _HOUR),
     *_external("openweathermap", 3 * _HOUR),
     *_external("weatherapi", 3 * _HOUR),
@@ -92,6 +99,42 @@ SCHEDULED_DATASETS: tuple[ScheduledDataset, ...] = (
     ScheduledDataset(KREX, "krex_restarea_weather", 12 * _HOUR),
     ScheduledDataset(KRFOREST, "krforest_dust", 12 * _HOUR),
 )
+
+
+class SyncFreshness(NamedTuple):
+    """pair 하나의 수집 정지 원천(``WeatherRepository.sync_state_snapshot``)."""
+
+    provider: str
+    dataset: str
+    #: 마지막 ``success``·``partial`` run의 시작 시각(창 없음).
+    last_alive_at: datetime | None
+    #: 마지막 의도된 건너뜀(``weather_sync_skips``).
+    last_skipped_at: datetime | None
+    #: 살아 있던 때가 창 안에 없을 때만: 창 안 첫 run 시작(상태 무관).
+    first_run_at: datetime | None
+
+
+def stalled_since(
+    row: SyncFreshness | None, *, window_start: datetime, observed_since: datetime
+) -> datetime:
+    """나이를 셀 기준 시각.
+
+    창 안에 살아 있던 때가 있으면 그 시각. 없으면(한 번도 살아 있지 못했거나 오래 꺼졌다 다시 켬)
+    "켠 시각"을 보수적으로(늦게) 잡는다: 창 안 첫 run 시작과 API 프로세스 시작(``observed_since``)
+    중 이른 쪽. provider를 켜려면 env를 바꿔 API도 다시 띄우므로 둘 다 실제로 켠 시각보다 늦다 —
+    켠 직후 첫 tick 전에 울리지 않는다. 대가: run이 하나도 없는 채 API가 임계보다 자주 재시작되면
+    울리지 않는다.
+    """
+    if row is not None:
+        alive = max(
+            (moment for moment in (row.last_alive_at, row.last_skipped_at) if moment is not None),
+            default=None,
+        )
+        if alive is not None and alive >= window_start:
+            return alive
+        if row.first_run_at is not None:
+            return min(row.first_run_at, observed_since)
+    return observed_since
 
 
 def scheduled_datasets(enabled_providers: Iterable[str]) -> tuple[ScheduledDataset, ...]:
@@ -106,5 +149,7 @@ __all__ = [
     "STALL_INTERVAL_MULTIPLIER",
     "STALL_MIN_SECONDS",
     "ScheduledDataset",
+    "SyncFreshness",
     "scheduled_datasets",
+    "stalled_since",
 ]

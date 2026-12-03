@@ -132,3 +132,26 @@ def test_partial_success_is_tagged_partial(monkeypatch) -> None:
     result, outcome = _run_asset(monkeypatch, definitions.ExternalCollection("open_meteo"), sync)
     assert result["status"] == "partial"
     assert outcome.tags == {"kortravel/collection-outcome": "partial"}
+
+
+def test_a_keyless_provider_skip_is_recorded_for_the_stall_alert(monkeypatch) -> None:
+    """credential 없는 외부 provider는 run 없이 건너뛴다(compose 기본값이 key 없이 켠다).
+
+    건너뜀을 남기지 않으면 수집 정지 경보가 영영 울린다.
+    """
+    from kortravelweather.providers.base import CredentialError
+
+    def no_key(*_a, **_kw):
+        raise CredentialError("weatherapi")
+
+    skips: list[tuple] = []
+    repository = SimpleNamespace(record_sync_skip=lambda *args: skips.append(args))
+    monkeypatch.setattr(definitions, "skipped_when_disabled", lambda *a: None)
+    monkeypatch.setattr(definitions, "_external_targets", lambda *a: [])
+    monkeypatch.setattr(definitions, "create_configured_provider", no_key)
+    resource = SimpleNamespace(create_repository=lambda: repository)
+    collection = definitions.ExternalCollection("weatherapi", "current")
+    with build_asset_context(resources={"weather_repository": resource}) as context:
+        result = definitions._make_external_provider_asset(collection)(context)
+    assert result["skipped"] is True
+    assert skips == [("weatherapi", ("weatherapi_current",), "credential_missing")]

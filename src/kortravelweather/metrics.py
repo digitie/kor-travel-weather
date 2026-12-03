@@ -37,7 +37,7 @@ from prometheus_client.core import GaugeMetricFamily
 from prometheus_client.mmap_dict import MmapedDict
 from prometheus_client.multiprocess import MultiProcessCollector
 
-from kortravelweather.sync_freshness import ScheduledDataset
+from kortravelweather.sync_freshness import ScheduledDataset, SyncFreshness, stalled_since
 
 _MULTIPROCESS_DIR = os.getenv("PROMETHEUS_MULTIPROC_DIR", "").strip()
 _LIVE_GAUGE_FILE = re.compile(
@@ -1033,32 +1033,31 @@ SYNC_STALL_THRESHOLD_METRIC = "ktw_sync_stall_threshold_seconds"
 
 def sync_freshness_exposition(
     scheduled: Iterable[ScheduledDataset],
-    rows: Iterable[tuple[str, str, datetime | None, datetime | None]],
+    rows: Iterable[SyncFreshness],
     *,
     now: datetime,
+    window_start: datetime,
     observed_since: datetime,
 ) -> bytes:
     """One scrape's ``ktw_sync_last_success_age_seconds``·``ktw_sync_stall_threshold_seconds``.
 
     ``scheduled``는 켜진 정규 수집(:func:`kortravelweather.sync_freshness.scheduled_datasets`),
-    ``rows``는 그 pair마다 ``(provider, dataset, 마지막 성공 종료, 창 안 첫 run 시작)``
-    (``WeatherRepository.sync_freshness``)이다. 나이는 마지막 성공 run이 끝난 뒤 지난 초다.
-    한 번도 성공하지 못했으면 "켠 뒤 지난 시간"을 보수적으로(짧게) 잡는다: 창 안 첫 run 시작과
-    API 프로세스 시작(``observed_since``) 중 이른 쪽부터. provider를 켜려면 env를 바꿔 API도
-    다시 띄우므로 둘 다 켠 시각보다 늦다 — 켠 직후 첫 tick 전에 울리지 않는다. 대가: run이 하나도
-    없는 채 API가 임계보다 자주 재시작되면 울리지 않는다.
+    ``rows``는 그 pair들의 원천(``WeatherRepository.sync_state_snapshot``)이다. 나이는 마지막으로
+    살아 있던 때 — ``success``·``partial`` run 시작 또는 의도된 건너뜀 — 뒤 지난 초다. 그 시각이
+    ``window_start``보다 오래됐거나 없으면 "켠 시각"부터 센다
+    (:func:`kortravelweather.sync_freshness.stalled_since`).
     임계 gauge는 표의 값을 그대로 싣는다 — 경보 규칙은 둘을 비교만 하고 숫자를 갖지 않는다.
     ``sync_failing_exposition``과 같은 이유로 공유 registry의 Gauge가 아니다.
     """
-    found = {(provider, dataset): (success, first) for provider, dataset, success, first in rows}
+    found = {(row.provider, row.dataset): row for row in rows}
     ages: dict[tuple[str, str], float] = {}
     thresholds: dict[tuple[str, str], float] = {}
     for entry in scheduled:
-        success, first = found.get((entry.provider, entry.dataset), (None, None))
-        if success is not None:
-            since = success
-        else:
-            since = observed_since if first is None else min(first, observed_since)
+        since = stalled_since(
+            found.get((entry.provider, entry.dataset)),
+            window_start=window_start,
+            observed_since=observed_since,
+        )
         key = (provider_label(entry.provider), dataset_label(entry.dataset))
         ages[key] = max(ages.get(key, 0.0), max(0.0, (now - since).total_seconds()))
         thresholds[key] = float(entry.stall_threshold_seconds)
@@ -1068,14 +1067,15 @@ def sync_freshness_exposition(
         def collect(self) -> Iterator[GaugeMetricFamily]:
             age = GaugeMetricFamily(
                 SYNC_LAST_SUCCESS_AGE_METRIC,
-                "Seconds since the latest successful sync run of a scheduled, enabled "
-                "provider/dataset finished (never succeeded: since enable, approximated).",
+                "Seconds since a scheduled, enabled provider/dataset was last alive: the start "
+                "of its latest success or partial sync run, or its latest intended skip "
+                "(none within the window: since enable, approximated).",
                 labels=("provider", "dataset"),
             )
             threshold = GaugeMetricFamily(
                 SYNC_STALL_THRESHOLD_METRIC,
                 "Collection stall threshold of a scheduled, enabled provider/dataset: 3x its "
-                "longest regular schedule gap, at least 30 minutes.",
+                "longest regular schedule gap, at least 90 minutes.",
                 labels=("provider", "dataset"),
             )
             for key in sorted(ages):

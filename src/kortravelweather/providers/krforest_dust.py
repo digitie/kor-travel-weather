@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import threading
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -230,13 +231,19 @@ _KRFOREST_LOGGER = "krforest"
 
 
 class _DustDriftCounter(logging.Handler):
-    """청정넷 형식 변경 WARNING 하나마다 ``ktw_provider_schema_drift_total``을 1 올린다."""
+    """청정넷 형식 변경 WARNING 하나마다 ``ktw_provider_schema_drift_total``을 1 올린다.
+
+    WARNING만 센다: raise 모드의 라이브러리는 ERROR를 남기고 예외를 내며, 그 예외는 run 실패
+    경로(``_regional_source_attempt``)가 따로 센다 — 둘 다 세면 두 번이 된다.
+    """
 
     def __init__(self) -> None:
         super().__init__(level=logging.WARNING)
         self.count = 0
 
     def emit(self, record: logging.LogRecord) -> None:
+        if record.levelno != logging.WARNING:
+            return
         try:
             message = record.getMessage()
         except Exception:
@@ -244,6 +251,13 @@ class _DustDriftCounter(logging.Handler):
         if _DUST_DRIFT_MESSAGE.match(message):
             self.count += 1
             observe_schema_drift(KRFOREST_PROVIDER, KRFOREST_DUST_DATASET)
+
+
+#: 한 프로세스에서 청정넷 fetch가 겹쳐도(스레드) handler는 하나만 달아 WARNING을 한 번씩 센다.
+_COUNTER_LOCK = threading.Lock()
+_counter_users = 0
+_shared_counter: _DustDriftCounter | None = None
+_saved_logger_state: tuple[bool, int, bool] | None = None
 
 
 @contextmanager
@@ -261,23 +275,37 @@ def counting_dust_schema_drift() -> Iterator[_DustDriftCounter]:
     동안만 logger를 켜고 WARNING을 통과시키되, 원래 꺼져 있던 경우에는 상위로 전파하지 않아
     설정이 숨기려던 출력은 여전히 나가지 않는다. 끝나면 원래 상태로 되돌린다.
     ``logging.disable()`` 전역 차단은 넘지 않는다.
+
+    동시 사용: 겹치는 fetch는 같은 handler 하나를 공유하고(참조 수), 마지막이 나갈 때 떼고 logger를
+    되돌린다. 그래서 겹친 동안의 ``count``는 모든 fetch의 합이다 — metric은 한 번씩만 오른다.
     """
-    handler = _DustDriftCounter()
+    global _counter_users, _shared_counter, _saved_logger_state
     logger = logging.getLogger(_KRFOREST_LOGGER)
-    saved = (logger.disabled, logger.level, logger.propagate)
-    silenced = logger.disabled or not logger.isEnabledFor(logging.WARNING)
-    if silenced:
-        logger.disabled = False
-        logger.setLevel(logging.WARNING)
-        logger.propagate = False
-    logger.addHandler(handler)
+    with _COUNTER_LOCK:
+        if _counter_users == 0:
+            _shared_counter = _DustDriftCounter()
+            _saved_logger_state = None
+            if logger.disabled or not logger.isEnabledFor(logging.WARNING):
+                _saved_logger_state = (logger.disabled, logger.level, logger.propagate)
+                logger.disabled = False
+                logger.setLevel(logging.WARNING)
+                logger.propagate = False
+            logger.addHandler(_shared_counter)
+        _counter_users += 1
+        handler = _shared_counter
+    assert handler is not None
     try:
         yield handler
     finally:
-        logger.removeHandler(handler)
-        if silenced:
-            logger.disabled, _, logger.propagate = saved
-            logger.setLevel(saved[1])
+        with _COUNTER_LOCK:
+            _counter_users -= 1
+            if _counter_users == 0:
+                logger.removeHandler(handler)
+                if _saved_logger_state is not None:
+                    disabled, level, propagate = _saved_logger_state
+                    logger.disabled, logger.propagate = disabled, propagate
+                    logger.setLevel(level)
+                _shared_counter, _saved_logger_state = None, None
 
 
 async def _fetch_dust_with_client(

@@ -6,6 +6,7 @@ import hmac
 import logging
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from time import perf_counter
 from uuid import uuid4
 
@@ -42,7 +43,7 @@ from kortravelweather.models import kst_now
 from kortravelweather.read_performance import ReadTrace, read_trace
 from kortravelweather.repository import WeatherRepository, repository_from_settings
 from kortravelweather.settings import WeatherSettings, get_settings
-from kortravelweather.sync_freshness import scheduled_datasets
+from kortravelweather.sync_freshness import FIRST_RUN_WINDOW_HOURS, scheduled_datasets
 
 from . import __version__
 from .auth import SERVICE_READ_TOKEN_HEADER
@@ -412,22 +413,28 @@ def create_app(
                 # gap and this counter says why.
                 observe_metric_error("forward_partitions")
                 logger.warning("forward partition gauge refresh failed", exc_info=True)
+        snapshot = getattr(runtime_repository, "sync_state_snapshot", None)
         sync_states = getattr(runtime_repository, "latest_sync_states", None)
-        if callable(sync_states):
-            # 상태 경보(KorTravelWeatherSyncFailed)의 원천: 최근 run 행에서 매 scrape 계산한다.
-            # 조회가 실패하면 두 sample이 모두 빠지고 KorTravelWeatherSyncStateUnknown이 잡는다.
-            # 수집 정지 경보(KorTravelWeatherCollectionStalled)의 마지막 성공 나이도 같은 블록에서
-            # 읽는다: 어느 조회든 실패하면 sample 전부가 빠져 같은 absent() 경보 하나가 잡는다.
-            sync_freshness = getattr(runtime_repository, "sync_freshness", None)
+        if callable(snapshot) or callable(sync_states):
+            # 상태 경보(KorTravelWeatherSyncFailed)와 수집 정지 경보
+            # (KorTravelWeatherCollectionStalled)의 원천: run 행에서 매 scrape 계산한다. 한
+            # transaction·5초 한 예산으로 함께 읽어, 어느 조회든 실패하면 sample 전부가 빠지고
+            # KorTravelWeatherSyncStateUnknown(absent) 하나가 잡는다.
             try:
-                sample = sync_failing_exposition(await run_in_threadpool(sync_states))
-                if callable(sync_freshness):
-                    rows = await run_in_threadpool(
-                        sync_freshness, [(entry.provider, entry.dataset) for entry in scheduled]
+                if callable(snapshot):
+                    states, freshness = await run_in_threadpool(
+                        snapshot, [(entry.provider, entry.dataset) for entry in scheduled]
                     )
-                    sample += sync_freshness_exposition(
-                        scheduled, rows, now=kst_now(), observed_since=observed_since
+                    now = kst_now()
+                    sample = sync_failing_exposition(states) + sync_freshness_exposition(
+                        scheduled,
+                        freshness,
+                        now=now,
+                        window_start=now - timedelta(hours=FIRST_RUN_WINDOW_HOURS),
+                        observed_since=observed_since,
                     )
+                else:
+                    sample = sync_failing_exposition(await run_in_threadpool(sync_states))
                 forward_sample += sample
             except Exception:
                 observe_metric_error("sync_state")

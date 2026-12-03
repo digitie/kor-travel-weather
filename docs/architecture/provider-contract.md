@@ -114,13 +114,15 @@ warn은 라이브러리의 빈 page(envelope) 검사도 경고로 낮추므로 w
 page·`totalCount` 안의 측정 page가 비면 `DustPageEmpty`, 게시 값이 0건이면 `NothingPublished`로 run이 failed다.
 청정넷 측정값 key 하나가 원천에서 정말 사라져도 다른 값이 게시되면 run은 success이고 그 값만 빠진다. 라이브러리는
 그것을 `krforest` logger WARNING(`krforest forest_dust_… schema drift: …`)으로만 알리므로, 청정넷 fetch 동안 그
-logger에 handler(`krforest_dust.counting_dust_schema_drift`)를 달아 그 WARNING 하나마다
+logger에 handler(`krforest_dust.counting_dust_schema_drift`)를 달아 그 WARNING(ERROR가 아니라 WARNING만 — raise 모드의
+ERROR+예외는 실패 경로가 센다) 하나마다
 `ktw_provider_schema_drift_total{provider="python-krforest-api",dataset="krforest_dust"}`를 1 올린다 —
 `KorTravelWeatherProviderSchemaDrift`가 그 run 뒤 30분(+`keep_firing_for` 15분) 울린다(주의 → Manager 09시 요약은
 그사이 울렸다 풀린 경보도 싣는다). 지역 원천 code-server는 import 때 네 원천의 이 counter를 0으로 내보낸다
 (`initialize_schema_drift`) — 첫 증가가 1로 나타나면 `increase()`가 보지 못한다. logging 설정이 `krforest`
 logger를 꺼 두었거나(`disable_existing_loggers`) level을 올렸으면 fetch 동안만 켜고 상위 전파는 막는다(숨긴 출력은
-그대로 숨는다). 남은 공백: 전역 `logging.disable()`은 넘지 않는다.
+그대로 숨는다). 한 프로세스에서 fetch가 겹치면 handler 하나를 참조 수로 공유한다. 남은 공백: 전역
+`logging.disable()`은 넘지 않는다.
 
 ### 드러나는 곳
 

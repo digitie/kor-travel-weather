@@ -16,7 +16,7 @@ import re
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, TypeVar
@@ -177,7 +177,7 @@ from .retention import (
     short_forecast_cutoff,
 )
 from .settings import WeatherSettings, get_settings
-from .sync_freshness import FIRST_RUN_WINDOW_HOURS
+from .sync_freshness import FIRST_RUN_WINDOW_HOURS, SyncFreshness
 
 
 class Base(DeclarativeBase):
@@ -549,6 +549,34 @@ class WeatherValueRow(Base):
 
 #: ``latest_sync_states``가 보는 창(시간). 가장 드문 정규 수집(지역 원천 하루 두 번)보다 넉넉하다.
 SYNC_STATE_WINDOW_HOURS = 48
+#: ``sync_state_snapshot``의 문장 전부를 합친 상한(초). Prometheus scrape timeout(10초) 안이다.
+SYNC_STATE_BUDGET_SECONDS = 5.0
+
+
+def _latest_sync_states(
+    connection: Connection, since: datetime
+) -> list[tuple[str, str, str, str | None]]:
+    rows = connection.execute(
+        select(
+            SyncRunRow.provider,
+            SyncRunRow.dataset_key,
+            SyncRunRow.status,
+            SyncRunRow.error,
+        )
+        .where(
+            SyncRunRow.started_at >= since,
+            SyncRunRow.status != "running",
+            SyncRunRow.finished_at.is_not(None),
+        )
+        .distinct(SyncRunRow.provider, SyncRunRow.dataset_key)
+        .order_by(
+            SyncRunRow.provider,
+            SyncRunRow.dataset_key,
+            SyncRunRow.finished_at.desc(),
+            SyncRunRow.run_id.desc(),
+        )
+    ).all()
+    return [(row[0], row[1], row[2], row[3]) for row in rows]
 
 _MARKER_METRIC_KEYS = ("TEMP", "T1H", "TMP", "WEATHER_CODE", "SKY", "PTY")
 _PROVIDER_MARKER_PREDICATE = "metric_key IN ('TEMP', 'T1H', 'TMP', 'WEATHER_CODE', 'SKY', 'PTY')"
@@ -723,6 +751,11 @@ class SyncRunRow(Base):
             "ix_weather_sync_runs_success_finished", "provider", "dataset_key",
             text("finished_at DESC"), postgresql_where=text("status = 'success'"),
         ),
+        # 수집 정지 경보의 "마지막 살아 있는 run 시작"(migration 0046).
+        Index(
+            "ix_weather_sync_runs_alive_started", "provider", "dataset_key",
+            text("started_at DESC"), postgresql_where=text("status IN ('success', 'partial')"),
+        ),
         Index(
             "ix_weather_sync_runs_export_pending", "provider", "started_at", "run_id",
             postgresql_where=text("export_status_pending = true"),
@@ -778,6 +811,20 @@ class SyncRunRow(Base):
     export_cohort_required: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false"),
     )
+
+
+class SyncSkipRow(Base):
+    """provider/dataset마다 마지막 의도된 건너뜀(run 행 없이 끝난 tick) 하나(migration 0047).
+
+    수집 정지 경보만 읽는다. 감사 기록이 아니라 덮어쓰는 한 행이다.
+    """
+
+    __tablename__ = "weather_sync_skips"
+
+    provider: Mapped[str] = mapped_column(String(120), primary_key=True)
+    dataset_key: Mapped[str] = mapped_column(String(160), primary_key=True)
+    skipped_at: Mapped[datetime] = mapped_column(AwareDateTime(), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
 
 
 class SyncRunSourceRow(Base):
@@ -6220,93 +6267,145 @@ class WeatherRepository:
         ``ktw_sync_failing`` 상태 gauge의 원천이다. metrics scrape마다 읽으므로 최근
         ``window_hours`` 안에 시작한 run만 본다(``ix_weather_sync_runs_started``) — 그보다 오래
         run이 없는 dataset은 빠진다. 수집이 아예 멈춘 것(run이 생기지 않음)은 창 없는
-        ``sync_freshness``(수집 정지 경보)가 잡는다. 지역 원천은 실패마다 failed run을 남기므로,
-        실패가 이어지는 동안은 창 밖으로 밀려나지 않는다.
+        ``sync_state_snapshot``(수집 정지 경보)이 잡는다. 지역 원천은 실패마다 failed run을
+        남기므로, 실패가 이어지는 동안은 창 밖으로 밀려나지 않는다.
         5초 안에 못 끝내면 취소하고, 호출부가 실패를 센다.
         """
         since = kst_now() - timedelta(hours=window_hours)
         with self.engine.begin() as connection:
             connection.execute(text("SET LOCAL statement_timeout = '5s'"))
-            rows = connection.execute(
-                select(
-                    SyncRunRow.provider,
-                    SyncRunRow.dataset_key,
-                    SyncRunRow.status,
-                    SyncRunRow.error,
-                )
-                .where(
-                    SyncRunRow.started_at >= since,
-                    SyncRunRow.status != "running",
-                    SyncRunRow.finished_at.is_not(None),
-                )
-                .distinct(SyncRunRow.provider, SyncRunRow.dataset_key)
-                .order_by(
-                    SyncRunRow.provider,
-                    SyncRunRow.dataset_key,
-                    SyncRunRow.finished_at.desc(),
-                    SyncRunRow.run_id.desc(),
-                )
-            ).all()
-        return [(row[0], row[1], row[2], row[3]) for row in rows]
+            return _latest_sync_states(connection, since)
 
-    def sync_freshness(
+    def sync_state_snapshot(
         self,
         pairs: Sequence[tuple[str, str]],
         *,
+        window_hours: int = SYNC_STATE_WINDOW_HOURS,
         first_run_window_hours: int = FIRST_RUN_WINDOW_HOURS,
-    ) -> list[tuple[str, str, datetime | None, datetime | None]]:
-        """``pairs``마다 ``(provider, dataset, 마지막 성공 run 종료 시각, 창 안 첫 run 시작 시각)``.
+        budget_seconds: float = SYNC_STATE_BUDGET_SECONDS,
+    ) -> tuple[list[tuple[str, str, str, str | None]], list[SyncFreshness]]:
+        """한 scrape의 상태 gauge 원천(``latest_sync_states``)과 수집 정지 원천을 함께 읽는다.
 
-        ``ktw_sync_last_success_age_seconds``(수집 정지 경보)의 원천이다. 마지막 성공은 창 없이
-        pair마다 ``ix_weather_sync_runs_success_finished``(status='success' partial,
-        ``provider, dataset_key, finished_at DESC``) 맨 앞 한 행으로 읽는다 — run이 48시간보다
-        오래 없어도 사라지지 않는다. 첫 run은 한 번도 성공하지 못한 pair의 "켠 시각" 근사로만 쓰며,
-        최근 ``first_run_window_hours`` 안에 시작한 run을 ``ix_weather_sync_runs_started`` 범위로
-        한 번 훑어 모은다. 5초 안에 못 끝내면 취소하고, 호출부가 실패를 센다.
+        한 transaction에서 문장마다 남은 시간을 ``statement_timeout``으로 걸어, 모두 합쳐
+        ``budget_seconds``(5초) 안에 끝나거나 실패한다 — 조회가 둘이라도 scrape timeout(10초)을
+        넘지 않는다.
+
+        ``pairs``(켜진 정규 수집)마다 :class:`~kortravelweather.sync_freshness.SyncFreshness`:
+
+        - 마지막 살아 있는 run(``success``·``partial``)의 **시작** 시각. 창 없이 pair마다
+          ``ix_weather_sync_runs_alive_started`` 맨 앞 한 행이다. 시작 시각이라 긴 run(단기예보
+          최대 4시간)이 임계 여유를 먹지 않는다. partial은 수집이 돌고 있다는 뜻이다 — 실패 쪽은
+          ``KorTravelWeatherSyncFailed``가 말한다.
+        - 마지막 의도된 건너뜀(``weather_sync_skips``, credential 없는 외부 provider·중기 지역
+          target 없음). run 행을 남기지 않는 tick도 schedule이 돌았다는 증거다.
+        - 살아 있는 run·건너뜀이 ``first_run_window_hours`` 안에 없는 pair가 있을 때만, 그 창 안에서
+          시작한 첫 run(상태 무관). 없으면 이 문장은 돌지 않는다.
         """
-        if not pairs:
-            return []
-        since = kst_now() - timedelta(hours=first_run_window_hours)
+        deadline = time.monotonic() + budget_seconds
+        now = kst_now()
+        window_start = now - timedelta(hours=first_run_window_hours)
+
+        def bound(connection: Connection) -> None:
+            remaining_ms = int((deadline - time.monotonic()) * 1000)
+            if remaining_ms <= 0:
+                raise TimeoutError("sync state snapshot budget exhausted")
+            connection.execute(text(f"SET LOCAL statement_timeout = {remaining_ms}"))
+
+        providers = [provider for provider, _ in pairs]
+        datasets = [dataset for _, dataset in pairs]
         with self.engine.begin() as connection:
-            connection.execute(text("SET LOCAL statement_timeout = '5s'"))
-            rows = connection.execute(
+            bound(connection)
+            states = _latest_sync_states(connection, now - timedelta(hours=window_hours))
+            if not pairs:
+                return states, []
+            bound(connection)
+            alive_rows = connection.execute(
                 text(
                     """
-                    WITH pairs AS (
-                        SELECT p.provider, p.dataset_key
-                        FROM unnest(CAST(:providers AS varchar[]), CAST(:datasets AS varchar[]))
-                            AS p(provider, dataset_key)
-                    ),
-                    first_runs AS (
-                        SELECT provider, dataset_key, min(started_at) AS first_started_at
-                        FROM weather_sync_runs
-                        WHERE started_at >= :since
-                        GROUP BY provider, dataset_key
-                    )
                     SELECT p.provider, p.dataset_key,
                         (
-                            SELECT r.finished_at
+                            SELECT r.started_at
                             FROM weather_sync_runs AS r
                             WHERE r.provider = p.provider
                               AND r.dataset_key = p.dataset_key
-                              AND r.status = 'success'
-                            ORDER BY r.finished_at DESC
+                              AND r.status IN ('success', 'partial')
+                            ORDER BY r.started_at DESC
                             LIMIT 1
-                        ) AS last_success_at,
-                        f.first_started_at
-                    FROM pairs AS p
-                    LEFT JOIN first_runs AS f
-                      ON f.provider = p.provider AND f.dataset_key = p.dataset_key
-                    ORDER BY p.provider, p.dataset_key
+                        ) AS last_alive_at,
+                        s.skipped_at
+                    FROM unnest(CAST(:providers AS varchar[]), CAST(:datasets AS varchar[]))
+                        AS p(provider, dataset_key)
+                    LEFT JOIN weather_sync_skips AS s
+                      ON s.provider = p.provider AND s.dataset_key = p.dataset_key
                     """
                 ),
-                {
-                    "providers": [provider for provider, _ in pairs],
-                    "datasets": [dataset for _, dataset in pairs],
-                    "since": since,
-                },
+                {"providers": providers, "datasets": datasets},
             ).all()
-        return [(row[0], row[1], row[2], row[3]) for row in rows]
+            stale = []
+            for row in alive_rows:
+                alive = max((t for t in (row[2], row[3]) if t is not None), default=None)
+                if alive is None or alive < window_start:
+                    stale.append((row[0], row[1]))
+            first_runs: dict[tuple[str, str], datetime] = {}
+            if stale:
+                bound(connection)
+                first_runs = {
+                    (row[0], row[1]): row[2]
+                    for row in connection.execute(
+                        text(
+                            """
+                            SELECT r.provider, r.dataset_key, min(r.started_at)
+                            FROM weather_sync_runs AS r
+                            JOIN unnest(CAST(:providers AS varchar[]), CAST(:datasets AS varchar[]))
+                                AS p(provider, dataset_key)
+                              ON r.provider = p.provider AND r.dataset_key = p.dataset_key
+                            WHERE r.started_at >= :since
+                            GROUP BY r.provider, r.dataset_key
+                            """
+                        ),
+                        {
+                            "providers": [provider for provider, _ in stale],
+                            "datasets": [dataset for _, dataset in stale],
+                            "since": window_start,
+                        },
+                    ).all()
+                }
+        freshness = [
+            SyncFreshness(
+                provider=row[0],
+                dataset=row[1],
+                last_alive_at=row[2],
+                last_skipped_at=row[3],
+                first_run_at=first_runs.get((row[0], row[1])),
+            )
+            for row in alive_rows
+        ]
+        return states, freshness
+
+    def record_sync_skip(self, provider: str, dataset_keys: Iterable[str], reason: str) -> None:
+        """의도된 건너뜀(run 행 없이 끝난 tick)을 pair마다 한 행으로 덮어쓴다.
+
+        credential 없는 외부 provider, 중기 지역 target이 없는 중기예보처럼 "꺼진 것이지 고장이
+        아닌" 수집은 run 행을 남기지 않는다. 수집 정지 경보가 그것을 정지로 읽지 않게 schedule이
+        돌았다는 시각만 남긴다. run 행이 아니므로 export·상태 조회에는 보이지 않는다.
+        """
+        keys = sorted(set(dataset_keys))
+        if not keys:
+            return
+        with self.engine.begin() as connection:
+            connection.execute(text("SET LOCAL statement_timeout = '5s'"))
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO weather_sync_skips (provider, dataset_key, skipped_at, reason)
+                    SELECT :provider, d, :now, :reason
+                    FROM unnest(CAST(:datasets AS varchar[])) AS d
+                    ON CONFLICT (provider, dataset_key)
+                    DO UPDATE SET skipped_at = EXCLUDED.skipped_at, reason = EXCLUDED.reason
+                    """
+                ),
+                {"provider": provider, "datasets": keys, "now": kst_now(), "reason": reason[:500]},
+            )
 
     def heartbeat_sync_run(self, run_id: str) -> bool:
         """Refresh a running sync lease using an atomic status check."""

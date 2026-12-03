@@ -504,6 +504,9 @@ def _make_kma_dataset_asset(
             }
             context.add_output_metadata(skipped)
             _record_collection_outcome(context, "deferred")
+            _record_sync_skip(
+                context, repository, "python-kma-api", (dataset_key,), "mid_targets_missing"
+            )
             return skipped
         alert_targets = (
             _kma_alert_targets(repository, settings, disabled_ids) if include_alerts else None
@@ -1087,6 +1090,28 @@ def _external_targets(repository: WeatherRepository) -> list[ProviderLocation]:
     ]
 
 
+def _record_sync_skip(
+    context: AssetExecutionContext,
+    repository: Any,
+    provider: str,
+    dataset_keys: Any,
+    reason: str,
+) -> None:
+    """run 행 없이 끝나는 의도된 건너뜀을 수집 정지 경보에 알린다(best effort).
+
+    "꺼진 것이지 고장이 아닌" 수집(credential 없는 외부 provider, 중기 지역 target 없음)은 run을
+    남기지 않는다. 그대로면 ``KorTravelWeatherCollectionStalled``가 영영 울린다. 기록이 실패해도
+    건너뜀 자체는 바꾸지 않는다 — 정지 경보가 늦게 알 뿐이다.
+    """
+    record = getattr(repository, "record_sync_skip", None)
+    if not callable(record):
+        return
+    try:
+        record(provider, dataset_keys, reason)
+    except Exception as exc:
+        context.log.warning(f"수집 건너뜀 기록 실패({provider}): {type(exc).__name__}")
+
+
 def _fetch_deadline_seconds(runtime: WeatherSettings) -> float:
     """Wall-clock ceiling for a single provider call.
 
@@ -1160,6 +1185,10 @@ def _make_external_provider_asset(collection: ExternalCollection):
                     "locations_total": len(targets),
                 }
                 context.add_output_metadata(missing)
+                _record_sync_skip(
+                    context, repository, provider_key, tuple(sorted(dataset_keys)),
+                    "credential_missing",
+                )
                 return missing
             raise
         results: list[dict[str, object]] = []

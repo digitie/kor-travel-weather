@@ -14,7 +14,6 @@ from croniter import croniter
 from kortravelweather_dagster import definitions
 from kortravelweather_dagster.definitions import (
     EXTERNAL_COLLECTIONS,
-    MISSED_TICK_CATCH_UPS,
     REGIONAL_COLLECTIONS,
     SCHEDULED_EXTERNAL_COLLECTIONS,
     defs,
@@ -39,12 +38,6 @@ _KMA_AND_AIRKOREA = {
         (AIRKOREA_PROVIDER, "airkorea_station_catalog"),
         (AIRKOREA_PROVIDER, "airkorea_realtime_measurement"),
     },
-}
-#: sync run을 남기지 않는(수집이 아닌) schedule. 새 schedule은 이 목록이나 위 표 중 하나에
-#: 들어가야 한다.
-_NOT_COLLECTIONS = {
-    "daily_weather_retention",
-    "short_forecast_retention_every_ten_minutes",
 }
 
 
@@ -112,31 +105,43 @@ def test_the_stall_catalog_matches_the_regular_schedules() -> None:
 
 
 def test_every_schedule_is_either_a_collection_or_known_not_to_be_one() -> None:
-    """새 수집 schedule이 표 밖에 남지 않게 한다."""
-    collection_jobs = {
-        *{collection.job_name for collection in SCHEDULED_EXTERNAL_COLLECTIONS},
-        *{collection.job_name for collection in REGIONAL_COLLECTIONS},
-        "kma_regional_alert_events_job",
+    """새 schedule은 위 표(수집)나 아래 명시 목록(수집 아님) 중 하나에 들어가야 한다.
+
+    조용히 통과시키지 않는다: 어느 쪽에도 없는 schedule은 실패한다.
+    """
+    collections = {
+        *_KMA_AND_AIRKOREA,
+        *(schedule.name for schedule in external_weather_schedules),
+        *(schedule.name for schedule in regional_weather_schedules),
+        definitions.regional_alert_events_schedule.name,
     }
-    catch_up_jobs = {
-        _schedules()[name].job_name for name in MISSED_TICK_CATCH_UPS
+    not_collections = {
+        # sync run을 남기지 않는 job: export 사전 구성·정리, 상세 상태 Valkey 적재, 보존 정리.
+        definitions.weather_export_prebuild_schedule.name,
+        definitions.weather_export_maintenance_schedule.name,
+        *(schedule.name for schedule in definitions.DETAIL_STATE_SCHEDULES),
+        definitions.daily_weather_retention_schedule.name,
+        definitions.short_forecast_retention_schedule.name,
+        # 놓친 정규 tick 보충: 정규 schedule과 같은 job이고 간격은 정규 cron으로 잰다.
+        *(schedule.name for schedule in definitions.missed_tick_catch_up_schedules),
     }
-    unknown = []
+    assert not collections & not_collections
+    names = {schedule.name for schedule in defs.schedules}
+    assert names - collections - not_collections == set()
+    assert collections <= names
+    # 수집 아님 목록에는 sync run을 쓰는 수집 job의 정규 schedule이 끼면 안 된다(보충 제외).
+    collection_job_names = {job.name for job in definitions._COLLECTION_JOBS}
+    retention_jobs = {
+        definitions.daily_weather_retention_schedule.job_name,
+        definitions.short_forecast_retention_schedule.job_name,
+    }
+    catch_ups = {schedule.name for schedule in definitions.missed_tick_catch_up_schedules}
     for schedule in defs.schedules:
-        if schedule.name in _KMA_AND_AIRKOREA or schedule.name in _NOT_COLLECTIONS:
-            continue
-        if schedule.job_name in collection_jobs:
-            continue
-        # 놓친 tick 보충 schedule은 정규 schedule과 같은 job을 돌린다.
-        if schedule.job_name in catch_up_jobs and schedule.name not in MISSED_TICK_CATCH_UPS:
-            continue
-        # export·상세 상태처럼 수집 run 행을 남기지 않는 job.
-        if not any(
-            schedule.job_name == job.name for job in definitions._COLLECTION_JOBS
-        ):
-            continue
-        unknown.append((schedule.name, schedule.job_name))
-    assert unknown == []
+        if schedule.name in not_collections - catch_ups:
+            assert (
+                schedule.job_name not in collection_job_names
+                or schedule.job_name in retention_jobs
+            ), schedule.name
 
 
 def test_unscheduled_external_providers_are_not_watched() -> None:

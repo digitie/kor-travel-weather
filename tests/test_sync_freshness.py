@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -25,6 +26,7 @@ from kortravelweather.sync_freshness import (
     FIRST_RUN_WINDOW_HOURS,
     SCHEDULED_DATASETS,
     ScheduledDataset,
+    SyncFreshness,
     scheduled_datasets,
 )
 
@@ -33,6 +35,7 @@ TEST_DATABASE_URL = os.environ.get(
     "postgresql+psycopg://weather:weather@127.0.0.1:15432/weather_test",
 )
 NOW = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+WINDOW_START = NOW - timedelta(hours=FIRST_RUN_WINDOW_HOURS)
 
 
 def _samples(exposition: bytes, metric: str) -> dict[tuple[str, str], float]:
@@ -47,10 +50,20 @@ def _samples(exposition: bytes, metric: str) -> dict[tuple[str, str], float]:
     return found
 
 
+def _row(
+    provider: str,
+    dataset: str,
+    alive: datetime | None = None,
+    skipped: datetime | None = None,
+    first: datetime | None = None,
+) -> SyncFreshness:
+    return SyncFreshness(provider, dataset, alive, skipped, first)
+
+
 # --- 표 ---------------------------------------------------------------------------------------
 
 
-def test_thresholds_are_three_intervals_with_a_thirty_minute_floor() -> None:
+def test_thresholds_are_three_intervals_with_a_ninety_minute_floor() -> None:
     by_pair = {(entry.provider, entry.dataset): entry for entry in SCHEDULED_DATASETS}
     assert len(by_pair) == len(SCHEDULED_DATASETS), "한 pair가 두 번 있다"
     nowcast = by_pair[("python-kma-api", "kma_ultra_short_nowcast")]
@@ -58,14 +71,14 @@ def test_thresholds_are_three_intervals_with_a_thirty_minute_floor() -> None:
     assert by_pair[("weatherapi", "weatherapi_current")].stall_threshold_seconds == 9 * 3600
     assert by_pair[("python-krforest-api", "krforest_dust")].stall_threshold_seconds == 36 * 3600
     assert by_pair[("python-kma-api", "kma_mid_forecast")].stall_threshold_seconds == 72 * 3600
-    # 5분 주기는 15분이 아니라 하한 30분.
+    # 5분 주기는 15분이 아니라 하한 90분(daemon CPU 포화로 tick이 35~90분 빈다).
     assert by_pair[
         ("python-kma-api", "kma_regional_alert_events")
-    ].stall_threshold_seconds == 1800
+    ].stall_threshold_seconds == 5400
 
 
-def test_the_first_run_window_outlasts_every_threshold() -> None:
-    """한 번도 성공 못 한 수집의 첫 run을 찾는 창이 임계보다 짧으면 나이가 임계에 못 닿는다."""
+def test_the_window_outlasts_every_threshold() -> None:
+    """창이 임계보다 짧으면 정지가 임계에 닿기 전에 "켠 시각" 기준으로 바뀐다."""
     longest = max(entry.stall_threshold_seconds for entry in SCHEDULED_DATASETS)
     assert longest < FIRST_RUN_WINDOW_HOURS * 3600
 
@@ -93,55 +106,81 @@ def test_only_enabled_providers_are_watched() -> None:
 # --- exposition -------------------------------------------------------------------------------
 
 
-def test_age_is_since_the_last_success_or_since_enable() -> None:
+def _ages(scheduled: tuple[ScheduledDataset, ...], rows: list[SyncFreshness]) -> dict[Any, float]:
+    exposition = sync_freshness_exposition(
+        scheduled, rows, now=NOW, window_start=WINDOW_START,
+        observed_since=NOW - timedelta(hours=2),
+    )
+    return _samples(exposition, "ktw_sync_last_success_age_seconds")
+
+
+def test_age_is_since_the_last_alive_start_or_skip_or_since_enable() -> None:
     scheduled = (
         ScheduledDataset("weatherapi", "weatherapi_current", 3 * 3600),
+        ScheduledDataset("openweathermap", "openweathermap_current", 3 * 3600),
         ScheduledDataset("python-kma-api", "kma_regional_alert_events", 300),
         ScheduledDataset("python-krforest-api", "krforest_dust", 12 * 3600),
         ScheduledDataset("python-kma-api", "kma_mid_forecast", 24 * 3600),
+        ScheduledDataset("python-kma-api", "kma_short_forecast", 3 * 3600),
     )
-    observed_since = NOW - timedelta(hours=2)
     rows = [
-        # 사흘 전 성공 — 48시간 창 밖이어도 나이가 이어진다.
-        ("weatherapi", "weatherapi_current", NOW - timedelta(days=3), NOW - timedelta(days=6)),
-        # 성공 없이 실패만, 첫 run이 API 시작보다 이르다 → 첫 run부터.
-        ("python-kma-api", "kma_regional_alert_events", None, NOW - timedelta(hours=5)),
+        # 사흘 전 살아 있던 run — 48시간 상태 창 밖이어도 나이가 이어진다.
+        _row("weatherapi", "weatherapi_current", alive=NOW - timedelta(days=3)),
+        # credential 없음: run은 없고 건너뜀만 — 건너뜀부터.
+        _row("openweathermap", "openweathermap_current", skipped=NOW - timedelta(minutes=40)),
+        # 살아 있던 적 없이 실패만, 첫 run이 API 시작보다 이르다 → 첫 run부터.
+        _row("python-kma-api", "kma_regional_alert_events", first=NOW - timedelta(hours=5)),
         # run이 하나도 없다 → API 시작부터.
-        ("python-krforest-api", "krforest_dust", None, None),
+        _row("python-krforest-api", "krforest_dust"),
         # 첫 run이 API 시작보다 늦다 → API 시작부터(켠 시각에 더 가깝다).
-        ("python-kma-api", "kma_mid_forecast", None, NOW - timedelta(minutes=30)),
+        _row("python-kma-api", "kma_mid_forecast", first=NOW - timedelta(minutes=30)),
+        # 오래된 건너뜀보다 최근 run 시작이 나중이면 그쪽.
+        _row(
+            "python-kma-api", "kma_short_forecast",
+            alive=NOW - timedelta(hours=1), skipped=NOW - timedelta(hours=4),
+        ),
     ]
-    exposition = sync_freshness_exposition(
-        scheduled, rows, now=NOW, observed_since=observed_since
-    )
-    ages = _samples(exposition, "ktw_sync_last_success_age_seconds")
-    thresholds = _samples(exposition, "ktw_sync_stall_threshold_seconds")
-    assert ages == {
+    assert _ages(scheduled, rows) == {
         ("weatherapi", "weatherapi_current"): 3 * 86400.0,
+        ("openweathermap", "openweathermap_current"): 2400.0,
         ("python-kma-api", "kma_regional_alert_events"): 5 * 3600.0,
         ("python-krforest-api", "krforest_dust"): 2 * 3600.0,
         ("python-kma-api", "kma_mid_forecast"): 2 * 3600.0,
+        ("python-kma-api", "kma_short_forecast"): 3600.0,
     }
-    assert thresholds == {
-        ("weatherapi", "weatherapi_current"): 32400.0,
-        ("python-kma-api", "kma_regional_alert_events"): 1800.0,
-        ("python-krforest-api", "krforest_dust"): 129600.0,
+
+
+def test_a_re_enabled_provider_counts_from_enable_not_from_its_old_success() -> None:
+    """몇 주 꺼졌다 다시 켠 provider: 창 밖의 옛 성공으로 세면 켜자마자 울린다."""
+    scheduled = (ScheduledDataset("open_meteo", "open_meteo_current", 3 * 3600),)
+    old = WINDOW_START - timedelta(days=14)
+    # 창 안에 run이 없다 → API 시작부터.
+    assert _ages(scheduled, [_row("open_meteo", "open_meteo_current", alive=old)]) == {
+        ("open_meteo", "open_meteo_current"): 7200.0
+    }
+    # 다시 켠 뒤 실패만 이어진다 → 창 안 첫 run부터(API 시작보다 이르면).
+    rows = [_row("open_meteo", "open_meteo_current", alive=old, first=NOW - timedelta(hours=10))]
+    assert _ages(scheduled, rows) == {("open_meteo", "open_meteo_current"): 36000.0}
+
+
+def test_thresholds_are_exported_with_the_ages() -> None:
+    scheduled = (
+        ScheduledDataset("python-kma-api", "kma_regional_alert_events", 300),
+        ScheduledDataset("python-kma-api", "kma_mid_forecast", 24 * 3600),
+    )
+    exposition = sync_freshness_exposition(
+        scheduled, [], now=NOW, window_start=WINDOW_START, observed_since=NOW
+    )
+    assert _samples(exposition, "ktw_sync_stall_threshold_seconds") == {
+        ("python-kma-api", "kma_regional_alert_events"): 5400.0,
         ("python-kma-api", "kma_mid_forecast"): 259200.0,
     }
 
 
-def test_a_pair_missing_from_the_read_is_treated_as_never_run() -> None:
-    scheduled = (ScheduledDataset("open_meteo", "open_meteo_current", 3 * 3600),)
-    exposition = sync_freshness_exposition(
-        scheduled, [], now=NOW, observed_since=NOW - timedelta(minutes=10)
-    )
-    assert _samples(exposition, "ktw_sync_last_success_age_seconds") == {
-        ("open_meteo", "open_meteo_current"): 600.0
-    }
-
-
 def test_no_watched_pairs_exports_no_series() -> None:
-    exposition = sync_freshness_exposition((), [], now=NOW, observed_since=NOW).decode()
+    exposition = sync_freshness_exposition(
+        (), [], now=NOW, window_start=WINDOW_START, observed_since=NOW
+    ).decode()
     assert "ktw_sync_last_success_age_seconds{" not in exposition
     assert "ktw_sync_stall_threshold_seconds{" not in exposition
 
@@ -149,8 +188,17 @@ def test_no_watched_pairs_exports_no_series() -> None:
 # --- repository (PostgreSQL) ------------------------------------------------------------------
 
 
-def _finished_run(
-    repository: WeatherRepository, provider: str, dataset: str, status: str, hours_ago: float
+def _repository() -> WeatherRepository:
+    repository = WeatherRepository(TEST_DATABASE_URL)
+    repository.create_schema()
+    with repository.engine.begin() as connection:
+        connection.execute(text("TRUNCATE weather_sync_skips"))
+    return repository
+
+
+def _run(
+    repository: WeatherRepository, provider: str, dataset: str, status: str, hours_ago: float,
+    *, minutes: float = 1,
 ) -> str:
     run = repository.start_sync_run(provider=provider, dataset_key=dataset)
     repository.finish_sync_run(run.run_id, status=status, error=None)
@@ -158,72 +206,111 @@ def _finished_run(
         connection.execute(
             text(
                 "UPDATE weather_sync_runs SET started_at = now() - make_interval(secs => :s), "
-                "finished_at = now() - make_interval(secs => :s) + interval '1 minute' "
+                "finished_at = now() - make_interval(secs => :s) + make_interval(mins => :m) "
                 "WHERE run_id = :run_id"
             ),
-            {"s": hours_ago * 3600, "run_id": run.run_id},
+            {"s": hours_ago * 3600, "m": minutes, "run_id": run.run_id},
         )
     return run.run_id
 
 
-def test_sync_freshness_reads_the_last_success_without_a_window() -> None:
-    repository = WeatherRepository(TEST_DATABASE_URL)
-    repository.create_schema()
-    # 지역 원천: 닷새 전 성공 뒤 실패만(48시간 상태 창 밖으로 성공이 밀려났다).
-    _finished_run(repository, "python-krforest-api", "krforest_dust", "success", 120)
-    _finished_run(repository, "python-krforest-api", "krforest_dust", "success", 121)
-    _finished_run(repository, "python-krforest-api", "krforest_dust", "failed", 2)
-    # 한 번도 성공 못 한 수집: 실패 둘(창 안), 더 오래된 하나는 창 밖.
-    _finished_run(repository, "open_meteo", "open_meteo_current", "failed", 10)
-    _finished_run(repository, "open_meteo", "open_meteo_current", "partial", 3)
-    _finished_run(
-        repository, "open_meteo", "open_meteo_current", "failed", FIRST_RUN_WINDOW_HOURS + 5
-    )
-    # 다른 dataset의 성공은 섞이지 않는다.
-    _finished_run(repository, "open_meteo", "open_meteo_forecast", "success", 1)
+def _hours_ago(moment: datetime | None) -> float:
+    assert moment is not None
+    return (datetime.now(UTC) - moment).total_seconds() / 3600
 
-    rows = repository.sync_freshness(
-        [
-            ("python-krforest-api", "krforest_dust"),
-            ("open_meteo", "open_meteo_current"),
-            ("weatherapi", "weatherapi_current"),
-        ]
-    )
-    by_pair = {(provider, dataset): (success, first) for provider, dataset, success, first in rows}
-    assert set(by_pair) == {
+
+def test_snapshot_reads_alive_runs_skips_and_first_runs() -> None:
+    repository = _repository()
+    # 지역 원천: 닷새 전 성공 뒤 실패만(48시간 상태 창 밖으로 성공이 밀려났다).
+    _run(repository, "python-krforest-api", "krforest_dust", "success", 120)
+    _run(repository, "python-krforest-api", "krforest_dust", "success", 121)
+    _run(repository, "python-krforest-api", "krforest_dust", "failed", 2)
+    # partial도 살아 있다. 시작 시각을 쓴다(4시간 걸린 run이 여유를 먹지 않는다).
+    _run(repository, "python-kma-api", "kma_short_forecast", "success", 9, minutes=10)
+    _run(repository, "python-kma-api", "kma_short_forecast", "partial", 5, minutes=236)
+    _run(repository, "python-kma-api", "kma_short_forecast", "failed", 1)
+    # 살아 있던 적 없음: 실패 둘(창 안), 더 오래된 하나는 창 밖.
+    _run(repository, "open_meteo", "open_meteo_current", "failed", 10)
+    _run(repository, "open_meteo", "open_meteo_current", "cancelled", 3)
+    _run(repository, "open_meteo", "open_meteo_current", "failed", FIRST_RUN_WINDOW_HOURS + 5)
+    # 다른 dataset의 성공은 섞이지 않는다.
+    _run(repository, "open_meteo", "open_meteo_forecast", "success", 1)
+    # credential 없는 provider: run 없이 건너뜀만(두 번째가 덮어쓴다).
+    repository.record_sync_skip("weatherapi", ["weatherapi_current"], "credential_missing")
+    repository.record_sync_skip("weatherapi", ["weatherapi_current"], "credential_missing")
+
+    pairs = [
         ("python-krforest-api", "krforest_dust"),
+        ("python-kma-api", "kma_short_forecast"),
         ("open_meteo", "open_meteo_current"),
         ("weatherapi", "weatherapi_current"),
-    }
-    now = datetime.now(UTC)
-    success, _ = by_pair[("python-krforest-api", "krforest_dust")]
-    assert success is not None
-    assert abs((now - success).total_seconds() - (120 * 3600 - 60)) < 120
-    success, first = by_pair[("open_meteo", "open_meteo_current")]
-    assert success is None
-    assert first is not None
-    assert abs((now - first).total_seconds() - 10 * 3600) < 120
-    assert by_pair[("weatherapi", "weatherapi_current")] == (None, None)
-    assert repository.sync_freshness([]) == []
+        ("openweathermap", "openweathermap_current"),
+    ]
+    states, freshness = repository.sync_state_snapshot(pairs)
+    by_pair = {(row.provider, row.dataset): row for row in freshness}
+    assert set(by_pair) == set(pairs)
+    dust = by_pair[("python-krforest-api", "krforest_dust")]
+    assert abs(_hours_ago(dust.last_alive_at) - 120) < 0.05
+    assert dust.first_run_at is None, "창 안에 살아 있던 때가 있으면 첫 run은 읽지 않는다"
+    short = by_pair[("python-kma-api", "kma_short_forecast")]
+    assert abs(_hours_ago(short.last_alive_at) - 5) < 0.05
+    assert short.first_run_at is None
+    never = by_pair[("open_meteo", "open_meteo_current")]
+    assert never.last_alive_at is None
+    assert abs(_hours_ago(never.first_run_at) - 10) < 0.05
+    skipped = by_pair[("weatherapi", "weatherapi_current")]
+    assert skipped.last_alive_at is None
+    assert _hours_ago(skipped.last_skipped_at) < 0.05
+    assert by_pair[("openweathermap", "openweathermap_current")] == SyncFreshness(
+        "openweathermap", "openweathermap_current", None, None, None
+    )
+    # 상태 gauge 원천도 같은 호출에서 온다(48시간 창).
+    assert ("python-krforest-api", "krforest_dust", "failed", None) in states
+    assert repository.sync_state_snapshot([])[1] == []
 
 
-def test_the_last_success_lookup_uses_the_success_index() -> None:
+def test_snapshot_skips_the_first_run_scan_when_every_pair_is_alive() -> None:
+    repository = _repository()
+    _run(repository, "open_meteo", "open_meteo_current", "success", 1)
+    statements: list[str] = []
+    from sqlalchemy import event
+
+    def record(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
+        statements.append(statement)
+
+    event.listen(repository.engine, "before_cursor_execute", record)
+    try:
+        repository.sync_state_snapshot([("open_meteo", "open_meteo_current")])
+    finally:
+        event.remove(repository.engine, "before_cursor_execute", record)
+    assert not [statement for statement in statements if "min(r.started_at)" in statement]
+    timeouts = [statement for statement in statements if "statement_timeout" in statement]
+    assert len(timeouts) == 2, "문장마다 남은 예산을 다시 건다"
+
+
+def test_snapshot_shares_one_budget() -> None:
+    """예산을 다 쓰면 다음 문장을 시작하지 않는다 — 두 조회가 5초씩 10초를 쓰지 않는다."""
+    repository = _repository()
+    with pytest.raises(TimeoutError):
+        repository.sync_state_snapshot([("open_meteo", "open_meteo_current")], budget_seconds=0)
+
+
+def test_the_alive_lookup_uses_its_partial_index() -> None:
     """scrape마다 도는 조회다 — pair마다 partial index 맨 앞 한 행만 읽어야 한다."""
-    repository = WeatherRepository(TEST_DATABASE_URL)
-    repository.create_schema()
+    repository = _repository()
     with repository.engine.begin() as connection:
         connection.execute(text("SET LOCAL enable_seqscan = off"))
         plan = "\n".join(
             row[0]
             for row in connection.execute(
                 text(
-                    "EXPLAIN SELECT r.finished_at FROM weather_sync_runs AS r "
+                    "EXPLAIN SELECT r.started_at FROM weather_sync_runs AS r "
                     "WHERE r.provider = 'weatherapi' AND r.dataset_key = 'weatherapi_current' "
-                    "AND r.status = 'success' ORDER BY r.finished_at DESC LIMIT 1"
+                    "AND r.status IN ('success', 'partial') ORDER BY r.started_at DESC LIMIT 1"
                 )
             )
         )
-    assert "ix_weather_sync_runs_success_finished" in plan, plan
+    assert "ix_weather_sync_runs_alive_started" in plan, plan
     assert "Sort" not in plan, plan
 
 
@@ -246,12 +333,14 @@ def _metrics_client(repository: Any, providers: list[str]) -> tuple[TestClient, 
 def test_metrics_exports_freshness_for_enabled_scheduled_pairs_only() -> None:
     asked: list[list[tuple[str, str]]] = []
 
-    def freshness(pairs: list[tuple[str, str]]) -> list[Any]:
+    def snapshot(pairs: list[tuple[str, str]]) -> Any:
         asked.append(list(pairs))
-        return [("open_meteo", "open_meteo_current", datetime.now(UTC) - timedelta(hours=1), None)]
+        alive = datetime.now(UTC) - timedelta(hours=1)
+        return [], [_row("open_meteo", "open_meteo_current", alive=alive)]
 
-    repository = SimpleNamespace(latest_sync_states=lambda: [], sync_freshness=freshness)
-    client, token = _metrics_client(repository, ["open_meteo", "tomorrow_io"])
+    client, token = _metrics_client(
+        SimpleNamespace(sync_state_snapshot=snapshot), ["open_meteo", "tomorrow_io"]
+    )
     scraped = client.get("/metrics", headers={"authorization": f"Bearer {token}"})
     assert scraped.status_code == 200
     assert asked == [[("open_meteo", "open_meteo_current"), ("open_meteo", "open_meteo_forecast")]]
@@ -262,27 +351,46 @@ def test_metrics_exports_freshness_for_enabled_scheduled_pairs_only() -> None:
         ("open_meteo", "open_meteo_forecast"),
     }
     assert 3500 < ages[("open_meteo", "open_meteo_current")] < 3700
-    # 꺼진 KMA·schedule 없는 tomorrow_io는 없다.
-    assert "kma_" not in scraped.text.split("ktw_sync_last_success_age_seconds", 1)[1].split(
-        "# HELP", 1
-    )[0]
+    assert "ktw_sync_state_pairs 0.0" in scraped.text
 
 
-def test_a_failed_freshness_read_drops_the_sync_state_sample_too() -> None:
-    """조회 하나가 실패하면 상태·나이 sample이 모두 빠져 SyncStateUnknown 하나가 잡는다."""
+def test_a_failed_snapshot_drops_every_sync_sample() -> None:
+    """조회가 실패하면 상태·나이 sample이 모두 빠져 SyncStateUnknown 하나가 잡는다."""
 
     def broken(_pairs: Any) -> Any:
-        raise RuntimeError("statement timeout")
+        raise TimeoutError("sync state snapshot budget exhausted")
 
-    repository = SimpleNamespace(
-        latest_sync_states=lambda: [("open_meteo", "open_meteo_current", "success", None)],
-        sync_freshness=broken,
-    )
-    client, token = _metrics_client(repository, ["open_meteo"])
+    client, token = _metrics_client(SimpleNamespace(sync_state_snapshot=broken), ["open_meteo"])
     scraped = client.get("/metrics", headers={"authorization": f"Bearer {token}"})
     assert scraped.status_code == 200
     assert "ktw_sync_state_pairs " not in scraped.text
     assert "ktw_sync_last_success_age_seconds{" not in scraped.text
+
+
+# --- Dagster 건너뜀 기록 -----------------------------------------------------------------------
+
+
+def test_skip_recording_is_best_effort() -> None:
+    from kortravelweather_dagster.definitions import _record_sync_skip
+
+    warnings: list[str] = []
+    context = SimpleNamespace(log=SimpleNamespace(warning=warnings.append))
+    recorded: list[Any] = []
+    _record_sync_skip(
+        context, SimpleNamespace(record_sync_skip=lambda *a: recorded.append(a)),
+        "weatherapi", ("weatherapi_current",), "credential_missing",
+    )
+    assert recorded == [("weatherapi", ("weatherapi_current",), "credential_missing")]
+
+    def broken(*_: Any) -> None:
+        raise RuntimeError("db down")
+
+    _record_sync_skip(
+        context, SimpleNamespace(record_sync_skip=broken), "weatherapi", ("x",), "r"
+    )
+    assert warnings and "RuntimeError" in warnings[0]
+    # repository double without the method: nothing happens.
+    _record_sync_skip(context, object(), "weatherapi", ("x",), "r")
 
 
 # --- 청정넷 형식 변경 경고 → metric -------------------------------------------------------------
@@ -424,3 +532,48 @@ def test_a_dust_fetch_with_a_vanished_value_key_succeeds_and_counts_the_drift(
     )
     assert stations and recent, "warn 모드라 run은 성공한다"
     assert _drift_count() == before + 1
+
+
+def test_raise_mode_errors_are_not_counted_twice() -> None:
+    """raise 모드는 ERROR를 남기고 예외를 낸다 — 그 실패는 run 실패 경로가 센다."""
+    from kortravelweather.providers.krforest_dust import counting_dust_schema_drift
+
+    before = _drift_count()
+    with counting_dust_schema_drift() as counter:
+        logging.getLogger("krforest").error(
+            "krforest forest_dust_measurements schema drift: no key for declared fields (x) "
+            "in any of 3 rows"
+        )
+    assert counter.count == 0
+    assert _drift_count() == before
+
+
+def test_overlapping_dust_fetches_count_each_warning_once() -> None:
+    from kortravelweather.providers.krforest_dust import counting_dust_schema_drift
+
+    logger = logging.getLogger("krforest")
+    handlers_before = list(logger.handlers)
+    inside = threading.Barrier(2)
+    release = threading.Event()
+
+    def fetch() -> None:
+        with counting_dust_schema_drift():
+            inside.wait(timeout=5)
+            release.wait(timeout=5)
+
+    before = _drift_count()
+    threads = [threading.Thread(target=fetch) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    with counting_dust_schema_drift():
+        # 둘 다 들어온 뒤: handler는 하나다.
+        assert len(logger.handlers) == len(handlers_before) + 1
+        logger.warning(
+            "krforest forest_dust_measurements schema drift: no key for declared fields (x) "
+            "in any of 3 rows"
+        )
+    release.set()
+    for thread in threads:
+        thread.join(timeout=5)
+    assert _drift_count() == before + 1
+    assert logger.handlers == handlers_before
