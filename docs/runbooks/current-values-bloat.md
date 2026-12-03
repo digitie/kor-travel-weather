@@ -1,6 +1,8 @@
 # `weather_current_values` 색인 비대 정리 runbook
 
 운영자 단계다. 코드 배포·migration이 하지 않는다. 언제 하는지·무엇을 확인하는지·되돌리는 법을 적는다.
+**효과는 오래가지 않는다**(아래 "다시 부푸는 속도") — 근본 해결은 색인 수를 줄이는 것이고, 이
+runbook은 그 결정 전까지의 완화다.
 
 ## 왜
 
@@ -12,7 +14,7 @@ vacuum이 지울 때까지 남는다. 그래서 heap보다 색인이 먼저 부�
 
 | | 값 |
 | --- | --- |
-| 살아 있는 행 | 740만 |
+| 살아 있는 행 | 750만 |
 | heap | 1.9 GB(행당 약 270 B — 정상) |
 | 색인 12개 합 | **20 GB** |
 | 같은 모양 합성 자료로 새로 지은 색인(행 수 비례 환산) | 약 6.7 GB |
@@ -29,32 +31,88 @@ vacuum이 지울 때까지 남는다. 그래서 heap보다 색인이 먼저 부�
 heap은 정상이라 **`VACUUM FULL`·`pg_repack`은 필요 없다**(둘 다 표 전체를 다시 쓰고, `VACUUM FULL`은
 그동안 읽기·쓰기를 모두 막는다. `pg_repack` 확장은 설치돼 있지도 않다). 색인만 다시 짓는다.
 
+## 다시 부푸는 속도 — 기대치
+
+- `known_at_value`는 새로 지은 뒤 약 2.25일 만에 576 MB → 1.34 GB가 됐다(측정).
+- `location_current`는 이미 정상 상태(steady state)다: 566,388 page 중 25~32%가 재사용 가능한 빈
+  공간이다. 다시 지으면 줄지만 같은 쓰기 패턴이면 그 상태로 돌아간다.
+- 그래서 **이득은 며칠~2주 안에 대부분 사라진다**고 본다. 아래 "확인"의 48시간·7일 재측정으로
+  실제 속도를 남긴다.
+- 근본 해결은 **색인 수를 줄이는 것**이다 — 0049가 하나(2.9 GB)를 지웠고, 남은 후보는 "결정할 것"의
+  제공처 전용 색인 셋(3.7 GB, 소유자 결정 대기)이다.
+
 ## 무엇을
 
-`REINDEX INDEX CONCURRENTLY` — 쓰기·읽기를 막지 않고 새 색인을 지은 뒤 바꿔 끼운다. 한 번에 하나씩.
+`REINDEX INDEX CONCURRENTLY` — 읽기·쓰기를 막지 않고 새 색인을 지은 뒤 바꿔 끼운다. **창 하나에 큰
+색인 하나**.
 
 순서(큰 비대·잦은 쓰기 먼저):
 
 1. `ix_weather_current_values_location_current`
-2. `uq_weather_current_values_logical_point`
-3. `ix_weather_current_values_location_target`
-4. `weather_current_values_pkey`
-5. `ix_weather_current_values_known_at_value`
-6. `ix_weather_current_values_marker_forecast`
-7. 나머지(`marker_current`·`alert_lookup`·`marker_provider_*`·`provider_marker`)
+2. `ix_weather_current_values_location_target`
+3. `ix_weather_current_values_known_at_value`
+4. `ix_weather_current_values_marker_forecast`
+5. 나머지 작은 색인(`marker_current`·`alert_lookup`·`marker_provider_*`·`provider_marker`)
+6. **`uq_weather_current_values_logical_point`·`weather_current_values_pkey`는 수집을 멈춘 drain 창에서만**
+   (아래 "unique 색인").
 
 migration 0049 뒤라면 `ix_weather_current_values_location_style_target`(2.9 GB, `idx_scan` 0)은 이미
 없다 — 다시 짓지 않는다.
 
-## 언제
+### unique 색인(`uq_..._logical_point`·`pkey`)
 
-- **디스크**: 짓는 동안 그 색인 크기만큼 더 필요하다(새 색인은 비대 전 크기라 원래보다 작다). 가장 큰
-  `location_current`도 2 GB 안팎이면 된다. 시작 전 `df -h`로 PG 볼륨 여유가 10 GB 이상인지 본다.
-- **시간대**: 단기예보 run(약 3시간마다 2시간)과 겹치지 않는 창이 가장 좋다. `CONCURRENTLY`는 쓰기를
-  막지 않지만 표를 두 번 훑고 끝에서 열린 transaction이 끝나기를 기다린다. 겹치면 둘 다 느려질 뿐
-  틀리지는 않는다. 진행 중 run은 `SELECT dataset_key, started_at FROM weather_sync_runs WHERE
-  status = 'running'`.
-- **예상 시간**: odroid(eMMC·CPU 포화)에서 색인 하나에 수 분~수십 분. 처음 하나로 재고 나머지를 정한다.
+포인터 upsert는 `INSERT ... ON CONFLICT ON CONSTRAINT uq_weather_current_values_logical_point`다.
+`REINDEX CONCURRENTLY`가 그 arbiter 색인을 바꿔 끼우는 동안 동시에 도는 `ON CONFLICT`와 경합할 수
+있다(PostgreSQL minor 버전에 따라 고쳐진 버그가 있다). 그래서 이 둘은 `docs/runbooks/odroid-deploy-drain.md`의
+drain처럼 **weather 수집을 모두 멈추고 active run이 0일 때만** 다시 짓는다. 시작 전에
+`SELECT version();`으로 PostgreSQL minor 버전을 기록한다.
+
+## 언제 — 금지 시간과 창
+
+시각은 KST.
+
+**하지 않는다:**
+
+- **01:30~05:00**: 매일 이력 정리(`daily_weather_retention`)와 그 backfill이 `weather_values`에 ACCESS
+  EXCLUSIVE를 잡은 뒤 `weather_current_values`에 충돌하는 lock을 요청한다. 그 사이에 REINDEX가 끼면
+  수집이 멈춘다. 꼭 이 시간에 해야 하면 `daily_weather_retention`과 그 backfill schedule을 먼저 멈춘다.
+- **05:45~07:00**도 피한다.
+- 배포 drain, Manager의 weather DB dump, codex `apply-when-ready`·`codex-*` timer와 겹치지 않게 한다.
+  시작 전 확인:
+  - odroid `systemctl list-timers --all | grep -E 'codex-|apply-when-ready'` — 창 안에 도는 timer가 없는지
+  - `SELECT pid, application_name, query_start FROM pg_stat_activity WHERE datname = 'kor_travel_weather'
+    AND (application_name ILIKE '%dump%' OR query ILIKE 'COPY%TO STDOUT%');` — 0행
+
+**창(단기예보 run 사이, 평균 120분·최대 156분):** 약 **22:20~23:15, 10:35~11:15, 16:00~17:15**.
+
+- 매시 관측·실황(observation·nowcast) schedule은 **멈추지 않는다**(놓친 시각은 다시 받을 수 없다).
+- 단기예보는 멈춰도 된다(+1시간·+2시간 backfill이 있다).
+- 수집과 겹치는 동안은 `SET max_parallel_maintenance_workers = 0`(병렬 worker가 수집 CPU를 빼앗지 않게).
+- **예상 시간**: 큰 색인 하나에 10~30분(A55, load 약 12.6). 첫 번째로 재고 나머지 일정을 정한다.
+
+**디스크**: PGDATA는 NVMe `/mnt/media/kor-travel/pg/pgdata`이고 media·geo와 같은 볼륨이다(2026-12-03 95%
+사용, 약 52 GB 남음). 짓는 동안 새 색인 크기만큼(가장 큰 `location_current`도 새로 지으면 2 GB 안팎)
+더 쓰고, 정렬이 넘치면 같은 볼륨에 임시 파일을 쓴다(`temp_tablespaces`가 비어 있다). 시작 전:
+
+```bash
+df -h /mnt/media/kor-travel/pg/pgdata   # 10 GB 이상 남았는지
+```
+
+## 시작 전 점검
+
+```sql
+-- 이 표에 autovacuum이 돌고 있으면 기다린다: REINDEX가 시작되면 그 vacuum은 취소되고 13~33분 치
+-- 일을 잃는다. REINDEX 동안 이 표의 autovacuum은 건너뛰고, REINDEX의 snapshot은 다른 표의
+-- vacuum(xmin)도 붙잡는다 — 긴 REINDEX를 한 창에 몰지 않는 이유다.
+SELECT pid, phase, heap_blks_scanned, heap_blks_total FROM pg_stat_progress_vacuum
+WHERE relid = 'weather_current_values'::regclass;
+
+-- 앞선 실패가 남긴 INVALID 색인이 없는지(아래 "실패했을 때")
+SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+WHERE i.indrelid = 'weather_current_values'::regclass AND NOT i.indisvalid;
+
+SELECT version();
+```
 
 ## 어떻게
 
@@ -62,54 +120,71 @@ migration 0049 뒤라면 `ix_weather_current_values_location_style_target`(2.9 G
 `kor_travel_weather`). 세션마다:
 
 ```sql
-SET statement_timeout = 0;          -- REINDEX가 한 문장이다
-SET lock_timeout = '5s';            -- 끝의 짧은 잠금이 오래 막히면 포기한다
-SET maintenance_work_mem = '256MB'; -- 기존 서버 값과 같다. 더 키우지 않는다(RAM 7 GB)
+SET statement_timeout = 0;                  -- REINDEX가 한 문장이다
+SET lock_timeout = 0;                       -- 아래 설명
+SET maintenance_work_mem = '256MB';         -- 기존 서버 값과 같다. 더 키우지 않는다(RAM 7 GB)
+SET max_parallel_maintenance_workers = 0;   -- 수집과 겹치는 창이면
 
 SELECT pg_size_pretty(pg_relation_size('ix_weather_current_values_location_current'));
 REINDEX INDEX CONCURRENTLY ix_weather_current_values_location_current;
 SELECT pg_size_pretty(pg_relation_size('ix_weather_current_values_location_current'));
 ```
 
-진행: 다른 세션에서 `SELECT phase, blocks_done, blocks_total, tuples_done, tuples_total FROM
-pg_stat_progress_create_index;`
+`REINDEX CONCURRENTLY`가 표에 잡는 lock은 SHARE UPDATE EXCLUSIVE뿐이고 DML(수집의 INSERT·UPDATE·
+DELETE)을 막지 않는다. 단계 사이의 기다림은 그 단계 전부터 열린 transaction이 끝나기를 기다리는
+virtualxid 대기인데, 이것도 `lock_timeout`을 받는다 — 짧게 두면 운영 수집(문장 하나 최대 300초) 중에
+거의 늘 INVALID로 끝난다. 그래서 `lock_timeout = 0`(또는 수 분)으로 두고 아래로 지켜본다.
+
+진행·막힘(다른 세션):
+
+```sql
+SELECT pid, phase, blocks_done, blocks_total, tuples_done, tuples_total, lockers_done, lockers_total
+FROM pg_stat_progress_create_index;
+-- "waiting for ..." phase가 오래 가면 무엇을 기다리는지
+SELECT pid, pg_blocking_pids(pid), wait_event_type, wait_event, state, left(query, 80)
+FROM pg_stat_activity WHERE datname = 'kor_travel_weather' AND cardinality(pg_blocking_pids(pid)) > 0;
+```
 
 ### 실패했을 때
 
-`lock_timeout`·취소·연결 끊김으로 멈추면 `_ccnew`(새로 짓던 것)나 `_ccold`(바꿔 끼운 뒤 지울 옛것)
-이름의 **INVALID 색인**이 남는다. 쓰기마다 유지 비용이 들므로 지운다.
+취소·연결 끊김으로 멈추면 `_ccnew`(새로 짓던 것)나 `_ccold`(바꿔 끼운 뒤 지울 옛것) 이름의
+**INVALID 색인**이 남는다(번호가 붙을 수 있다: `_ccnew1` …). 쓰기마다 유지 비용이 들므로 **조회 결과에
+나온 것 전부**를 지운다.
 
 ```sql
-SELECT c.relname, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
-WHERE i.indrelid = 'weather_current_values'::regclass AND NOT i.indisvalid;
-DROP INDEX CONCURRENTLY IF EXISTS ix_weather_current_values_location_current_ccnew;
+SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+WHERE i.indrelid = 'weather_current_values'::regclass AND NOT i.indisvalid
+  AND c.relname ~ '_cc(new|old)[0-9]*$';
+-- 위 결과마다
+DROP INDEX CONCURRENTLY IF EXISTS <relname>;
 ```
 
 원래 이름의 색인은 그대로 유효하다. 다시 `REINDEX INDEX CONCURRENTLY`하면 된다.
 
 ## 확인
 
-전후로 같은 조회를 남긴다(읽기 전용):
+전, 직후, **48시간 뒤, 7일 뒤**에 같은 조회를 남긴다(읽기 전용):
 
 ```sql
-SELECT indexrelname, pg_size_pretty(pg_relation_size(indexrelid)), idx_scan
-FROM pg_stat_user_indexes WHERE relname = 'weather_current_values' ORDER BY 2 DESC;
+SELECT indexrelname, pg_size_pretty(pg_relation_size(indexrelid)) AS size, idx_scan
+FROM pg_stat_user_indexes WHERE relname = 'weather_current_values'
+ORDER BY pg_relation_size(indexrelid) DESC;
 SELECT pg_size_pretty(pg_indexes_size('weather_current_values'));
 ```
 
 효과는 공용 PG `pg_stat_statements`(kor_travel_geo DB의 `x_extension`)에서 포인터 upsert
 (`INSERT INTO weather_current_values AS cv ...`)의 `mean_exec_time`과, 단기예보 job 시간
-(`dagster_shared.runs`, `kma_short_forecast_job`)으로 본다. 색인이 다시 부푸는 속도도 몇 주 뒤 같은
-조회로 본다 — 빨리 부풀면 이 runbook을 주기 작업으로 올릴지 정한다.
+(`dagster_shared.runs`, `kma_short_forecast_job`)으로 본다. 48시간·7일 재측정에서 크기가 원래로
+돌아갔으면 이 runbook을 주기 작업으로 올리지 말고 색인 수를 줄이는 결정을 먼저 한다.
 
 ## 결정할 것(이 runbook이 하지 않음)
 
 - **제공처 전용 색인 셋**(`ix_weather_current_values_provider_marker` 2.2 GB,
-  `marker_provider_forecast` 1.4 GB, `marker_provider_current` 118 MB): 운영 `idx_scan`이 0인데 유지로만
-  블록 3,530만 개를 읽었다(색인 읽기의 약 12%). 공개 API `markers?provider=`(제공처 필터) 조회를 위치·
-  제공처 prefix로 묶는 색인이라 시험 상한(`test_provider_filter`, `test_marker_metric_batch_work` — 60개
-  위치 generic plan 360행)이 걸려 있다. 지우면 그 조회는 위치 하나의 현재값 전체를 읽는다(시험에서
-  28,800행). 그 필터를 쓰는 소비자가 없다고 정하면 지우는 migration을 따로 낸다.
+  `marker_provider_forecast` 1.4 GB, `marker_provider_current` 118 MB, 합 3.7 GB): 운영 `idx_scan`이 0인데
+  유지로만 블록 3,530만 개를 읽었다(색인 읽기의 약 12%). 공개 API `markers?provider=`(제공처 필터) 조회를
+  위치·제공처 prefix로 묶는 색인이라 시험 상한(`test_provider_filter`, `test_marker_metric_batch_work` —
+  60개 위치 generic plan 360행)이 걸려 있다. 지우면 그 조회는 위치 하나의 현재값 전체를 읽는다(시험에서
+  28,800행). 그 필터를 쓰는 소비자가 없다고 소유자가 정하면 지우는 migration을 따로 낸다.
 - **`weather_values`의 `uq_weather_values_identity`**: 일별 파티션마다 가장 큰 색인(2026-12-02 1.38 GB,
   파티션 색인 합의 약 절반)이고 모든 파티션에서 `idx_scan` 0이다. 열이 `value_id`
   (`WeatherValue.identity_key` = 같은 열의 sha256)와 같아 기본키 `(value_id, known_at)`가 이미 같은
