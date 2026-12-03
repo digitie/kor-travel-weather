@@ -1,3 +1,9 @@
+## 2026-12-04 — fact 표 identity unique 제거(0050, ADR-108), 배포 대기
+
+`weather_values`의 `uq_weather_values_identity`(파티션마다 약 1.4 GB, 읽힌 적 없음)를 지운다. 중복은 hash 기본키가 막는다
+(ADR-108). 다음 한 작업: odroid drain 창에서 migrate(0050) → 파티션 색인 크기·`COPY weather_values` 평균 재측정. 제공처 전용
+색인 셋은 weather 관리 지도 소스 필터가 써서 보류(소유자 결정 대기). [상세](journal.md)
+
 ## 2026-12-03 — 수집 정지 경보 + 청정넷 drift metric, 배포 대기
 
 `KorTravelWeatherCollectionStalled`(켜진 정규 수집의 마지막 성공 나이 > 정규 간격 × 3)와 청정넷 warn drift의

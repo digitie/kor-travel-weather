@@ -1151,21 +1151,15 @@ def test_the_purge_lookup_is_served_by_its_indexes() -> None:
     with repository.engine.connect() as connection:
         transaction = connection.begin()
         try:
-            # weather_values' identity constraint and weather_sync_run_sources'
-            # primary key both carry source_record_key as a trailing column,
-            # so PostgreSQL can serve the lookup from either of them without
-            # ever touching the two indexes this test exists to check -- and
+            # weather_sync_run_sources' primary key carries source_record_key
+            # as a trailing column, so PostgreSQL can serve the lookup from it
+            # without ever touching the index this test exists to check -- and
             # at this fixture's row count, cost estimates cannot tell them
-            # apart, so it will. Dropping both for the plan only, inside a
+            # apart, so it will. Dropping it for the plan only, inside a
             # transaction this test never commits, is what forces the
             # question to be "can *this* index serve the lookup" rather than
-            # "can any index".
-            connection.execute(
-                text(
-                    "ALTER TABLE weather_values "
-                    "DROP CONSTRAINT uq_weather_values_identity"
-                )
-            )
+            # "can any index". (weather_values' identity unique constraint,
+            # which used to compete the same way, is gone since 0050.)
             connection.execute(
                 text(
                     "ALTER TABLE weather_sync_run_sources "

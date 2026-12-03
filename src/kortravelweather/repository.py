@@ -409,22 +409,11 @@ _ALERT_PROJECTION_PREDICATE = (
 class WeatherValueRow(Base):
     __tablename__ = "weather_values"
     __table_args__ = (
-        UniqueConstraint(
-            "location_id",
-            "provider",
-            "dataset_key",
-            "weather_domain",
-            "forecast_style",
-            "metric_key",
-            "target_at",
-            "source_record_key",
-            # PostgreSQL requires the partition key in every unique constraint.
-            # It costs nothing here: the logical identity already fixes
-            # ``source_record_key``, and a source record has one ``known_at``,
-            # so adding it cannot let a second row through.
-            "known_at",
-            name="uq_weather_values_identity",
-        ),
+        # identity 열의 unique 제약은 두지 않는다(0050이 지웠다, ADR-108). 기본키
+        # ``(value_id, known_at)``의 ``value_id``가 같은 identity 열의 sha256
+        # (``WeatherValue.identity_key``)이고 fact는 ``_resolve_fact_session``이 hash에 넣은
+        # 값 그대로만 쓰므로, identity가 같은 두 행은 기본키에서 거부된다. 운영에서 한 번도
+        # 읽히지 않으면서 파티션마다 가장 큰 색인이었다.
         Index("ix_weather_values_location_time", "location_id", "valid_at", "observed_at"),
         Index("ix_weather_values_location_target_known", "location_id", "target_at", "known_at"),
         Index("ix_weather_values_dataset_metric", "dataset_key", "metric_key"),

@@ -185,10 +185,9 @@ SELECT pg_size_pretty(pg_indexes_size('weather_current_values'));
   위치·제공처 prefix로 묶는 색인이라 시험 상한(`test_provider_filter`, `test_marker_metric_batch_work` —
   60개 위치 generic plan 360행)이 걸려 있다. 지우면 그 조회는 위치 하나의 현재값 전체를 읽는다(시험에서
   28,800행). 그 필터를 쓰는 소비자가 없다고 소유자가 정하면 지우는 migration을 따로 낸다.
-- **`weather_values`의 `uq_weather_values_identity`**: 일별 파티션마다 가장 큰 색인(2026-12-02 1.38 GB,
-  파티션 색인 합의 약 절반)이고 모든 파티션에서 `idx_scan` 0이다. 열이 `value_id`
-  (`WeatherValue.identity_key` = 같은 열의 sha256)와 같아 기본키 `(value_id, known_at)`가 이미 같은
-  중복을 막는다. 지우면 fact `COPY`의 색인 쓰기가 절반 가까이 준다. 다만 분할 표의 제약 삭제는 부모와
-  모든 파티션의 ACCESS EXCLUSIVE가 필요하고(수집과의 잠금 순서는 `partitions.lock_for_partition_ddl`),
-  "unique key와 upsert를 함께 유지한다"(AGENTS.md)는 규칙을 기본키 hash로 대신한다는 결정이 먼저다.
-  `ix_weather_values_dataset_metric`(파티션당 35 MB)도 `idx_scan` 0이다.
+  2026-12-04 소비자 조사: Map(export만 읽음)·PinVi(`markers`에 `location_id`만)·concierge(호출 없음)는 쓰지
+  않지만, **weather 관리 지도**가 소스 필터를 고르면 `getCompactMarkers(..., providers, kinds)`로 이 조회를
+  부른다(늘 `kind`를 함께 보낸다). 그래서 아직 지우지 않았다.
+- `ix_weather_values_dataset_metric`(파티션당 35 MB)도 `idx_scan` 0이다.
+- (결정됨) `weather_values`의 `uq_weather_values_identity`는 0050이 지웠다 —
+  [ADR-108](../adr/108-fact-identity-by-hash-key.md).
