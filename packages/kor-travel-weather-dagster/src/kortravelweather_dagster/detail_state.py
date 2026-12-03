@@ -40,6 +40,8 @@ from kortravelweather.detail_builder import (
 from kortravelweather.detail_state import DetailDataset
 from kortravelweather.settings import WeatherSettings
 
+from .capacity import capacity_tags
+
 LOCATION_NAME = "kortravelweather_dagster.definitions"
 CURRENT_JOB_NAME = "weather_detail_state_current_job"
 FORECAST_JOB_NAME = "weather_detail_state_forecast_job"
@@ -127,7 +129,8 @@ def weather_detail_state_forecast(context) -> list[dict[str, Any]]:
 
 
 def _tags(job_name: str, priority: str) -> dict[str, str]:
-    return {**_POLICY.tags(project="weather", job_name=job_name), "dagster/priority": priority}
+    return {**_POLICY.tags(project="weather", job_name=job_name), "dagster/priority": priority,
+            **capacity_tags(job_name)}
 
 
 @job(

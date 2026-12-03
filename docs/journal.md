@@ -1,3 +1,23 @@
+## 2026-12-03 — 5분 특보에 weather run 슬롯 하나 예약(`kortravelweather/capacity=batch`)
+
+- 실측(읽기 전용, odroid 공용 GraphQL, 24시간): 특보 run 218회의 생성→시작 대기 p50 145초·p90 422초·최대 879초(실제 작업
+  약 8초). daemon tick은 제시간 — 늦은 것은 큐다. 특보 생성 시점에 weather batch가 3개 이상(location 상한 3이 막음) 106회
+  (p50 204초), 공용 전체 5개 이상(전역 상한) 87회, 둘 다 아님 83회(p50 79초 — 큐 dequeue·worker 기동 25~30초 포함).
+- 변경: 예약 job(`kma_regional_alert_events_job`·`weather_export_prebuild_job`)을 뺀 weather job 전부에
+  `kortravelweather/capacity=batch`(새 `capacity.py`, definitions·detail_state·export_maintenance). 상한 값은 운영 정본 Manager
+  registry `hosts.odroid`, 로컬 `deploy/dagster.yaml`은 batch 5(project 6). 시험 `test_capacity_tags.py`.
+- 추정 효과: batch ≤ location 상한 − 1이면 location 상한이 특보를 막는 106회가 사라진다. batch를 2로 묶어도 전역 상한이 막는
+  경우가 25회(11%) 남는다 — 그때는 priority 10으로 다음 빈 전역 슬롯을 먼저 받는다. 나머지는 "막힘 없음" 분포(p50 약 80초,
+  p90 약 270초)로 간다고 본다. 남는 80초는 dequeue·run worker 기동 비용이다.
+- 주의(용량): 같은 24시간 weather 비예약 run의 평균 동시 실행은 약 2.24개(run-분 합 ÷ 1440, 포화 상태의 실행 시간)다. batch 2는
+  평균 수요보다 작다 — 매시·3시간 수집이 coalescing으로 tick을 건너뛰며 신선도가 떨어질 수 있다. 대안은 location 4·batch 3
+  (예약 1 유지, weather 동시 실행 +1). 값은 Manager registry 한 줄이다.
+- `address_refresh_job`(common 정의)은 tag를 달 수 없어 예약 슬롯을 드물게 쓴다.
+- 운영 리뷰 반영: batch 수요 약 2.21(weather 2.26 − 예약 0.05)이라 batch 2면 coalescing이 매시 tick을 건너뛴다(nowcast·초단기·
+  AirKorea·상세 상태가 Map :25/:40 읽기 때 낡음) → 운영값은 weather location 4·batch 3(Manager #676, 전역 5 유지). 매시 특보
+  `kma_weather_alerts_job`(batch일 때 큐 p50 502초)도 예약에 넣었다. 남는 위험: transport 3 + weather batch가 전역 5를 채우면 예약
+  job도 전역 슬롯을 기다린다(priority로 먼저 받는다).
+
 ## 2026-12-03 — 건너뜀 신호 `ktw_sync_skipped`·`KorTravelWeatherCredentialMissing`, 0046 시험(#329 후속)
 
 - #329 검증 리뷰 후속. 수집 정지 경보가 의도된 건너뜀을 살아 있음으로 세면서, 운영 key를 잃어 run 없이 건너뛰는
