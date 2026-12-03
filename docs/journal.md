@@ -18,6 +18,25 @@
   `kma_weather_alerts_job`(batch일 때 큐 p50 502초)도 예약에 넣었다. 남는 위험: transport 3 + weather batch가 전역 5를 채우면 예약
   job도 전역 슬롯을 기다린다(priority로 먼저 받는다).
 
+## 2026-12-03 — odroid 배포 2단계 drain 절차와 code-server CPU 비중 정리
+
+- 실측(읽기 전용): 5분 주기 특보 schedule의 35~90분 공백 8/8이 배포의 code-server 교체와 겹쳤다. 옛 절차가 weather instigator를
+  전부 멈춘 채 2시간 `kma_short_forecast_job` 같은 긴 run을 30~50분 기다렸다. odroid CPU 96.5%, code-server `cpu_shares: 4096`이
+  공용 daemon(기본 1024)을 4:1로 앞섰다.
+- 새 runbook `docs/runbooks/odroid-deploy-drain.md`: transport `dagster-transport-quiesce.py --location kortravelweather_dagster.definitions`로
+  pause-long(15분 이하 주기 유지) → drain-long → pause → drain(600초) → apply → restore. odroid 호스트 compose CPU 적용 포함.
+- `compose.yaml` code-server: `cpu_shares: 4096` → 기본 비중 + `cpus: 2`(local-dev 사본, prod 정본은 Manager/호스트 compose).
+  `deploy/n150.md`의 옛 근거에 뒤집힌 이유를 달았다. 정본 규칙은 Manager `docs/cpu-weights.md`.
+- 운영 리뷰(2차): instance 설정은 Manager 렌더 파일과 호스트 파일 `/opt/kor-travel-odroid/config/dagster-shared/dagster.yaml` 두 곳 —
+  둘 다 weather 4·batch 3을 넣는다. weather 교체는 언제나 `up -d --no-deps <서비스>`.
+- 운영 리뷰 반영: code-server `cpus: 2` 철회(I/O 위주 batch라 상한은 슬롯 점유만 늘린다 — 특보 지연은 큐 대기), weather API 4096
+  유지, daemon·webserver 2048은 odroid 호스트 compose 단계로. 원래 STOPPED 세 개(open_meteo 3시간 schedule 둘·native 회수)를
+  `--expect-stopped`로 정확히 준다. Codex `apply-when-ready.sh`·`rollout.py`와 동시 실행 금지·사전 검사. `deploy/n150.md`의
+  "odroid cgroup v1" → v2 정정.
+- 리뷰 반영: 1단계에 남는 sensor(`weather_sync_recovery`·native 회수·export publisher)와 멈추는 sensor(`weather_infrastructure_retry` —
+  긴 job까지 겨눔)를 runbook에 적고, `--code-server` 필수·종료 코드 2 = 멈추고 restore를 적었다(transport #346 스크립트 변경과 짝).
+
+
 ## 2026-12-03 — 건너뜀 신호 `ktw_sync_skipped`·`KorTravelWeatherCredentialMissing`, 0046 시험(#329 후속)
 
 - #329 검증 리뷰 후속. 수집 정지 경보가 의도된 건너뜀을 살아 있음으로 세면서, 운영 key를 잃어 run 없이 건너뛰는
