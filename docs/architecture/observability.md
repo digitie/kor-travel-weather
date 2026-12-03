@@ -83,6 +83,20 @@ rule·알람을 새 이름으로 함께 전환한다.
   울리고, 성공하면 풀린다. 조회 실패로 이 sample과 `ktw_sync_state_pairs`가 빠지면
   `KorTravelWeatherSyncStateUnknown`(30분, `ktw_metrics_errors_total{operation="sync_state"}`). 예전 규칙
   (`ktw_sync_runs_finished_total` 15분 증가)은 매시 실패마다 울렸다 풀렸다 했다.
+- `ktw_sync_last_success_age_seconds{provider,dataset}`·`ktw_sync_stall_threshold_seconds{provider,dataset}`(API,
+  매 scrape) — **수집 정지**. 상태 경보는 끝난 run이 실패해야 울리므로 run이 아예 생기지 않는 정지(schedule·daemon·
+  code-server 멈춤)는 보지 못하고, 48시간 뒤엔 그 pair가 상태 gauge에서 사라진다. 그래서 켜진 provider의 정규
+  수집(`kortravelweather.sync_freshness.SCHEDULED_DATASETS`)마다 마지막 성공 run이 끝난 뒤 지난 초를 창 없이 읽는다
+  (pair마다 `ix_weather_sync_runs_success_finished` 맨 앞 한 행; 1년치 약 17만 행 합성 표에서 조회 1.6ms).
+  한 번도 성공하지 못한 수집은 "켠 뒤" 시간을 보수적으로 잡는다: 최근 7일 안 첫 run 시작과 API 프로세스 시작 중
+  이른 쪽부터(provider를 켜려면 env를 바꿔 API도 다시 띄운다). 임계 gauge는 정규 tick 최대 간격 × 3(최소 30분)으로
+  — 매시 3시간, 단기예보·외부 sweep 9시간, 지역 원천 36시간, 중기예보 72시간, 5분 발표 관측 30분 — 그 표가 유일한
+  정본이고 규칙에는 숫자가 없다. 표는 Dagster 시험(`test_sync_freshness_catalog.py`)이 실제 schedule의 job·cron과
+  맞춰 본다. `KorTravelWeatherCollectionStalled`(`age > on(provider,dataset) threshold`, `for: 5m`,
+  `keep_firing_for: 15m`, 주의)가 울린다. 끈 provider와 schedule 없는 외부 provider는 두 gauge가 없어 울리지
+  않는다. 상태 조회와 같은 블록에서 읽어, 어느 조회든 실패하면 모든 sample이 빠지고 `SyncStateUnknown` 하나가
+  잡는다. 구분하지 못하는 것: 운영자가 Dagster UI에서 schedule만 멈춘 것(정의상 RUNNING이라 정지로 울린다 — 맞는
+  신호다), run이 하나도 없는 채 API가 임계보다 자주 재시작되는 것.
 - `ktw_provider_schema_drift_total{provider,dataset}` — 원천 응답 형식 변경(선언 필드가 응답의 모든 행에서
   키째 사라짐, 응답 단위 변경)을 볼 때마다 1 증가한다. 격리된 한 위치·격자, run 실패, warn 모드 게시를 가리지
   않고 센다. 요청은 성공했는데 weather 쪽 검사(KMA 중기·특보)에서 걸린 것도 여기 센다. 경보

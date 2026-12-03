@@ -18,6 +18,7 @@ import signal
 import struct
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, suppress
+from datetime import datetime
 from threading import Lock
 from time import perf_counter
 from typing import Any
@@ -35,6 +36,8 @@ from prometheus_client import (
 from prometheus_client.core import GaugeMetricFamily
 from prometheus_client.mmap_dict import MmapedDict
 from prometheus_client.multiprocess import MultiProcessCollector
+
+from kortravelweather.sync_freshness import ScheduledDataset
 
 _MULTIPROCESS_DIR = os.getenv("PROMETHEUS_MULTIPROC_DIR", "").strip()
 _LIVE_GAUGE_FILE = re.compile(
@@ -727,6 +730,26 @@ def observe_schema_drift(provider: object, dataset: object) -> None:
     )
 
 
+def initialize_schema_drift(pairs: Iterable[tuple[object, object]]) -> None:
+    """Export the schema drift children at 0 before the first drift.
+
+    ``KorTravelWeatherProviderSchemaDrift`` reads ``increase()`` over 30
+    minutes.  A child created by its first increment appears at 1 with no
+    earlier sample, which ``increase()`` reads as no increase -- the first
+    drift since a Dagster restart would never page.  Same mechanism as
+    ``initialize_sync_values_skipped``.
+    """
+    safe = sorted(
+        {(provider_label(provider), dataset_label(dataset)) for provider, dataset in pairs}
+    )
+
+    def create() -> None:
+        for provider, dataset in safe:
+            PROVIDER_SCHEMA_DRIFT.labels(provider=provider, dataset=dataset)
+
+    _safe("schema_drift", create)
+
+
 def observe_sync_started(provider: object, dataset: object) -> None:
     safe_provider, safe_dataset = provider_label(provider), dataset_label(dataset)
 
@@ -1004,6 +1027,67 @@ def sync_failing_exposition(
     return generate_latest(registry)
 
 
+SYNC_LAST_SUCCESS_AGE_METRIC = "ktw_sync_last_success_age_seconds"
+SYNC_STALL_THRESHOLD_METRIC = "ktw_sync_stall_threshold_seconds"
+
+
+def sync_freshness_exposition(
+    scheduled: Iterable[ScheduledDataset],
+    rows: Iterable[tuple[str, str, datetime | None, datetime | None]],
+    *,
+    now: datetime,
+    observed_since: datetime,
+) -> bytes:
+    """One scrape's ``ktw_sync_last_success_age_seconds``·``ktw_sync_stall_threshold_seconds``.
+
+    ``scheduled``는 켜진 정규 수집(:func:`kortravelweather.sync_freshness.scheduled_datasets`),
+    ``rows``는 그 pair마다 ``(provider, dataset, 마지막 성공 종료, 창 안 첫 run 시작)``
+    (``WeatherRepository.sync_freshness``)이다. 나이는 마지막 성공 run이 끝난 뒤 지난 초다.
+    한 번도 성공하지 못했으면 "켠 뒤 지난 시간"을 보수적으로(짧게) 잡는다: 창 안 첫 run 시작과
+    API 프로세스 시작(``observed_since``) 중 이른 쪽부터. provider를 켜려면 env를 바꿔 API도
+    다시 띄우므로 둘 다 켠 시각보다 늦다 — 켠 직후 첫 tick 전에 울리지 않는다. 대가: run이 하나도
+    없는 채 API가 임계보다 자주 재시작되면 울리지 않는다.
+    임계 gauge는 표의 값을 그대로 싣는다 — 경보 규칙은 둘을 비교만 하고 숫자를 갖지 않는다.
+    ``sync_failing_exposition``과 같은 이유로 공유 registry의 Gauge가 아니다.
+    """
+    found = {(provider, dataset): (success, first) for provider, dataset, success, first in rows}
+    ages: dict[tuple[str, str], float] = {}
+    thresholds: dict[tuple[str, str], float] = {}
+    for entry in scheduled:
+        success, first = found.get((entry.provider, entry.dataset), (None, None))
+        if success is not None:
+            since = success
+        else:
+            since = observed_since if first is None else min(first, observed_since)
+        key = (provider_label(entry.provider), dataset_label(entry.dataset))
+        ages[key] = max(ages.get(key, 0.0), max(0.0, (now - since).total_seconds()))
+        thresholds[key] = float(entry.stall_threshold_seconds)
+    registry = CollectorRegistry(auto_describe=False)
+
+    class _SyncFreshness:
+        def collect(self) -> Iterator[GaugeMetricFamily]:
+            age = GaugeMetricFamily(
+                SYNC_LAST_SUCCESS_AGE_METRIC,
+                "Seconds since the latest successful sync run of a scheduled, enabled "
+                "provider/dataset finished (never succeeded: since enable, approximated).",
+                labels=("provider", "dataset"),
+            )
+            threshold = GaugeMetricFamily(
+                SYNC_STALL_THRESHOLD_METRIC,
+                "Collection stall threshold of a scheduled, enabled provider/dataset: 3x its "
+                "longest regular schedule gap, at least 30 minutes.",
+                labels=("provider", "dataset"),
+            )
+            for key in sorted(ages):
+                age.add_metric(key, ages[key])
+                threshold.add_metric(key, thresholds[key])
+            yield age
+            yield threshold
+
+    registry.register(_SyncFreshness())
+    return generate_latest(registry)
+
+
 def metrics_payload() -> bytes:
     """Serialize the isolated registry for an HTTP scrape."""
     cleanup_dead_multiprocess_gauges()
@@ -1076,10 +1160,14 @@ def _is_blocked(blocked: Callable[[BaseException], bool], exc: BaseException) ->
 __all__ = [
     "SYNC_FAILING_METRIC",
     "SYNC_STATE_PAIRS_METRIC",
+    "SYNC_LAST_SUCCESS_AGE_METRIC",
+    "SYNC_STALL_THRESHOLD_METRIC",
     "sync_failing_exposition",
+    "sync_freshness_exposition",
     "PROVIDER_OUTCOMES",
     "REGISTRY",
     "change_http_in_flight",
+    "initialize_schema_drift",
     "initialize_sync_values_skipped",
     "metrics_content_type",
     "metrics_payload",

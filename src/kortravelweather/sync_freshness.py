@@ -1,0 +1,110 @@
+"""수집 정지(collection stalled) 경보가 보는 정규 수집 목록과 임계.
+
+``ktw_sync_failing``(상태 경보)은 끝난 run이 실패해야 울린다. run이 아예 생기지 않으면(schedule이
+멈춤, daemon·code-server가 tick을 못 냄, job이 늘 시작 전에 죽음) 아무것도 실패하지 않아 조용하고,
+48시간 창이 지나면 그 provider/dataset은 상태 gauge에서 사라진다. 그래서 API가 정규 schedule로
+도는 provider/dataset마다 **마지막 성공 run이 끝난 뒤 지난 시간**을 매 scrape 계산하고
+(``ktw_sync_last_success_age_seconds``), 그 dataset의 임계(``ktw_sync_stall_threshold_seconds``)를
+넘으면 ``KorTravelWeatherCollectionStalled``가 울린다.
+
+임계의 정본은 이 표 하나다(경보 규칙은 두 gauge를 비교만 한다). ``interval_seconds``는 정규
+schedule에서 **가장 긴 tick 간격**이고 임계는 그 3배, 최소 30분이다 — 정규 tick 둘을 연달아
+놓쳐도(배포 중 schedule pause, 일시 장애) 울리지 않고, 셋째도 성공하지 못하면 울린다.
+보충 tick(catch-up)은 간격에 넣지 않는다: 정규 tick 하나가 실패해도 보충이 채우지만, 임계는
+보충이 없다고 보고 잡는다.
+
+이 표는 Dagster definitions(``kortravelweather_dagster.definitions``)의 정규 schedule과 같아야 한다.
+API는 Dagster를 import하지 않으므로 표를 여기 두고, Dagster 쪽 시험
+(``packages/kor-travel-weather-dagster/tests/test_sync_freshness_catalog.py``)이 실제 schedule의
+job → provider/dataset과 cron 최대 간격을 이 표와 맞춰 본다. schedule을 더하거나 cron을 바꾸면 그
+시험이 이 표를 고치라고 실패한다.
+
+켜진 provider(``WeatherSettings.enabled_providers``)의 항목만 본다. 끈 provider는 run이 없어도
+울리지 않는다. 운영자가 Dagster UI에서 schedule만 멈춘 것은 구분하지 못한다(정의상 RUNNING).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+#: 임계 = 정규 tick 최대 간격 × 이 배수.
+STALL_INTERVAL_MULTIPLIER = 3
+#: 임계 하한(초). 5분 주기 발표 수집도 30분은 기다린다.
+STALL_MIN_SECONDS = 30 * 60
+#: 한 번도 성공하지 못한 provider/dataset의 "켠 시각"을 첫 run에서 찾을 때 보는 창(시간).
+#: 가장 큰 임계(하루 1회 중기예보 72시간)보다 길어야 한다 — 시험이 고정한다.
+FIRST_RUN_WINDOW_HOURS = 7 * 24
+
+_HOUR = 3600
+
+KMA = "python-kma-api"
+AIRKOREA = "python-airkorea-api"
+KHOA = "python-khoa-api"
+KRFOREST = "python-krforest-api"
+KREX = "python-krex-api"
+
+
+@dataclass(frozen=True, slots=True)
+class ScheduledDataset:
+    """정규 schedule이 run을 남기는 provider/dataset 하나."""
+
+    provider: str
+    dataset: str
+    #: 정규 schedule의 가장 긴 tick 간격(초).
+    interval_seconds: int
+
+    @property
+    def stall_threshold_seconds(self) -> int:
+        return max(STALL_INTERVAL_MULTIPLIER * self.interval_seconds, STALL_MIN_SECONDS)
+
+
+def _external(provider: str, interval: int) -> tuple[ScheduledDataset, ...]:
+    # W-EXP-SPLIT-01: current·forecast가 각자 job·schedule이고 run도 dataset마다 따로다.
+    return (
+        ScheduledDataset(provider, f"{provider}_current", interval),
+        ScheduledDataset(provider, f"{provider}_forecast", interval),
+    )
+
+
+SCHEDULED_DATASETS: tuple[ScheduledDataset, ...] = (
+    # 매시(초단기실황 :20, 초단기예보 :00, 특보 :05).
+    ScheduledDataset(KMA, "kma_ultra_short_nowcast", _HOUR),
+    ScheduledDataset(KMA, "kma_ultra_short_forecast", _HOUR),
+    ScheduledDataset(KMA, "kma_weather_alerts", _HOUR),
+    # 단기예보 발표 시각(02·05·…·23시 :15) — 3시간 간격.
+    ScheduledDataset(KMA, "kma_short_forecast", 3 * _HOUR),
+    # 중기예보 하루 1회(18:30). 중기 지역 target이 없으면 run 없이 건너뛴다(운영은 21곳 설정).
+    ScheduledDataset(KMA, "kma_mid_forecast", 24 * _HOUR),
+    # 지역별 발표 관측 5분 주기. 같은 오류가 이어지면 schedule이 간격을 늘리지만(최대 60분),
+    # 그동안은 성공이 없으니 정지로 본다.
+    ScheduledDataset(KMA, "kma_regional_alert_events", 5 * 60),
+    # 매시 :35. 한 run이 관측소 목록과 측정값 두 run 행을 남긴다.
+    ScheduledDataset(AIRKOREA, "airkorea_station_catalog", _HOUR),
+    ScheduledDataset(AIRKOREA, "airkorea_realtime_measurement", _HOUR),
+    # 실제로 sweep하는(slow 그룹) 외부 provider만 schedule이 있다. 3시간 주기.
+    *_external("open_meteo", 3 * _HOUR),
+    *_external("openweathermap", 3 * _HOUR),
+    *_external("weatherapi", 3 * _HOUR),
+    # 지역 원천 정규 tick 05·17시 — 12시간 간격(보충 tick 06·08·18·20시는 넣지 않는다).
+    ScheduledDataset(KRFOREST, "krforest_mountain_weather", 12 * _HOUR),
+    ScheduledDataset(KHOA, "khoa_beach_index", 12 * _HOUR),
+    ScheduledDataset(KREX, "krex_restarea_weather", 12 * _HOUR),
+    ScheduledDataset(KRFOREST, "krforest_dust", 12 * _HOUR),
+)
+
+
+def scheduled_datasets(enabled_providers: Iterable[str]) -> tuple[ScheduledDataset, ...]:
+    """켜진 provider의 정규 수집만."""
+    enabled = set(enabled_providers)
+    return tuple(entry for entry in SCHEDULED_DATASETS if entry.provider in enabled)
+
+
+__all__ = [
+    "FIRST_RUN_WINDOW_HOURS",
+    "SCHEDULED_DATASETS",
+    "STALL_INTERVAL_MULTIPLIER",
+    "STALL_MIN_SECONDS",
+    "ScheduledDataset",
+    "scheduled_datasets",
+]

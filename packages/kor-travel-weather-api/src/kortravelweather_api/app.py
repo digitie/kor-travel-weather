@@ -36,10 +36,13 @@ from kortravelweather.metrics import (
     observe_metric_error,
     oldest_partition_age_exposition,
     sync_failing_exposition,
+    sync_freshness_exposition,
 )
+from kortravelweather.models import kst_now
 from kortravelweather.read_performance import ReadTrace, read_trace
 from kortravelweather.repository import WeatherRepository, repository_from_settings
 from kortravelweather.settings import WeatherSettings, get_settings
+from kortravelweather.sync_freshness import scheduled_datasets
 
 from . import __version__
 from .auth import SERVICE_READ_TOKEN_HEADER
@@ -196,6 +199,9 @@ def create_app(
         runtime_settings.require_metrics_token()
         runtime_settings.require_service_read_token()
     runtime_repository = repository or repository_from_settings(runtime_settings)
+    # 수집 정지 경보: 한 번도 성공하지 못한 정규 수집의 "켠 시각" 하한(sync_freshness_exposition).
+    observed_since = kst_now()
+    scheduled = scheduled_datasets(runtime_settings.enabled_providers)
     detail_store = _detail_store(runtime_settings)
     prewarm_state = PrewarmState()
     request_activity = RequestActivity()
@@ -410,8 +416,19 @@ def create_app(
         if callable(sync_states):
             # 상태 경보(KorTravelWeatherSyncFailed)의 원천: 최근 run 행에서 매 scrape 계산한다.
             # 조회가 실패하면 두 sample이 모두 빠지고 KorTravelWeatherSyncStateUnknown이 잡는다.
+            # 수집 정지 경보(KorTravelWeatherCollectionStalled)의 마지막 성공 나이도 같은 블록에서
+            # 읽는다: 어느 조회든 실패하면 sample 전부가 빠져 같은 absent() 경보 하나가 잡는다.
+            sync_freshness = getattr(runtime_repository, "sync_freshness", None)
             try:
-                forward_sample += sync_failing_exposition(await run_in_threadpool(sync_states))
+                sample = sync_failing_exposition(await run_in_threadpool(sync_states))
+                if callable(sync_freshness):
+                    rows = await run_in_threadpool(
+                        sync_freshness, [(entry.provider, entry.dataset) for entry in scheduled]
+                    )
+                    sample += sync_freshness_exposition(
+                        scheduled, rows, now=kst_now(), observed_since=observed_since
+                    )
+                forward_sample += sample
             except Exception:
                 observe_metric_error("sync_state")
                 logger.warning("sync state gauge refresh failed", exc_info=True)

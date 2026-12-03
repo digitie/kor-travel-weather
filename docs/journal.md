@@ -1,3 +1,24 @@
+## 2026-12-03 — 수집 정지(collection stalled) 경보, 청정넷 warn drift를 metric으로
+
+#328이 남긴 두 공백을 닫는다.
+
+- **수집 정지**: 상태 경보(`ktw_sync_failing`)는 끝난 run이 실패해야 울려, run이 아예 생기지 않는 정지(schedule·daemon·
+  code-server 멈춤)는 조용했고 48시간 뒤엔 pair가 사라졌다. API가 켜진 provider의 정규 수집마다
+  `ktw_sync_last_success_age_seconds`(마지막 성공 run 종료 뒤 초, 창 없이 pair마다 성공 partial index 맨 앞 한 행)와
+  `ktw_sync_stall_threshold_seconds`(정규 tick 최대 간격 × 3, 최소 30분)를 낸다. 표의 정본은
+  `kortravelweather.sync_freshness.SCHEDULED_DATASETS` 하나이고 Dagster 시험이 실제 schedule의 job·cron과 맞춰 본다.
+  `KorTravelWeatherCollectionStalled`(주의, `for: 5m`, `keep_firing_for: 15m`)는 두 gauge를 비교만 한다. 한 번도
+  성공하지 못한 수집은 최근 7일 첫 run과 API 시작 중 이른 쪽부터 센다. 끈 provider·schedule 없는 외부 provider는
+  gauge가 없어 울리지 않는다. 상태 조회와 같은 블록이라 조회가 실패하면 `SyncStateUnknown` 하나가 잡는다.
+- 조회 비용: 1년치 합성 `weather_sync_runs` 약 17만 행에서 18 pair 조회 실행 1.6ms(성공 index index-only scan,
+  첫 run은 `ix_weather_sync_runs_started` 7일 범위 약 3,200행). 새 index·migration 없음.
+- **청정넷 측정값 key 공백**: 늘 warn인 청정넷 client의 라이브러리 drift WARNING을 fetch 동안 `krforest` logger
+  handler가 `ktw_provider_schema_drift_total{python-krforest-api,krforest_dust}`로 센다. 기존
+  `KorTravelWeatherProviderSchemaDrift`가 그 run 뒤 45분 울린다. 지역 원천 code-server는 import 때 네 원천의 drift
+  counter를 0으로 내보낸다(첫 증가가 1로 나타나면 `increase()`가 못 본다 — 지역 원천 전부에 있던 공백).
+- Manager 후속: 이 커밋이 odroid에 배포된 **뒤** Manager 규칙 사본(`config/prometheus/rules/kor-travel-weather.yml`)을
+  올린다. 먼저 올리면 새 규칙은 gauge가 없어 조용하지만, `SyncStateUnknown` 설명만 바뀐다(오경보는 없다).
+
 ## 2026-12-03 — krforest·krex pin 형식 변경 감지판, sync 실패 경보를 상태 경보로
 
 모든 python-*-api에 형식 변경(schema drift) 감지가 들어갔다(필드→원천 키 표, `verified` 표시, 모든 행에서 키가

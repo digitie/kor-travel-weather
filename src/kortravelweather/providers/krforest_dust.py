@@ -22,7 +22,10 @@ day on each side and then trimmed here.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping, Sequence
+import logging
+import re
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -30,6 +33,7 @@ from typing import Any
 from krforest import ForestClient, ForestDustMeasurement, ForestDustStation
 from krforest.exceptions import ForestAuthError
 
+from kortravelweather.metrics import observe_schema_drift
 from kortravelweather.models import KST, ForecastStyle, WeatherLocation, WeatherValue
 from kortravelweather.providers.base import (
     jsonable,
@@ -206,6 +210,71 @@ async def _fetch_dust(
     # 원천 형식 변경은 krforest logger WARNING으로 남고, 사라진 값은 게시되지 않는다
     # (None은 값 없음).
     # 라이브러리가 측정값 key를 미검증으로 내리면 다시 schema_drift_mode()로 되돌린다.
+    # 그 WARNING은 ktw_provider_schema_drift_total로도 센다(``counting_dust_schema_drift``) —
+    # run은 성공하므로 KorTravelWeatherProviderSchemaDrift가 유일한 신호다.
+    with counting_dust_schema_drift():
+        return await _fetch_dust_with_client(
+            api_key=api_key,
+            hours=hours,
+            max_records=max_records,
+            page_size=page_size,
+            client_timeout=client_timeout,
+            now=now,
+        )
+
+
+#: python-krforest-api ``_drift.check_schema_drift``가 ``krforest`` logger에 남기는 메시지 머리.
+#: 청정넷 endpoint(``forest_dust_measurements``·``forest_dust_stations``)만 센다.
+_DUST_DRIFT_MESSAGE = re.compile(r"^krforest (forest_dust_[a-z_]+) schema drift: ")
+_KRFOREST_LOGGER = "krforest"
+
+
+class _DustDriftCounter(logging.Handler):
+    """청정넷 형식 변경 WARNING 하나마다 ``ktw_provider_schema_drift_total``을 1 올린다."""
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.WARNING)
+        self.count = 0
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            message = record.getMessage()
+        except Exception:
+            return
+        if _DUST_DRIFT_MESSAGE.match(message):
+            self.count += 1
+            observe_schema_drift(KRFOREST_PROVIDER, KRFOREST_DUST_DATASET)
+
+
+@contextmanager
+def counting_dust_schema_drift() -> Iterator[_DustDriftCounter]:
+    """청정넷 client를 쓰는 동안 라이브러리 형식 변경 경고를 metric으로 센다.
+
+    warn 모드의 라이브러리는 형식 변경을 ``krforest`` logger WARNING으로만 알린다(raise 모드처럼
+    예외가 없고 counter hook도 없다). 측정값 key 하나가 모든 행에서 사라져도 run은 success로
+    끝나 상태 경보가 보지 못하므로, 이 handler가 그 WARNING을 원천 형식 변경 counter로 옮긴다.
+    메시지 머리로 청정넷 endpoint만 고른다 — 같은 프로세스의 다른 krforest 호출(산악기상)은 세지
+    않는다. ``krforest`` logger의 유효 level이 WARNING보다 높으면 record가 만들어지지 않아 셀 수
+    없다(기본은 root WARNING).
+    """
+    handler = _DustDriftCounter()
+    logger = logging.getLogger(_KRFOREST_LOGGER)
+    logger.addHandler(handler)
+    try:
+        yield handler
+    finally:
+        logger.removeHandler(handler)
+
+
+async def _fetch_dust_with_client(
+    *,
+    api_key: str,
+    hours: int,
+    max_records: int,
+    page_size: int,
+    client_timeout: float | None,
+    now: datetime,
+) -> tuple[dict[str, ForestDustStation], list[ForestDustMeasurement]]:
     async with ForestClient(
         api_key=api_key, timeout=client_timeout, schema_drift=DUST_SCHEMA_DRIFT_MODE
     ) as client:

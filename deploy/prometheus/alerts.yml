@@ -115,7 +115,29 @@ groups:
           severity: warning
         annotations:
           summary: "The API has not reported weather sync run states"
-          description: "The API omits ktw_sync_failing and ktw_sync_state_pairs when its sync-run read fails (see ktw_metrics_errors_total{operation=\"sync_state\"}), which would silence KorTravelWeatherSyncFailed."
+          description: "The API omits ktw_sync_failing, ktw_sync_state_pairs and the collection freshness gauges (ktw_sync_last_success_age_seconds, ktw_sync_stall_threshold_seconds) when one of its sync-run reads fails (see ktw_metrics_errors_total{operation=\"sync_state\"}), which would silence KorTravelWeatherSyncFailed and KorTravelWeatherCollectionStalled."
+
+      # 수집 정지: 정규 schedule로 도는(켜진 provider의) provider/dataset에서 마지막 성공 run이
+      # 끝난 지 임계보다 오래됐다. SyncFailed는 끝난 run이 실패해야 울리므로 run이 아예 생기지
+      # 않는 정지(schedule·daemon·code-server가 멈춤)는 이것만 잡는다. 한 번도 성공하지 못한
+      # 수집도 켠 뒤(첫 run 또는 API 시작 중 이른 쪽) 임계가 지나면 울린다.
+      # 임계는 API가 같이 내는 ktw_sync_stall_threshold_seconds다 — 정본은
+      # src/kortravelweather/sync_freshness.py 표 하나(정규 tick 최대 간격 × 3, 최소 30분)이고
+      # 여기에는 숫자를 두지 않는다. 끈 provider는 두 gauge가 모두 없어 울리지 않는다.
+      # 나이는 성공 run이 끝나면 곧바로 줄어 풀린다(keep_firing_for 15m 뒤).
+      - alert: KorTravelWeatherCollectionStalled
+        expr: |
+          max by (provider, dataset) (ktw_sync_last_success_age_seconds{job="kor-travel-weather-api"})
+          > on (provider, dataset)
+          max by (provider, dataset) (ktw_sync_stall_threshold_seconds{job="kor-travel-weather-api"})
+        for: 5m
+        # scrape 하나가 빠져도(상태 조회 5초 timeout, API 재시작) 풀렸다 다시 울리지 않는다.
+        keep_firing_for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Weather collection has not succeeded for longer than its stall threshold"
+          description: "No {{ $labels.provider }}/{{ $labels.dataset }} sync run has succeeded for {{ $value | humanizeDuration }} (or since it was enabled), past its stall threshold of three regular schedule intervals. Check the Dagster schedule, daemon and code-server, then weather_sync_runs for that dataset."
 
       # Both skip-value rules take the counter minus its value a window ago,
       # not increase().  The Dagster sum is merged from per-worker mmap files,

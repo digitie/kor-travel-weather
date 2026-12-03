@@ -177,6 +177,7 @@ from .retention import (
     short_forecast_cutoff,
 )
 from .settings import WeatherSettings, get_settings
+from .sync_freshness import FIRST_RUN_WINDOW_HOURS
 
 
 class Base(DeclarativeBase):
@@ -6218,9 +6219,9 @@ class WeatherRepository:
 
         ``ktw_sync_failing`` 상태 gauge의 원천이다. metrics scrape마다 읽으므로 최근
         ``window_hours`` 안에 시작한 run만 본다(``ix_weather_sync_runs_started``) — 그보다 오래
-        run이 없는 dataset은 빠진다. 수집이 아예 멈춘 것(run이 생기지 않음)을 잡는 경보는 지금
-        없다. 지역 원천은 실패마다 failed run을 남기므로, 실패가 이어지는 동안은 창 밖으로 밀려나지
-        않는다.
+        run이 없는 dataset은 빠진다. 수집이 아예 멈춘 것(run이 생기지 않음)은 창 없는
+        ``sync_freshness``(수집 정지 경보)가 잡는다. 지역 원천은 실패마다 failed run을 남기므로,
+        실패가 이어지는 동안은 창 밖으로 밀려나지 않는다.
         5초 안에 못 끝내면 취소하고, 호출부가 실패를 센다.
         """
         since = kst_now() - timedelta(hours=window_hours)
@@ -6245,6 +6246,65 @@ class WeatherRepository:
                     SyncRunRow.finished_at.desc(),
                     SyncRunRow.run_id.desc(),
                 )
+            ).all()
+        return [(row[0], row[1], row[2], row[3]) for row in rows]
+
+    def sync_freshness(
+        self,
+        pairs: Sequence[tuple[str, str]],
+        *,
+        first_run_window_hours: int = FIRST_RUN_WINDOW_HOURS,
+    ) -> list[tuple[str, str, datetime | None, datetime | None]]:
+        """``pairs``마다 ``(provider, dataset, 마지막 성공 run 종료 시각, 창 안 첫 run 시작 시각)``.
+
+        ``ktw_sync_last_success_age_seconds``(수집 정지 경보)의 원천이다. 마지막 성공은 창 없이
+        pair마다 ``ix_weather_sync_runs_success_finished``(status='success' partial,
+        ``provider, dataset_key, finished_at DESC``) 맨 앞 한 행으로 읽는다 — run이 48시간보다
+        오래 없어도 사라지지 않는다. 첫 run은 한 번도 성공하지 못한 pair의 "켠 시각" 근사로만 쓰며,
+        최근 ``first_run_window_hours`` 안에 시작한 run을 ``ix_weather_sync_runs_started`` 범위로
+        한 번 훑어 모은다. 5초 안에 못 끝내면 취소하고, 호출부가 실패를 센다.
+        """
+        if not pairs:
+            return []
+        since = kst_now() - timedelta(hours=first_run_window_hours)
+        with self.engine.begin() as connection:
+            connection.execute(text("SET LOCAL statement_timeout = '5s'"))
+            rows = connection.execute(
+                text(
+                    """
+                    WITH pairs AS (
+                        SELECT p.provider, p.dataset_key
+                        FROM unnest(CAST(:providers AS varchar[]), CAST(:datasets AS varchar[]))
+                            AS p(provider, dataset_key)
+                    ),
+                    first_runs AS (
+                        SELECT provider, dataset_key, min(started_at) AS first_started_at
+                        FROM weather_sync_runs
+                        WHERE started_at >= :since
+                        GROUP BY provider, dataset_key
+                    )
+                    SELECT p.provider, p.dataset_key,
+                        (
+                            SELECT r.finished_at
+                            FROM weather_sync_runs AS r
+                            WHERE r.provider = p.provider
+                              AND r.dataset_key = p.dataset_key
+                              AND r.status = 'success'
+                            ORDER BY r.finished_at DESC
+                            LIMIT 1
+                        ) AS last_success_at,
+                        f.first_started_at
+                    FROM pairs AS p
+                    LEFT JOIN first_runs AS f
+                      ON f.provider = p.provider AND f.dataset_key = p.dataset_key
+                    ORDER BY p.provider, p.dataset_key
+                    """
+                ),
+                {
+                    "providers": [provider for provider, _ in pairs],
+                    "datasets": [dataset for _, dataset in pairs],
+                    "since": since,
+                },
             ).all()
         return [(row[0], row[1], row[2], row[3]) for row in rows]
 
