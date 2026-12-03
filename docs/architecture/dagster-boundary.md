@@ -82,7 +82,8 @@ publish는 **location chunk 단위의 짧은 transaction**이다: 격자·중기
 제한은 [복구 runbook](../runbooks/dagster-recovery.md)을 따른다.
 
 repository 쪽 ingest transaction은 lock 대기를 `3 × deadlock_timeout`(partition DDL과
-같은 `ddl_lock_timeout_ms`)으로 묶고, lock 경합에서 지면 rollback 뒤 3초 간격으로 최대
+같은 `ddl_lock_timeout_ms`)으로 묶고(값은 `current_setting`으로 읽어 `set_config` 한 문장으로 건다 —
+`pg_settings` 뷰는 조회마다 GUC 전체를 펼쳐 odroid에서 한 번에 약 11 ms였다, `kortravelweather.guc`), lock 경합에서 지면 rollback 뒤 3초 간격으로 최대
 20회 다시 시도한다 — 오래 쥔 holder 뒤에 몇 시간씩 줄 서지 않는다. 2026-11-24(Map 호출 검토
 L5)부터 원천·fact를 게시하는 transaction(`ingest_batch`·`ingest_skip_locked`·`publish_and_finish`)은
 문장 하나 300초(`INGEST_STATEMENT_TIMEOUT_MS`), 문장 사이 유휴 60초
@@ -341,6 +342,8 @@ metadata의 hash라서 같은 응답 replay는 no-op이며, 수정 응답은 새
 KMA/외부 실행은 provider 응답을 bounded iterable로 소비하고 run heartbeat를
 그룹/대상 경계에서 갱신한다. stale 회수는 `heartbeat_at`(legacy row는
 `started_at` fallback)을 기준으로 하므로 정상적인 장기 실행을 조기에 회수하지 않는다.
+`heartbeat_at`에는 색인을 두지 않는다(migration 0048이 지웠다): 회수 조건이
+`coalesce(heartbeat_at, started_at)`라 쓰이지 않았고, 색인이 있으면 heartbeat UPDATE가 HOT이 되지 못한다.
 
 ## 멈춘 호출의 경계
 

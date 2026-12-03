@@ -106,8 +106,11 @@ def test_alembic_postgresql_schema_has_shared_safety_contract(monkeypatch) -> No
         assert "uq_weather_sync_runs_active" in {
             item["name"] for item in inspector.get_indexes("weather_sync_runs")
         }
-        assert "ix_weather_sync_runs_heartbeat" in {
-            item["name"] for item in inspector.get_indexes("weather_sync_runs")
+        run_indexes = {item["name"] for item in inspector.get_indexes("weather_sync_runs")}
+        assert "ix_weather_sync_runs_heartbeat" not in run_indexes  # 0048이 지웠다.
+        assert "ix_weather_sync_runs_success_recent" in run_indexes
+        assert "ix_weather_export_attempts_fresh" in {
+            item["name"] for item in inspector.get_indexes("weather_export_attempts")
         }
         catalog_index = next(
             item

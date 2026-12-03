@@ -88,6 +88,14 @@ def export_receipt_tables(metadata: MetaData) -> tuple[Table, Table]:
         postgresql_where=(attempts.c.status.in_(["preparing", "sealed"])
                           & attempts.c.published_at.is_(None)),
     )
+    # export fresh 조회의 후보(계획이 닫힌 미게시 preparing)만 run별로(migration 0048). 위 pending
+    # 색인은 status·published_at 독립 가정으로 수십만 행으로 추정되어 heap을 훑었다.
+    Index(
+        "ix_weather_export_attempts_fresh", attempts.c.run_id,
+        postgresql_where=((attempts.c.status == "preparing")
+                          & attempts.c.published_at.is_(None)
+                          & attempts.c.plan_closed_at.is_not(None)),
+    )
     chunks = Table(
         "weather_export_chunks",
         metadata,

@@ -73,6 +73,7 @@ from sqlalchemy.orm import (
 )
 from sqlalchemy.types import TypeDecorator
 
+from . import guc
 from .alerts import (
     ALERT_MAX_AGE,
     KMA_ALERT_PROVIDERS,
@@ -126,7 +127,6 @@ from .partitions import (
     VALUES_TABLE,
     add_default_floor,
     dated_partition_bounds,
-    ddl_lock_timeout_ms,
     default_partition_floor,
     default_partition_is_empty,
     default_partition_rows,
@@ -746,10 +746,17 @@ class SyncRunRow(Base):
     __tablename__ = "weather_sync_runs"
     __table_args__ = (
         Index("ix_weather_sync_runs_started", "started_at"),
-        Index("ix_weather_sync_runs_heartbeat", "heartbeat_at"),
+        # heartbeat 조건은 모두 ``coalesce(heartbeat_at, started_at)``라 heartbeat_at 색인은 두지
+        # 않는다. 색인이 있으면 heartbeat UPDATE가 HOT이 되지 못한다(migration 0048이 지웠다).
         Index(
             "ix_weather_sync_runs_success_finished", "provider", "dataset_key",
             text("finished_at DESC"), postgresql_where=text("status = 'success'"),
+        ),
+        # export fresh 조회(``export_collector._fresh_run_window``)가 최신 SUCCESS run부터 읽는
+        # 순서(migration 0048).
+        Index(
+            "ix_weather_sync_runs_success_recent", text("finished_at DESC"), text("run_id DESC"),
+            postgresql_where=text("status = 'success' AND finished_at IS NOT NULL"),
         ),
         # 수집 정지 경보의 "마지막 살아 있는 run 시작"(migration 0046).
         Index(
@@ -1757,7 +1764,10 @@ class WeatherRepository:
             pool_timeout=15,
             poolclass=ReadDeadlineQueuePool,
             pool_pre_ping=True,
-            connect_args={"connect_timeout": 10},
+            connect_args={
+                "connect_timeout": 10,
+                **guc.startup_options(normalized_url, guc.APP_STARTUP_OPTIONS),
+            },
         )
 
         event.listen(self.engine, "do_executemany", _copy_weather_facts)
@@ -3009,8 +3019,7 @@ class WeatherRepository:
     @staticmethod
     def _set_ingest_lock_timeout(session: Session) -> None:
         """Bound every lock wait of this ingest transaction (see ``INGEST_LOCK_ATTEMPTS``)."""
-        timeout = ddl_lock_timeout_ms(session.connection())
-        session.execute(text(f"SET LOCAL lock_timeout = '{timeout}ms'"))
+        guc.set_local_ddl_lock_timeout(session)
 
     def _set_ingest_write_limits(self, session: Session) -> None:
         """원천·fact를 게시하는 수집 transaction의 lock·문장·유휴 상한(2026-11-24 L5).
@@ -3022,10 +3031,9 @@ class WeatherRepository:
         transaction에는 걸지 않는다(writer 경로만).
         """
         self._set_ingest_lock_timeout(session)
-        inherited = dict(session.execute(text(
-            "SELECT name, setting::bigint FROM pg_settings "
-            "WHERE name IN ('statement_timeout', 'idle_in_transaction_session_timeout')"
-        )).all())
+        inherited = guc.settings_ms(
+            session, "statement_timeout", "idle_in_transaction_session_timeout"
+        )
         statement = min(
             inherited.get("statement_timeout") or INGEST_STATEMENT_TIMEOUT_MS,
             INGEST_STATEMENT_TIMEOUT_MS,
@@ -6504,10 +6512,7 @@ class WeatherRepository:
         ``set_config(..., true)``는 transaction 범위라 끝나면 원래 값으로 돌아간다. 이미 더
         엄격한 session 설정은 그대로 둔다.
         """
-        limits = dict(session.execute(text(
-            "SELECT name,setting::bigint FROM pg_settings "
-            "WHERE name IN ('lock_timeout','statement_timeout')"
-        )).all())
+        limits = guc.settings_ms(session, "lock_timeout", "statement_timeout")
         for name, inherited in limits.items():
             limit = min(inherited or timeout_ms, timeout_ms)
             session.execute(

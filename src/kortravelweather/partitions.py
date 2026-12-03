@@ -26,6 +26,7 @@ from typing import NamedTuple
 from sqlalchemy import Connection, text
 from sqlalchemy.exc import OperationalError
 
+from . import guc
 from .models import KST
 
 VALUES_TABLE = "weather_values"
@@ -166,12 +167,7 @@ def ddl_lock_timeout_ms(connection: Connection) -> int:
     for everyone else is that they queue behind the waiting request for at
     most this long.
     """
-    deadlock_ms = int(
-        connection.execute(
-            text("SELECT setting::int FROM pg_settings WHERE name = 'deadlock_timeout'")
-        ).scalar_one()
-    )
-    return max(2000, 3 * deadlock_ms)
+    return guc.ddl_lock_timeout_ms(connection)
 
 
 #: The order an ingest transaction takes the fact table's referenced tables in:

@@ -251,7 +251,11 @@ def test_scoped_gc_with_large_receipt_history_preserves_only_pending_files(
     assert report["deleted"] == 256 - len(expected)
     assert {p.stem for p in tmp_path.glob("*.jsonl")} == expected
     with repo.engine.connect() as c:
-        assert c.exec_driver_sql("SHOW jit").scalar() == "on"
+        # GC의 ``SET LOCAL jit = off``가 연결에 새지 않는다: 연결의 시작 값(앱 연결은 off,
+        # ``guc.APP_STARTUP_OPTIONS``) 그대로다.
+        assert c.exec_driver_sql(
+            "SELECT setting = reset_val AND source <> 'session' FROM pg_settings WHERE name = 'jit'"
+        ).scalar() is True
 
 
 def test_gc_defers_tail_batch_without_shortening_reference_budget(

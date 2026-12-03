@@ -31,6 +31,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import insert
 
+from .guc import settings_ms
+
 STYLES = frozenset({"observed", "nowcast", "ultra_short", "short", "mid", "external"})
 TERMINALS = frozenset({"success", "partial", "failed", "abandoned", "cancelled"})
 MAX_STATUS_SCOPES = 128
@@ -51,10 +53,7 @@ def status_transaction(connection: Connection) -> Iterator[None]:
     설정과 파생 쓰기를 되돌리므로 native transaction을 계속 사용할 수 있다.
     """
     with connection.begin_nested():
-        previous = dict(connection.execute(text(
-            "SELECT name, setting::bigint FROM pg_settings "
-            "WHERE name IN ('statement_timeout','lock_timeout')"
-        )).tuples().all())
+        previous = settings_ms(connection, "statement_timeout", "lock_timeout")
         limits = {"statement_timeout": 5000, "lock_timeout": 1000}
         values = {
             key: f"{min(previous[key], value) if previous[key] > 0 else value}ms"
