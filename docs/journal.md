@@ -1,3 +1,16 @@
+## 2026-12-03 — 건너뜀 신호 `ktw_sync_skipped`·`KorTravelWeatherCredentialMissing`, 0046 시험(#329 후속)
+
+- #329 검증 리뷰 후속. 수집 정지 경보가 의도된 건너뜀을 살아 있음으로 세면서, 운영 key를 잃어 run 없이 건너뛰는
+  상태가 조용해졌다. API가 같은 snapshot에서 `ktw_sync_skipped{provider,dataset,reason}`(마지막 생존 신호가 건너뜀이면
+  1)을 내고, `KorTravelWeatherCredentialMissing`(주의)이 `credential_missing` 24시간을 창(`offset 24h` + 그 사이 다른
+  reason 없음)으로 본다. 중기 target 없음은 울리지 않는다.
+- `sync_state_snapshot`이 조회에 쓴 `now`·`window_start`를 돌려주고(`SyncStateSnapshot`) API가 그대로 쓴다. 다시
+  `kst_now()`로 계산하면 창 경계가 조회와 어긋났다.
+- 0046 색인 조건 검사를 정확히 `('success','partial')` 집합으로 좁혔다(PostgreSQL이 펼친 `= ANY (ARRAY[...])`를
+  해석; 순서 무관, 다른 상태·OR가 끼면 충돌). 0043과 같은 시험: 왕복·create_all 선생성 유지·INVALID 재빌드·정의 충돌.
+- Manager 후속: 이 PR merge commit 배포 뒤 규칙 사본을 그 commit으로 올린다(새 규칙 하나). 배포 전 사본은 series가
+  없어 조용하다.
+
 ## 2026-12-03 — 수집 정지(collection stalled) 경보, 청정넷 warn drift를 metric으로
 
 #328이 남긴 두 공백을 닫는다(#329, 정확성·운영 리뷰 반영).

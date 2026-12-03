@@ -37,7 +37,12 @@ from prometheus_client.core import GaugeMetricFamily
 from prometheus_client.mmap_dict import MmapedDict
 from prometheus_client.multiprocess import MultiProcessCollector
 
-from kortravelweather.sync_freshness import ScheduledDataset, SyncFreshness, stalled_since
+from kortravelweather.sync_freshness import (
+    ScheduledDataset,
+    SyncFreshness,
+    skipping_reason,
+    stalled_since,
+)
 
 _MULTIPROCESS_DIR = os.getenv("PROMETHEUS_MULTIPROC_DIR", "").strip()
 _LIVE_GAUGE_FILE = re.compile(
@@ -1029,6 +1034,7 @@ def sync_failing_exposition(
 
 SYNC_LAST_SUCCESS_AGE_METRIC = "ktw_sync_last_success_age_seconds"
 SYNC_STALL_THRESHOLD_METRIC = "ktw_sync_stall_threshold_seconds"
+SYNC_SKIPPED_METRIC = "ktw_sync_skipped"
 
 
 def sync_freshness_exposition(
@@ -1048,8 +1054,14 @@ def sync_freshness_exposition(
     (:func:`kortravelweather.sync_freshness.stalled_since`).
     임계 gauge는 표의 값을 그대로 싣는다 — 경보 규칙은 둘을 비교만 하고 숫자를 갖지 않는다.
     ``sync_failing_exposition``과 같은 이유로 공유 registry의 Gauge가 아니다.
+
+    ``ktw_sync_skipped{provider,dataset,reason}``: 마지막 생존 신호가 의도된 건너뜀이면 1(reason은
+    ``credential_missing``·``mid_targets_missing``), 아니면 0(``reason="none"``). 정지 경보는
+    건너뜀을 살아 있음으로 세므로, 운영 key를 잃어 run 없이 건너뛰는 상태가 조용하지 않게 따로
+    낸다.
     """
     found = {(row.provider, row.dataset): row for row in rows}
+    skipped: dict[tuple[str, str, str], int] = {}
     ages: dict[tuple[str, str], float] = {}
     thresholds: dict[tuple[str, str], float] = {}
     for entry in scheduled:
@@ -1061,6 +1073,9 @@ def sync_freshness_exposition(
         key = (provider_label(entry.provider), dataset_label(entry.dataset))
         ages[key] = max(ages.get(key, 0.0), max(0.0, (now - since).total_seconds()))
         thresholds[key] = float(entry.stall_threshold_seconds)
+        reason = skipping_reason(found.get((entry.provider, entry.dataset)))
+        skip_key = (*key, reason or "none")
+        skipped[skip_key] = max(skipped.get(skip_key, 0), 1 if reason else 0)
     registry = CollectorRegistry(auto_describe=False)
 
     class _SyncFreshness:
@@ -1083,6 +1098,15 @@ def sync_freshness_exposition(
                 threshold.add_metric(key, thresholds[key])
             yield age
             yield threshold
+            skipping = GaugeMetricFamily(
+                SYNC_SKIPPED_METRIC,
+                "1 while a scheduled, enabled provider/dataset's latest sign of life is an "
+                "intended skip (no run: credential_missing, mid_targets_missing); 0 otherwise.",
+                labels=("provider", "dataset", "reason"),
+            )
+            for skip_key in sorted(skipped):
+                skipping.add_metric(skip_key, skipped[skip_key])
+            yield skipping
 
     registry.register(_SyncFreshness())
     return generate_latest(registry)
@@ -1162,6 +1186,7 @@ __all__ = [
     "SYNC_STATE_PAIRS_METRIC",
     "SYNC_LAST_SUCCESS_AGE_METRIC",
     "SYNC_STALL_THRESHOLD_METRIC",
+    "SYNC_SKIPPED_METRIC",
     "sync_failing_exposition",
     "sync_freshness_exposition",
     "PROVIDER_OUTCOMES",

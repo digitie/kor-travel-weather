@@ -6,7 +6,6 @@ import hmac
 import logging
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
-from datetime import timedelta
 from time import perf_counter
 from uuid import uuid4
 
@@ -43,7 +42,7 @@ from kortravelweather.models import kst_now
 from kortravelweather.read_performance import ReadTrace, read_trace
 from kortravelweather.repository import WeatherRepository, repository_from_settings
 from kortravelweather.settings import WeatherSettings, get_settings
-from kortravelweather.sync_freshness import FIRST_RUN_WINDOW_HOURS, scheduled_datasets
+from kortravelweather.sync_freshness import scheduled_datasets
 
 from . import __version__
 from .auth import SERVICE_READ_TOKEN_HEADER
@@ -422,15 +421,15 @@ def create_app(
             # KorTravelWeatherSyncStateUnknown(absent) 하나가 잡는다.
             try:
                 if callable(snapshot):
-                    states, freshness = await run_in_threadpool(
+                    # 창 경계·현재 시각은 조회에 쓴 그 값을 그대로 쓴다(다시 계산하면 어긋난다).
+                    read = await run_in_threadpool(
                         snapshot, [(entry.provider, entry.dataset) for entry in scheduled]
                     )
-                    now = kst_now()
-                    sample = sync_failing_exposition(states) + sync_freshness_exposition(
+                    sample = sync_failing_exposition(read.states) + sync_freshness_exposition(
                         scheduled,
-                        freshness,
-                        now=now,
-                        window_start=now - timedelta(hours=FIRST_RUN_WINDOW_HOURS),
+                        read.freshness,
+                        now=read.now,
+                        window_start=read.window_start,
                         observed_since=observed_since,
                     )
                 else:

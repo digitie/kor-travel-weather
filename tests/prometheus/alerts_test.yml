@@ -702,3 +702,53 @@ tests:
       - eval_time: 195m
         alertname: KorTravelWeatherCollectionStalled
         exp_alerts: []
+
+  # 운영 key를 잃었다: weatherapi current는 1시간 동안 살아 있다가(reason="none" 0) 그 뒤 매 tick
+  # credential 없음으로 건너뛴다(reason="credential_missing" 1). 건너뜀 시작 24시간 뒤(25시간)까지는
+  # 조용하고 그 뒤 울린다. 33시간에 key를 돌려놓아 살아 있는 run이 생기면 풀린다. 중기 target
+  # 없음은 며칠 이어져도 울리지 않는다. 수집 정지 경보는 건너뜀을 살아 있음으로 세므로 조용하다.
+  - interval: 5m
+    input_series:
+      - series: 'ktw_sync_skipped{job="kor-travel-weather-api",provider="weatherapi",dataset="weatherapi_current",reason="none"}'
+        values: '0x11 _x384 0x60'
+      - series: 'ktw_sync_skipped{job="kor-travel-weather-api",provider="weatherapi",dataset="weatherapi_current",reason="credential_missing"}'
+        values: '_x11 1x384 _x60'
+      - series: 'ktw_sync_skipped{job="kor-travel-weather-api",provider="python-kma-api",dataset="kma_mid_forecast",reason="mid_targets_missing"}'
+        values: '1x456'
+      - series: 'ktw_sync_last_success_age_seconds{job="kor-travel-weather-api",provider="weatherapi",dataset="weatherapi_current"}'
+        values: '0+300x456'
+      - series: 'ktw_sync_stall_threshold_seconds{job="kor-travel-weather-api",provider="weatherapi",dataset="weatherapi_current"}'
+        values: '9999999x456'
+      - series: 'ktw_sync_state_pairs{job="kor-travel-weather-api"}'
+        values: '2x456'
+    alert_rule_test:
+      - eval_time: 24h30m
+        alertname: KorTravelWeatherCredentialMissing
+        exp_alerts: []
+      - eval_time: 26h
+        alertname: KorTravelWeatherCredentialMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              provider: weatherapi
+              dataset: weatherapi_current
+            exp_annotations:
+              summary: "An enabled weather provider has been skipped for a missing credential for 24 hours"
+              description: "weatherapi/weatherapi_current is in KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS and has been skipped every scheduled tick for 24 hours because no credential is configured (env or admin provider credentials). Restore the key, or remove the provider from KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS if it is meant to be off."
+      - eval_time: 32h
+        alertname: KorTravelWeatherCredentialMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              provider: weatherapi
+              dataset: weatherapi_current
+            exp_annotations:
+              summary: "An enabled weather provider has been skipped for a missing credential for 24 hours"
+              description: "weatherapi/weatherapi_current is in KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS and has been skipped every scheduled tick for 24 hours because no credential is configured (env or admin provider credentials). Restore the key, or remove the provider from KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS if it is meant to be off."
+      # key 복구(33시간) 뒤 lookback 5분 + keep_firing_for 15분이 지나면 풀린다.
+      - eval_time: 33h30m
+        alertname: KorTravelWeatherCredentialMissing
+        exp_alerts: []
+      - eval_time: 33h30m
+        alertname: KorTravelWeatherCollectionStalled
+        exp_alerts: []

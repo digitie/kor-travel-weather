@@ -112,6 +112,37 @@ class SyncFreshness(NamedTuple):
     last_skipped_at: datetime | None
     #: 살아 있던 때가 창 안에 없을 때만: 창 안 첫 run 시작(상태 무관).
     first_run_at: datetime | None
+    #: 마지막 의도된 건너뜀의 이유(``SKIP_REASONS``).
+    skip_reason: str | None = None
+
+
+#: 의도된 건너뜀의 이유. Dagster가 ``record_sync_skip``에 넘기는 값이고 metric label이 된다.
+SKIP_CREDENTIAL_MISSING = "credential_missing"
+SKIP_MID_TARGETS_MISSING = "mid_targets_missing"
+SKIP_REASONS = frozenset({SKIP_CREDENTIAL_MISSING, SKIP_MID_TARGETS_MISSING})
+
+
+class SyncStateSnapshot(NamedTuple):
+    """``WeatherRepository.sync_state_snapshot`` 한 번의 결과와 그 조회에 쓴 시각."""
+
+    states: list[tuple[str, str, str, str | None]]
+    freshness: list[SyncFreshness]
+    now: datetime
+    window_start: datetime
+
+
+def skipping_reason(row: SyncFreshness | None) -> str | None:
+    """지금 "건너뛰는 중"이면 그 이유, 아니면 None.
+
+    마지막 생존 신호가 살아 있는 run이 아니라 의도된 건너뜀일 때다 — credential이 빠졌거나 중기
+    target이 없어 run 없이 끝나고 있다. 수집 정지 경보는 건너뜀을 살아 있음으로 세므로, 운영 key를
+    잃어도 조용하지 않게 이 신호를 따로 낸다.
+    """
+    if row is None or row.last_skipped_at is None:
+        return None
+    if row.last_alive_at is not None and row.last_alive_at >= row.last_skipped_at:
+        return None
+    return row.skip_reason if row.skip_reason in SKIP_REASONS else "other"
 
 
 def stalled_since(
@@ -149,7 +180,12 @@ __all__ = [
     "STALL_INTERVAL_MULTIPLIER",
     "STALL_MIN_SECONDS",
     "ScheduledDataset",
+    "SKIP_CREDENTIAL_MISSING",
+    "SKIP_MID_TARGETS_MISSING",
+    "SKIP_REASONS",
     "SyncFreshness",
+    "SyncStateSnapshot",
+    "skipping_reason",
     "scheduled_datasets",
     "stalled_since",
 ]

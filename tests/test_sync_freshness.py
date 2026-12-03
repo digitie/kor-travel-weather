@@ -27,7 +27,9 @@ from kortravelweather.sync_freshness import (
     SCHEDULED_DATASETS,
     ScheduledDataset,
     SyncFreshness,
+    SyncStateSnapshot,
     scheduled_datasets,
+    skipping_reason,
 )
 
 TEST_DATABASE_URL = os.environ.get(
@@ -56,8 +58,9 @@ def _row(
     alive: datetime | None = None,
     skipped: datetime | None = None,
     first: datetime | None = None,
+    reason: str | None = None,
 ) -> SyncFreshness:
-    return SyncFreshness(provider, dataset, alive, skipped, first)
+    return SyncFreshness(provider, dataset, alive, skipped, first, reason)
 
 
 # --- 표 ---------------------------------------------------------------------------------------
@@ -185,6 +188,77 @@ def test_no_watched_pairs_exports_no_series() -> None:
     assert "ktw_sync_stall_threshold_seconds{" not in exposition
 
 
+def _skipped(exposition: bytes) -> dict[tuple[str, str, str], float]:
+    found: dict[tuple[str, str, str], float] = {}
+    for line in exposition.decode().splitlines():
+        if not line.startswith("ktw_sync_skipped{"):
+            continue
+        labels, value = line.rsplit(" ", 1)
+        def label(name: str, labels: str = labels) -> str:
+            return labels.split(f'{name}="', 1)[1].split('"', 1)[0]
+        found[(label("provider"), label("dataset"), label("reason"))] = float(value)
+    return found
+
+
+def test_skipping_reason_is_the_latest_sign_of_life() -> None:
+    hour = timedelta(hours=1)
+    assert skipping_reason(None) is None
+    assert skipping_reason(_row("a", "b", alive=NOW)) is None
+    # 건너뜀만 있다(키 없음).
+    assert skipping_reason(
+        _row("a", "b", skipped=NOW, reason="credential_missing")
+    ) == "credential_missing"
+    # 건너뜀이 살아 있는 run보다 나중이다(key를 잃었다).
+    assert skipping_reason(
+        _row("a", "b", alive=NOW - hour, skipped=NOW, reason="credential_missing")
+    ) == "credential_missing"
+    # key를 돌려놓아 run이 건너뜀보다 나중이다.
+    assert skipping_reason(
+        _row("a", "b", alive=NOW, skipped=NOW - hour, reason="credential_missing")
+    ) is None
+    # 모르는 이유는 label이 늘지 않게 other로.
+    assert skipping_reason(_row("a", "b", skipped=NOW, reason="new thing")) == "other"
+
+
+def test_skipped_gauge_names_the_reason_or_none() -> None:
+    scheduled = (
+        ScheduledDataset("weatherapi", "weatherapi_current", 3 * 3600),
+        ScheduledDataset("python-kma-api", "kma_mid_forecast", 24 * 3600),
+        ScheduledDataset("open_meteo", "open_meteo_current", 3 * 3600),
+    )
+    rows = [
+        _row("weatherapi", "weatherapi_current", skipped=NOW, reason="credential_missing"),
+        _row("python-kma-api", "kma_mid_forecast", skipped=NOW, reason="mid_targets_missing"),
+        _row("open_meteo", "open_meteo_current", alive=NOW),
+    ]
+    exposition = sync_freshness_exposition(
+        scheduled, rows, now=NOW, window_start=WINDOW_START, observed_since=NOW
+    )
+    assert _skipped(exposition) == {
+        ("weatherapi", "weatherapi_current", "credential_missing"): 1.0,
+        ("python-kma-api", "kma_mid_forecast", "mid_targets_missing"): 1.0,
+        ("open_meteo", "open_meteo_current", "none"): 0.0,
+    }
+
+
+def test_the_api_uses_the_window_of_the_read_not_a_recomputed_one() -> None:
+    """조회와 다른 시각으로 창을 다시 계산하면 경계의 pair가 다르게 보인다."""
+    alive = datetime(2026, 11, 26, 12, 0, tzinfo=UTC)
+    read_now = alive + timedelta(hours=FIRST_RUN_WINDOW_HOURS)  # 정확히 창 경계.
+
+    def snapshot(_pairs: Any) -> SyncStateSnapshot:
+        return SyncStateSnapshot(
+            [], [_row("open_meteo", "open_meteo_current", alive=alive)],
+            read_now, read_now - timedelta(hours=FIRST_RUN_WINDOW_HOURS),
+        )
+
+    client, token = _metrics_client(SimpleNamespace(sync_state_snapshot=snapshot), ["open_meteo"])
+    scraped = client.get("/metrics", headers={"authorization": f"Bearer {token}"})
+    ages = _samples(scraped.content, "ktw_sync_last_success_age_seconds")
+    # 경계 위(창 안)라 살아 있던 때부터 — 조회 시각 기준 정확히 창 길이.
+    assert ages[("open_meteo", "open_meteo_current")] == FIRST_RUN_WINDOW_HOURS * 3600.0
+
+
 # --- repository (PostgreSQL) ------------------------------------------------------------------
 
 
@@ -246,7 +320,9 @@ def test_snapshot_reads_alive_runs_skips_and_first_runs() -> None:
         ("weatherapi", "weatherapi_current"),
         ("openweathermap", "openweathermap_current"),
     ]
-    states, freshness = repository.sync_state_snapshot(pairs)
+    read = repository.sync_state_snapshot(pairs)
+    states, freshness = read.states, read.freshness
+    assert read.window_start == read.now - timedelta(hours=FIRST_RUN_WINDOW_HOURS)
     by_pair = {(row.provider, row.dataset): row for row in freshness}
     assert set(by_pair) == set(pairs)
     dust = by_pair[("python-krforest-api", "krforest_dust")]
@@ -262,11 +338,12 @@ def test_snapshot_reads_alive_runs_skips_and_first_runs() -> None:
     assert skipped.last_alive_at is None
     assert _hours_ago(skipped.last_skipped_at) < 0.05
     assert by_pair[("openweathermap", "openweathermap_current")] == SyncFreshness(
-        "openweathermap", "openweathermap_current", None, None, None
+        "openweathermap", "openweathermap_current", None, None, None, None
     )
     # 상태 gauge 원천도 같은 호출에서 온다(48시간 창).
     assert ("python-krforest-api", "krforest_dust", "failed", None) in states
-    assert repository.sync_state_snapshot([])[1] == []
+    assert repository.sync_state_snapshot([]).freshness == []
+    assert skipped.skip_reason == "credential_missing"
 
 
 def test_snapshot_skips_the_first_run_scan_when_every_pair_is_alive() -> None:
@@ -336,7 +413,11 @@ def test_metrics_exports_freshness_for_enabled_scheduled_pairs_only() -> None:
     def snapshot(pairs: list[tuple[str, str]]) -> Any:
         asked.append(list(pairs))
         alive = datetime.now(UTC) - timedelta(hours=1)
-        return [], [_row("open_meteo", "open_meteo_current", alive=alive)]
+        now = datetime.now(UTC)
+        return SyncStateSnapshot(
+            [], [_row("open_meteo", "open_meteo_current", alive=alive)],
+            now, now - timedelta(hours=FIRST_RUN_WINDOW_HOURS),
+        )
 
     client, token = _metrics_client(
         SimpleNamespace(sync_state_snapshot=snapshot), ["open_meteo", "tomorrow_io"]
