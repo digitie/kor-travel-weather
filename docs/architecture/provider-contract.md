@@ -118,8 +118,9 @@ logger에 handler(`krforest_dust.counting_dust_schema_drift`)를 달아 그 WARN
 `ktw_provider_schema_drift_total{provider="python-krforest-api",dataset="krforest_dust"}`를 1 올린다 —
 `KorTravelWeatherProviderSchemaDrift`가 그 run 뒤 30분(+`keep_firing_for` 15분) 울린다(주의 → Manager 09시 요약은
 그사이 울렸다 풀린 경보도 싣는다). 지역 원천 code-server는 import 때 네 원천의 이 counter를 0으로 내보낸다
-(`initialize_schema_drift`) — 첫 증가가 1로 나타나면 `increase()`가 보지 못한다. 남은 공백: `krforest` logger의
-유효 level이 WARNING보다 높게 설정되면 record가 만들어지지 않아 세지 못한다.
+(`initialize_schema_drift`) — 첫 증가가 1로 나타나면 `increase()`가 보지 못한다. logging 설정이 `krforest`
+logger를 꺼 두었거나(`disable_existing_loggers`) level을 올렸으면 fetch 동안만 켜고 상위 전파는 막는다(숨긴 출력은
+그대로 숨는다). 남은 공백: 전역 `logging.disable()`은 넘지 않는다.
 
 ### 드러나는 곳
 

@@ -254,16 +254,30 @@ def counting_dust_schema_drift() -> Iterator[_DustDriftCounter]:
     예외가 없고 counter hook도 없다). 측정값 key 하나가 모든 행에서 사라져도 run은 success로
     끝나 상태 경보가 보지 못하므로, 이 handler가 그 WARNING을 원천 형식 변경 counter로 옮긴다.
     메시지 머리로 청정넷 endpoint만 고른다 — 같은 프로세스의 다른 krforest 호출(산악기상)은 세지
-    않는다. ``krforest`` logger의 유효 level이 WARNING보다 높으면 record가 만들어지지 않아 셀 수
-    없다(기본은 root WARNING).
+    않는다.
+
+    logging 설정(``dictConfig``/``fileConfig``의 ``disable_existing_loggers``, 높은 level)이
+    ``krforest`` logger를 꺼 두었으면 record가 아예 만들어지지 않아 셀 수 없다. 그래서 그
+    동안만 logger를 켜고 WARNING을 통과시키되, 원래 꺼져 있던 경우에는 상위로 전파하지 않아
+    설정이 숨기려던 출력은 여전히 나가지 않는다. 끝나면 원래 상태로 되돌린다.
+    ``logging.disable()`` 전역 차단은 넘지 않는다.
     """
     handler = _DustDriftCounter()
     logger = logging.getLogger(_KRFOREST_LOGGER)
+    saved = (logger.disabled, logger.level, logger.propagate)
+    silenced = logger.disabled or not logger.isEnabledFor(logging.WARNING)
+    if silenced:
+        logger.disabled = False
+        logger.setLevel(logging.WARNING)
+        logger.propagate = False
     logger.addHandler(handler)
     try:
         yield handler
     finally:
         logger.removeHandler(handler)
+        if silenced:
+            logger.disabled, _, logger.propagate = saved
+            logger.setLevel(saved[1])
 
 
 async def _fetch_dust_with_client(

@@ -325,6 +325,52 @@ def test_library_dust_drift_warnings_are_counted() -> None:
     assert _drift_count() == before + 1
 
 
+@pytest.mark.parametrize("state", ["disabled", "error_level"])
+def test_dust_drift_is_counted_even_when_logging_config_silenced_krforest(state: str) -> None:
+    """``fileConfig``/``dictConfig``가 기존 logger를 꺼도(전체 시험에서 실제로 그랬다) 센다.
+
+    꺼 두었던 출력은 상위로 전파하지 않고, 끝나면 원래 상태로 돌아간다.
+    """
+    from krforest._drift import check_schema_drift
+    from krforest.parser import RESPONSE_SCHEMAS
+
+    from kortravelweather.providers.krforest_dust import counting_dust_schema_drift
+
+    schema = RESPONSE_SCHEMAS["forest_dust_measurements"]
+    keys = [spec.aliases[0] for name, spec in schema.items() if name != "pm01"]
+    logger = logging.getLogger("krforest")
+    saved = (logger.disabled, logger.level, logger.propagate)
+    if state == "disabled":
+        logger.disabled = True
+    else:
+        logger.setLevel(logging.ERROR)
+    seen: list[logging.LogRecord] = []
+
+    class _Root(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            seen.append(record)
+
+    root_handler = _Root()
+    logging.getLogger().addHandler(root_handler)
+    try:
+        before = _drift_count()
+        with counting_dust_schema_drift() as counter:
+            check_schema_drift("forest_dust_measurements", [keys, keys, keys], schema, mode="warn")
+        assert counter.count == 1
+        assert _drift_count() == before + 1
+        assert not [record for record in seen if record.name == "krforest"]
+        expected = (
+            (True, saved[1], saved[2])
+            if state == "disabled"
+            else (saved[0], logging.ERROR, saved[2])
+        )
+        assert (logger.disabled, logger.level, logger.propagate) == expected
+    finally:
+        logging.getLogger().removeHandler(root_handler)
+        logger.disabled, logger.propagate = saved[0], saved[2]
+        logger.setLevel(saved[1])
+
+
 class _DriftingDustClient:
     """측정 page에서 라이브러리 형식 검사를 그대로 돌린다(pm01 key가 모든 행에서 빠진 응답)."""
 
