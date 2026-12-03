@@ -32,7 +32,16 @@ docker update --cpu-shares 1024 kor-travel-weather-dagster-code-server-latest
 ```
 
 특보 지연의 실제 원인은 run 큐다(tick은 제시간, 생성→시작 p50 145초) — 해법은 weather 슬롯 예약(weather
-`capacity.py` + Manager `hosts.odroid` `kortravelweather/capacity=batch`)이다.
+`capacity.py` + Manager `hosts.odroid`: weather location 4·`kortravelweather/capacity=batch` 3, 전역 5 그대로)이다.
+
+**instance 설정은 두 군데다.** daemon·webserver는 지금 Manager가 렌더한 `/var/lib/kor-travel-docker-manager/dagster-instance/<sha>.yaml`을
+붙이고 있지만, `/opt/kor-travel-odroid/compose.yml`은 daemon을 호스트 파일 `/opt/kor-travel-odroid/config/dagster-shared/dagster.yaml`로
+정의한다. 두 파일 모두에 같은 tag 상한(weather 4·batch 3)을 넣는다 — 호스트 파일에 없으면 호스트 compose 전체 `up -d`가 daemon을
+상한 없는 설정으로 재생성한다. 절차는 Manager `docs/cpu-weights.md` §4.
+
+**weather 컨테이너 교체는 언제나 `--no-deps <서비스 이름들>`로 한다** — 예:
+`docker compose -f /opt/kor-travel-odroid/compose.yml -f <images.yml> up -d --no-deps kor-travel-weather-api kor-travel-weather-dagster-code-server kor-travel-weather-web`.
+`--no-deps` 없이 올리면 depends_on으로 공용 PG·plane까지 재생성될 수 있다(위 호스트 파일 문제와 겹치면 tag 상한이 사라진다).
 
 ## 2. 배포 순서
 

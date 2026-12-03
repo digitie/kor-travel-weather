@@ -7,6 +7,8 @@
   pause-long(15분 이하 주기 유지) → drain-long → pause → drain(600초) → apply → restore. odroid 호스트 compose CPU 적용 포함.
 - `compose.yaml` code-server: `cpu_shares: 4096` → 기본 비중 + `cpus: 2`(local-dev 사본, prod 정본은 Manager/호스트 compose).
   `deploy/n150.md`의 옛 근거에 뒤집힌 이유를 달았다. 정본 규칙은 Manager `docs/cpu-weights.md`.
+- 운영 리뷰(2차): instance 설정은 Manager 렌더 파일과 호스트 파일 `/opt/kor-travel-odroid/config/dagster-shared/dagster.yaml` 두 곳 —
+  둘 다 weather 4·batch 3을 넣는다. weather 교체는 언제나 `up -d --no-deps <서비스>`.
 - 운영 리뷰 반영: code-server `cpus: 2` 철회(I/O 위주 batch라 상한은 슬롯 점유만 늘린다 — 특보 지연은 큐 대기), weather API 4096
   유지, daemon·webserver 2048은 odroid 호스트 compose 단계로. 원래 STOPPED 세 개(open_meteo 3시간 schedule 둘·native 회수)를
   `--expect-stopped`로 정확히 준다. Codex `apply-when-ready.sh`·`rollout.py`와 동시 실행 금지·사전 검사. `deploy/n150.md`의
