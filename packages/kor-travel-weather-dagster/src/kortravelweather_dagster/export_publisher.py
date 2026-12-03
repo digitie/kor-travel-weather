@@ -396,6 +396,11 @@ def build_export_publisher_sensor(
                 elif name not in tick.idle:
                     # 돌았지만 실패했거나 일이 남았다: 다음 tick에 다시 돈다.
                     settled_at.pop(name, None)
+            if tick.tally.left_sealed:
+                # fresh가 승격을 시도했지만 공개하지 못한 후보는 ``sealed``로 남을 수 있고 fresh는
+                # 다시 고르지 않는다. 같은 tick의 sweep도 이미 본 후보(``tally.seen``)라 건너뛴다.
+                # 5분을 기다리지 않게 다음 tick에 sweep을 돌린다(Map :25 읽기 전 재시도).
+                settled_at.pop("sweep", None)
             failure = _verdict(tick)
             if failure is not None:
                 # 실패 tick은 cursor가 저장되지 않는다(모듈 docstring). 분류만 남긴다.

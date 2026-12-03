@@ -669,3 +669,58 @@ def test_a_failing_slow_stage_is_retried_every_tick_and_still_fails_the_tick(
         clock[0] = 100 + 60 * module.FAILING_TICKS_BEFORE_ERROR
         with pytest.raises(Exception, match="consecutive_failing_ticks:sweep:RuntimeError"):
             evaluate(sensor, instance)
+
+
+def test_a_fresh_candidate_left_sealed_brings_the_sweep_forward(
+    publisher_repository, tmp_path, monkeypatch,
+):
+    """fresh가 승격을 시도했지만 공개하지 못하면(sealed로 남을 수 있다) 다음 tick에 sweep이 돈다."""
+    clock = _fake_clock(monkeypatch)
+    calls = _stage_spies(monkeypatch)
+    leave = [False]
+
+    def fresh(*args, tally, **kwargs):
+        calls["fresh"] += 1
+        tally.left_sealed = leave[0]
+        return _progress()
+
+    monkeypatch.setattr(module, "publish_fresh_exports", fresh)
+    sensor, _ = build(publisher_repository, tmp_path, slow_interval=300)
+    with DagsterInstance.ephemeral() as instance:
+        evaluate(sensor, instance)  # 모든 단계가 돌고 sweep은 쉰다.
+        clock[0] = 160
+        leave[0] = True
+        assert "idle=sweep,daily" in evaluate(sensor, instance).skip_message
+        clock[0] = 220
+        leave[0] = False
+        result = evaluate(sensor, instance)
+    assert "idle=daily" in result.skip_message and calls["sweep"] == 2
+
+
+def test_drain_marks_unpublished_fresh_promotions_only(monkeypatch):
+    from kortravelweather import export_collector as collector
+
+    outcomes = iter(["PUBLISHED", "NOT_READY", "CONFLICT"])
+
+    def process(heads, artifacts, row, dagster_status, *, current_owner, promoted):
+        outcome = next(outcomes)
+        if row.attempt_id != "lock-free":
+            promoted.append(True)
+        return outcome
+
+    monkeypatch.setattr(collector, "_process_candidate", process)
+    rows = [SimpleNamespace(attempt_id=name) for name in ("a", "lock-free", "c")]
+
+    tally = collector.PublisherTally()
+    collector._drain(None, None, rows[:2], deadline=float("inf"), dagster_status=None,
+                     tally=tally, current_owner=True)
+    # 공개됐거나, 승격을 시도하지 않은(lock-free NOT_READY, 여전히 preparing) 후보는 아니다.
+    assert tally.left_sealed is False
+    collector._drain(None, None, rows[2:], deadline=float("inf"), dagster_status=None,
+                     tally=tally, current_owner=True)
+    assert tally.left_sealed is True
+    sweep_tally = collector.PublisherTally()
+    outcomes = iter(["CONFLICT"])
+    collector._drain(None, None, [SimpleNamespace(attempt_id="d")], deadline=float("inf"),
+                     dagster_status=None, tally=sweep_tally)
+    assert sweep_tally.left_sealed is False  # sweep 자신의 후보는 sweep이 다시 본다.
