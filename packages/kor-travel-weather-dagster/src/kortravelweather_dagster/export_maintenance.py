@@ -59,6 +59,8 @@ from kortravelweather.export_gc import collect_export_artifacts
 from kortravelweather.metrics import observe_export_artifact_gc
 from kortravelweather.settings import WeatherSettings
 
+from .capacity import capacity_tags
+
 JOB_NAME = "weather_export_maintenance_job"
 SCHEDULE_NAME = "hourly_weather_export_maintenance"
 LOCATION_NAME = "kortravelweather_dagster.definitions"
@@ -244,7 +246,11 @@ def maintenance_policy() -> RecoveryPolicy:
     # dagster/priority 0: 매시지만 export 정리다(공용 queue 규칙). 분류의 정본은 definitions의
     # ``JOB_PRIORITIES``이고 tests/test_run_priority.py가 이 값과 대조한다(순환 import라
     # 상수로 둔다).
-    tags={**_POLICY.tags(project="weather", job_name=JOB_NAME), "dagster/priority": "0"},
+    tags={
+        **_POLICY.tags(project="weather", job_name=JOB_NAME),
+        "dagster/priority": "0",
+        **capacity_tags(JOB_NAME),
+    },
     description="export 일괄 퇴역과 artifact GC를 publisher sensor 밖에서 매시 돈다.",
 )
 def weather_export_maintenance_job():
