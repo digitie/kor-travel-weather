@@ -300,3 +300,40 @@ def test_the_app_connection_turns_jit_off_and_keeps_operator_options(
     assert guc.startup_options(
         "postgresql+psycopg://u:p@h/db?options=-c%20jit%3Don", ("-c jit=off",),
     ) == {"options": "-c jit=off -c jit=on -c lock_timeout=7s -c jit=on"}
+
+
+def test_concurrent_statements_wait_long_for_old_transactions(repository) -> None:
+    """CIC의 마지막 virtualxid 대기도 lock_timeout을 받는다 — 5초가 아니라 300초로 기다린다.
+
+    열린 transaction 하나가 빌드보다 먼저 시작해 짧게(6초) 끝나지 않는 동안에도 빌드가
+    INVALID로 끝나지 않고, 블록이 끝나면 연결의 lock_timeout은 이전 값으로 돌아온다.
+    """
+    import threading
+    import time
+
+    module = _migration()
+    assert module.CONCURRENT_LOCK_TIMEOUT_MS >= 300_000
+    with repository.engine.begin() as connection:
+        connection.execute(text(f"DROP INDEX {FRESH}"))
+    started = threading.Event()
+
+    def hold() -> None:
+        with repository.engine.begin() as connection:
+            connection.execute(text("SELECT 1 FROM weather_export_attempts LIMIT 1"))
+            started.set()
+            time.sleep(6)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    started.wait(5)
+    try:
+        with (
+            repository.engine.connect() as connection,
+            Operations.context(MigrationContext.configure(connection)),
+        ):
+            module.upgrade()
+            assert connection.scalar(text("SHOW lock_timeout")) != "5min"
+    finally:
+        holder.join()
+    state = _indexes(repository.engine)
+    assert state[FRESH][1:] == (True, True)

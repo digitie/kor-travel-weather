@@ -12,6 +12,9 @@ SUCCESS run 몇 개를 고른다. 운영(odroid, 2026-11-17~12-03)에서 21,545�
   run_id DESC`` 순서의 SUCCESS partial index가 있으면 최신 run부터 위 index로 하나씩 확인하고
   ``LIMIT``에서 멈춘다.
 
+대가: fresh 색인 predicate에 ``plan_closed_at``이 있어 계획을 닫는 UPDATE(하루 약 4만 번)는 그 행을
+색인에 새로 넣어야 하므로 HOT이 되지 못한다. 조회 절감에 비해 작아 받아들인다.
+
 ``ix_weather_sync_runs_heartbeat``는 지운다. heartbeat 조건은 모두
 ``coalesce(heartbeat_at, started_at)``라 이 index를 쓸 수 없고(운영 idx_scan 0), 14.7천 행에
 52 MB로 부풀었다. 무엇보다 heartbeat UPDATE(운영 175만 번)가 index 열을 바꾸므로 HOT update가
@@ -81,6 +84,30 @@ def bounded_autocommit():
                 )
 
 
+#: ``CREATE/DROP INDEX CONCURRENTLY``의 lock 대기 상한(ms). 동시 빌드는 마지막에 시작 전부터 열린
+#: transaction이 모두 끝나기를 기다리는데(virtualxid), 그 대기도 ``lock_timeout``을 받는다. 수집·
+#: export transaction은 문장 하나 300초까지 가므로 5초면 운영 수집 중에 거의 늘 INVALID로 끝나고,
+#: 재실행도 처음부터 다시 지어 또 끝난다. 이 문장들이 잡는 SHARE UPDATE EXCLUSIVE는 DML을 막지
+#: 않으므로 길게 기다려도 수집·읽기는 멈추지 않는다.
+CONCURRENT_LOCK_TIMEOUT_MS = 300_000
+
+
+@contextmanager
+def concurrent_wait(bind):
+    """이 블록의 CONCURRENTLY 문장만 ``CONCURRENT_LOCK_TIMEOUT_MS``까지 기다린다."""
+    previous = bind.execute(sa.text("SELECT current_setting('lock_timeout')")).scalar_one()
+    bind.execute(
+        sa.text("SELECT set_config('lock_timeout', :value, false)"),
+        {"value": f"{CONCURRENT_LOCK_TIMEOUT_MS}ms"},
+    )
+    try:
+        yield
+    finally:
+        bind.execute(
+            sa.text("SELECT set_config('lock_timeout', :value, false)"), {"value": previous},
+        )
+
+
 _SHAPE = sa.text("""
     SELECT i.indrelid = to_regclass(:table) AS own_table,
            a.amname, i.indisvalid, i.indisready, i.indisunique, i.indnkeyatts, i.indnatts,
@@ -138,23 +165,25 @@ def upgrade():
             row = existing_index(bind, name, table, columns, predicate)
             if row is not None and row["indisvalid"] and row["indisready"]:
                 continue
-            if row is not None:
-                # 취소된 이 revision 소유 INVALID 빌드만 지우고 재시도한다.
-                op.drop_index(name, table_name=table, postgresql_concurrently=True)
-            op.create_index(
-                name, table, columns, postgresql_where=sa.text(predicate),
-                postgresql_concurrently=True,
-            )
+            with concurrent_wait(bind):
+                if row is not None:
+                    # 취소된 이 revision 소유 INVALID 빌드만 지우고 재시도한다.
+                    op.drop_index(name, table_name=table, postgresql_concurrently=True)
+                op.create_index(
+                    name, table, columns, postgresql_where=sa.text(predicate),
+                    postgresql_concurrently=True,
+                )
             row = existing_index(bind, name, table, columns, predicate)
             if row is None or not (row["indisvalid"] and row["indisready"]):
                 raise RuntimeError(f"{name}이 valid/ready 상태가 아닙니다.")
-        op.drop_index(
-            HEARTBEAT, table_name=RUNS, postgresql_concurrently=True, if_exists=True,
-        )
+        with concurrent_wait(bind):
+            op.drop_index(
+                HEARTBEAT, table_name=RUNS, postgresql_concurrently=True, if_exists=True,
+            )
 
 
 def downgrade():
-    with bounded_autocommit() as bind:
+    with bounded_autocommit() as bind, concurrent_wait(bind):
         heartbeat = _shape(bind, HEARTBEAT, RUNS)
         if heartbeat is not None and not heartbeat["indisvalid"]:
             op.drop_index(HEARTBEAT, table_name=RUNS, postgresql_concurrently=True)
