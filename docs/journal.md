@@ -1,3 +1,31 @@
+## 2026-12-03 — 수집 정지(collection stalled) 경보, 청정넷 warn drift를 metric으로
+
+#328이 남긴 두 공백을 닫는다(#329, 정확성·운영 리뷰 반영).
+
+- **수집 정지**: 상태 경보(`ktw_sync_failing`)는 끝난 run이 실패해야 울려, run이 아예 생기지 않는 정지(schedule·daemon·
+  code-server 멈춤)는 조용했고 48시간 뒤엔 pair가 사라졌다. API가 켜진 provider의 정규 수집마다
+  `ktw_sync_last_success_age_seconds`(마지막으로 살아 있던 때 — success·partial run **시작** 또는 의도된 건너뜀 — 뒤
+  초)와 `ktw_sync_stall_threshold_seconds`(정규 tick 최대 간격 × 3, 최소 90분)를 낸다. 표의 정본은
+  `kortravelweather.sync_freshness.SCHEDULED_DATASETS` 하나이고 Dagster 시험이 실제 schedule의 job·cron과 맞춘다.
+  `KorTravelWeatherCollectionStalled`(주의, `for: 5m`, `keep_firing_for: 15m`)는 두 gauge를 비교만 한다.
+- 리뷰 반영: (1) credential 없는 외부 provider(compose 기본값이 key 없이 weatherapi·openweathermap을 켠다)와 중기 지역
+  target 없는 중기예보는 run 없이 건너뛰어 영영 울릴 뻔했다 — Dagster가 그 판단 지점에서 `weather_sync_skips`에
+  건너뜀을 덮어쓰고(새 표, run 행이 아니라 export·상태 조회와 무관) 살아 있는 것으로 센다. (2) KMA partial은 정상이라
+  살아 있는 것으로 센다(partial index 0046). (3) 시작 시각 기준 — 단기예보 p50 115분·최대 236분 run이 여유를 먹지
+  않는다. 하한 30→90분 — 5분 발표 관측이 daemon CPU 포화로 8일에 9번(35~90분 공백) 울렸다. (4) 7일 넘게 꺼졌다
+  다시 켠 provider는 옛 성공이 아니라 켠 시각부터 센다. (5) 상태·정지 조회를 한 transaction·5초 한 예산으로, 첫 run
+  조회는 필요할 때만. (6) 청정넷 counter는 WARNING만 세고(raise 모드 ERROR 중복 방지) 겹치는 fetch는 handler 하나를
+  공유한다. (7) catalog 시험은 분류되지 않은 schedule에서 실패한다.
+- 조회 비용: 1년치 합성 `weather_sync_runs` 약 17만 행, 18 pair에서 snapshot 전체 5~8ms(살아 있는 run 조회 실행
+  0.2ms, index-only).
+- **청정넷 측정값 key 공백**: 늘 warn인 청정넷 client의 라이브러리 drift WARNING을 fetch 동안 `krforest` logger
+  handler가 `ktw_provider_schema_drift_total{python-krforest-api,krforest_dust}`로 센다. logging 설정이 그 logger를 꺼
+  두었으면(전체 시험에서 실제로 그랬다) 그 동안만 켜고 상위 전파는 막는다. 기존 `KorTravelWeatherProviderSchemaDrift`가
+  그 run 뒤 45분 울린다. 지역 원천 code-server는 import 때 네 원천의 drift counter를 0으로 내보낸다.
+- Manager 후속: 이 PR의 merge commit이 odroid에 배포되고 `/metrics`의 `ktw_sync_last_success_age_seconds` series 수가
+  켜진 pair 수와 같고 모두 임계 아래인 것을 확인한 **뒤** 규칙 사본을 그 merge commit으로 올린다. `CollectionStalled`는
+  `critical_alertnames`에 넣지 않는다.
+
 ## 2026-12-03 — krforest·krex pin 형식 변경 감지판, sync 실패 경보를 상태 경보로
 
 모든 python-*-api에 형식 변경(schema drift) 감지가 들어갔다(필드→원천 키 표, `verified` 표시, 모든 행에서 키가

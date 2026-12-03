@@ -22,7 +22,11 @@ day on each side and then trimmed here.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping, Sequence
+import logging
+import re
+import threading
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -30,6 +34,7 @@ from typing import Any
 from krforest import ForestClient, ForestDustMeasurement, ForestDustStation
 from krforest.exceptions import ForestAuthError
 
+from kortravelweather.metrics import observe_schema_drift
 from kortravelweather.models import KST, ForecastStyle, WeatherLocation, WeatherValue
 from kortravelweather.providers.base import (
     jsonable,
@@ -206,6 +211,112 @@ async def _fetch_dust(
     # 원천 형식 변경은 krforest logger WARNING으로 남고, 사라진 값은 게시되지 않는다
     # (None은 값 없음).
     # 라이브러리가 측정값 key를 미검증으로 내리면 다시 schema_drift_mode()로 되돌린다.
+    # 그 WARNING은 ktw_provider_schema_drift_total로도 센다(``counting_dust_schema_drift``) —
+    # run은 성공하므로 KorTravelWeatherProviderSchemaDrift가 유일한 신호다.
+    with counting_dust_schema_drift():
+        return await _fetch_dust_with_client(
+            api_key=api_key,
+            hours=hours,
+            max_records=max_records,
+            page_size=page_size,
+            client_timeout=client_timeout,
+            now=now,
+        )
+
+
+#: python-krforest-api ``_drift.check_schema_drift``가 ``krforest`` logger에 남기는 메시지 머리.
+#: 청정넷 endpoint(``forest_dust_measurements``·``forest_dust_stations``)만 센다.
+_DUST_DRIFT_MESSAGE = re.compile(r"^krforest (forest_dust_[a-z_]+) schema drift: ")
+_KRFOREST_LOGGER = "krforest"
+
+
+class _DustDriftCounter(logging.Handler):
+    """청정넷 형식 변경 WARNING 하나마다 ``ktw_provider_schema_drift_total``을 1 올린다.
+
+    WARNING만 센다: raise 모드의 라이브러리는 ERROR를 남기고 예외를 내며, 그 예외는 run 실패
+    경로(``_regional_source_attempt``)가 따로 센다 — 둘 다 세면 두 번이 된다.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.WARNING)
+        self.count = 0
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.levelno != logging.WARNING:
+            return
+        try:
+            message = record.getMessage()
+        except Exception:
+            return
+        if _DUST_DRIFT_MESSAGE.match(message):
+            self.count += 1
+            observe_schema_drift(KRFOREST_PROVIDER, KRFOREST_DUST_DATASET)
+
+
+#: 한 프로세스에서 청정넷 fetch가 겹쳐도(스레드) handler는 하나만 달아 WARNING을 한 번씩 센다.
+_COUNTER_LOCK = threading.Lock()
+_counter_users = 0
+_shared_counter: _DustDriftCounter | None = None
+_saved_logger_state: tuple[bool, int, bool] | None = None
+
+
+@contextmanager
+def counting_dust_schema_drift() -> Iterator[_DustDriftCounter]:
+    """청정넷 client를 쓰는 동안 라이브러리 형식 변경 경고를 metric으로 센다.
+
+    warn 모드의 라이브러리는 형식 변경을 ``krforest`` logger WARNING으로만 알린다(raise 모드처럼
+    예외가 없고 counter hook도 없다). 측정값 key 하나가 모든 행에서 사라져도 run은 success로
+    끝나 상태 경보가 보지 못하므로, 이 handler가 그 WARNING을 원천 형식 변경 counter로 옮긴다.
+    메시지 머리로 청정넷 endpoint만 고른다 — 같은 프로세스의 다른 krforest 호출(산악기상)은 세지
+    않는다.
+
+    logging 설정(``dictConfig``/``fileConfig``의 ``disable_existing_loggers``, 높은 level)이
+    ``krforest`` logger를 꺼 두었으면 record가 아예 만들어지지 않아 셀 수 없다. 그래서 그
+    동안만 logger를 켜고 WARNING을 통과시키되, 원래 꺼져 있던 경우에는 상위로 전파하지 않아
+    설정이 숨기려던 출력은 여전히 나가지 않는다. 끝나면 원래 상태로 되돌린다.
+    ``logging.disable()`` 전역 차단은 넘지 않는다.
+
+    동시 사용: 겹치는 fetch는 같은 handler 하나를 공유하고(참조 수), 마지막이 나갈 때 떼고 logger를
+    되돌린다. 그래서 겹친 동안의 ``count``는 모든 fetch의 합이다 — metric은 한 번씩만 오른다.
+    """
+    global _counter_users, _shared_counter, _saved_logger_state
+    logger = logging.getLogger(_KRFOREST_LOGGER)
+    with _COUNTER_LOCK:
+        if _counter_users == 0:
+            _shared_counter = _DustDriftCounter()
+            _saved_logger_state = None
+            if logger.disabled or not logger.isEnabledFor(logging.WARNING):
+                _saved_logger_state = (logger.disabled, logger.level, logger.propagate)
+                logger.disabled = False
+                logger.setLevel(logging.WARNING)
+                logger.propagate = False
+            logger.addHandler(_shared_counter)
+        _counter_users += 1
+        handler = _shared_counter
+    assert handler is not None
+    try:
+        yield handler
+    finally:
+        with _COUNTER_LOCK:
+            _counter_users -= 1
+            if _counter_users == 0:
+                logger.removeHandler(handler)
+                if _saved_logger_state is not None:
+                    disabled, level, propagate = _saved_logger_state
+                    logger.disabled, logger.propagate = disabled, propagate
+                    logger.setLevel(level)
+                _shared_counter, _saved_logger_state = None, None
+
+
+async def _fetch_dust_with_client(
+    *,
+    api_key: str,
+    hours: int,
+    max_records: int,
+    page_size: int,
+    client_timeout: float | None,
+    now: datetime,
+) -> tuple[dict[str, ForestDustStation], list[ForestDustMeasurement]]:
     async with ForestClient(
         api_key=api_key, timeout=client_timeout, schema_drift=DUST_SCHEMA_DRIFT_MODE
     ) as client:

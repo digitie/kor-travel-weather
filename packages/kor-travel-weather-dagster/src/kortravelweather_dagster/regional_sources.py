@@ -22,7 +22,11 @@ from datetime import UTC, datetime
 from functools import wraps
 from typing import Any
 
-from kortravelweather.metrics import observe_schema_drift, provider_request
+from kortravelweather.metrics import (
+    initialize_schema_drift,
+    observe_schema_drift,
+    provider_request,
+)
 from kortravelweather.models import WeatherLocation, WeatherValue
 from kortravelweather.providers import is_schema_drift, redact_secrets
 from kortravelweather.providers.khoa import (
@@ -72,6 +76,18 @@ from . import chunked_publish
 from .transient_retry import FINAL_TRANSIENT_ATTEMPT, is_transient_network_error
 
 logger = logging.getLogger(__name__)
+
+# 형식 변경 counter를 0으로 먼저 내보낸다(``initialize_schema_drift``). 청정넷은 warn 모드라 run이
+# 성공하고 이 counter가 유일한 신호다 — 첫 증가가 1로 나타나면 ``increase()``가 보지 못한다.
+initialize_schema_drift(
+    (
+        (KHOA_PROVIDER, KHOA_BEACH_INDEX_DATASET),
+        (KREX_PROVIDER, KREX_RESTAREA_DATASET),
+        (KRFOREST_PROVIDER, KRFOREST_MOUNTAIN_DATASET),
+        (KRFOREST_PROVIDER, KRFOREST_DUST_DATASET),
+    )
+)
+
 
 def _failed_run_error(exc: BaseException) -> str:
     """failed run의 ``error``: ``[원인 서명] 가린 메시지``(1000자 상한)."""

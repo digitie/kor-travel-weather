@@ -236,7 +236,7 @@ tests:
               job: kor-travel-weather-api
             exp_annotations:
               summary: "The API has not reported weather sync run states"
-              description: "The API omits ktw_sync_failing and ktw_sync_state_pairs when its sync-run read fails (see ktw_metrics_errors_total{operation=\"sync_state\"}), which would silence KorTravelWeatherSyncFailed."
+              description: "The API omits ktw_sync_failing, ktw_sync_state_pairs and the collection freshness gauges (ktw_sync_last_success_age_seconds, ktw_sync_stall_threshold_seconds) when one of its sync-run reads fails (see ktw_metrics_errors_total{operation=\"sync_state\"}), which would silence KorTravelWeatherSyncFailed and KorTravelWeatherCollectionStalled."
 
   # An invalid value pages at once.  The children start at 0 (the KMA
   # worker creates them on import), so the first one is counted too.
@@ -526,4 +526,179 @@ tests:
               description: "weatherapi/weatherapi_current returned responses whose declared fields vanished from every row. See weather_sync_runs.error and docs/architecture/provider-contract.md."
       - eval_time: 60m
         alertname: KorTravelWeatherProviderSchemaDrift
+        exp_alerts: []
+
+  # 청정넷은 warn 모드라 측정값 key 하나가 모든 행에서 사라져도 run이 성공한다(SyncFailed 침묵).
+  # krforest logger WARNING을 센 counter(code-server가 0으로 먼저 내보냄)가 05:50 run에서 1 오르면
+  # 형식 변경 경보가 dataset 라벨로 울리고, 30분 창 + keep_firing_for 15분 뒤 꺼진다.
+  - interval: 1m
+    input_series:
+      - series: 'ktw_provider_schema_drift_total{job="kor-travel-weather-dagster",provider="python-krforest-api",dataset="krforest_dust"}'
+        values: '0x19 1x120'
+      - series: 'ktw_sync_failing{job="kor-travel-weather-api",provider="python-krforest-api",dataset="krforest_dust",cause="none"}'
+        values: '0x140'
+      - series: 'ktw_sync_state_pairs{job="kor-travel-weather-api"}'
+        values: '1x140'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: KorTravelWeatherProviderSchemaDrift
+        exp_alerts: []
+      - eval_time: 22m
+        alertname: KorTravelWeatherProviderSchemaDrift
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              provider: python-krforest-api
+              dataset: krforest_dust
+            exp_annotations:
+              summary: "Weather provider response format changed (schema drift)"
+              description: "python-krforest-api/krforest_dust returned responses whose declared fields vanished from every row. See weather_sync_runs.error and docs/architecture/provider-contract.md."
+      - eval_time: 22m
+        alertname: KorTravelWeatherSyncFailed
+        exp_alerts: []
+      # 창(30분) 밖 + keep_firing_for 15분 안: 아직 켜져 있다.
+      - eval_time: 60m
+        alertname: KorTravelWeatherProviderSchemaDrift
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              provider: python-krforest-api
+              dataset: krforest_dust
+            exp_annotations:
+              summary: "Weather provider response format changed (schema drift)"
+              description: "python-krforest-api/krforest_dust returned responses whose declared fields vanished from every row. See weather_sync_runs.error and docs/architecture/provider-contract.md."
+      - eval_time: 70m
+        alertname: KorTravelWeatherProviderSchemaDrift
+        exp_alerts: []
+
+  # 수집 정지: weatherapi current(3시간 주기 → 임계 9시간 = 32400초). 마지막 성공 뒤 30000초에서
+  # 시작해 분마다 60초씩 늙는다. 41분에 임계를 넘고 `for: 5m` 뒤 울린다. 그동안 끝난 run이
+  # 없으니(실패도 없음) SyncFailed는 조용하다 — 이 경보만 잡는 정지다. 스크레이프 9분 공백
+  # (120~128분, lookback 5분을 넘어 series가 비는 구간)에도 켜져 있고, 성공 run(201분, 나이 0)이
+  # 끝나면 keep_firing_for 15분 뒤 꺼진다.
+  # 같은 API의 다른 pair(open_meteo current)는 임계 안이라 울리지 않는다.
+  - interval: 1m
+    input_series:
+      - series: 'ktw_sync_last_success_age_seconds{job="kor-travel-weather-api",provider="weatherapi",dataset="weatherapi_current"}'
+        values: '30000+60x119 _x9 37740+60x71 0+60x60'
+      - series: 'ktw_sync_stall_threshold_seconds{job="kor-travel-weather-api",provider="weatherapi",dataset="weatherapi_current"}'
+        values: '32400x119 _x9 32400x132'
+      - series: 'ktw_sync_last_success_age_seconds{job="kor-travel-weather-api",provider="open_meteo",dataset="open_meteo_current"}'
+        values: '600+60x119 _x9 8340+60x132'
+      - series: 'ktw_sync_stall_threshold_seconds{job="kor-travel-weather-api",provider="open_meteo",dataset="open_meteo_current"}'
+        values: '32400x119 _x9 32400x132'
+      - series: 'ktw_sync_state_pairs{job="kor-travel-weather-api"}'
+        values: '2x119 _x9 2x132'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: KorTravelWeatherCollectionStalled
+        exp_alerts: []
+      # 임계는 넘었지만 `for: 5m`가 아직 차지 않았다.
+      - eval_time: 43m
+        alertname: KorTravelWeatherCollectionStalled
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: KorTravelWeatherCollectionStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              provider: weatherapi
+              dataset: weatherapi_current
+            exp_annotations:
+              summary: "Weather collection has stalled past its threshold"
+              description: "weatherapi/weatherapi_current has had no success or partial sync run start, and no intended skip, for 9h 10m 0s (or since it was enabled), past its stall threshold of three regular schedule intervals (at least 90 minutes). Check the Dagster schedule, daemon and code-server, then weather_sync_runs for that dataset."
+      - eval_time: 50m
+        alertname: KorTravelWeatherSyncFailed
+        exp_alerts: []
+      # 스크레이프 공백 한가운데(series 없음): keep_firing_for로 그대로 켜져 있고, 값은 마지막으로
+      # 조건이 참이던 평가(124분, 119분 sample)의 값이다.
+      - eval_time: 127m
+        alertname: KorTravelWeatherCollectionStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              provider: weatherapi
+              dataset: weatherapi_current
+            exp_annotations:
+              summary: "Weather collection has stalled past its threshold"
+              description: "weatherapi/weatherapi_current has had no success or partial sync run start, and no intended skip, for 10h 19m 0s (or since it was enabled), past its stall threshold of three regular schedule intervals (at least 90 minutes). Check the Dagster schedule, daemon and code-server, then weather_sync_runs for that dataset."
+      # 성공 뒤 keep_firing_for 15분 안(값은 200분 평가의 것).
+      - eval_time: 210m
+        alertname: KorTravelWeatherCollectionStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              provider: weatherapi
+              dataset: weatherapi_current
+            exp_annotations:
+              summary: "Weather collection has stalled past its threshold"
+              description: "weatherapi/weatherapi_current has had no success or partial sync run start, and no intended skip, for 11h 40m 0s (or since it was enabled), past its stall threshold of three regular schedule intervals (at least 90 minutes). Check the Dagster schedule, daemon and code-server, then weather_sync_runs for that dataset."
+      - eval_time: 220m
+        alertname: KorTravelWeatherCollectionStalled
+        exp_alerts: []
+
+  # 켠 뒤 한 번도 살아 있지 못한 수집(지역별 발표 관측, 5분 주기 → 임계 하한 90분 = 5400초): API가
+  # 켠 시각부터 나이를 센다. 91분에 임계를 넘고 96분부터 울린다.
+  # 끈 provider: 휴게소(12시간 → 임계 36시간 = 129600초)는 임계를 넘어 울리다가 60분에 provider를
+  # 끄면 API가 두 gauge를 모두 내지 않는다. series가 비고(lookback 5분) keep_firing_for 15분이
+  # 지나면 꺼지고 다시 울리지 않는다.
+  - interval: 1m
+    input_series:
+      - series: 'ktw_sync_last_success_age_seconds{job="kor-travel-weather-api",provider="python-kma-api",dataset="kma_regional_alert_events"}'
+        values: '0+60x150'
+      - series: 'ktw_sync_stall_threshold_seconds{job="kor-travel-weather-api",provider="python-kma-api",dataset="kma_regional_alert_events"}'
+        values: '5400x150'
+      - series: 'ktw_sync_last_success_age_seconds{job="kor-travel-weather-api",provider="python-krex-api",dataset="krex_restarea_weather"}'
+        values: '200000+60x59'
+      - series: 'ktw_sync_stall_threshold_seconds{job="kor-travel-weather-api",provider="python-krex-api",dataset="krex_restarea_weather"}'
+        values: '129600x59'
+      - series: 'ktw_sync_state_pairs{job="kor-travel-weather-api"}'
+        values: '2x59 1x91'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: KorTravelWeatherCollectionStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              provider: python-krex-api
+              dataset: krex_restarea_weather
+            exp_annotations:
+              summary: "Weather collection has stalled past its threshold"
+              description: "python-krex-api/krex_restarea_weather has had no success or partial sync run start, and no intended skip, for 2d 8h 13m 20s (or since it was enabled), past its stall threshold of three regular schedule intervals (at least 90 minutes). Check the Dagster schedule, daemon and code-server, then weather_sync_runs for that dataset."
+      # krex를 끈 뒤(60분부터 두 gauge 없음) lookback 5분 + keep_firing_for 15분이 지나면 꺼진다.
+      # 발표 관측은 임계(90분) 전이다.
+      - eval_time: 85m
+        alertname: KorTravelWeatherCollectionStalled
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: KorTravelWeatherCollectionStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              provider: python-kma-api
+              dataset: kma_regional_alert_events
+            exp_annotations:
+              summary: "Weather collection has stalled past its threshold"
+              description: "python-kma-api/kma_regional_alert_events has had no success or partial sync run start, and no intended skip, for 1h 40m 0s (or since it was enabled), past its stall threshold of three regular schedule intervals (at least 90 minutes). Check the Dagster schedule, daemon and code-server, then weather_sync_runs for that dataset."
+
+  # daemon CPU 포화로 5분 주기 발표 관측 tick이 늦는다(운영 8일에 35~90분 공백 9번). 나이는 살아
+  # 있는 run 시작마다 0으로 돌아간다: 35분·60분·90분 공백 뒤 다시 돌면 임계 5400초를 넘지 않아
+  # 울리지 않는다(예전 하한 30분에서는 셋 다 울렸다).
+  - interval: 1m
+    input_series:
+      - series: 'ktw_sync_last_success_age_seconds{job="kor-travel-weather-api",provider="python-kma-api",dataset="kma_regional_alert_events"}'
+        values: '0+60x35 0+60x60 0+60x90 0+60x10'
+      - series: 'ktw_sync_stall_threshold_seconds{job="kor-travel-weather-api",provider="python-kma-api",dataset="kma_regional_alert_events"}'
+        values: '5400x198'
+      - series: 'ktw_sync_state_pairs{job="kor-travel-weather-api"}'
+        values: '1x198'
+    alert_rule_test:
+      - eval_time: 95m
+        alertname: KorTravelWeatherCollectionStalled
+        exp_alerts: []
+      - eval_time: 188m
+        alertname: KorTravelWeatherCollectionStalled
+        exp_alerts: []
+      - eval_time: 195m
+        alertname: KorTravelWeatherCollectionStalled
         exp_alerts: []

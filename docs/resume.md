@@ -1,3 +1,9 @@
+## 2026-12-03 — 수집 정지 경보 + 청정넷 drift metric, 배포 대기
+
+`KorTravelWeatherCollectionStalled`(켜진 정규 수집의 마지막 성공 나이 > 정규 간격 × 3)와 청정넷 warn drift의
+`ktw_provider_schema_drift_total` 계수를 더했다. 다음 한 작업: odroid API·Dagster 배포 → `/metrics`의 켜진 pair 나이가 모두
+임계 아래인지 확인 → Manager 규칙 사본 갱신. [상세](journal.md)
+
 ## 2026-12-03 — krforest·krex pin 형식 변경 감지판 + sync 실패 상태 경보, 배포 대기
 
 python-krforest-api `b9435e0`·python-krex-api `c5b3160`으로 올렸다(산악기상·krex는 끄개 따라 기본 raise, 청정넷은 늘

@@ -605,6 +605,16 @@ def test_mid_asset_without_region_codes_skips_with_a_reason() -> None:
     assert repository.runs == []  # a skip is not a failed sync run
 
 
+@pytest.mark.usefixtures("_station_only_env")
+def test_mid_asset_without_region_codes_records_the_skip_for_the_stall_alert() -> None:
+    """run 행이 없어도 schedule이 돌았다는 것을 남긴다 — 없으면 수집 정지 경보가 영영 울린다."""
+    repository = _CatalogRepository(_station_catalog())
+    skips: list[tuple] = []
+    repository.record_sync_skip = lambda *args: skips.append(args)  # type: ignore[attr-defined]
+    _run_asset(kma_mid_forecast_sync, repository, _NowcastClient(), data_client=_AlertClient())
+    assert skips == [("python-kma-api", ("kma_mid_forecast",), "mid_targets_missing")]
+
+
 # -- the per-dataset empty checks in run_weather_sync -----------------------
 
 
