@@ -41,8 +41,14 @@ def test_long_and_frequent_batch_jobs_are_capped() -> None:
         assert jobs[name].run_tags[capacity.CAPACITY_TAG] == capacity.BATCH, name
 
 
+def test_alert_jobs_are_reserved() -> None:
+    # 특보 두 job은 batch 상한 밖이다 — 매시 특보가 batch 뒤에서 p50 502초를 기다렸다(2026-12-03).
+    assert {"kma_regional_alert_events_job", "kma_weather_alerts_job"} <= capacity.RESERVED_JOBS
+
+
 def test_reserved_jobs_are_on_top_of_the_queue() -> None:
     # 예약 슬롯이 비어도 공용 큐(전역 상한)에서는 priority로 앞에 선다.
+    # 매시 특보(5)는 priority 규칙대로 둔다.
     jobs = _jobs()
-    for name in capacity.RESERVED_JOBS:
+    for name in capacity.RESERVED_JOBS - {"kma_weather_alerts_job"}:
         assert jobs[name].run_tags["dagster/priority"] == "10", name

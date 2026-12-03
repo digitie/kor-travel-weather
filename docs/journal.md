@@ -13,6 +13,10 @@
   평균 수요보다 작다 — 매시·3시간 수집이 coalescing으로 tick을 건너뛰며 신선도가 떨어질 수 있다. 대안은 location 4·batch 3
   (예약 1 유지, weather 동시 실행 +1). 값은 Manager registry 한 줄이다.
 - `address_refresh_job`(common 정의)은 tag를 달 수 없어 예약 슬롯을 드물게 쓴다.
+- 운영 리뷰 반영: batch 수요 약 2.21(weather 2.26 − 예약 0.05)이라 batch 2면 coalescing이 매시 tick을 건너뛴다(nowcast·초단기·
+  AirKorea·상세 상태가 Map :25/:40 읽기 때 낡음) → 운영값은 weather location 4·batch 3(Manager #676, 전역 5 유지). 매시 특보
+  `kma_weather_alerts_job`(batch일 때 큐 p50 502초)도 예약에 넣었다. 남는 위험: transport 3 + weather batch가 전역 5를 채우면 예약
+  job도 전역 슬롯을 기다린다(priority로 먼저 받는다).
 
 ## 2026-12-03 — 건너뜀 신호 `ktw_sync_skipped`·`KorTravelWeatherCredentialMissing`, 0046 시험(#329 후속)
 
