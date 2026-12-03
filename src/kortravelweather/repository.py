@@ -177,7 +177,7 @@ from .retention import (
     short_forecast_cutoff,
 )
 from .settings import WeatherSettings, get_settings
-from .sync_freshness import FIRST_RUN_WINDOW_HOURS, SyncFreshness
+from .sync_freshness import FIRST_RUN_WINDOW_HOURS, SyncFreshness, SyncStateSnapshot
 
 
 class Base(DeclarativeBase):
@@ -6283,8 +6283,11 @@ class WeatherRepository:
         window_hours: int = SYNC_STATE_WINDOW_HOURS,
         first_run_window_hours: int = FIRST_RUN_WINDOW_HOURS,
         budget_seconds: float = SYNC_STATE_BUDGET_SECONDS,
-    ) -> tuple[list[tuple[str, str, str, str | None]], list[SyncFreshness]]:
+    ) -> SyncStateSnapshot:
         """한 scrape의 상태 gauge 원천(``latest_sync_states``)과 수집 정지 원천을 함께 읽는다.
+
+        돌려주는 ``now``·``window_start``는 조회에 쓴 그 값이다 — 호출부가 다시 계산하면 창 경계가
+        조회와 어긋난다(창 안이라고 첫 run을 읽지 않은 pair를 창 밖으로 볼 수 있다).
 
         한 transaction에서 문장마다 남은 시간을 ``statement_timeout``으로 걸어, 모두 합쳐
         ``budget_seconds``(5초) 안에 끝나거나 실패한다 — 조회가 둘이라도 scrape timeout(10초)을
@@ -6296,6 +6299,7 @@ class WeatherRepository:
           ``ix_weather_sync_runs_alive_started`` 맨 앞 한 행이다. 시작 시각이라 긴 run(단기예보
           최대 4시간)이 임계 여유를 먹지 않는다. partial은 수집이 돌고 있다는 뜻이다 — 실패 쪽은
           ``KorTravelWeatherSyncFailed``가 말한다.
+        - 그 건너뜀 뒤에 시작한 마지막 run(상태 무관) — 건너뜀이 아직 현재 상태인지 가린다.
         - 마지막 의도된 건너뜀(``weather_sync_skips``, credential 없는 외부 provider·중기 지역
           target 없음). run 행을 남기지 않는 tick도 schedule이 돌았다는 증거다.
         - 살아 있는 run·건너뜀이 ``first_run_window_hours`` 안에 없는 pair가 있을 때만, 그 창 안에서
@@ -6317,7 +6321,7 @@ class WeatherRepository:
             bound(connection)
             states = _latest_sync_states(connection, now - timedelta(hours=window_hours))
             if not pairs:
-                return states, []
+                return SyncStateSnapshot(states, [], now, window_start)
             bound(connection)
             alive_rows = connection.execute(
                 text(
@@ -6332,7 +6336,18 @@ class WeatherRepository:
                             ORDER BY r.started_at DESC
                             LIMIT 1
                         ) AS last_alive_at,
-                        s.skipped_at
+                        s.skipped_at,
+                        s.reason,
+                        (
+                            -- 건너뜀 뒤에 시작한 run(상태 무관). key를 넣었는데 틀려 실패만
+                            -- 이어지면 새 건너뜀이 없다 — 그때 "credential 없음"이라 말하지 않는다.
+                            -- ix_weather_sync_runs_started를 건너뜀 시각부터 지금까지만 훑는다.
+                            SELECT max(r.started_at)
+                            FROM weather_sync_runs AS r
+                            WHERE r.provider = p.provider
+                              AND r.dataset_key = p.dataset_key
+                              AND r.started_at > s.skipped_at
+                        ) AS run_after_skip_at
                     FROM unnest(CAST(:providers AS varchar[]), CAST(:datasets AS varchar[]))
                         AS p(provider, dataset_key)
                     LEFT JOIN weather_sync_skips AS s
@@ -6376,11 +6391,13 @@ class WeatherRepository:
                 dataset=row[1],
                 last_alive_at=row[2],
                 last_skipped_at=row[3],
+                skip_reason=row[4],
+                run_after_skip_at=row[5],
                 first_run_at=first_runs.get((row[0], row[1])),
             )
             for row in alive_rows
         ]
-        return states, freshness
+        return SyncStateSnapshot(states, freshness, now, window_start)
 
     def record_sync_skip(self, provider: str, dataset_keys: Iterable[str], reason: str) -> None:
         """의도된 건너뜀(run 행 없이 끝난 tick)을 pair마다 한 행으로 덮어쓴다.

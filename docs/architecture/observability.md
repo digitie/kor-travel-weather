@@ -104,6 +104,17 @@ rule·알람을 새 이름으로 함께 전환한다.
   17만 행에서 snapshot 전체 5~8ms(살아 있는 run 조회 실행 0.2ms, index-only). 구분하지 못하는 것: 운영자가
   Dagster UI에서 schedule만 멈춘 것(정지로 울린다 — 맞는 신호다), run이 하나도 없는 채 API가 임계보다 자주
   재시작되는 것.
+- `ktw_sync_skipped{provider,dataset,reason}`(API, 같은 snapshot) — 켜진 정규 수집의 **마지막 생존 신호가 의도된
+  건너뜀**이면 1(`reason`은 `credential_missing`·`mid_targets_missing`, 모르는 값은 `other`), 아니면 0
+  (`reason="none"`). 수집 정지 경보는 건너뜀을 살아 있음으로 세므로, 운영 key를 잃어 run 없이 건너뛰는 상태는
+  이것만 말한다. 건너뜀 뒤 어떤 run이든 시작하면(틀린 key로 실패만 이어져도) 0이다 — 그 실패는 SyncFailed가
+  말하고, "credential 없음"이라고 잘못 말하지 않는다. `KorTravelWeatherCredentialMissing`(주의)은
+  `credential_missing`이 지금 1이고, 24~25시간 전 1시간 안에 1이 있었고(그 무렵 scrape 공백에 흔들리지 않게 점이
+  아니라 창), 그 사이 다른 reason(살아 있는 run)이 한 번도 없었을 때 울린다. `for: 24h`를 쓰지 않는 이유:
+  Prometheus는 `for` 상태를 `ALERTS_FOR_STATE`로 되살리지만 1시간(outage tolerance)보다 긴 중단이나 규칙 변경(사본
+  갱신)에서는 처음부터 다시 센다. 창은 TSDB sample로 계산해 배포·재시작 직후 바로 평가된다. key를 돌려놓아 살아 있는 run이 생기면 곧 풀린다. 중기 target 없음은 설정이라
+  울리지 않는다. 끈 provider는 series가 없다. compose 기본값처럼 key 없이 켠 배포에서는 그 provider를
+  `KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS`에서 빼야 조용해진다(의도된 동작).
 - `ktw_provider_schema_drift_total{provider,dataset}` — 원천 응답 형식 변경(선언 필드가 응답의 모든 행에서
   키째 사라짐, 응답 단위 변경)을 볼 때마다 1 증가한다. 격리된 한 위치·격자, run 실패, warn 모드 게시를 가리지
   않고 센다. 요청은 성공했는데 weather 쪽 검사(KMA 중기·특보)에서 걸린 것도 여기 센다. 경보

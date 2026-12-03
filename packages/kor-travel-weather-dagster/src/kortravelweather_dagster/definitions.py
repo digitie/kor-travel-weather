@@ -56,6 +56,7 @@ from kortravelweather.retention import (
     short_forecast_cutoff,
 )
 from kortravelweather.settings import WeatherSettings
+from kortravelweather.sync_freshness import SKIP_CREDENTIAL_MISSING, SKIP_MID_TARGETS_MISSING
 
 from .address_refresh import address_refresh_job, address_refresh_sensor
 from .airkorea_weather import run_airkorea_weather_sync
@@ -505,7 +506,7 @@ def _make_kma_dataset_asset(
             context.add_output_metadata(skipped)
             _record_collection_outcome(context, "deferred")
             _record_sync_skip(
-                context, repository, "python-kma-api", (dataset_key,), "mid_targets_missing"
+                context, repository, "python-kma-api", (dataset_key,), SKIP_MID_TARGETS_MISSING
             )
             return skipped
         alert_targets = (
@@ -1187,7 +1188,7 @@ def _make_external_provider_asset(collection: ExternalCollection):
                 context.add_output_metadata(missing)
                 _record_sync_skip(
                     context, repository, provider_key, tuple(sorted(dataset_keys)),
-                    "credential_missing",
+                    SKIP_CREDENTIAL_MISSING,
                 )
                 return missing
             raise

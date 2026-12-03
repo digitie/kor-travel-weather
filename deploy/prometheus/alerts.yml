@@ -140,6 +140,32 @@ groups:
           summary: "Weather collection has stalled past its threshold"
           description: "{{ $labels.provider }}/{{ $labels.dataset }} has had no success or partial sync run start, and no intended skip, for {{ $value | humanizeDuration }} (or since it was enabled), past its stall threshold of three regular schedule intervals (at least 90 minutes). Check the Dagster schedule, daemon and code-server, then weather_sync_runs for that dataset."
 
+      # 켠(ENABLED_PROVIDERS) 정규 수집이 credential이 없어 run 없이 건너뛰는 상태가 24시간 이어졌다.
+      # 수집 정지 경보는 의도된 건너뜀을 살아 있음으로 세므로(compose 기본값이 key 없이 외부 provider를
+      # 켠다), 운영 key를 잃은 것은 이것만 말한다. ktw_sync_skipped(API, weather_sync_skips에서 매
+      # scrape)가 그 pair의 마지막 생존 신호가 건너뜀이면 reason별로 1이다(건너뜀 뒤 어떤 run이든
+      # 시작하면 — 예: 틀린 key로 실패 — 0이 되고 그 실패는 SyncFailed가 말한다). 세 조건: 지금 1,
+      # 24~25시간 전 1시간 안에 1이 있었다(그 무렵 scrape 공백에 흔들리지 않게 점이 아니라 창),
+      # 그 사이 다른 reason(= "none", 살아 있는 run)이 한 번도 없었다. `for: 24h` 대신 창으로 보는
+      # 이유: Prometheus는 `for` 상태를 ALERTS_FOR_STATE로 되살리지만 1시간(outage tolerance)보다 긴
+      # 중단이나 규칙 변경(사본 갱신)에서는 처음부터 다시 센다. 창은 TSDB에 남은 sample로 계산해
+      # 배포·재시작 직후 바로 평가된다. key를 돌려놓아 살아 있는 run이 생기면 곧(keep_firing_for 15분
+      # 뒤) 풀린다. 중기 target 없음
+      # (mid_targets_missing)은 설정이지 잃은 것이 아니라 울리지 않는다. 끈 provider는 series가 없다.
+      - alert: KorTravelWeatherCredentialMissing
+        expr: |
+          max by (provider, dataset) (ktw_sync_skipped{job="kor-travel-weather-api",reason="credential_missing"}) == 1
+          and on (provider, dataset)
+          max by (provider, dataset) (max_over_time(ktw_sync_skipped{job="kor-travel-weather-api",reason="credential_missing"}[1h] offset 24h)) == 1
+          unless on (provider, dataset)
+          count by (provider, dataset) (count_over_time(ktw_sync_skipped{job="kor-travel-weather-api",reason!="credential_missing"}[24h]))
+        keep_firing_for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "An enabled weather provider has been skipped for a missing credential for 24 hours"
+          description: "{{ $labels.provider }}/{{ $labels.dataset }} is in KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS and has been skipped every scheduled tick for 24 hours because no credential is configured (env or admin provider credentials). Restore the key, or remove the provider from KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS if it is meant to be off."
+
       # Both skip-value rules take the counter minus its value a window ago,
       # not increase().  The Dagster sum is merged from per-worker mmap files,
       # and a file skipped for one scrape (malformed while a live worker

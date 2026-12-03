@@ -6,6 +6,7 @@ index(0043)는 ``status='success'``·``finished_at``이라 partial과 시작 시
 동시 빌드가 실패해 INVALID로 남은 같은 이름의 색인만 CONCURRENTLY 지우고 다시 만든다.
 """
 
+import re
 from contextlib import contextmanager
 
 import sqlalchemy as sa
@@ -50,6 +51,31 @@ def bounded_autocommit():
                 )
 
 
+#: PostgreSQL이 ``status IN ('success', 'partial')``을 펼친 형태(공백 제거), 예:
+#: ``((status)::text=ANY((ARRAY['success'::charactervarying,...])::text[]))``.
+_ANY_ARRAY = re.compile(
+    r"^\(\(status\)::text=ANY\(\(?ARRAY\[(?P<items>[^\]]*)\]\)?(?:::text\[\])?\)\)$"
+)
+_LITERAL = re.compile(r"^'(?P<value>[a-z_]+)'(?:::[a-z]+)?$")
+ALIVE_STATUSES = frozenset({"success", "partial"})
+
+
+def alive_predicate(predicate):
+    """색인 조건이 정확히 ``status IN ('success', 'partial')``인가(다른 상태가 끼면 아니다)."""
+    if not predicate:
+        return False
+    match = _ANY_ARRAY.match(predicate.replace(" ", ""))
+    if match is None:
+        return False
+    values = []
+    for item in match.group("items").split(","):
+        literal = _LITERAL.match(item)
+        if literal is None:
+            return False
+        values.append(literal.group("value"))
+    return len(values) == len(ALIVE_STATUSES) and set(values) == ALIVE_STATUSES
+
+
 def existing_index(bind):
     row = (
         bind.execute(
@@ -79,9 +105,7 @@ def existing_index(bind):
         and not row["indisunique"]
         and row["indnkeyatts"] == 3
         and row["indnatts"] == 3
-        and "'success'" in (row["predicate"] or "")
-        and "'partial'" in (row["predicate"] or "")
-        and "'failed'" not in (row["predicate"] or "")
+        and alive_predicate(row["predicate"])
         and row["no_expression"]
         and row["keys"] == ["provider", "dataset_key", "started_at"]
         and row["options"] == [0, 0, 3]
