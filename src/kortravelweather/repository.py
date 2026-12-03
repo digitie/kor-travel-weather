@@ -622,13 +622,8 @@ class WeatherCurrentValueRow(Base):
             "known_at",
             "value_id",
         ),
-        Index(
-            "ix_weather_current_values_location_style_target",
-            "location_id",
-            "forecast_style",
-            "target_at",
-            "value_id",
-        ),
+        # (위치, 형식, 대상 시각) 색인은 운영에서 한 번도 읽히지 않아 0049가 지웠다. 포인터가
+        # 옮겨질 때마다 모든 색인에 새 항목을 쓰므로(HOT 불가) 색인 하나가 수집 쓰기 비용 하나다.
         # Warnings are read on their own budget, and their ``target_at`` is the
         # announcement time -- older than the forecast rows that sit at the top
         # of a location's slice.  Without this index the alert read walks the

@@ -247,11 +247,13 @@ def test_alembic_postgresql_schema_has_shared_safety_contract(monkeypatch) -> No
             # per-location limit cannot be applied before the fact join.
             assert {"known_at", "source_record_key"} <= projection_columns
             assert "weather_current_values" in inspect(engine).get_table_names()
-            assert {
-                "ix_weather_current_values_location_target",
-                "ix_weather_current_values_location_style_target",
-            }.issubset(
-                {item["name"] for item in inspect(engine).get_indexes("weather_current_values")}
+            projection_index_names = {
+                item["name"] for item in inspect(engine).get_indexes("weather_current_values")
+            }
+            assert "ix_weather_current_values_location_target" in projection_index_names
+            # 0049가 운영에서 읽히지 않은 (위치, 형식, 대상) 색인을 지웠다.
+            assert "ix_weather_current_values_location_style_target" not in (
+                projection_index_names
             )
             assert "weather_provider_credentials" in inspect(engine).get_table_names()
             assert "weather_admin_session_revocations" in inspect(engine).get_table_names()
