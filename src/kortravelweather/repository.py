@@ -1165,6 +1165,20 @@ class PartitionRecheckTimedOut(RuntimeError):
         self.error = error
 
 
+def _ddl_loss_reason(error: BaseException | None) -> str:
+    """진 partition-DDL 시도 하나를 운영자가 읽을 한 줄로: sqlstate, 진 문장, 차단자 종류.
+
+    2026-12-03·04 odroid의 보존 실패는 run 기록에 "deferred"만 남아, 진 lock이
+    ``weather_current_values``의 ACCESS EXCLUSIVE였다는 것을 PostgreSQL 서버 log에서 찾아야 했다.
+    """
+    if error is None:
+        return "unknown"
+    sqlstate = getattr(getattr(error, "orig", None), "sqlstate", None) or "-"
+    statement = " ".join(str(getattr(error, "statement", "") or "").split())[:120]
+    notes = "; ".join(getattr(error, "__notes__", ()) or ())
+    return " | ".join(part for part in (sqlstate, statement, notes) if part)
+
+
 class SyncRunAlreadyActive(RuntimeError):
     """A live run of the same provider/dataset holds the slot.
 
@@ -5597,6 +5611,7 @@ class WeatherRepository:
         cutoff = kst_now() - timedelta(days=retention_days)
         today = kst_now().date()
         self._deferrals_in_a_row = dict.fromkeys(PARTITION_DDL_BREAKERS, 0)
+        self._ddl_losses: list[str] = []
         created, not_created, floor = self._extend_forward_window(
             start=today, end=today + timedelta(days=ahead_days)
         )
@@ -5641,6 +5656,7 @@ class WeatherRepository:
             partitions_unmarked=tuple(unmarked),
             foreign_key_validation_deferred=validation_deferred,
             partition_ddl_stopped=self._ddl_stopped(),
+            partition_ddl_losses=tuple(self._ddl_losses),
             pointers_deleted=pointers,
             pointers_deferred=not pointers_complete,
             sources_deleted=sources.deleted,
@@ -5839,6 +5855,32 @@ class WeatherRepository:
         counts[breaker] = 0 if done else counts.get(breaker, 0) + 1
         return done, result
 
+    def _escalated_partition_ddl(
+        self,
+        step: Callable[[Connection], _T],
+        *,
+        quiet_on: tuple[str, ...] = _PARTITION_DDL_HOT_TABLES,
+    ) -> tuple[bool, _T | None]:
+        """이미 앞 실행이 놓친 만료 일자에 한 번 더: lock마다 ``ddl_lock_timeout_ms``까지 기다린다.
+
+        짧은 상한(``BRIEF_DDL_LOCK_TIMEOUT_MS``)은 지도 reader를 지키려는 것이지만, 그 상한에 매일
+        지면 디스크가 하루 한 partition(운영 약 5 GB)씩 찬다(2026-12-03·04 odroid). 두 번째 밤에는
+        lock마다 deadlock_timeout의 세 배(기본 3초)까지 기다리는 시도 하나를 더 한다. 그 사이
+        reader는 그만큼 줄을 서지만, 하루 한 번·놓친 날에만이다. 차단기가 이미 끊겼으면 하지 않는다.
+        """
+        if self._ddl_stopped("retention"):
+            return False, None
+        done, result, _ = self._attempt_partition_ddl(step, quiet_on=quiet_on, attempts=1)
+        if done:
+            counts: dict[str, int] = self.__dict__.setdefault("_deferrals_in_a_row", {})
+            counts["retention"] = 0
+        logger.warning(
+            "partition_ddl_escalated outcome=%s reason=%s",
+            "done" if done else "lost",
+            "-" if done else getattr(self, "_last_ddl_loss", "unknown"),
+        )
+        return done, result
+
     def _ddl_stopped(self, breaker: str | None = None) -> bool:
         """Whether ``breaker`` tripped this run (``None``: either one)."""
         counts: dict[str, int] = self.__dict__.get("_deferrals_in_a_row", {})
@@ -5851,9 +5893,11 @@ class WeatherRepository:
         *,
         quiet_on: tuple[str, ...] = _PARTITION_DDL_HOT_TABLES,
         quiet_first: bool = True,
+        attempts: int | None = None,
     ) -> tuple[bool, _T | None, OperationalError | None]:
         last: OperationalError | None = None
-        for attempt in range(1, PARTITION_DDL_ATTEMPTS + 1):
+        # 기본값을 정의 시점에 묶지 않는다(시험이 모듈 상수를 바꾼다).
+        for attempt in range(1, (PARTITION_DDL_ATTEMPTS if attempts is None else attempts) + 1):
             # 첫 시도 앞에서도 조용한 순간을 기다린다(L3): 눈먼 첫 시도는 열린 수집 뒤에
             # 줄을 서고, 그동안 뒤에 온 지도 reader를 자기 뒤에 세운다.
             if attempt > 1 or quiet_first:
@@ -5870,6 +5914,7 @@ class WeatherRepository:
                 if not is_lock_conflict(exc):
                     raise
                 last = exc
+        self._last_ddl_loss = _ddl_loss_reason(last)
         return False, None, last
 
     def _await_quiet_tables(
@@ -6027,12 +6072,30 @@ class WeatherRepository:
             if not written:
                 unmarked.append(name)
 
+        def overdue_if_missed(name: str) -> bool:
+            """오늘 또 놓치면 overdue인 날: 앞 실행이 표시했거나 표시를 넘겼다."""
+            if name in prior_unmarked:
+                return True
+            with self.engine.connect() as connection:
+                return bool(deferral_marked(connection, name))
+
+        def lost(name: str) -> None:
+            losses: list[str] = self.__dict__.setdefault("_ddl_losses", [])
+            losses.append(f"{name}: {getattr(self, '_last_ddl_loss', 'unknown')}")
+
         def drop(name: str) -> bool:
             done, _ = self._try_partition_ddl(
                 lambda connection: self._drop_detached(connection, name),
                 breaker="retention",
                 quiet_on=_DETACHED_DROP_HOT_TABLES,
             )
+            if not done and overdue_if_missed(name):
+                done, _ = self._escalated_partition_ddl(
+                    lambda connection: self._drop_detached(connection, name, brief=False),
+                    quiet_on=_DETACHED_DROP_HOT_TABLES,
+                )
+            if not done:
+                lost(name)
             return done
 
         for name in leftovers:
@@ -6058,12 +6121,19 @@ class WeatherRepository:
                     lambda connection, name=name: self._detach_expired(connection, name),
                     breaker="retention",
                 )
+                if not done and overdue_if_missed(name):
+                    done, detached = self._escalated_partition_ddl(
+                        lambda connection, name=name: self._detach_expired(
+                            connection, name, brief=False
+                        ),
+                    )
             except ShortForecastPartitionRetained:
                 retained.append(name)
                 continue
             if done and not detached:
                 continue  # gone already: not this run's to report
             if not done:
+                lost(name)
                 missed(name)
                 continue
             if drop(name):
@@ -6153,7 +6223,7 @@ class WeatherRepository:
         )
 
     @staticmethod
-    def _detach_expired(connection: Connection, name: str) -> bool:
+    def _detach_expired(connection: Connection, name: str, *, brief: bool = True) -> bool:
         """Detach one expired day; ``False`` if another run already did.
 
         단기예보 보존 검사는 ACCESS EXCLUSIVE 전에 한다(2026-11-24 L1). 그 전에는 부모·
@@ -6168,7 +6238,7 @@ class WeatherRepository:
         if name not in {partition for partition, _ in existing_partitions(connection)}:
             return False  # another run got there first
         WeatherRepository._preserve_short_forecast_partition(connection, name)
-        lock_for_partition_ddl(connection, drop_foreign_keys=True, brief=True)
+        lock_for_partition_ddl(connection, drop_foreign_keys=True, brief=brief)
         WeatherRepository._recheck_short_forecast_partition(connection, name)
         keys = drop_foreign_keys_into_facts(connection)
         detach_partition(connection, name)
@@ -6188,7 +6258,7 @@ class WeatherRepository:
             raise PartitionRecheckTimedOut(name, exc) from exc
 
     @staticmethod
-    def _drop_detached(connection: Connection, name: str) -> bool:
+    def _drop_detached(connection: Connection, name: str, *, brief: bool = True) -> bool:
         """Drop one detached day; ``False`` if it is gone already.
 
         보존 검사는 참조 표(``weather_source_records``·``weather_locations``)의 ACCESS
@@ -6200,11 +6270,13 @@ class WeatherRepository:
         """
         if name not in {table for table, _ in detached_leftovers(connection)}:
             return False
-        set_ddl_timeouts(connection, lock_timeout_ms=BRIEF_DDL_LOCK_TIMEOUT_MS)
-        lock_table(connection, name, "SHARE", brief=True)
+        set_ddl_timeouts(
+            connection, lock_timeout_ms=BRIEF_DDL_LOCK_TIMEOUT_MS if brief else None
+        )
+        lock_table(connection, name, "SHARE", brief=brief)
         WeatherRepository._preserve_short_forecast_partition(connection, name)
-        lock_for_detached_drop(connection, brief=True)
-        lock_table(connection, name, "ACCESS EXCLUSIVE", brief=True)
+        lock_for_detached_drop(connection, brief=brief)
+        lock_table(connection, name, "ACCESS EXCLUSIVE", brief=brief)
         drop_detached_partition(connection, name)
         return True
 

@@ -300,6 +300,9 @@ class PurgeReport(BaseModel):
     #: (forward creation, or detach/drop -- a circuit breaker each); whatever
     #: was left is reported as deferred / not created.
     partition_ddl_stopped: bool = False
+    #: 끝내 진 detach/drop마다 한 줄: ``"<partition>: <sqlstate> | <진 문장> | <차단자 종류>"``.
+    #: 2026-12-03·04 odroid의 연기는 이유 없이 이름만 남아 서버 log를 뒤져야 했다.
+    partition_ddl_losses: tuple[str, ...] = ()
     #: The projection's foreign key is still ``NOT VALID`` after this run (new
     #: rows are checked; old ones are validated by the next run).
     foreign_key_validation_deferred: bool = False

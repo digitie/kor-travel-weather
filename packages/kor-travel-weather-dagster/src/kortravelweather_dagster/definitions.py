@@ -1719,11 +1719,12 @@ def weather_retention_purge(context: AssetExecutionContext) -> dict[str, object]
         # the next run.  One night of it is normal; see ``retention_status``.
         context.log.warning(
             "retention %s: deferred to the next run -- not dropped %s (overdue %s), "
-            "not created %s",
+            "not created %s; lost to %s",
             result["status"],
             result["partitions_deferred"],
             result["partitions_overdue"],
             result["partitions_not_created"],
+            result["partition_ddl_losses"],
         )
     if result["pointers_deferred"] or result["sources_deferred"]:
         # 정리 batch가 재시도 끝에도 문장/lock 상한에 졌다. 포인터면 그 밤 만료 일자를 떼지
@@ -1745,7 +1746,7 @@ def weather_retention_purge(context: AssetExecutionContext) -> dict[str, object]
                 "retention made no progress on work already missed on an earlier run: "
                 f"overdue {result['partitions_overdue']}, "
                 f"not created {result['partitions_not_created']} "
-                f"(forward window {days} day(s))"
+                f"(forward window {days} day(s)); lost to {result['partition_ddl_losses']}"
                 + (
                     "; the current-value pointer purge was deferred, so no expired "
                     "day was detached"
