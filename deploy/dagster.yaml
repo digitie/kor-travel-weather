@@ -133,6 +133,12 @@ run_coordinator:
       - key: "kortravelweather/run_group"
         value: "regional_weather"
         limit: 1
+      # 5분 특보(와 export 사전 구성)를 뺀 weather job 전부가 `kortravelweather/capacity=batch`다
+      # (capacity.py). batch를 project 상한보다 하나 작게 두어 슬롯 하나가 늘 예약 job 몫으로 남는다.
+      # 운영(odroid 공용 instance)의 값은 Manager registry `hosts.odroid`가 정본이다.
+      - key: "kortravelweather/capacity"
+        value: "batch"
+        limit: 5
 
 retention:
   # Run history is the only record of what collection did, but it is also the

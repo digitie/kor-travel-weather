@@ -1,0 +1,28 @@
+"""run 큐의 weather 슬롯 하나를 5분 특보에 남겨 두는 tag.
+
+2026-12-03 odroid 실측(읽기 전용, 24시간): 5분 특보 run(``kma_regional_alert_events_job``,
+실제 작업 약 8초)의 생성→시작 대기가 p50 145초·p90 422초였다. 특보 218회 중 106회는
+weather location 상한(3)을 batch run(2시간 ``kma_short_forecast_job``·매시 수집·외부 sweep·
+상세 상태 적재)이 다 쥔 때였다(그때 p50 204초). daemon tick은 제시간이었다 — 늦은 것은 큐다.
+
+그래서 아래 예약 job을 뺀 weather job 전부에 ``kortravelweather/capacity=batch``를 단다. 공용
+instance의 tag 상한(Manager registry ``hosts.odroid.dagster_tag_concurrency_limits``)이 batch를
+location 상한보다 하나 작게 묶어, weather 슬롯 하나는 늘 예약 job 몫으로 비어 있다. 예약 job은
+짧고(특보 약 8초, export 사전 구성 1분 안팎) ``dagster/priority`` 10이라 공용 큐 맨 앞에 선다.
+
+- 이 모듈은 job 정의 모듈(definitions·detail_state·export_maintenance)이 서로 import하지 않고
+  함께 쓰는 자리다.
+- ``address_refresh_job``은 common이 정의해 tag를 달 수 없다 — 6개월 주기·대상 있을 때만이라
+  예약 슬롯을 드물게 쓴다.
+"""
+
+from __future__ import annotations
+
+CAPACITY_TAG = "kortravelweather/capacity"
+BATCH = "batch"
+#: batch 상한을 받지 않는 job. 늘리면 예약 슬롯을 나눠 쓰게 된다 — 짧고 지연에 민감한 것만.
+RESERVED_JOBS = frozenset({"kma_regional_alert_events_job", "weather_export_prebuild_job"})
+
+
+def capacity_tags(job_name: str) -> dict[str, str]:
+    return {} if job_name in RESERVED_JOBS else {CAPACITY_TAG: BATCH}
