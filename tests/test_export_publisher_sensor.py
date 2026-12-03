@@ -38,7 +38,7 @@ def metadata_only_job():
     pass
 
 
-def build(repository, root, *, enabled=True, gc="off", budget=None):
+def build(repository, root, *, enabled=True, gc="off", budget=None, slow_interval=0):
     options = {} if budget is None else {"service_export_publisher_budget_seconds": budget}
     settings = WeatherSettings(
         service_exports_enabled=enabled, service_export_artifact_root=root,
@@ -51,8 +51,10 @@ def build(repository, root, *, enabled=True, gc="off", budget=None):
         owned.append(result)
         return result
 
+    # 기본(0)은 예전처럼 매 tick 모든 단계를 돈다. 주기 동작은 아래 전용 시험이 본다.
     return module.build_export_publisher_sensor(
         settings_factory=lambda: settings, repository_factory=factory,
+        slow_stage_interval_seconds=slow_interval,
     ), owned
 
 
@@ -588,3 +590,137 @@ def test_lock_timeout_on_one_candidate_does_not_defer_the_tick(
         again = evaluate(sensor, instance, cursor=result.cursor)
     assert "published=1" in again.skip_message
     assert state(repo, heads, blocked)[0]["published_at"] is not None
+
+
+def _stage_spies(monkeypatch, *, sweep_more=False, daily=None):
+    calls = {"fresh": 0, "sweep": 0, "daily": 0}
+
+    def fresh(*args, **kwargs):
+        calls["fresh"] += 1
+        calls["fresh_budget"] = kwargs["budget_seconds"]
+        return _progress()
+
+    def sweep(*args, **kwargs):
+        calls["sweep"] += 1
+        cursor = "00000000-0000-0000-0000-000000000009" if sweep_more else None
+        return _progress(1, {"NOT_READY": 1}, cursor, sweep_more)
+
+    def refresh(*args, **kwargs):
+        calls["daily"] += 1
+        return daily or {"processed": 0, "has_more": False}
+
+    monkeypatch.setattr(module, "publish_fresh_exports", fresh)
+    monkeypatch.setattr(module, "publish_pending_exports", sweep)
+    monkeypatch.setattr(module, "refresh_publisher_daily", refresh)
+    return calls
+
+
+def test_sweep_and_daily_rest_between_intervals_while_fresh_runs_every_tick(
+    publisher_repository, tmp_path, monkeypatch,
+):
+    clock = _fake_clock(monkeypatch)
+    calls = _stage_spies(monkeypatch)
+    sensor, _ = build(publisher_repository, tmp_path, slow_interval=300)
+    with DagsterInstance.ephemeral() as instance:
+        first = evaluate(sensor, instance)
+        assert (calls["fresh"], calls["sweep"], calls["daily"]) == (1, 1, 1)
+        assert "idle=" not in first.skip_message
+        for minute in range(1, 5):
+            clock[0] = 100 + 60 * minute
+            result = evaluate(sensor, instance, cursor=first.cursor)
+            assert "idle=sweep,daily" in result.skip_message
+        # 쉬는 tick은 source 예산 전부를 fresh가 쓴다.
+        assert calls["fresh_budget"] == 30
+        assert (calls["fresh"], calls["sweep"], calls["daily"]) == (5, 1, 1)
+        clock[0] = 100 + 300
+        evaluate(sensor, instance, cursor=first.cursor)
+    assert (calls["fresh"], calls["sweep"], calls["daily"]) == (6, 2, 2)
+    assert module._FAILING_TICKS == [0]
+
+
+def test_a_backlogged_sweep_or_daily_runs_again_on_the_next_tick(
+    publisher_repository, tmp_path, monkeypatch,
+):
+    clock = _fake_clock(monkeypatch)
+    calls = _stage_spies(
+        monkeypatch, sweep_more=True, daily={"processed": 4, "has_more": True},
+    )
+    monkeypatch.setattr(module, "MAX_TICK_ATTEMPTS", 1)  # sweep이 총량 상한에 걸려 멈춘다.
+    sensor, _ = build(publisher_repository, tmp_path, slow_interval=300)
+    with DagsterInstance.ephemeral() as instance:
+        stored = None
+        for minute in range(3):
+            clock[0] = 100 + 60 * minute
+            stored = evaluate(sensor, instance, cursor=stored).cursor
+    # 일이 남은 단계는 주기를 기다리지 않는다(예전의 매 tick 처리량 그대로).
+    assert (calls["sweep"], calls["daily"]) == (3, 3)
+
+
+def test_a_failing_slow_stage_is_retried_every_tick_and_still_fails_the_tick(
+    publisher_repository, tmp_path, monkeypatch,
+):
+    clock = _fake_clock(monkeypatch)
+    _failing_sweep(monkeypatch)
+    sensor, _ = build(publisher_repository, tmp_path, slow_interval=300)
+    with DagsterInstance.ephemeral() as instance:
+        for minute in range(module.FAILING_TICKS_BEFORE_ERROR - 1):
+            clock[0] = 100 + 60 * minute
+            assert "sweep:RuntimeError:1" in evaluate(sensor, instance).skip_message
+        clock[0] = 100 + 60 * module.FAILING_TICKS_BEFORE_ERROR
+        with pytest.raises(Exception, match="consecutive_failing_ticks:sweep:RuntimeError"):
+            evaluate(sensor, instance)
+
+
+def test_a_fresh_candidate_left_sealed_brings_the_sweep_forward(
+    publisher_repository, tmp_path, monkeypatch,
+):
+    """fresh가 승격을 시도했지만 공개하지 못하면(sealed로 남을 수 있다) 다음 tick에 sweep이 돈다."""
+    clock = _fake_clock(monkeypatch)
+    calls = _stage_spies(monkeypatch)
+    leave = [False]
+
+    def fresh(*args, tally, **kwargs):
+        calls["fresh"] += 1
+        tally.left_sealed = leave[0]
+        return _progress()
+
+    monkeypatch.setattr(module, "publish_fresh_exports", fresh)
+    sensor, _ = build(publisher_repository, tmp_path, slow_interval=300)
+    with DagsterInstance.ephemeral() as instance:
+        evaluate(sensor, instance)  # 모든 단계가 돌고 sweep은 쉰다.
+        clock[0] = 160
+        leave[0] = True
+        assert "idle=sweep,daily" in evaluate(sensor, instance).skip_message
+        clock[0] = 220
+        leave[0] = False
+        result = evaluate(sensor, instance)
+    assert "idle=daily" in result.skip_message and calls["sweep"] == 2
+
+
+def test_drain_marks_unpublished_fresh_promotions_only(monkeypatch):
+    from kortravelweather import export_collector as collector
+
+    outcomes = iter(["PUBLISHED", "NOT_READY", "CONFLICT"])
+
+    def process(heads, artifacts, row, dagster_status, *, current_owner, promoted):
+        outcome = next(outcomes)
+        if row.attempt_id != "lock-free":
+            promoted.append(True)
+        return outcome
+
+    monkeypatch.setattr(collector, "_process_candidate", process)
+    rows = [SimpleNamespace(attempt_id=name) for name in ("a", "lock-free", "c")]
+
+    tally = collector.PublisherTally()
+    collector._drain(None, None, rows[:2], deadline=float("inf"), dagster_status=None,
+                     tally=tally, current_owner=True)
+    # 공개됐거나, 승격을 시도하지 않은(lock-free NOT_READY, 여전히 preparing) 후보는 아니다.
+    assert tally.left_sealed is False
+    collector._drain(None, None, rows[2:], deadline=float("inf"), dagster_status=None,
+                     tally=tally, current_owner=True)
+    assert tally.left_sealed is True
+    sweep_tally = collector.PublisherTally()
+    outcomes = iter(["CONFLICT"])
+    collector._drain(None, None, [SimpleNamespace(attempt_id="d")], deadline=float("inf"),
+                     dagster_status=None, tally=sweep_tally)
+    assert sweep_tally.left_sealed is False  # sweep 자신의 후보는 sweep이 다시 본다.

@@ -764,10 +764,20 @@ def _promote_and_yield(heads, identity, artifacts, dagster_status):
         time.sleep(GUARD_YIELD_SECONDS)
 
 
-def _process_candidate(heads, artifacts, row, dagster_status, *, current_owner=False):
+def _process_candidate(
+    heads, artifacts, row, dagster_status, *, current_owner=False, promoted=None,
+):
+    """``promoted``(list)를 주면 승격을 시도했을 때 True를 하나 넣는다.
+
+    승격 시도는 reconcile에서 attempt를 ``sealed``로 commit할 수 있다. 그 뒤 CAS가 지거나(CONFLICT·
+    DEFERRED) 파일 확인에 실패하면(NOT_READY) 행은 ``sealed``로 남고, fresh는 ``preparing``만
+    고르므로 sweep만 다시 본다(``PublisherTally.left_sealed``).
+    """
     verdict = _lock_free_verdict(row, dagster_status)
     if verdict == "NOT_READY":
         return "NOT_READY"
+    if promoted is not None:
+        promoted.append(True)
     identity = ExportAttempt(row.attempt_id, row.owner_id)
     if verdict == "READY" and current_owner and row.plan_id is not None:
         # fresh 조회가 현재 소유자·계획 닫힘·native success를 이미 확인했다. 퇴역 확인
@@ -807,6 +817,9 @@ class PublisherTally:
         self.seen: set[str] = set()
         self.consecutive = 0
         self.stopped = False
+        #: fresh(현재 소유자) 후보가 승격을 시도했지만 공개되지 않았다 — ``sealed``로 남았을 수
+        #: 있어 sweep만 다시 본다. publisher sensor는 이때 다음 tick에 sweep을 돌린다.
+        self.left_sealed = False
 
 
 def _drain(heads, artifacts, rows, *, deadline, dagster_status, tally, current_owner=False):
@@ -823,9 +836,11 @@ def _drain(heads, artifacts, rows, *, deadline, dagster_status, tally, current_o
         if row.attempt_id in tally.seen:
             continue
         tally.seen.add(row.attempt_id)
+        promoted: list[bool] = []
         try:
             outcome = _process_candidate(
                 heads, artifacts, row, dagster_status, current_owner=current_owner,
+                promoted=promoted,
             )
         except (ExportArtifactError, OSError):
             # 손상/누락 파일은 이전 head를 그대로 남긴다. 후속 sweep/재수집으로 복구한다.
@@ -845,8 +860,15 @@ def _drain(heads, artifacts, rows, *, deadline, dagster_status, tally, current_o
             tally.stopped = tally.consecutive >= MAX_CONSECUTIVE_CANDIDATE_ERRORS
         else:
             tally.consecutive = 0
+        if current_owner and promoted and outcome not in _SETTLED_OUTCOMES:
+            tally.left_sealed = True
         tally.results[outcome] += 1
     return processed, last
+
+
+#: 승격 시도 뒤 sweep이 다시 볼 필요가 없는 결과. 그 밖(NOT_READY·CONFLICT·DEFERRED 등)은
+#: attempt가 ``sealed``로 남았을 수 있다.
+_SETTLED_OUTCOMES = frozenset({"PUBLISHED", "ALREADY_COMMITTED", "SUPERSEDED", "REJECTED"})
 
 
 def _candidate_columns(heads):
