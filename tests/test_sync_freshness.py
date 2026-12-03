@@ -59,8 +59,9 @@ def _row(
     skipped: datetime | None = None,
     first: datetime | None = None,
     reason: str | None = None,
+    run_after_skip: datetime | None = None,
 ) -> SyncFreshness:
-    return SyncFreshness(provider, dataset, alive, skipped, first, reason)
+    return SyncFreshness(provider, dataset, alive, skipped, first, reason, run_after_skip)
 
 
 # --- 표 ---------------------------------------------------------------------------------------
@@ -216,6 +217,10 @@ def test_skipping_reason_is_the_latest_sign_of_life() -> None:
     assert skipping_reason(
         _row("a", "b", alive=NOW, skipped=NOW - hour, reason="credential_missing")
     ) is None
+    # key를 넣었는데 틀려 실패만 이어진다: 건너뜀 뒤 run이 있으면 "credential 없음"이 아니다.
+    assert skipping_reason(
+        _row("a", "b", skipped=NOW - hour, reason="credential_missing", run_after_skip=NOW)
+    ) is None
     # 모르는 이유는 label이 늘지 않게 other로.
     assert skipping_reason(_row("a", "b", skipped=NOW, reason="new thing")) == "other"
 
@@ -338,12 +343,38 @@ def test_snapshot_reads_alive_runs_skips_and_first_runs() -> None:
     assert skipped.last_alive_at is None
     assert _hours_ago(skipped.last_skipped_at) < 0.05
     assert by_pair[("openweathermap", "openweathermap_current")] == SyncFreshness(
-        "openweathermap", "openweathermap_current", None, None, None, None
+        "openweathermap", "openweathermap_current", None, None, None, None, None
     )
     # 상태 gauge 원천도 같은 호출에서 온다(48시간 창).
     assert ("python-krforest-api", "krforest_dust", "failed", None) in states
     assert repository.sync_state_snapshot([]).freshness == []
     assert skipped.skip_reason == "credential_missing"
+    assert skipped.run_after_skip_at is None
+
+
+def test_a_failing_run_after_a_skip_ends_the_skipping_state() -> None:
+    """key를 잃어 건너뛰다가 틀린 key를 넣어 실패만 이어지는 경우(리뷰 #330)."""
+    repository = _repository()
+    repository.record_sync_skip("weatherapi", ["weatherapi_current"], "credential_missing")
+    with repository.engine.begin() as connection:
+        connection.execute(text(
+            "UPDATE weather_sync_skips SET skipped_at = now() - interval '3 hours'"
+        ))
+    _run(repository, "weatherapi", "weatherapi_current", "failed", 1)
+    _run(repository, "weatherapi", "weatherapi_current", "failed", 2)
+    # 건너뜀 전의 run은 세지 않는다.
+    _run(repository, "weatherapi", "weatherapi_forecast", "failed", 5)
+    repository.record_sync_skip("weatherapi", ["weatherapi_forecast"], "credential_missing")
+    read = repository.sync_state_snapshot(
+        [("weatherapi", "weatherapi_current"), ("weatherapi", "weatherapi_forecast")]
+    )
+    by_pair = {(row.provider, row.dataset): row for row in read.freshness}
+    current = by_pair[("weatherapi", "weatherapi_current")]
+    assert abs(_hours_ago(current.run_after_skip_at) - 1) < 0.05
+    assert skipping_reason(current) is None
+    forecast = by_pair[("weatherapi", "weatherapi_forecast")]
+    assert forecast.run_after_skip_at is None
+    assert skipping_reason(forecast) == "credential_missing"
 
 
 def test_snapshot_skips_the_first_run_scan_when_every_pair_is_alive() -> None:

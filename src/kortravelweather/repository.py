@@ -6299,6 +6299,7 @@ class WeatherRepository:
           ``ix_weather_sync_runs_alive_started`` 맨 앞 한 행이다. 시작 시각이라 긴 run(단기예보
           최대 4시간)이 임계 여유를 먹지 않는다. partial은 수집이 돌고 있다는 뜻이다 — 실패 쪽은
           ``KorTravelWeatherSyncFailed``가 말한다.
+        - 그 건너뜀 뒤에 시작한 마지막 run(상태 무관) — 건너뜀이 아직 현재 상태인지 가린다.
         - 마지막 의도된 건너뜀(``weather_sync_skips``, credential 없는 외부 provider·중기 지역
           target 없음). run 행을 남기지 않는 tick도 schedule이 돌았다는 증거다.
         - 살아 있는 run·건너뜀이 ``first_run_window_hours`` 안에 없는 pair가 있을 때만, 그 창 안에서
@@ -6336,7 +6337,17 @@ class WeatherRepository:
                             LIMIT 1
                         ) AS last_alive_at,
                         s.skipped_at,
-                        s.reason
+                        s.reason,
+                        (
+                            -- 건너뜀 뒤에 시작한 run(상태 무관). key를 넣었는데 틀려 실패만
+                            -- 이어지면 새 건너뜀이 없다 — 그때 "credential 없음"이라 말하지 않는다.
+                            -- ix_weather_sync_runs_started를 건너뜀 시각부터 지금까지만 훑는다.
+                            SELECT max(r.started_at)
+                            FROM weather_sync_runs AS r
+                            WHERE r.provider = p.provider
+                              AND r.dataset_key = p.dataset_key
+                              AND r.started_at > s.skipped_at
+                        ) AS run_after_skip_at
                     FROM unnest(CAST(:providers AS varchar[]), CAST(:datasets AS varchar[]))
                         AS p(provider, dataset_key)
                     LEFT JOIN weather_sync_skips AS s
@@ -6381,6 +6392,7 @@ class WeatherRepository:
                 last_alive_at=row[2],
                 last_skipped_at=row[3],
                 skip_reason=row[4],
+                run_after_skip_at=row[5],
                 first_run_at=first_runs.get((row[0], row[1])),
             )
             for row in alive_rows

@@ -752,3 +752,44 @@ tests:
       - eval_time: 33h30m
         alertname: KorTravelWeatherCollectionStalled
         exp_alerts: []
+
+  # 24시간 전 무렵 scrape 공백(30~70분, 40분): 점(offset 24h)이면 24h50m에 그 시각 sample이 없어
+  # 조용했다가 다시 울리며 흔들렸다. 1시간 창이라 공백 앞뒤 sample로 계속 울린다.
+  - interval: 5m
+    input_series:
+      - series: 'ktw_sync_skipped{job="kor-travel-weather-api",provider="openweathermap",dataset="openweathermap_current",reason="credential_missing"}'
+        values: '1x5 _x8 1x400'
+    alert_rule_test:
+      - eval_time: 24h50m
+        alertname: KorTravelWeatherCredentialMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              provider: openweathermap
+              dataset: openweathermap_current
+            exp_annotations:
+              summary: "An enabled weather provider has been skipped for a missing credential for 24 hours"
+              description: "openweathermap/openweathermap_current is in KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS and has been skipped every scheduled tick for 24 hours because no credential is configured (env or admin provider credentials). Restore the key, or remove the provider from KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS if it is meant to be off."
+
+  # 그 사이 살아 있는 run이 한 번 있었다(12시간에 reason="none" sample 하나, 건너뜀은 그때 끊김):
+  # 24시간 창 안에 있는 동안(30시간)은 조용하고, 창을 벗어나면(37시간) 울린다.
+  - interval: 5m
+    input_series:
+      - series: 'ktw_sync_skipped{job="kor-travel-weather-api",provider="openweathermap",dataset="openweathermap_forecast",reason="credential_missing"}'
+        values: '1x143 _x1 1x300'
+      - series: 'ktw_sync_skipped{job="kor-travel-weather-api",provider="openweathermap",dataset="openweathermap_forecast",reason="none"}'
+        values: '_x144 0 _x299'
+    alert_rule_test:
+      - eval_time: 30h
+        alertname: KorTravelWeatherCredentialMissing
+        exp_alerts: []
+      - eval_time: 37h
+        alertname: KorTravelWeatherCredentialMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              provider: openweathermap
+              dataset: openweathermap_forecast
+            exp_annotations:
+              summary: "An enabled weather provider has been skipped for a missing credential for 24 hours"
+              description: "openweathermap/openweathermap_forecast is in KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS and has been skipped every scheduled tick for 24 hours because no credential is configured (env or admin provider credentials). Restore the key, or remove the provider from KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS if it is meant to be off."

@@ -114,6 +114,8 @@ class SyncFreshness(NamedTuple):
     first_run_at: datetime | None
     #: 마지막 의도된 건너뜀의 이유(``SKIP_REASONS``).
     skip_reason: str | None = None
+    #: 마지막 건너뜀 **뒤에** 시작한 마지막 run(상태 무관). 없으면 None.
+    run_after_skip_at: datetime | None = None
 
 
 #: 의도된 건너뜀의 이유. Dagster가 ``record_sync_skip``에 넘기는 값이고 metric label이 된다.
@@ -136,9 +138,12 @@ def skipping_reason(row: SyncFreshness | None) -> str | None:
 
     마지막 생존 신호가 살아 있는 run이 아니라 의도된 건너뜀일 때다 — credential이 빠졌거나 중기
     target이 없어 run 없이 끝나고 있다. 수집 정지 경보는 건너뜀을 살아 있음으로 세므로, 운영 key를
-    잃어도 조용하지 않게 이 신호를 따로 낸다.
+    잃어도 조용하지 않게 이 신호를 따로 낸다. 건너뜀 뒤에 **어떤** run이라도 시작했으면(예: key를
+    넣었는데 틀려 실패만 이어짐) 더 이상 건너뛰는 중이 아니다 — 그 실패는 SyncFailed가 말한다.
     """
     if row is None or row.last_skipped_at is None:
+        return None
+    if row.run_after_skip_at is not None and row.run_after_skip_at > row.last_skipped_at:
         return None
     if row.last_alive_at is not None and row.last_alive_at >= row.last_skipped_at:
         return None
