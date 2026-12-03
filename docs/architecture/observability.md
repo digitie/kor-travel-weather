@@ -146,7 +146,8 @@ rule·알람을 새 이름으로 함께 전환한다.
   GC는 참조 판정을 공유 guard에서 먼저 하고 지울
   대상이 있는 batch만 배타 guard 안에서 다시 판정해 지운다. 배타 guard를 잡은 호출 뒤에는 그
   호출 시간 이상 쉬어 배타 점유가 GC 시간의 절반을 넘지 않는다. publisher sensor는 승격·일별
-  집계만 하고, 단계 실패가 3 tick 연속이거나 DB 장애로 후보 처리가 멈추면 tick이 실패로
+  집계만 하고(fresh 승격은 매 tick, sweep·일별 집계는 5분마다 — 실패했거나 일이 남았으면 다음
+  tick에 바로 다시 돈다; tick 메시지의 `idle=`이 쉰 단계다), 단계 실패가 3 tick 연속이거나 DB 장애로 후보 처리가 멈추면 tick이 실패로
   끝난다(한 번의 일시 문장 초과는 skip 사유에 분류만 남긴다). 실패 tick의 cursor는 Dagster가
   저장하지 않으므로 sweep 위치는 sensor process 메모리에서 다음 tick이 잇는다. 현재 head·승인 inventory·
   공개 전 receipt·승격 pin·유효하거나 최근인 frozen snapshot·일별 집계가 아직 읽지 않은 세대·
