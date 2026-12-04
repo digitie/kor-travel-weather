@@ -30,12 +30,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: digitie/kor-travel-common
-          ref: b9971a00a0fe6f1f8e6f29729f2f45296a6c6d11
+          ref: b6a6634ff2b764547ab359de320f3c7b122b2c99
           path: common-policy
           persist-credentials: false
       - name: Check used shared backend source and lock
         run: |
-          test "$(git -C common-policy rev-parse HEAD)" = b9971a00a0fe6f1f8e6f29729f2f45296a6c6d11
+          test "$(git -C common-policy rev-parse HEAD)" = b6a6634ff2b764547ab359de320f3c7b122b2c99
           python3 -B common-policy/tools/check_versions.py "$GITHUB_WORKSPACE/consumer" \
             --registry "$GITHUB_WORKSPACE/common-policy/versions.json" \
             --repo kor-travel-weather --strict-python-application \
