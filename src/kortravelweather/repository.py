@@ -641,14 +641,10 @@ class WeatherCurrentValueRow(Base):
             text("source_record_key DESC NULLS LAST"),
             text("value_id DESC"),
         ),
-        # 제공처별 대표 metric은 이력 정렬 없이 exact prefix에서 1개만 읽는다.
-        Index(
-            "ix_weather_current_values_provider_marker",
-            text("location_id"), text("provider"), text("metric_key"),
-            text(_CURRENT_PREFERENCE_EXPRESSION),
-            text("known_at DESC NULLS LAST"), text("source_record_key DESC NULLS LAST"),
-            text("value_id DESC"), postgresql_where=text(_PROVIDER_MARKER_PREDICATE),
-        ),
+        # 제공처 전용 마커 색인 셋(provider_marker·marker_provider_current/forecast)은 0051이
+        # 지웠다(소유자 결정 2026-12-04). 쓰는 곳이 관리 지도 소스 필터뿐이고 운영에서 읽힌 적이
+        # 없는데 포인터 이동마다 쓰였다. 제공처 필터 마커는 아래 두 색인(INCLUDE provider)과
+        # ``uq_..._logical_point``로 같은 결과를 내고 위치의 그 종류 slice를 읽는다.
         # 종류별 마커는 제공처 미지정도 metric/target prefix에서 바로 대표를 찾는다.
         # 현재값은 최신 target, 예보는 가까운 target을 쓰므로 방향을 분리한다.
         Index(
@@ -664,21 +660,6 @@ class WeatherCurrentValueRow(Base):
             text("known_at DESC NULLS LAST"), text("source_record_key DESC NULLS LAST"),
             text("value_id DESC"), postgresql_where=text(_MARKER_FORECAST_PREDICATE),
             postgresql_include=["provider", "forecast_style", "weather_domain", "dataset_key"],
-        ),
-        # 단일 제공처를 선택한 generic plan도 다른 제공처의 이력을 훑지 않는다.
-        Index(
-            "ix_weather_current_values_marker_provider_current",
-            text("location_id"), text("provider"), text("metric_key"), text("target_at DESC"),
-            text("known_at DESC NULLS LAST"), text("source_record_key DESC NULLS LAST"),
-            text("value_id DESC"), postgresql_where=text(_MARKER_CURRENT_PREDICATE),
-            postgresql_include=["forecast_style", "weather_domain", "dataset_key"],
-        ),
-        Index(
-            "ix_weather_current_values_marker_provider_forecast",
-            text("location_id"), text("provider"), text("metric_key"), text("target_at ASC"),
-            text("known_at DESC NULLS LAST"), text("source_record_key DESC NULLS LAST"),
-            text("value_id DESC"), postgresql_where=text(_MARKER_FORECAST_PREDICATE),
-            postgresql_include=["forecast_style", "weather_domain", "dataset_key"],
         ),
         # The fact table is partitioned by ``known_at``, so its primary key is
         # ``(value_id, known_at)`` and a reference has to name both.  The
@@ -4283,8 +4264,10 @@ class WeatherRepository:
             if providers is None:
                 observed_rows = fetch_candidates(candidate_ids(observed_only=True))
             else:
-                # exact (위치, 제공처, metric) prefix마다 인덱스에서 대표 1개만
-                # 읽고, 선택 제공처들 사이에서는 관측 우선·revision 순서를 유지한다.
+                # (위치, 제공처, metric)마다 대표 1개를 고르고, 선택 제공처들 사이에서는
+                # 관측 우선·revision 순서를 유지한다. 전용 색인은 0051이 지웠으므로 이 길은
+                # 위치·제공처 prefix(``uq_..._logical_point``)의 행을 읽고 정렬한다 — 관리 지도
+                # 소스 필터만 쓰는 길이라 소유자가 그 비용을 받아들였다(2026-12-04).
                 projection = WeatherCurrentValueRow
                 requested_providers = (
                     select(func.unnest(bindparam(
