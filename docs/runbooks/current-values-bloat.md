@@ -38,8 +38,8 @@ heap은 정상이라 **`VACUUM FULL`·`pg_repack`은 필요 없다**(둘 다 표
   공간이다. 다시 지으면 줄지만 같은 쓰기 패턴이면 그 상태로 돌아간다.
 - 그래서 **이득은 며칠~2주 안에 대부분 사라진다**고 본다. 아래 "확인"의 48시간·7일 재측정으로
   실제 속도를 남긴다.
-- 근본 해결은 **색인 수를 줄이는 것**이다 — 0049가 하나(2.9 GB)를 지웠고, 남은 후보는 "결정할 것"의
-  제공처 전용 색인 셋(3.7 GB, 소유자 결정 대기)이다.
+- 근본 해결은 **색인 수를 줄이는 것**이다 — 0049가 하나(2.9 GB), 0051이 제공처 전용 셋(3.7 GB)을
+  지웠다.
 
 ## 무엇을
 
@@ -52,7 +52,7 @@ heap은 정상이라 **`VACUUM FULL`·`pg_repack`은 필요 없다**(둘 다 표
 2. `ix_weather_current_values_location_target`
 3. `ix_weather_current_values_known_at_value`
 4. `ix_weather_current_values_marker_forecast`
-5. 나머지 작은 색인(`marker_current`·`alert_lookup`·`marker_provider_*`·`provider_marker`)
+5. 나머지 작은 색인(`marker_current`·`alert_lookup`. `marker_provider_*`·`provider_marker`는 0051 뒤 없다)
 6. **`uq_weather_current_values_logical_point`·`weather_current_values_pkey`는 수집을 멈춘 drain 창에서만**
    (아래 "unique 색인").
 
@@ -179,15 +179,17 @@ SELECT pg_size_pretty(pg_indexes_size('weather_current_values'));
 
 ## 결정할 것(이 runbook이 하지 않음)
 
-- **제공처 전용 색인 셋**(`ix_weather_current_values_provider_marker` 2.2 GB,
-  `marker_provider_forecast` 1.4 GB, `marker_provider_current` 118 MB, 합 3.7 GB): 운영 `idx_scan`이 0인데
-  유지로만 블록 3,530만 개를 읽었다(색인 읽기의 약 12%). 공개 API `markers?provider=`(제공처 필터) 조회를
-  위치·제공처 prefix로 묶는 색인이라 시험 상한(`test_provider_filter`, `test_marker_metric_batch_work` —
-  60개 위치 generic plan 360행)이 걸려 있다. 지우면 그 조회는 위치 하나의 현재값 전체를 읽는다(시험에서
-  28,800행). 그 필터를 쓰는 소비자가 없다고 소유자가 정하면 지우는 migration을 따로 낸다.
-  2026-12-04 소비자 조사: Map(export만 읽음)·PinVi(`markers`에 `location_id`만)·concierge(호출 없음)는 쓰지
-  않지만, **weather 관리 지도**가 소스 필터를 고르면 `getCompactMarkers(..., providers, kinds)`로 이 조회를
-  부른다(늘 `kind`를 함께 보낸다). 그래서 아직 지우지 않았다.
+- (결정됨, 소유자 2026-12-04) **제공처 전용 색인 셋**(`ix_weather_current_values_provider_marker` 2.2 GB,
+  `marker_provider_forecast` 1.4 GB, `marker_provider_current` 118 MB, 합 3.7 GB)은 0051이 지웠다. 운영
+  `idx_scan` 0인데 유지로만 블록 3,530만 개를 읽었다(색인 읽기의 약 12%). 소비자 조사(2026-12-04):
+  Map(export만 읽음)·PinVi(`markers`에 `location_id`만)·concierge(호출 없음)는 `markers?provider=`를 쓰지
+  않고, **weather 관리 지도** 소스 필터만 `getCompactMarkers(..., providers, kinds)`로 부른다. 소유자는
+  선택지 1(색인을 지우고 그 필터가 느려지는 것을 받아들인다)을 골랐다. 그 조회는 남은 색인으로 같은 결과를
+  내고 위치의 그 종류 slice를 읽는다 — 시험(60개 위치 × 6 metric × 80 시각) generic plan에서 360행 →
+  선택 제공처마다 최대 28,800행(`test_marker_metric_batch_work`의 상한). 종류를 지정하지 않은 공개
+  `markers?provider=`도 같은 두 마커 부분 색인으로 (위치, metric) 범위만 읽는다. 셋은 마커 metric(행의 약 22%)에만
+  걸린 부분 색인이라 색인 쓰기는 마커 행 8 → 6, 나머지 5 → 5(가중 약 5.7 → 5.2)이고, 큰 이득은 I/O다(색인 블록 읽기
+  약 -13.6%, cache 3.8 GB, vacuum 색인 훑기 약 -22%). 포인터 upsert 평균(594 ms)은 약 10% 개선 추정(미측정).
 - `ix_weather_values_dataset_metric`(파티션당 35 MB)도 `idx_scan` 0이다.
 - (결정됨) `weather_values`의 `uq_weather_values_identity`는 0050이 지웠다 —
   [ADR-108](../adr/108-fact-identity-by-hash-key.md). 배포·되돌리기는 아래 절.
@@ -221,3 +223,25 @@ SELECT pg_size_pretty(pg_indexes_size('weather_current_values'));
 `alembic stamp 0049_current_style_index_drop`을 한다 — 아니면 이전 이미지의 one-shot migrate가 "Can't locate
 revision 0050_values_identity_drop"로 실패하고 api·code-server가 시작하지 않는다(`service_completed_successfully`).
 이전 코드는 이 제약 없이도 그대로 동작한다(제약 이름에 기대는 코드가 없다).
+
+## 0051 배포와 되돌리기(제공처 전용 포인터 색인 셋 제거)
+
+운영 weather alembic은 이미 `0049_current_style_index_drop`이다. 남은 0050·0051을 **보존 따라잡기 뒤 한 drain 창에서
+함께** 돌린다(위 0050 절의 순서: 따라잡기 → 등식 점검 → schema-only dump → drain → migrate만 따로 → `up -d --no-deps`
+api·code-server).
+
+- 시작 전: `SELECT relid::regclass FROM pg_stat_progress_vacuum`에 `weather_current_values`가 없어야 한다. 0051의
+  `DROP INDEX CONCURRENTLY`가 잡는 SHARE UPDATE EXCLUSIVE는 DML을 막지 않지만 autovacuum(1초 뒤 취소되어 진행분을
+  잃는다)·수동 VACUUM·REINDEX·`pg_dump`와 충돌한다. 그쪽이 300초 넘게 쥐면 실패하고, 아무것도 바뀌지 않았으므로
+  다시 migrate한다(이미 지운 색인은 건너뛴다). 이 대기는 이 표에 lock을 쥔 transaction만 기다린다(DB 전체 snapshot이
+  아니다).
+- 디스크: 약 3.7 GB가 돌아온다(`provider_marker` 2.2 GB·`marker_provider_forecast` 1.4 GB·`marker_provider_current`
+  118 MB, 2026-12-03 측정). 새로 쓰는 공간은 없다.
+- 확인: `SELECT indexrelname FROM pg_stat_user_indexes WHERE relname='weather_current_values'`에 세 이름이 없다.
+- 감시: 포인터 upsert(`INSERT INTO weather_current_values AS cv ...`)의 `mean_exec_time`(594 ms, 약 10% 개선 추정),
+  `pg_statio_user_indexes` 색인 블록 읽기, 관리 지도에서 소스 필터를 고른 마커 응답 시간(느려지는 것은 받아들인 비용).
+- **되돌리기는 앞으로 고친다.** downgrade는 셋을 `CREATE INDEX CONCURRENTLY`로 다시 지어 약 3.7 GB와 같은 양의
+  WAL이 든다. 추정 필요량이 1 GiB를 넘으면 `KOR_TRAVEL_WEATHER_0051_DOWNGRADE_FREE_BYTES`(운영자가 `df -B1`로
+  확인한 PG 볼륨 여유)가 필요량 이상일 때만 진행한다. **이미지만 되돌릴 때**: 0050 이미지로는 `alembic stamp
+  0050_values_identity_drop`, 0050 전 이미지로는 `alembic stamp 0049_current_style_index_drop`을 먼저 하거나 migrate를
+  건너뛴다(아니면 one-shot migrate가 "Can't locate revision"으로 실패해 api·code-server가 뜨지 않는다).

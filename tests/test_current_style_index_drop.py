@@ -198,7 +198,7 @@ def _capture(repository: WeatherRepository, call) -> tuple[str, Any]:
     return statements[0]
 
 
-#: 0049 뒤 포인터 표에 남는 색인. 계획이 이 중 하나를 써야 한다.
+#: 0049·0051 뒤 포인터 표에 남는 색인. 계획이 이 중 하나를 써야 한다.
 _REMAINING = frozenset({
     "weather_current_values_pkey",
     "uq_weather_current_values_logical_point",
@@ -206,11 +206,8 @@ _REMAINING = frozenset({
     "ix_weather_current_values_known_at_value",
     "ix_weather_current_values_alert_lookup",
     "ix_weather_current_values_location_current",
-    "ix_weather_current_values_provider_marker",
     "ix_weather_current_values_marker_current",
     "ix_weather_current_values_marker_forecast",
-    "ix_weather_current_values_marker_provider_current",
-    "ix_weather_current_values_marker_provider_forecast",
 })
 _INDEX_NODES = frozenset({"Index Scan", "Index Only Scan", "Bitmap Index Scan"})
 

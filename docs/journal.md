@@ -1,3 +1,22 @@
+## 2026-12-04 — 포인터 표 제공처 전용 색인 셋 제거(0051), 관리 지도 소스 필터 비용 수용
+
+- 소유자 결정(선택지 1): `ix_weather_current_values_provider_marker`·`marker_provider_current`·`marker_provider_forecast`
+  (합 약 3.7 GB, 운영 `idx_scan` 0, 유지 읽기 블록 3,530만)를 지운다. `markers?provider=`를 쓰는 곳은 weather 관리 지도
+  소스 필터뿐이고 그 조회가 느려지는 것을 받아들였다. 셋은 마커 metric(약 22%)의 부분 색인이라 색인 쓰기는 마커 행
+  8 → 6, 나머지 5 → 5(가중 약 5.7 → 5.2). 이득은 주로 I/O(색인 블록 읽기 약 -13.6%, cache 3.8 GB, vacuum 색인 훑기 약 -22%),
+  포인터 upsert 평균(594 ms) 약 10% 개선 추정(미측정).
+- 0051: 셋을 모두 모양 검사(빈 임시 표에 원래 정의 + PostgreSQL이 다시 펼친 정의, 둘 중 하나와 같아야 함)한 뒤
+  `DROP INDEX CONCURRENTLY`(300초 대기, 0049의 `concurrent_wait`). downgrade는 CIC 재빌드, 추정 필요량이 1 GiB를 넘으면
+  운영자 확인 여유 env(`KOR_TRAVEL_WEATHER_0051_DOWNGRADE_FREE_BYTES`)가 필요하다(0050과 같다).
+- 시험: 제공처 필터 계획 시험을 "위치로 묶인 색인 범위, 표 전체 훑기 없음"으로 바꾸고, 60개 위치 batch 시험의 제공처
+  상한을 360 → 선택 제공처마다 28,800행(60 × 6 metric × 80 시각, 둘이면 57,600)으로 정직하게 적었다. 결과 동일성 단언은 그대로다.
+- 리뷰(2인 승인) 반영: 종류 미지정 공개 `markers?provider=`가 위치·제공처 prefix(`logical_point`)로 lateral마다 그 제공처의
+  위치 행 전체를 읽던 것을, 관측·실황/예보 두 lateral로 나눠 종류별 마커 부분 색인의 (위치, metric) 범위만 읽게 했다(승자
+  규칙 동일 — 시험이 SQL 기준 승자와 비교, 비마커 행·다른 위치를 섞은 60개 위치 fixture에서 상한·Seq Scan 없음). 제공처 둘의
+  상한이 fixture 표 전체와 같아지는 시험에 Seq Scan 금지를 더했다. 모양 검사는 `pg_get_indexdef` 전체(이름만 정규화)와
+  tablespace·reloptions까지 비교(opclass·WITH 변형 거부 시험), downgrade가 0050의 `indexdef`를 byte 단위로 되살리는 시험.
+  운영 alembic이 이미 0049라 0050·0051을 따라잡기 뒤 한 drain 창에서 함께 돌린다(runbook).
+
 ## 2026-12-04 — fact 표 identity unique 제거(0050, ADR-108), 제공처 색인 셋은 관리 지도가 써서 보류
 
 - 소유자 승인 두 건 중 하나. `weather_values`의 `uq_weather_values_identity`(일별 파티션마다 약 1.38 GB, 파티션 색인의

@@ -1,6 +1,8 @@
 """인덱스 이름 충돌에서 다른 table/정의를 손대지 않는 migration 경계."""
 
+import importlib.util
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 from alembic.config import Config
@@ -17,6 +19,15 @@ NAMES = [
     "ix_weather_current_values_marker_provider_current",
     "ix_weather_current_values_marker_provider_forecast",
 ]
+
+
+def _provider_definitions() -> dict[str, tuple[str, tuple[str, ...]]]:
+    path = Path("alembic/versions/0051_provider_pointer_index_drop.py")
+    spec = importlib.util.spec_from_file_location("provider_pointer_index_drop", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return {name: value for name, value in module.INDEXES.items() if name in NAMES}
 
 
 @dataclass
@@ -53,6 +64,11 @@ def migration_database(weather_test_database_url, monkeypatch):
     # 이 fixture는0034 인덱스만 검증한다. 이후 table migration을 가짜0033 stamp와 섞지 않는다.
     repo.create_schema()
     with repo.engine.begin() as connection:
+        # 제공처 둘은 0051이 지워 ORM에 없다. 0034가 만들던 정의(0051 downgrade의 정의)로 세운다.
+        for name, (definition, _columns) in _provider_definitions().items():
+            connection.exec_driver_sql(
+                f"CREATE INDEX {name} ON weather_current_values {definition}"
+            )
         definitions = dict(
             connection.execute(
                 text("SELECT indexname,indexdef FROM pg_indexes WHERE indexname=ANY(:names)"),

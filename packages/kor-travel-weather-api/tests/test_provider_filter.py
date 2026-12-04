@@ -273,7 +273,14 @@ def test_filter_preserves_each_marker_metric_and_all_alert_events(filtered_clien
     assert {r["source_record_key"] for r in marker["alerts"]} == {f"event-{i}" for i in range(21)}
 
 
-def test_provider_marker_plan_uses_bounded_index_prefix(filtered_client):
+def test_provider_marker_plan_stays_bounded_by_location(filtered_client):
+    """제공처 필터 마커는 요청 위치로 묶인 색인 범위를 읽는다.
+
+    제공처 전용 색인(``ix_weather_current_values_provider_marker``)은 0051이 지웠다(소유자 결정
+    2026-12-04 — 쓰는 곳이 관리 지도 소스 필터뿐). 그래서 위치·제공처·metric 하나를 바로 집지
+    못하고 위치(와 제공처) prefix의 행을 읽는다. 표 전체를 훑지 않는다는 것만 고정한다 — 읽는 양의
+    상한은 ``tests/test_marker_metric_batch_work.py``가 잡는다.
+    """
     import json
 
     from sqlalchemy import event
@@ -294,15 +301,19 @@ def test_provider_marker_plan_uses_bounded_index_prefix(filtered_client):
         # 작은 fixture도 실제 partial/expression index에 맞는지 확인한다.
         connection.exec_driver_sql("SET LOCAL enable_seqscan = off")
         plan = connection.exec_driver_sql("EXPLAIN (FORMAT JSON) " + statement, params).scalar_one()
-    encoded = json.dumps(plan)
-    assert "ix_weather_current_values_provider_marker" in encoded
+    assert "ix_weather_current_values_provider_marker" not in json.dumps(plan)
+
     def nodes(node):
         yield node
         for child in node.get("Plans", []):
             yield from nodes(child)
 
-    indexed = next(node for node in nodes(plan[0]["Plan"])
-                   if node.get("Index Name") == "ix_weather_current_values_provider_marker")
-    condition = indexed["Index Cond"]
-    assert all(column in condition for column in ("location_id", "provider", "metric_key"))
-    assert "unnest" in condition
+    projection = [node for node in nodes(plan[0]["Plan"])
+                  if node.get("Relation Name") == "weather_current_values"]
+    assert projection
+    for node in projection:
+        assert node["Node Type"] in {"Index Scan", "Index Only Scan", "Bitmap Heap Scan"}, node
+        condition = node.get("Index Cond") or next(
+            (child.get("Index Cond") for child in nodes(node) if child.get("Index Cond")), ""
+        )
+        assert "location_id" in condition, node
