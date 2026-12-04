@@ -1,3 +1,10 @@
+## 2026-12-04 — 보존 정리 연기(디스크 95%) 수정, 배포 + 따라잡기 run 대기
+
+만료 partition detach가 `weather_current_values` autovacuum에 400 ms로 지고, 권한 없는 앱 role에서 autovacuum을 못 알아봐
+긴 대기 예외가 열리지 않았다. 판정·진척 보장·진 이유 기록을 고쳤다(migration 없음). 다음 한 작업: odroid Weather Dagster
+code-server 배포 → 01:30~05:00 KST 밖에서 `weather_retention_job` 1회 Launch → `partitions_dropped`·
+`ktw_oldest_partition_age_days` 7~8 확인([runbook](runbooks/weather-retention-catch-up.md)). [상세](journal.md)
+
 ## 2026-12-04 — export attempts RI 이상치 = PG 18 집계 착시(코드 변경 없음)
 
 `weather_export_attempts`로 표시된 RI 검사 폭증은 PG 18 pg_stat_statements가 별칭 `x`가 같은 FK 검사를 한 queryid로 합친

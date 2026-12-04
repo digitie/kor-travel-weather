@@ -1,3 +1,34 @@
+## 2026-12-04 — 보존 정리가 권한 없는 role에서 autovacuum을 못 알아봄 → 만료 partition 연기, 디스크 95%
+
+- 증상(odroid, 읽기 전용 조사): `weather_retention_job` 12-03 `deferred`(`…20261125` 못 뗌), 12-04 `failed`(`overdue
+  ['weather_values_20261125']`, `…26`도 못 뗌). dated partition 11/25~12/04(일자당 약 5 GB), 데이터 볼륨 94~95%.
+  12-01·02는 정상(`…23`·`…24` drop).
+- 정확한 차단: 공용 PostgreSQL 서버 log에 시도마다 `canceling statement due to lock timeout` /
+  `LOCK TABLE weather_current_values IN ACCESS EXCLUSIVE MODE` — 12-03 6번(17:18:36~44 UTC, 8초 안), 12-04 12번(두 일자 ×
+  6). 같은 시각 그 표에 autovacuum이 돌았다(retention 자신의 포인터 정리가 70만 행을 지워 깨운 것, 1,183~1,627초 걸림).
+  마지막 시도 1초 뒤 VALIDATE(3초 상한)가 그 autovacuum을 바로 취소했다(`canceling autovacuum task`).
+- 근본 원인: detach는 FK를 떼었다 붙이려 `weather_current_values` ACCESS EXCLUSIVE를 400 ms까지만 기다리고, 차단자가
+  autovacuum뿐이면 3초까지 기다리는 예외(L3)가 있었다. 그 판정은 `pg_stat_activity.backend_type`을 읽는데, 2026-09-29 공용
+  instance로 옮긴 뒤 앱 role `kor_travel_weather_app`은 superuser도 `pg_read_all_stats`도 아니어서 autovacuum이 NULL →
+  `unknown`으로 보였다. 예외가 운영에서 한 번도 열리지 않았고, 조용한 순간 대기(`_await_quiet_tables`)는
+  `weather_current_values`를 보지 않아 6번이 8초에 다 소진됐다. 12-01·02는 detach 시점에 autovacuum이 아직 시작 전이었다.
+  두 번째 길: 현재값 API 읽기는 projection(ACCESS SHARE)을 쥔 채 fact를 읽으려다 detach의 ACCESS EXCLUSIVE 뒤에 서 lock
+  순환을 만든다. deadlock 검사(1초)보다 400 ms가 먼저라 detach가 매번 졌다.
+- 수정(`partitions.conflicting_lock_holders`·`lock_table`): `backend_type`이 안 보이면 `usesysid IS NULL`(background)이고
+  `ShareUpdateExclusiveLock`을 쥔 세션을 autovacuum으로 본다. 우리를 기다리는(`pg_blocking_pids`) ACCESS SHARE 보유자는
+  `WAITING_ON_US`. 차단자가 둘 중 것뿐이면 `ddl_lock_timeout_ms`까지 기다린다. 쓰기 lock을 쥔 채 우리를 기다리는 수집은
+  그대로 짧게 물러난다(길게 기다리면 수집이 40P01을 받는다).
+- 진척 보장(`repository._escalated_partition_ddl`): 앞 실행이 표시한 일자(overdue 후보)는 짧은 시도가 다 지면 lock마다
+  3초까지 기다리는 시도 하나를 더 한다(차단기가 끊겼으면 안 함). 처음 놓친 날은 예전처럼 연기한다(지도 reader 보호).
+- 관측: 진 시도의 이유(`sqlstate | 진 문장 | 차단자 종류`)를 `PurgeReport.partition_ddl_losses`·Dagster metadata·경고 문구에
+  남긴다. 이번에는 이유가 run 기록에 없어 서버 log를 뒤져야 했다.
+- 시험(`tests/test_retention_under_ingest.py`): 진짜 autovacuum(표 단위 비용 지연·naptime 1초)을 권한 없는 role로 보며
+  detach lock이 이기는지, 현재값 reader의 lock 순환에서 detach가 이기고 reader가 40P01을 받는지, overdue 일자만 긴 시도를 받고
+  진 이유가 남는지. 앞의 둘은 수정 전 코드에서 400 ms에 진다.
+- 범위 밖으로 남긴 것: 밤마다 VALIDATE가 projection autovacuum을 취소하고 10분 상한에 져 FK가 계속 `NOT VALID`다. FK를
+  없애면 detach가 projection을 잠글 일도 없다 — 별도 결정. 다른 작업(색인 drop migration)과 겹치지 않게 migration은 두지 않았다.
+- 운영 따라잡기: [runbooks/weather-retention-catch-up.md](runbooks/weather-retention-catch-up.md).
+
 ## 2026-12-04 — `weather_export_attempts` RI 검사 47배 이상치는 PG 18 pg_stat_statements 집계 착시
 
 - 증상(12-03 읽기 전용 측정): `SELECT 1 FROM ONLY weather_export_attempts x ... FOR KEY SHARE OF x`가 83초에 13,362회인데

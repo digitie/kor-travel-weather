@@ -32,7 +32,9 @@ from kortravelweather.models import kst_now
 from kortravelweather.partitions import (
     AUTOVACUUM_BACKEND,
     BRIEF_DDL_LOCK_TIMEOUT_MS,
+    DEFERRAL_MARK,
     VALUES_TABLE,
+    WAITING_ON_US,
     LockHolder,
     blocking_holder_kinds,
     conflicting_lock_holders,
@@ -563,7 +565,7 @@ def test_marking_a_day_another_run_dropped_is_skipped(repository: WeatherReposit
     assert repository._mark_deferred("weather_values_19990101") == (False, True)
 
 
-def _lost_race(*_: object) -> None:
+def _lost_race(*_: object, **__: object) -> None:
     from types import SimpleNamespace
 
     from sqlalchemy.exc import OperationalError
@@ -1259,3 +1261,250 @@ def test_map_reads_wait_behind_a_lost_ddl_attempt_for_the_brief_wait_only(
             stalls[brief] = reader.longest
     assert stalls[True] < 1.5, stalls
     assert stalls[False] >= 2.0, stalls
+
+
+# --- 2026-12-04 odroid: the retention that lost to an autovacuum it could not see -------------
+#
+# ``weather_retention_job`` 2026-12-03·04: ``weather_values_20261125``·``…26``의 detach가 매번
+# ``LOCK TABLE weather_current_values IN ACCESS EXCLUSIVE MODE``의 400 ms 상한에 졌다(서버 log에
+# 시도마다 한 줄, 하루 6번씩). 같은 시각 그 표에는 retention 자신의 포인터 정리(약 70만 행 삭제)가
+# 깨운 autovacuum이 20~27분 돌고 있었다. autovacuum만 막는 경우의 긴 대기(L3)는 있었지만, 공용
+# PostgreSQL의 앱 role은 ``pg_read_all_stats``가 없어 autovacuum의 ``backend_type``이 NULL로
+# 보였고, 판정이 ``unknown``이라 한 번도 열리지 않았다. 1초 뒤 VALIDATE가 같은 autovacuum을
+# 바로 취소했다(``canceling autovacuum task``) -- 3초만 기다렸으면 이겼다.
+
+
+@pytest.fixture
+def unprivileged_role(repository: WeatherRepository):
+    """운영 앱 role처럼 superuser도 ``pg_read_all_stats``도 아닌 role. 표 권한만 준다."""
+    role = f"ktw_app_{uuid.uuid4().hex[:8]}"
+    with repository.engine.begin() as connection:
+        connection.exec_driver_sql(f"CREATE ROLE {role} NOLOGIN NOSUPERUSER")
+        connection.exec_driver_sql(f"GRANT USAGE ON SCHEMA public TO {role}")
+        connection.exec_driver_sql(f"GRANT ALL ON ALL TABLES IN SCHEMA public TO {role}")
+    yield role
+    with repository.engine.begin() as connection:
+        connection.exec_driver_sql(f"DROP OWNED BY {role}")
+        connection.exec_driver_sql(f"DROP ROLE {role}")
+
+
+class _SlowAutovacuum:
+    """``table``에 진짜 autovacuum을 느리게 돌린다(SHARE UPDATE EXCLUSIVE를 오래 쥔다).
+
+    죽은 행을 만들고 표 단위 설정으로 문턱을 0으로, 비용 지연을 크게 둔 뒤 naptime을 1초로
+    줄여 launcher가 곧 깨우게 한다. ``pid``는 그 worker다. 끝나면 설정을 되돌린다.
+    """
+
+    def __init__(self, repository: WeatherRepository, table: str, *, rows: int = 4000) -> None:
+        self._engine = repository.engine
+        self._table = table
+        self._rows = rows
+        self.pid: int | None = None
+
+    def __enter__(self) -> _SlowAutovacuum:
+        with self._engine.begin() as connection:
+            connection.exec_driver_sql(
+                f"ALTER TABLE {self._table} SET (autovacuum_vacuum_threshold = 0, "
+                "autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_cost_delay = 100, "
+                "autovacuum_vacuum_cost_limit = 1, autovacuum_enabled = true)"
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO weather_locations (location_id, name, latitude, longitude, "
+                    "created_at, updated_at) SELECT 'vac-' || g, 'v', 37, 127, now(), now() "
+                    "FROM generate_series(1, :n) g"
+                ),
+                {"n": self._rows},
+            )
+            connection.execute(text("DELETE FROM weather_locations WHERE location_id LIKE 'vac-%'"))
+        with self._engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
+            c.exec_driver_sql("ALTER SYSTEM SET autovacuum_naptime = '1s'")
+            c.exec_driver_sql("SELECT pg_reload_conf()")
+        deadline = time.monotonic() + 60
+        with self._engine.connect() as connection:
+            while time.monotonic() < deadline:
+                pid = connection.execute(
+                    text(
+                        "SELECT pid FROM pg_stat_progress_vacuum "
+                        "WHERE relid = to_regclass(:t)"
+                    ),
+                    {"t": self._table},
+                ).scalar()
+                connection.rollback()
+                if pid is not None:
+                    self.pid = int(pid)
+                    return self
+                time.sleep(0.1)
+        self._restore()
+        raise AssertionError(f"no autovacuum of {self._table} started within 60 s")
+
+    def __exit__(self, *exc: object) -> None:
+        self._restore()
+
+    def _restore(self) -> None:
+        with self._engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
+            c.exec_driver_sql("ALTER SYSTEM RESET autovacuum_naptime")
+            c.exec_driver_sql("SELECT pg_reload_conf()")
+            c.exec_driver_sql(
+                f"ALTER TABLE {self._table} RESET (autovacuum_vacuum_threshold, "
+                "autovacuum_vacuum_scale_factor, autovacuum_vacuum_cost_delay, "
+                "autovacuum_vacuum_cost_limit, autovacuum_enabled)"
+            )
+
+
+def test_an_autovacuum_hidden_from_an_unprivileged_role_still_gets_the_long_wait(
+    repository: WeatherRepository, unprivileged_role: str
+) -> None:
+    """운영 재현: 권한 없는 role에도 autovacuum은 autovacuum으로 보이고, 긴 대기로 이긴다.
+
+    진짜 autovacuum이 ``weather_locations``(detach가 SHARE ROW EXCLUSIVE로 먼저 잡는 표)를
+    처리하는 동안 앱 role로 detach의 lock을 잡는다. 예전 판정은 ``unknown``이라 400 ms에
+    물러났고, 지금은 ``ddl_lock_timeout_ms``까지 기다려 deadlock 검사가 autovacuum을 취소한다.
+    """
+    with (
+        _SlowAutovacuum(repository, "weather_locations") as vacuum,
+        repository.engine.connect() as connection,
+    ):
+        # 세션 단위로 둔다(transaction 안의 SET은 rollback에 되돌아간다).
+        connection.execute(text(f"SET ROLE {unprivileged_role}"))
+        connection.commit()
+        try:
+            holders = conflicting_lock_holders(
+                connection, "weather_locations", "SHARE ROW EXCLUSIVE"
+            )
+            connection.rollback()
+            # 권한 없는 role에는 backend_type이 NULL이다. 그래도 autovacuum으로 판정한다.
+            visible = connection.execute(
+                text("SELECT backend_type FROM pg_stat_activity WHERE pid = :p"),
+                {"p": vacuum.pid},
+            ).scalar()
+            connection.rollback()
+            assert visible is None
+            assert (vacuum.pid, AUTOVACUUM_BACKEND) in {(h.pid, h.kind) for h in holders}
+            began = time.monotonic()
+            with connection.begin():
+                lock_for_partition_ddl(connection, drop_foreign_keys=True, brief=True)
+            waited = time.monotonic() - began
+        finally:
+            connection.execute(text("RESET ROLE"))
+            connection.commit()
+    assert 0.9 <= waited < 3.5, waited
+
+
+class _CurrentValueReader:
+    """API의 현재값 읽기 순서: ``weather_current_values``를 읽고 같은 transaction에서 fact를 읽는다.
+
+    ``first_read``가 set되면 첫 표를 쥐고 있고, ``go``를 set하면 ``weather_values``를 읽는다.
+    """
+
+    def __init__(self, repository: WeatherRepository) -> None:
+        self._engine = repository.engine
+        self.first_read = threading.Event()
+        self.go = threading.Event()
+        self.errors: list[BaseException] = []
+        self.pid: int | None = None
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def __enter__(self) -> _CurrentValueReader:
+        self._thread.start()
+        assert self.first_read.wait(30)
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.go.set()
+        self._thread.join(30)
+
+    def _run(self) -> None:
+        try:
+            with self._engine.begin() as connection:
+                self.pid = int(connection.execute(text("SELECT pg_backend_pid()")).scalar_one())
+                connection.execute(text("SELECT count(*) FROM weather_current_values"))
+                self.first_read.set()
+                self.go.wait(30)
+                connection.execute(text("SELECT count(*) FROM weather_values"))
+        except BaseException as exc:  # noqa: BLE001 - reported by the test
+            self.errors.append(exc)
+            self.first_read.set()
+
+
+def test_a_reader_caught_in_a_lock_cycle_with_the_detach_does_not_defeat_it(
+    repository: WeatherRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """현재값 reader가 projection을 쥔 채 detach의 ACCESS EXCLUSIVE 뒤에 서면 lock 순환이다.
+
+    예전에는 detach가 400 ms에 물러나 reader가 이겼다(지도 읽기가 도는 한 매번). 지금은 그
+    reader를 ``WAITING_ON_US``로 보고 ``ddl_lock_timeout_ms``까지 기다린다. 먼저 기다린 reader의
+    deadlock 검사(1 s)가 순환을 끊고, reader는 재시도할 수 있는 40P01을 받는다.
+    """
+    real_lock_table = partitions_module.lock_table
+    real_holders = partitions_module.conflicting_lock_holders
+    kinds: list[set[str]] = []
+
+    with _CurrentValueReader(repository) as reader:
+
+        def lock_table(connection, table, mode, *, brief=False):
+            if table == "weather_current_values":
+                # detach가 weather_values를 쥔 뒤: reader가 그 뒤에 줄을 서게 한다.
+                reader.go.set()
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    waiting = connection.execute(
+                        text(
+                            "SELECT pg_backend_pid() = ANY (pg_blocking_pids(:p))"
+                        ),
+                        {"p": reader.pid},
+                    ).scalar()
+                    if waiting:
+                        break
+                    time.sleep(0.02)
+            return real_lock_table(connection, table, mode, brief=brief)
+
+        def holders(connection, table, mode):
+            found = real_holders(connection, table, mode)
+            if table == "weather_current_values":
+                kinds.append({h.kind for h in found if h.pid == reader.pid})
+            return found
+
+        monkeypatch.setattr(partitions_module, "lock_table", lock_table)
+        monkeypatch.setattr(partitions_module, "conflicting_lock_holders", holders)
+        began = time.monotonic()
+        with repository.engine.begin() as connection:
+            lock_for_partition_ddl(connection, drop_foreign_keys=True, brief=True)
+        waited = time.monotonic() - began
+    assert {WAITING_ON_US} in kinds, kinds
+    assert 0.4 <= waited < 3.5, waited
+    assert len(reader.errors) == 1 and is_lock_conflict(reader.errors[0]), reader.errors
+
+
+def test_an_overdue_day_gets_one_long_attempt_and_a_first_miss_does_not(
+    repository: WeatherRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """두 번째 밤의 만료 일자는 짧은 상한에 다 져도 긴 대기 한 번으로 떼어 낸다.
+
+    수집(client backend)이 2초 쥔 동안 짧은 시도는 진다. 처음 놓친 날은 그대로 연기하고(지도
+    reader 보호), 앞 실행이 표시한 날은 ``ddl_lock_timeout_ms`` 시도 하나로 진척한다. 진 시도의
+    이유는 report에 남는다.
+    """
+    monkeypatch.setattr(repository_module, "PARTITION_DDL_ATTEMPTS", 1)
+    monkeypatch.setattr(repository_module, "PARTITION_DDL_RETRY_SECONDS", 0.0)
+    # 오래된 날부터 한다: 처음 놓친 날이 앞에 있어야 수집이 쥔 동안 시도된다.
+    fresh = _stage_expired_partition(repository, days_ago=7)
+    overdue = _stage_expired_partition(repository, days_ago=6)
+    with repository.engine.begin() as connection:
+        connection.execute(text(f"COMMENT ON TABLE {overdue} IS '{DEFERRAL_MARK}'"))
+
+    writer = "LOCK TABLE weather_values IN ROW EXCLUSIVE MODE"
+    with _Holder(repository, writer, release_after=2.0):
+        report = repository._drop_expired_partitions(
+            (kst_now() - timedelta(days=2)).date(), prior_unmarked=frozenset()
+        )
+    dropped, deferred, overdue_days, _unmarked, _retained = report
+    assert dropped == [overdue]
+    assert deferred == [fresh]
+    assert overdue_days == []
+    losses = repository.__dict__.get("_ddl_losses", [])
+    assert any(
+        line.startswith(f"{fresh}: 55P03") and "LOCK TABLE weather_values" in line
+        and "client backend" in line
+        for line in losses
+    ), losses

@@ -127,6 +127,7 @@ def run_weather_retention_purge(
         "partitions_unmarked": list(report.partitions_unmarked),
         "foreign_key_validation_deferred": report.foreign_key_validation_deferred,
         "partition_ddl_stopped": report.partition_ddl_stopped,
+        "partition_ddl_losses": list(report.partition_ddl_losses),
         "pointers_deleted": report.pointers_deleted,
         "pointers_deferred": report.pointers_deferred,
         "sources_deleted": report.sources_deleted,

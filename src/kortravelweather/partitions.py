@@ -19,6 +19,7 @@ and not the others is an insert that fails at midnight.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable
 from datetime import date, datetime, timedelta
 from typing import NamedTuple
@@ -28,6 +29,8 @@ from sqlalchemy.exc import OperationalError
 
 from . import guc
 from .models import KST
+
+logger = logging.getLogger(__name__)
 
 VALUES_TABLE = "weather_values"
 #: Everything outside the declared ranges lands here.  It should stay empty; it
@@ -215,6 +218,15 @@ BRIEF_DDL_LOCK_TIMEOUT_MS = 400
 
 #: ``pg_stat_activity.backend_type``에서 autovacuum이 쓰는 이름.
 AUTOVACUUM_BACKEND = "autovacuum worker"
+#: 이 transaction이 이미 쥔 lock을 기다리는 보유자(``pg_blocking_pids``에 우리 pid가 있다).
+#: 우리를 기다리면서 우리가 기다리는 lock을 쥐었으니 lock 순환이고, 대기가 ``deadlock_timeout``을
+#: 넘기면 먼저 기다린 쪽의 deadlock 검사가 순환을 끊는다. 운영의 실례: 현재값 읽기가
+#: ``weather_current_values``(ACCESS SHARE)를 쥔 채 ``weather_values``를 읽으려다 detach가 쥔
+#: ACCESS EXCLUSIVE 뒤에 선다. 짧은 상한(400 ms)은 그 검사(1 s)보다 먼저 끝나 매번 졌다.
+WAITING_ON_US = "waiting on this transaction"
+#: 짧은 상한에 진 뒤 ``ddl_lock_timeout_ms``까지 기다려도 되는 차단자 종류. 둘 다 그 대기 안에
+#: deadlock 검사가 치운다(autovacuum은 취소되고, 순환의 reader는 40P01을 받는다).
+YIELDING_BLOCKERS = frozenset({AUTOVACUUM_BACKEND, WAITING_ON_US})
 
 #: 요청한 표 lock mode와 충돌하는, 이미 잡힌 lock mode(PostgreSQL 문서 "Table-Level Lock
 #: Modes"의 충돌표). 이 모듈이 요청하는 mode만 둔다.
@@ -264,12 +276,30 @@ def conflicting_lock_holders(connection: Connection, table: str, mode: str) -> s
 
     ``pg_stat_activity``는 transaction 안에서 처음 읽은 snapshot을 계속 돌려주므로(그 뒤에
     생긴 pid는 보이지 않는다) 읽기 전에 ``pg_stat_clear_snapshot()``으로 버린다.
+
+    권한 없는 role의 autovacuum 판정(2026-12-04): 운영 odroid의 공용 PostgreSQL에서 앱 role
+    (``kor_travel_weather_app``)은 superuser도 ``pg_read_all_stats``도 아니라 autovacuum의
+    ``backend_type``이 NULL로 보였고, 그래서 autovacuum만 막는 경우의 긴 대기가 운영에서 한 번도
+    열리지 않았다. ``usesysid``는 권한 없이도 보이고 background process에서만 NULL이다. 그 중
+    이 DB에 붙어 ``ShareUpdateExclusiveLock``을 쥔 것은 autovacuum worker다(사람이 돌린
+    VACUUM은 client backend라 usesysid가 있다). 그래서 ``backend_type``이 안 보일 때 그 lock을
+    쥔 background 세션을 autovacuum으로 본다. 다른 mode를 쥔 background 세션은 ``unknown``이다.
+
+    우리를 기다리는 읽기 보유자(쥔 lock이 ACCESS SHARE)는 ``WAITING_ON_US``다
+    (``pg_blocking_pids``는 권한이 필요 없다). 쓰기 lock을 쥔 채 우리를 기다리는 수집은 여기에
+    넣지 않는다: 길게 기다리면 deadlock 검사가 그 수집을 죽일 수 있어, 예전처럼 짧게 물러난다.
     """
     connection.execute(text("SELECT pg_stat_clear_snapshot()"))
     rows = connection.execute(
         text(
             "SELECT DISTINCT l.virtualtransaction, l.pid, "
-            "coalesce(a.backend_type, 'unknown') FROM pg_locks l "
+            "CASE WHEN l.pid IS NOT NULL AND l.mode = 'AccessShareLock' "
+            f"  AND pg_backend_pid() = ANY (pg_blocking_pids(l.pid)) THEN '{WAITING_ON_US}' "
+            "ELSE coalesce(a.backend_type, "
+            "  CASE WHEN a.pid IS NOT NULL AND a.usesysid IS NULL "
+            "    AND l.mode = 'ShareUpdateExclusiveLock' "
+            f"  THEN '{AUTOVACUUM_BACKEND}' END, 'unknown') END "
+            "FROM pg_locks l "
             "LEFT JOIN pg_stat_activity a ON a.pid = l.pid "
             "WHERE l.locktype = 'relation' AND l.granted "
             "AND l.pid IS DISTINCT FROM pg_backend_pid() "
@@ -315,8 +345,9 @@ def lock_table(connection: Connection, table: str, mode: str, *, brief: bool = F
     """``LOCK TABLE table IN mode MODE``.
 
     ``brief``이면 호출자가 둔 짧은 ``lock_timeout``(``BRIEF_DDL_LOCK_TIMEOUT_MS``)으로 먼저
-    시도한다. 그 상한에 지면 savepoint로 되돌린 뒤, 차단자가 autovacuum worker뿐일 때만
-    ``ddl_lock_timeout_ms``로 한 번 더 기다리고 짧은 상한을 되돌린다. 그 밖의
+    시도한다. 그 상한에 지면 savepoint로 되돌린 뒤, 차단자가 autovacuum worker나 우리를 기다리는
+    세션(``YIELDING_BLOCKERS``)뿐일 때만 ``ddl_lock_timeout_ms``로 한 번 더 기다리고 짧은
+    상한을 되돌린다. 그 밖의
     보유자(수집·API reader·다른 DDL)에게 지면 lock 경합(55P03)을 그대로 올려 호출자가
     transaction을 rollback하고 조용한 순간에 다시 시도하게 한다.
 
@@ -337,8 +368,17 @@ def lock_table(connection: Connection, table: str, mode: str, *, brief: bool = F
         if getattr(getattr(exc, "orig", None), "sqlstate", None) != "55P03":
             raise
         after = conflicting_lock_holders(connection, table, mode)
-        if blocking_holder_kinds(before, after) != {AUTOVACUUM_BACKEND}:
+        kinds = blocking_holder_kinds(before, after)
+        if not kinds or not kinds <= YIELDING_BLOCKERS:
+            logger.warning(
+                "partition_ddl_lock_lost table=%s mode=%s blockers=%s",
+                table, mode, sorted(kinds) or ["gone"],
+            )
+            exc.add_note(f"lock {table} {mode}: blockers {sorted(kinds) or ['gone']}")
             raise
+        logger.info(
+            "partition_ddl_lock_long_wait table=%s mode=%s blockers=%s", table, mode, sorted(kinds)
+        )
     connection.execute(text(f"SET LOCAL lock_timeout = '{ddl_lock_timeout_ms(connection)}ms'"))
     connection.execute(statement)
     connection.execute(text(f"SET LOCAL lock_timeout = '{BRIEF_DDL_LOCK_TIMEOUT_MS}ms'"))
