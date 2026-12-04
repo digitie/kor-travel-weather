@@ -22,8 +22,9 @@ unique는 그 위에 아무것도 더 막지 않는다. 동치 논증과 규칙 
 분할 표의 unique는 부모 색인에 파티션 색인이 붙은 모양이라 파티션 쪽만
 ``DROP INDEX CONCURRENTLY``할 수 없다(붙은 색인은 부모와 함께만 지워진다).
 ``ALTER TABLE weather_values DROP CONSTRAINT``가 부모와 모든 파티션의 ACCESS
-EXCLUSIVE를 잡는다. 잡은 뒤의 일은 catalog 삭제뿐이라 짧다(파일은 commit 때
-지운다).
+EXCLUSIVE를 잡는다. 잡은 뒤의 일은 catalog 삭제와, commit 때 파티션 색인 파일마다의
+truncate/unlink와 그 relation의 shared buffer 정리다. 이 commit 처리는 lock을 풀기 전에
+일어나므로 lock 보유 시간은 파티션 수에 비례해 수십~수백 ms로 본다(미측정).
 
 그 lock을 기다리는 동안 뒤에 온 reader도 줄을 서므로, 시도마다
 ``BRIEF_DDL_LOCK_TIMEOUT_MS``(400 ms)만 기다리고 지면 rollback 뒤 잠깐 쉬었다가
@@ -47,11 +48,18 @@ lock을 이 연결이 기다리지 않게 한다.
 있으면 어느 방향으로도 손대지 않고 멈춘다. 기본키가 ``(value_id, known_at)``가
 아니면 upgrade는 지우지 않는다 — 그 기본키가 이 삭제의 전제다.
 
+중단된 downgrade가 파티션에 남긴 사본(``{partition}_identity_key`` 제약·색인)은
+upgrade가 부모 제약이 없더라도 찾아 지운다. 이름이나 정의가 다른 사본이면 멈춘다.
+
 ## downgrade
 
-다시 만드는 일은 운영 크기에서 무겁다(파티션마다 약 1.4 GB, 합은 디스크 여유를
-넘을 수 있다). 수집을 막지 않게 파티션마다 ``CREATE UNIQUE INDEX CONCURRENTLY``
-→ ``ADD CONSTRAINT ... USING INDEX``로 붙이고, 마지막에 부모에
+다시 만드는 일은 운영 크기에서 무겁다(파티션마다 약 1.3~1.4 GB, WAL까지 그 두 배).
+그래서 추정 필요량(``estimate_rebuild_bytes`` × 2)이 ``SMALL_REBUILD_BYTES``를 넘으면,
+운영자가 PG 데이터 볼륨의 여유를 확인해 ``REBUILD_FREE_BYTES_ENV``에 그 바이트 수를
+준 경우에만(그리고 그 값이 필요량 이상일 때만) 짓는다. migration 컨테이너는 PG 볼륨을
+보지 못해 여유를 직접 잴 수 없다. 운영의 되돌리기는 이 downgrade가 아니라 앞으로 고치는
+것이다(runbook ``docs/runbooks/current-values-bloat.md``). 수집을 막지 않게 파티션마다
+``CREATE UNIQUE INDEX CONCURRENTLY`` → ``ADD CONSTRAINT ... USING INDEX``로 붙이고, 마지막에 부모에
 ``ADD CONSTRAINT``를 하면 PostgreSQL이 파티션의 같은 제약을 찾아 붙인다(새로
 짓지 않는다). 그 사이 새로 생긴 파티션만 부모 문장이 짓는다(아직 비어 있다).
 중단돼 남은 INVALID 빌드는 지우고 다시 짓는다.
@@ -59,6 +67,7 @@ lock을 이 연결이 기다리지 않게 한다.
 
 from __future__ import annotations
 
+import os
 import time
 from contextlib import contextmanager
 
@@ -88,10 +97,11 @@ IDENTITY_DEFINITION = (
     "target_at, source_record_key, known_at)"
 )
 PRIMARY_KEY_DEFINITION = "PRIMARY KEY (value_id, known_at)"
-IDENTITY_COLUMNS = (
-    "(location_id, provider, dataset_key, weather_domain, forecast_style, metric_key, "
-    "target_at, source_record_key, known_at)"
+IDENTITY_COLUMN_NAMES = (
+    "location_id", "provider", "dataset_key", "weather_domain", "forecast_style", "metric_key",
+    "target_at", "source_record_key", "known_at",
 )
+IDENTITY_COLUMNS = "(" + ", ".join(IDENTITY_COLUMN_NAMES) + ")"
 #: 표 lock을 다시 시도하는 전체 상한(초). 0048·0049의 ``CONCURRENT_LOCK_TIMEOUT_MS``와 같은 크기다.
 LOCK_RETRY_SECONDS = 300.0
 #: 진 시도 뒤 쉬는 시간(초). 시도마다 뒤에 온 reader가 최대 400 ms 줄을 서므로 너무 잦지 않게 둔다.
@@ -100,6 +110,30 @@ LOCK_RETRY_PAUSE_SECONDS = 2.0
 CONCURRENT_LOCK_TIMEOUT_MS = 300_000
 #: downgrade의 파티션 색인 빌드 문장 상한. 운영 파티션 하나(약 1.4 GB 색인)를 짓는 시간.
 BUILD_STATEMENT_TIMEOUT = "3600s"
+#: 이 이하의 추정 필요량(색인 + WAL)이면 여유 확인 없이 downgrade한다(개발·시험 DB).
+SMALL_REBUILD_BYTES = 1 << 30
+#: 운영자가 확인한 PG 데이터 볼륨 여유(바이트). 큰 downgrade는 이 값이 필요량 이상일 때만 한다.
+REBUILD_FREE_BYTES_ENV = "KOR_TRAVEL_WEATHER_0050_DOWNGRADE_FREE_BYTES"
+
+#: 파티션마다 다시 지을 색인 크기 추정: 행 수 × (색인 tuple header 8 + 열 평균 폭 합,
+#: 8바이트 정렬 + line pointer 4) ÷ fillfactor 0.9. 통계가 없는 열은 16바이트로 본다.
+#: 행 수는 ``reltuples``, 분석 전(-1)이면 기본키 색인 크기 ÷ 64(기본키 tuple 대략).
+_REBUILD_ESTIMATE = sa.text("""
+    SELECT coalesce(sum(rows * ((8 + width + 7) / 8 * 8 + 4) / 0.9), 0)::bigint
+    FROM (
+        SELECT CASE WHEN c.reltuples >= 0 THEN c.reltuples
+                    ELSE coalesce(pg_relation_size(pk.indexrelid), 0) / 64 END AS rows,
+               (SELECT sum(coalesce(s.avg_width, 16))
+                FROM unnest(CAST(:columns AS text[])) col
+                LEFT JOIN pg_stats s ON s.schemaname = n.nspname AND s.tablename = c.relname
+                                    AND s.attname = col) AS width
+        FROM pg_inherits i
+        JOIN pg_class c ON c.oid = i.inhrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        LEFT JOIN pg_index pk ON pk.indrelid = c.oid AND pk.indisprimary
+        WHERE i.inhparent = to_regclass(:table) AND c.relname = ANY (CAST(:partitions AS text[]))
+    ) estimate
+""")
 
 _CONSTRAINT_SHAPE = sa.text("""
     SELECT con.contype, con.conrelid = to_regclass(:table) AS own_table,
@@ -116,7 +150,7 @@ _RELATION_NAMED = sa.text("""
 """)
 
 _CHILD_CONSTRAINT = sa.text("""
-    SELECT conname FROM pg_constraint
+    SELECT conname, conparentid <> 0 AS attached FROM pg_constraint
     WHERE conrelid = to_regclass(:partition) AND contype = 'u'
       AND pg_get_constraintdef(oid) = :definition
 """)
@@ -207,27 +241,94 @@ def remaining_identity_copies(bind) -> list[str]:
     ]
 
 
+def _child_name(partition: str) -> str:
+    return f"{partition}_identity_key"
+
+
+def _child_index_state(bind, partition: str):
+    """``{partition}_identity_key`` 색인의 상태. 이 revision의 모양이 아니면 멈춘다."""
+    name = _child_name(partition)
+    state = bind.execute(
+        _INDEX_STATE, {"name": name, "partition": partition}
+    ).mappings().one_or_none()
+    if state is None:
+        return None
+    if state["building"]:
+        raise RuntimeError(f"{name} 빌드가 진행 중입니다.")
+    if not (state["own_table"] and state["indisunique"]) or not state["definition"].endswith(
+        f" USING btree {IDENTITY_COLUMNS}"
+    ):
+        raise RuntimeError(f"{name} 이름 또는 정의가 충돌합니다: {state['definition']}")
+    return state
+
+
+def clean_interrupted_downgrade(bind) -> None:
+    """부모 제약이 없는데 파티션에 남은 downgrade 사본(제약·색인)을 지운다.
+
+    downgrade는 파티션마다 제약을 붙인 뒤 마지막에 부모에 붙이므로, 중간에 멈추면 부모 없는
+    파티션 사본이 남는다. 그 사본은 그 파티션의 COPY마다 쓰기를 계속한다. 이 revision이 만든
+    이름(``{partition}_identity_key``)의 떨어진 사본만 지우고, 다른 것은 멈춘다.
+    """
+    for partition, _day in existing_partitions(bind):
+        copies = bind.execute(_CHILD_CONSTRAINT, {
+            "partition": partition, "definition": IDENTITY_DEFINITION,
+        }).all()
+        for copy in copies:
+            if copy.attached or copy.conname != _child_name(partition):
+                raise RuntimeError(f"{partition}의 identity 사본 {copy.conname}이 충돌합니다.")
+            under_table_lock(bind, partition, lambda ddl, p=partition: ddl.execute(sa.text(
+                f"ALTER TABLE {p} DROP CONSTRAINT IF EXISTS {_child_name(p)}"
+            )))
+        if _child_index_state(bind, partition) is not None:
+            # 제약으로 붙기 전에 멈춘 빌드(유효하든 INVALID든).
+            with _session_settings(bind, lock_timeout=f"{CONCURRENT_LOCK_TIMEOUT_MS}ms"):
+                bind.execute(sa.text(f"DROP INDEX CONCURRENTLY IF EXISTS {_child_name(partition)}"))
+
+
 def upgrade() -> None:
     with op.get_context().autocommit_block():
         bind = op.get_bind()
-        if not identity_constraint(bind):
-            return
-        require_hash_primary_key(bind)
+        if identity_constraint(bind):
+            require_hash_primary_key(bind)
 
-        def drop(ddl) -> None:
-            # lock을 잡은 뒤 다시 본다 — 기다리는 사이 다른 배포가 지웠을 수 있다.
-            if identity_constraint(ddl):
-                require_hash_primary_key(ddl)
-                ddl.execute(sa.text(f"ALTER TABLE {VALUES_TABLE} DROP CONSTRAINT {CONSTRAINT}"))
+            def drop(ddl) -> None:
+                # lock을 잡은 뒤 다시 본다 — 기다리는 사이 다른 배포가 지웠을 수 있다.
+                if identity_constraint(ddl):
+                    require_hash_primary_key(ddl)
+                    ddl.execute(sa.text(
+                        f"ALTER TABLE {VALUES_TABLE} DROP CONSTRAINT {CONSTRAINT}"
+                    ))
 
-        under_table_lock(bind, VALUES_TABLE, drop)
+            under_table_lock(bind, VALUES_TABLE, drop)
+        clean_interrupted_downgrade(bind)
         left = remaining_identity_copies(bind)
         if identity_constraint(bind) or left:
             raise RuntimeError(f"{CONSTRAINT}가 남아 있습니다: {left}")
 
 
-def _child_name(partition: str) -> str:
-    return f"{partition}_identity_key"
+def estimate_rebuild_bytes(bind, partitions: list[str]) -> int:
+    """``partitions``에 identity unique 색인을 다시 지을 때의 색인 크기 추정(바이트)."""
+    if not partitions:
+        return 0
+    return int(bind.execute(_REBUILD_ESTIMATE, {
+        "table": VALUES_TABLE, "partitions": partitions, "columns": list(IDENTITY_COLUMN_NAMES),
+    }).scalar_one())
+
+
+def require_rebuild_headroom(bind, partitions: list[str]) -> None:
+    """큰 downgrade는 운영자가 확인한 디스크 여유가 필요량(색인 + WAL, 추정의 2배) 이상일 때만."""
+    needed = 2 * estimate_rebuild_bytes(bind, partitions)
+    if needed <= SMALL_REBUILD_BYTES:
+        return
+    raw = os.environ.get(REBUILD_FREE_BYTES_ENV, "").strip()
+    free = int(raw) if raw.isdigit() else None
+    if free is None or free < needed:
+        raise RuntimeError(
+            f"0050 downgrade는 파티션 {len(partitions)}개에 unique 색인을 다시 짓습니다(추정 "
+            f"색인+WAL {needed:,} bytes). PG 데이터 볼륨 여유를 확인해(df -B1) "
+            f"{REBUILD_FREE_BYTES_ENV}에 그 바이트 수를 주어야 합니다(현재 {raw or '없음'}). "
+            "운영의 되돌리기는 앞으로 고치는 것을 먼저 검토하십시오."
+        )
 
 
 def _build_child(bind, partition: str) -> None:
@@ -237,16 +338,7 @@ def _build_child(bind, partition: str) -> None:
     }).first():
         return
     name = _child_name(partition)
-    state = bind.execute(
-        _INDEX_STATE, {"name": name, "partition": partition}
-    ).mappings().one_or_none()
-    if state is not None:
-        if state["building"]:
-            raise RuntimeError(f"{name} 빌드가 진행 중입니다.")
-        if not (state["own_table"] and state["indisunique"]) or not state["definition"].endswith(
-            f" USING btree {IDENTITY_COLUMNS}"
-        ):
-            raise RuntimeError(f"{name} 이름 또는 정의가 충돌합니다: {state['definition']}")
+    state = _child_index_state(bind, partition)
     with _session_settings(bind, lock_timeout=f"{CONCURRENT_LOCK_TIMEOUT_MS}ms",
                            statement_timeout=BUILD_STATEMENT_TIMEOUT):
         if state is not None and not state["usable"]:
@@ -267,7 +359,10 @@ def downgrade() -> None:
         bind = op.get_bind()
         if identity_constraint(bind):
             return
-        for partition, _day in existing_partitions(bind):
+        covered = set(remaining_identity_copies(bind))
+        todo = [p for p, _day in existing_partitions(bind) if p not in covered]
+        require_rebuild_headroom(bind, todo)
+        for partition in todo:
             _build_child(bind, partition)
 
         def attach(ddl) -> None:

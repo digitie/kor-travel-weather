@@ -25,6 +25,7 @@ from alembic.operations import Operations
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from kortravelweather.identity_audit import audit_value_ids
 from kortravelweather.models import ForecastStyle, WeatherLocation, WeatherValue, kst_now
 from kortravelweather.partitions import ensure_partitions, existing_partitions
 from kortravelweather.repository import WeatherRepository
@@ -276,3 +277,112 @@ def test_the_write_path_stores_the_hash_of_its_own_identity_columns(repository) 
             INSERT INTO weather_values
             SELECT * FROM weather_values WHERE location_id = 'ident'
         """))
+
+
+def test_upgrade_cleans_up_an_interrupted_downgrade(repository) -> None:
+    """부모 제약 없이 남은 파티션 사본(제약·색인)을 upgrade가 지운다."""
+    _run(repository, "upgrade")
+    with repository.engine.begin() as connection:
+        first, second = (p for p, _day in existing_partitions(connection)[:2])
+        connection.execute(text(
+            f"CREATE UNIQUE INDEX {first}_identity_key ON {first} {COLUMNS}"
+        ))
+        connection.execute(text(
+            f"ALTER TABLE {first} ADD CONSTRAINT {first}_identity_key "
+            f"UNIQUE USING INDEX {first}_identity_key"
+        ))
+        connection.execute(text(
+            f"CREATE UNIQUE INDEX {second}_identity_key ON {second} {COLUMNS}"
+        ))
+    assert _children(repository.engine)[first]
+    _run(repository, "upgrade")
+    assert not any(_children(repository.engine).values())
+    with repository.engine.connect() as connection:
+        assert connection.scalar(
+            text("SELECT to_regclass(:n)"), {"n": f"{second}_identity_key"}
+        ) is None
+
+
+def test_upgrade_refuses_a_foreign_partition_copy(repository) -> None:
+    _run(repository, "upgrade")
+    with repository.engine.begin() as connection:
+        partition = existing_partitions(connection)[0][0]
+        connection.execute(text(
+            f"ALTER TABLE {partition} ADD CONSTRAINT someone_else UNIQUE {COLUMNS}"
+        ))
+    try:
+        with pytest.raises(RuntimeError, match="충돌"):
+            _run(repository, "upgrade")
+    finally:
+        with repository.engine.begin() as connection:
+            connection.execute(text(f"ALTER TABLE {partition} DROP CONSTRAINT someone_else"))
+
+
+def test_a_large_downgrade_needs_operator_confirmed_headroom(repository, monkeypatch) -> None:
+    module = _migration()
+    with repository.engine.connect() as connection:
+        partitions = [p for p, _day in existing_partitions(connection)]
+        connection.execute(text("ANALYZE weather_values"))
+        assert module.estimate_rebuild_bytes(connection, partitions) >= 0
+        monkeypatch.setattr(module, "SMALL_REBUILD_BYTES", -1)  # 운영 크기처럼 다룬다.
+        monkeypatch.delenv(module.REBUILD_FREE_BYTES_ENV, raising=False)
+        with pytest.raises(RuntimeError, match=module.REBUILD_FREE_BYTES_ENV):
+            module.require_rebuild_headroom(connection, partitions)
+        needed = 2 * module.estimate_rebuild_bytes(connection, partitions)
+        monkeypatch.setenv(module.REBUILD_FREE_BYTES_ENV, str(needed - 1))
+        if needed > 0:
+            with pytest.raises(RuntimeError, match="df -B1"):
+                module.require_rebuild_headroom(connection, partitions)
+        monkeypatch.setenv(module.REBUILD_FREE_BYTES_ENV, str(needed + 1))
+        module.require_rebuild_headroom(connection, partitions)
+
+
+def test_the_accepted_weakening_rows_that_bypass_the_write_path(repository) -> None:
+    """받아들인 약화: 쓰기 길을 우회해 hash가 아닌 ``value_id``를 넣으면 같은 identity가 두 번
+    들어간다.
+
+    운영 쓰기는 늘 쓰기 길을 거치고, ``identity_audit``가 저장된 행의 등식을 점검한다(ADR-108).
+    """
+    _run(repository, "upgrade")
+    repository.upsert_location(WeatherLocation(
+        location_id="weak", name="weak", latitude=37, longitude=127,
+    ))
+    repository.record_source(
+        source_record_key="weak-source", provider="p", dataset_key="d",
+        source_entity_type="weather_response", source_entity_id="weak", payload={},
+    )
+    now = datetime.now(UTC)
+    with repository.engine.begin() as connection:
+        for value_id in ("not-a-hash-1", "not-a-hash-2"):
+            connection.execute(text("""
+                INSERT INTO weather_values
+                (value_id, location_id, provider, dataset_key, weather_domain, forecast_style,
+                 metric_key, value_number, target_at, known_at, collected_at,
+                 normalization_version, source_record_key)
+                VALUES (:value_id, 'weak', 'p', 'd', 'w', 'short', 'TMP', 1, :now, :now, :now,
+                        'fixture', 'weak-source')
+            """), {"value_id": value_id, "now": now})
+    with repository.engine.connect() as connection, connection.begin():
+        assert connection.scalar(text(
+            "SELECT count(*) FROM weather_values WHERE location_id = 'weak'"
+        )) == 2
+        audits = audit_value_ids(connection, per_partition=50)
+    assert sum(item.mismatch_count for item in audits) == 2
+    assert {"not-a-hash-1", "not-a-hash-2"} <= {
+        value_id for item in audits for value_id in item.mismatched
+    }
+
+
+def test_the_audit_finds_nothing_on_write_path_rows(repository) -> None:
+    repository.upsert_location(WeatherLocation(
+        location_id="ident", name="ident", latitude=37, longitude=127,
+    ))
+    repository.record_source(
+        source_record_key="ident-source", provider="p", dataset_key="d",
+        source_entity_type="weather_response", source_entity_id="ident", payload={},
+    )
+    repository.upsert_values([_value(), _value(metric_key="SKY"), _value(source_record_key=None)])
+    with repository.engine.connect() as connection, connection.begin():
+        audits = audit_value_ids(connection, per_partition=50)
+    assert sum(item.sampled for item in audits) >= 3
+    assert sum(item.mismatch_count for item in audits) == 0

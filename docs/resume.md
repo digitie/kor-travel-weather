@@ -1,7 +1,7 @@
 ## 2026-12-04 — fact 표 identity unique 제거(0050, ADR-108), 배포 대기
 
 `weather_values`의 `uq_weather_values_identity`(파티션마다 약 1.4 GB, 읽힌 적 없음)를 지운다. 중복은 hash 기본키가 막는다
-(ADR-108). 다음 한 작업: odroid drain 창에서 migrate(0050) → 파티션 색인 크기·`COPY weather_values` 평균 재측정. 제공처 전용
+(ADR-108). 다음 한 작업: 보존 따라잡기 → 등식 점검 스크립트 → drain 창에서 migrate(0050) → 파티션 색인 크기·`COPY weather_values` 평균 재측정. 제공처 전용
 색인 셋은 weather 관리 지도 소스 필터가 써서 보류(소유자 결정 대기). [상세](journal.md)
 
 ## 2026-12-04 — 보존 정리 연기(디스크 95%) 수정, 배포 + 따라잡기 run 대기

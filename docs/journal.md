@@ -12,6 +12,12 @@
 - 제공처 전용 색인 셋(`provider_marker`·`marker_provider_current/forecast`, 3.7 GB): 소비자 조사 결과 Map·PinVi·concierge는
   `markers?provider=`를 쓰지 않지만 weather 관리 지도의 소스 필터가 쓴다(`getCompactMarkers(ids, signal, providers, kinds)`).
   지시대로 보류하고 소유자에게 보고했다.
+- 리뷰(2인 조건부 승인) 반영: #337(`lock_table` 권한 없는 role의 autovacuum 판정) 위로 merge. downgrade는 추정 필요량
+  (색인 × 2)이 1 GiB를 넘으면 운영자가 확인한 여유(`KOR_TRAVEL_WEATHER_0050_DOWNGRADE_FREE_BYTES`) 없이는 거부, 운영 되돌리기는
+  앞으로 고치기·이미지만 되돌릴 땐 migrate 생략 또는 `stamp 0049`(runbook). upgrade가 중단된 downgrade의 파티션 사본도 지운다.
+  읽기 전용 등식 점검 `scripts/weather_values_identity_audit.py`(`kortravelweather.identity_audit`)와 받아들인 약화(쓰기 길
+  우회 시 같은 identity 두 행)를 고정하는 시험을 더했다. ADR-108 채택. 효과는 행당 색인 삽입 10→9, 색인 바이트·WAL 약 절반,
+  COPY 시간 10~30% 추정(미측정).
 
 ## 2026-12-04 — 보존 정리가 권한 없는 role에서 autovacuum을 못 알아봄 → 만료 partition 연기, 디스크 95%
 
