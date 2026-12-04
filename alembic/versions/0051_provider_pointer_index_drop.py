@@ -8,18 +8,24 @@
 
 근거(운영 읽기 전용 조회, 2026-12-03 odroid): 셋 다 ``idx_scan`` 0(통계는 적어도 24일 치)인데
 유지로만 디스크 블록 3,530만 개를 읽었다(이 표 색인 읽기의 약 12%). 포인터 이동은 색인 열을
-바꿔 HOT이 되지 못하고 매번 모든 색인에 쓴다 — 지우면 포인터 한 번 옮길 때의 색인 쓰기가
-11 → 8이다.
+바꿔 HOT이 되지 못하고 조건에 맞는 모든 색인에 쓴다. 셋은 마커 metric(행의 약 22%)에만 걸린
+부분 색인이라 색인 쓰기는 마커 행에서 8 → 6, 나머지 행은 5 → 5, 가중 평균 약 5.7 → 5.2다. 큰
+이득은 I/O 쪽이다: 색인 블록 읽기 약 -13.6%, cache를 다투던 3.8 GB가 빠지고 vacuum의 색인 훑기가
+약 -22%. 포인터 upsert 평균(594 ms)은 약 10% 나아질 것으로 본다(미측정).
 
 이 색인들이 받치던 것은 ``markers?provider=``(제공처 필터 마커) 하나다. 쓰는 곳은 weather 관리
 지도의 소스 필터뿐이고(Map·PinVi·concierge는 보내지 않는다), 소유자가 그 조회가 느려지는 것을
-받아들였다. 조회는 남은 색인(``marker_current``·``marker_forecast``의 INCLUDE ``provider``,
-``uq_..._logical_point``)으로 같은 결과를 내고, 위치 하나의 그 종류 slice를 읽는다(시험 60개 위치
-generic plan 360행 → 약 28,800행).
+받아들였다. 조회는 남은 종류별 마커 부분 색인(``marker_current``·``marker_forecast``, INCLUDE
+``provider``)으로 같은 결과를 내고, (위치, metric)의 그 종류 범위를 읽는다(시험 60개 위치
+generic plan 360행 → 선택 제공처마다 최대 28,800행). 종류를 지정하지 않은 공개
+``markers?provider=``도 같은 두 색인으로 관측·실황과 예보를 따로 찾는다
+(``WeatherRepository.marker_values_many``).
 
-CONCURRENTLY 문장의 lock 대기는 300초다(0048·0049와 같다 — 이 문장들도 시작 전부터 열린
-transaction을 기다리고 그 대기가 ``lock_timeout``을 받는다). 잡는 lock(SHARE UPDATE EXCLUSIVE)은
-DML을 막지 않는다.
+``DROP INDEX CONCURRENTLY``는 이 표에 lock을 쥔 transaction(DB 전체 snapshot이 아니다)이 끝나기를
+기다리고, 그 대기가 ``lock_timeout``(300초, 0048·0049와 같다)을 받는다. 잡는 SHARE UPDATE
+EXCLUSIVE는 DML을 막지 않지만 autovacuum(1초 뒤 취소되어 진행분을 잃는다)·수동 VACUUM·REINDEX·
+``pg_dump``와는 충돌한다. 그쪽이 300초 넘게 쥐면 실패하고, 아무것도 바뀌지 않았으므로 다시 돌리면
+된다.
 
 같은 이름에 다른 정의가 있거나 빌드가 진행 중이면 어느 방향으로도 손대지 않고 멈춘다. 기대
 정의는 빈 임시 표에 같은 색인을 만들어 PostgreSQL이 펼친 모양으로 비교한다(0049와 같다). 같은
@@ -35,6 +41,7 @@ downgrade는 원래 정의를 ``CREATE INDEX CONCURRENTLY``로 다시 짓고, �
 from __future__ import annotations
 
 import os
+import re
 from contextlib import contextmanager
 
 import sqlalchemy as sa
@@ -133,7 +140,7 @@ _SHAPE = sa.text("""
            pg_get_expr(i.indpred, i.indrelid) AS predicate, i.indexprs IS NULL AS no_expression,
            ARRAY(SELECT pg_get_indexdef(c.oid, k, false)
                  FROM generate_series(1, i.indnatts) k) AS columns,
-           pg_get_indexdef(c.oid) AS definition,
+           pg_get_indexdef(c.oid) AS definition, c.reltablespace, c.reloptions,
            EXISTS(SELECT 1 FROM pg_stat_progress_create_index p
                   WHERE p.index_relid = c.oid) AS building
     FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
@@ -145,12 +152,18 @@ _SHAPE = sa.text("""
 
 _DEFINITION = (
     "amname", "indisunique", "indnkeyatts", "indnatts", "options", "predicate",
-    "no_expression", "columns",
+    "no_expression", "columns", "reltablespace", "reloptions", "normalized",
 )
 
 
+def _normalized(definition: str) -> str:
+    """``pg_get_indexdef`` 전체에서 색인·표 이름만 지운 것. opclass·collation·WITH 등은 남는다."""
+    return re.sub(r"^CREATE INDEX \S+ ON \S+ USING ", "CREATE INDEX _ ON _ USING ", definition)
+
+
 def _shape(bind, table: str, name: str):
-    return bind.execute(_SHAPE, {"table": table, "name": name}).mappings().one_or_none()
+    row = bind.execute(_SHAPE, {"table": table, "name": name}).mappings().one_or_none()
+    return None if row is None else {**row, "normalized": _normalized(row["definition"])}
 
 
 def expected_shapes(bind, name: str) -> list[dict]:

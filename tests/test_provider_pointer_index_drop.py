@@ -127,6 +127,14 @@ def test_the_orm_and_the_upgrade_agree(repository) -> None:
         "source_record_key DESC NULLS LAST, value_id DESC) "
         "WHERE metric_key IN ('TEMP', 'T1H', 'TMP', 'WEATHER_CODE', 'SKY', 'PTY') "
         "AND forecast_style IN ('observed', 'nowcast')",
+        # 열·순서·조건은 같고 opclass만 다르다 — 전체 정의 비교가 잡는다.
+        MODULE.INDEXES["ix_weather_current_values_marker_provider_current"][0].replace(
+            "(location_id, provider,", "(location_id, provider varchar_pattern_ops,", 1,
+        ),
+        # WITH(reloptions)만 다르다.
+        MODULE.INDEXES["ix_weather_current_values_marker_provider_current"][0].replace(
+            " WHERE ", " WITH (fillfactor = 70) WHERE ", 1,
+        ),
     ],
 )
 def test_a_same_named_index_with_another_definition_is_refused(
@@ -189,3 +197,39 @@ def test_a_large_downgrade_needs_operator_confirmed_headroom(repository, monkeyp
         needed = 2 * module.estimate_rebuild_bytes(connection, list(NAMES))
         monkeypatch.setenv(module.REBUILD_FREE_BYTES_ENV, str(needed + 1))
         module.require_rebuild_headroom(connection, list(NAMES))
+
+
+def test_downgrade_restores_the_exact_0050_definitions(weather_test_database_url, monkeypatch):
+    """alembic 0050이 남긴 세 색인의 ``indexdef``와 0051 downgrade가 다시 지은 것이 같다."""
+    from alembic.config import Config
+
+    from alembic import command
+    from kortravelweather.settings import get_settings
+
+    monkeypatch.setenv("KOR_TRAVEL_WEATHER_DATABASE_URL", weather_test_database_url)
+    get_settings.cache_clear()
+    repo = WeatherRepository(weather_test_database_url)
+
+    def definitions() -> dict[str, str]:
+        with repo.engine.connect() as connection:
+            return dict(connection.execute(text(
+                "SELECT indexname, indexdef FROM pg_indexes WHERE indexname = ANY(:names)"
+            ), {"names": list(NAMES)}).all())
+
+    try:
+        with repo.engine.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA public CASCADE")
+            connection.exec_driver_sql("CREATE SCHEMA public")
+        config = Config("alembic.ini")
+        command.upgrade(config, "0050_values_identity_drop")
+        before = definitions()
+        assert set(before) == set(NAMES)
+        command.upgrade(config, "0051_provider_pointer_index_drop")
+        assert definitions() == {}
+        command.downgrade(config, "0050_values_identity_drop")
+        assert definitions() == before
+        command.upgrade(config, "head")
+        assert definitions() == {}
+    finally:
+        repo.engine.dispose()
+        get_settings.cache_clear()

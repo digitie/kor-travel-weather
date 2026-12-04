@@ -643,8 +643,8 @@ class WeatherCurrentValueRow(Base):
         ),
         # 제공처 전용 마커 색인 셋(provider_marker·marker_provider_current/forecast)은 0051이
         # 지웠다(소유자 결정 2026-12-04). 쓰는 곳이 관리 지도 소스 필터뿐이고 운영에서 읽힌 적이
-        # 없는데 포인터 이동마다 쓰였다. 제공처 필터 마커는 아래 두 색인(INCLUDE provider)과
-        # ``uq_..._logical_point``로 같은 결과를 내고 위치의 그 종류 slice를 읽는다.
+        # 없는데 마커 행의 포인터 이동마다 쓰였다. 제공처 필터 마커(종류 지정·미지정 모두)는 아래
+        # 두 색인(INCLUDE provider)으로 같은 결과를 내고 (위치, metric)의 그 종류 범위를 읽는다.
         # 종류별 마커는 제공처 미지정도 metric/target prefix에서 바로 대표를 찾는다.
         # 현재값은 최신 target, 예보는 가까운 target을 쓰므로 방향을 분리한다.
         Index(
@@ -4264,40 +4264,49 @@ class WeatherRepository:
             if providers is None:
                 observed_rows = fetch_candidates(candidate_ids(observed_only=True))
             else:
-                # (위치, 제공처, metric)마다 대표 1개를 고르고, 선택 제공처들 사이에서는
-                # 관측 우선·revision 순서를 유지한다. 전용 색인은 0051이 지웠으므로 이 길은
-                # 위치·제공처 prefix(``uq_..._logical_point``)의 행을 읽고 정렬한다 — 관리 지도
-                # 소스 필터만 쓰는 길이라 소유자가 그 비용을 받아들였다(2026-12-04).
+                # (위치, metric)마다 관측·실황 우선, 그다음 revision 순서로 대표 1개를 고른다
+                # (선택 제공처들 사이에서도 같다). 제공처 전용 색인은 0051이 지웠다(소유자 결정
+                # 2026-12-04). 위치·제공처 prefix(``uq_..._logical_point``)로 읽으면 lateral마다
+                # 그 제공처의 위치 행 전체(모든 metric·시각)를 읽으므로, 관측·실황과 예보를 따로
+                # 찾아 각각 종류별 마커 부분 색인(``marker_current``·``marker_forecast``, INCLUDE
+                # ``provider``)의 (위치, metric) 범위만 읽는다. forecast_style은 이 두 묶음뿐이라
+                # 둘의 합집합에서 (선호, revision) 최소를 고르면 예전 한 정렬의 승자와 같다.
                 projection = WeatherCurrentValueRow
-                requested_providers = (
-                    select(func.unnest(bindparam(
-                        "marker_provider_ids", list(dict.fromkeys(providers)), type_=ARRAY(String),
-                    )).label("provider"))
-                    .subquery("marker_providers")
+                selected_providers = tuple(dict.fromkeys(providers))
+                styles = (
+                    (0, ("observed", "nowcast")),
+                    (1, ("ultra_short", "short", "mid")),
                 )
-                preference = case((projection.forecast_style.in_(
-                    (literal("observed", literal_execute=True),
-                     literal("nowcast", literal_execute=True)),
-                ), literal(0, literal_execute=True)), else_=literal(1, literal_execute=True))
-                per_provider = (
-                    select(projection.value_id, projection.known_at, projection.location_id,
-                           projection.metric_key, projection.source_record_key,
-                           preference.label("preference"))
-                    .where(
-                        projection.location_id == requested_locations.c.location_id,
-                        projection.provider == requested_providers.c.provider,
-                        projection.metric_key == requested_metrics.c.metric_key,
-                        projection.metric_key.in_(marker_metric_literals),
+
+                def provider_candidate(preference_rank: int, group: tuple[str, ...]) -> Any:
+                    return (
+                        select(projection.value_id, projection.known_at, projection.location_id,
+                               projection.metric_key, projection.source_record_key,
+                               literal(preference_rank, literal_execute=True).label("preference"))
+                        .where(
+                            projection.location_id == requested_locations.c.location_id,
+                            projection.metric_key == requested_metrics.c.metric_key,
+                            projection.metric_key.in_(marker_metric_literals),
+                            projection.forecast_style.in_(tuple(
+                                literal(style, literal_execute=True) for style in group
+                            )),
+                            projection.provider.in_(selected_providers),
+                        )
+                        .order_by(nullslast(desc(projection.known_at)),
+                                  nullslast(desc(projection.source_record_key)),
+                                  desc(projection.value_id))
+                        .limit(1).lateral().alias(f"provider_marker_candidate_{preference_rank}")
                     )
-                    .order_by(preference, nullslast(desc(projection.known_at)),
-                              nullslast(desc(projection.source_record_key)),
-                              desc(projection.value_id))
-                    .limit(1).lateral().alias("provider_marker_candidate")
-                )
-                candidates = select(per_provider).select_from(
-                    requested_locations.join(requested_providers, true())
-                    .join(requested_metrics, true()).join(per_provider, true())
-                ).subquery("provider_marker_representatives")
+
+                candidates = union_all(*(
+                    select(lateral_row).select_from(
+                        requested_locations.join(requested_metrics, true())
+                        .join(lateral_row, true())
+                    )
+                    for lateral_row in (
+                        provider_candidate(rank, group) for rank, group in styles
+                    )
+                )).subquery("provider_marker_representatives")
                 provider_candidates = (
                     select(candidates)
                     .distinct(candidates.c.location_id, candidates.c.metric_key)
