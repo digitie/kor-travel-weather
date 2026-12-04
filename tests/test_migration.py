@@ -127,16 +127,12 @@ def test_alembic_postgresql_schema_has_shared_safety_contract(monkeypatch) -> No
             "enabled",
         }
         assert "enabled IS TRUE" in catalog_index["dialect_options"]["postgresql_where"]
-        provider_marker_index = next(
-            item
-            for item in inspector.get_indexes("weather_current_values")
-            if item["name"] == "ix_weather_current_values_provider_marker"
-        )
-        assert provider_marker_index["column_names"][:3] == [
-            "location_id",
-            "provider",
-            "metric_key",
-        ]
+        # 0051이 제공처 전용 포인터 색인 셋을 지웠다(소유자 결정 2026-12-04).
+        assert not {
+            "ix_weather_current_values_provider_marker",
+            "ix_weather_current_values_marker_provider_current",
+            "ix_weather_current_values_marker_provider_forecast",
+        } & {item["name"] for item in inspector.get_indexes("weather_current_values")}
         assert inspector.get_pk_constraint("weather_region_locations")["constrained_columns"] == [
             "level", "region_key",
         ]
@@ -354,8 +350,6 @@ _MARKER_INDEXES = (
 )
 _PROJECTION_INDEXES = (
     "ix_weather_current_values_marker_current",
-    "ix_weather_current_values_marker_provider_current",
-    "ix_weather_current_values_marker_provider_forecast",
     "ix_weather_current_values_marker_forecast",
     "ix_weather_current_values_alert_lookup",
     "ix_weather_current_values_location_current",
@@ -1185,11 +1179,12 @@ def test_provider_marker_migration_recovers_an_invalid_concurrent_build(monkeypa
 
     try:
         reset()
-        repo.create_schema()
+        config = Config("alembic.ini")
+        # ORM에는 0051 뒤로 이 색인이 없다. 0022가 만든 정의를 기준으로 삼는다.
+        command.upgrade(config, "0022_provider_marker_index")
         with repo.engine.connect() as connection:
             expected = _index_definitions(connection, "weather_current_values")[name]
         reset()
-        config = Config("alembic.ini")
         command.upgrade(config, "0021_reverse_addresses")
         with repo.engine.begin() as connection:
             connection.exec_driver_sql(expected)

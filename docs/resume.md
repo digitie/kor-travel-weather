@@ -1,3 +1,8 @@
+## 2026-12-04 — 포인터 표 제공처 전용 색인 셋 제거(0051), 배포 대기
+
+소유자 결정으로 `markers?provider=` 전용 색인 셋(약 3.7 GB, 읽힌 적 없음)을 지운다. 관리 지도 소스 필터가 느려지는 것은
+받아들였다. 다음 한 작업: 0048~0050과 같은 drain 창(또는 다음 창)에서 migrate → 포인터 upsert 평균 재측정. [상세](journal.md)
+
 ## 2026-12-04 — fact 표 identity unique 제거(0050, ADR-108), 배포 대기
 
 `weather_values`의 `uq_weather_values_identity`(파티션마다 약 1.4 GB, 읽힌 적 없음)를 지운다. 중복은 hash 기본키가 막는다

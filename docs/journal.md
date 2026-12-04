@@ -1,3 +1,14 @@
+## 2026-12-04 — 포인터 표 제공처 전용 색인 셋 제거(0051), 관리 지도 소스 필터 비용 수용
+
+- 소유자 결정(선택지 1): `ix_weather_current_values_provider_marker`·`marker_provider_current`·`marker_provider_forecast`
+  (합 약 3.7 GB, 운영 `idx_scan` 0, 유지 읽기 블록 3,530만)를 지운다. `markers?provider=`를 쓰는 곳은 weather 관리 지도
+  소스 필터뿐이고 그 조회가 느려지는 것을 받아들였다. 포인터 이동당 색인 쓰기 11 → 8.
+- 0051: 셋을 모두 모양 검사(빈 임시 표에 원래 정의 + PostgreSQL이 다시 펼친 정의, 둘 중 하나와 같아야 함)한 뒤
+  `DROP INDEX CONCURRENTLY`(300초 대기, 0049의 `concurrent_wait`). downgrade는 CIC 재빌드, 추정 필요량이 1 GiB를 넘으면
+  운영자 확인 여유 env(`KOR_TRAVEL_WEATHER_0051_DOWNGRADE_FREE_BYTES`)가 필요하다(0050과 같다).
+- 시험: 제공처 필터 계획 시험을 "위치로 묶인 색인 범위, 표 전체 훑기 없음"으로 바꾸고, 60개 위치 batch 시험의 제공처
+  상한을 360 → 선택 제공처마다 28,800행(60 × 6 metric × 80 시각, 둘이면 57,600)으로 정직하게 적었다. 결과 동일성 단언은 그대로다.
+
 ## 2026-12-04 — fact 표 identity unique 제거(0050, ADR-108), 제공처 색인 셋은 관리 지도가 써서 보류
 
 - 소유자 승인 두 건 중 하나. `weather_values`의 `uq_weather_values_identity`(일별 파티션마다 약 1.38 GB, 파티션 색인의

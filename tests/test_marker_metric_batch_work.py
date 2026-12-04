@@ -194,7 +194,13 @@ def test_sixty_location_kind_batches_preserve_provider_and_alert_results(
                     scans = list(projection_scans(plan["Plan"]))
                     examined = sum((node["Actual Rows"] + node.get("Rows Removed by Filter", 0))
                                    * node["Actual Loops"] for node in scans)
-                    assert scans and examined <= 360, (kind, provider, mode, examined)
+                    # 제공처 미지정은 (위치, metric) 대표 하나씩 — 60 × 6 = 360행.
+                    # 제공처 필터는 전용 색인을 0051이 지워(소유자 결정 2026-12-04, 관리 지도 소스
+                    # 필터만 쓰는 길) 선택 제공처마다 위치의 그 종류 slice를 읽는다 — 제공처 하나에
+                    # 60 × 6 metric × 80 시각 = 28,800행(둘이면 57,600행)이 상한이다. 다른 종류·
+                    # 다른 위치의 행은 읽지 않는다.
+                    bound = 360 if provider is None else 60 * 6 * 80 * len(provider)
+                    assert scans and examined <= bound, (kind, provider, mode, examined)
                     statistics.append({"kind": kind, "provider": provider, "mode": mode,
                                        "milliseconds": plan["Execution Time"],
                                        "hit": plan["Plan"].get("Shared Hit Blocks", 0),
