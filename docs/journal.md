@@ -1,3 +1,9 @@
+## 2026-12-04 — Common py 0.1.0.dev4 핀(주소 갱신 sensor `has_work` count 전환)
+
+- kor-travel-common #107(머지 `ebae0766`, `py-v0.1.0.dev4`): `DatabaseAddressSource.has_work`가 `LIMIT 1` nested loop(위치마다 entries PK probe) 대신 `count(*) > 0` hash join으로 원천을 비교한다. 술어·반환 같음, 코드·migration 변경 없음.
+- 운영 실측(odroid `pg_stat_statements`, 11-17~12-04): weather `has_work` 2,289회·평균 361 ms·회당 4,460 블록. 같은 SQL EXPLAIN 교대: 55~96 ms·4,463 블록 → 14~16 ms·253 블록(블록 약 17배↓).
+- 변경: 루트·dagster `pyproject.toml`·`uv.lock` 핀 `aefdc869`→`ebae0766`(0.1.0.dev4), `tests/test_common_health_adoption.py` `COMMON_COMMIT`, CI backend policy ref를 Common #108(registry ref·packageTree 고정) head로.
+
 ## 2026-12-04 — 포인터 표 제공처 전용 색인 셋 제거(0051), 관리 지도 소스 필터 비용 수용
 
 - 소유자 결정(선택지 1): `ix_weather_current_values_provider_marker`·`marker_provider_current`·`marker_provider_forecast`
