@@ -1,3 +1,41 @@
+## 2026-12-05 — `daily_summaries` 퇴역 순서(Map `weather.daily_summaries` → weather W5 HTTP)
+
+결정은 이미 있다(Map ADR-135·PinVi ADR-086·이 저장소 ADR-107): 지난 날 아침/점심/저녁 요약은 상세라 PinVi가 weather
+`/v1/service/weather/*`에서 직접 읽고, Map은 `weather.daily_summaries` 데이터셋을 걷는다. 여기는 **순서와 이 저장소 몫**만
+적는다. 정본 순서·읽는 곳 표는 [`weather-detail-state-cache.md`](design/weather-detail-state-cache.md) §9.
+
+**weather 안에서 퇴역하지 않는 것**: 표 `weather_daily_summaries`·`_coverage`·`_progress`, publisher `refresh_daily_summaries`·
+`prune_daily_summaries`, reader `DailySummaryExports`. 이 셋이 상세 표면의 `daily_summaries` 부분(writer `detail_builder`의
+W5 순회, DB 경로 `detail_fallback.fallback_daily`)의 원천이다. 퇴역하는 것은 **W5 HTTP 경로 하나**
+(`GET /v1/service/exports/daily-summaries`)이고, 그 유일한 외부 호출자가 Map Dagster `weather_state_daily_summaries`다.
+
+순서(앞 단계가 운영에서 확인돼야 다음으로 간다):
+
+1. **PinVi** — trip view(`trip_weather_batch.py`)의 지난 날·오늘 끝난 구간 요약을 Map `sections=daily_summaries`에서
+   weather `POST /v1/service/weather/locations/batch`(`sections=["daily_summaries"]`)로. resolver
+   (`weather_map_resolver.RESOLVER_SECTIONS`)에서도 `daily_summaries`를 빼고, 요약 위치는 weather `/resolve`의
+   `daily_summaries` 선택으로 고른다. 배포 뒤 PinVi가 Map에 `daily_summaries`를 요청하지 않음을 확인한다.
+2. **Map** (`T-STATE-WEATHER-DAILY-RETIRE`) — 데이터셋·job·schedule·묶음 `sections=daily_summaries`·설정
+   `weather_daily_summary_days` 제거, OpenAPI 재생성 → PinVi 재vendor → pair 회전. **job을 지운 배포가 먼저**, 그 뒤
+   일회 정리로 Valkey 키(Map 설계 D3 7). `weather.forecast_external`은 PinVi 기본 화면(카드·trip·resolver가 style 기본값
+   또는 명시로 `external`을 받는다)이 쓰므로 **남긴다**.
+3. **weather** (`W-DAILY-W5-HTTP-RETIRE-20261205`) — 아래.
+4. **weather, 소유자 결정** (`W-DAILY-RETENTION-20261205`) — 아래.
+
+- [ ] **W-DAILY-W5-HTTP-RETIRE-20261205 / P2** — 선행: 2단계 Map 배포가 운영에 있고, weather API 접근 log에서
+  `GET /v1/service/exports/daily-summaries`가 하루 이상 0건(2026-12-05 실측: 컨테이너 기동 약 20시간 동안 310건, 전부
+  n150 `192.168.1.14` = Map Dagster). 그러면 route·`ExportPage[ExportDailySummary]` 응답 등록·frozen export 계약 시험의
+  W5 항목을 지우고 OpenAPI를 재생성한다. **reader(`DailySummaryExports`)와 `export_reader_factory`의 `daily-summaries`는
+  남긴다** — `detail_builder.traverse_export`가 in-process로 쓴다. 같은 PR에서 `integration-map.md` Map 행의 W5를 지우고
+  PinVi에 vendored weather OpenAPI(`kor-travel-weather-openapi.json`·`-detail-openapi.json`) 재vendor를 요청한다.
+  `W-EXPORT-PREBUILT-W5-20261124`(Map 소비자용 W5 사전 구성)는 이 시점에 소비자가 없어 닫는다(취소).
+- [ ] **W-DAILY-RETENTION-20261205 / 소유자 결정** — 위 뒤에 남는 독자는 상세 표면뿐이고 그 창은 14일
+  (`DAILY_SUMMARY_DAYS`, PinVi `MAX_DAILY_DAYS`)이다. 지금 보존 31일(`prune_daily_summaries`, W5 `days≤31`·backfill 31일과
+  맞춘 값)을 15일(14일 + cursor 유예 1일)로 줄이면 운영 표(2026-12-05 실측 257 MB·약 13만 행·1,450위치,
+  2026-11-04~12-04)가 약 절반이 된다. 정규화 fact 보존은 7일이라 **지운 15~31일 전 요약은 되살릴 수 없다**(되돌림 불가).
+  선택지: (a) 15일로 줄인다, (b) 31일 유지(향후 trip 회고 등 긴 창 여지). 줄이면 reader `days` 상한·backfill 창도 14로
+  맞추고, 공간 회수는 autovacuum에 맡긴다(VACUUM FULL은 잠금 때문에 하지 않는다).
+
 ## 2026-12-02 — 소비자 상세 상태 Valkey(ADR-107) 후속
 
 코드·문서는 `feat/valkey-detail-service-api`에 있다(설계 [`weather-detail-state-cache.md`](design/weather-detail-state-cache.md),

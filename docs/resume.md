@@ -1,3 +1,9 @@
+## 2026-12-05 — `daily_summaries` 퇴역 순서 기록(문서만), Map 배포 대기
+
+weather에서 퇴역하는 것은 W5 HTTP route 하나(유일한 호출자 Map Dagster)이고 표·publisher·reader는 상세 표면의 원천이라
+남는다. 순서: PinVi trip view 직결 → Map 데이터셋·job 제거 → weather W5 route 제거 → (소유자 결정) 보존 31→15일. 다음 한
+작업: 없음(이 저장소는 Map 2단계 배포 뒤 `W-DAILY-W5-HTTP-RETIRE-20261205`). [상세](design/weather-detail-state-cache.md)
+
 ## 2026-12-04 — Common py 0.1.0.dev4 핀(주소 갱신 sensor), 병합 대기
 
 Common `has_work` count 전환(#107, `ebae0766`)으로 핀을 올린다(코드 변경 없음, 기대: sensor 질의 블록 약 17배↓). 남은 일: Common #108 병합 뒤 CI policy ref를 그 병합 커밋으로 바꾸고 병합·배포.

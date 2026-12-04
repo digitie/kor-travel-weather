@@ -1,3 +1,17 @@
+## 2026-12-05 — `daily_summaries` 퇴역 순서
+
+- 읽는 곳 조사(weather·Map·PinVi `origin/main`): weather W5 HTTP(`/v1/service/exports/daily-summaries`)의 외부 호출자는 Map
+  Dagster `weather_state_daily_summaries`뿐이다. `detail_builder`는 같은 reader를 in-process로 쓰고 HTTP를 거치지 않는다.
+  PinVi는 Map `sections=daily_summaries`를 trip view(`trip_weather_batch.py`)와 resolver(`RESOLVER_SECTIONS`)에서 읽고,
+  상세(`weather_detail.py`)는 이미 weather 직결이다. 카드는 요약을 요청하지 않는다.
+- `weather.forecast_external`(Map acceptance의 "사용 확인"): PinVi 카드·trip이 style 기본값으로, resolver가 명시로 받는다 —
+  남긴다.
+- 운영 읽기 전용 실측(odroid, 2026-12-05): API 컨테이너 기동(12-04 09:24Z) 뒤 `/v1` 요청은 export 셋뿐 — forecasts 329·
+  daily-summaries 310·current 308·locations 1, 모두 n150. `weather_daily_summaries` 257 MB·약 13만 행·1,450위치·
+  2026-11-04~12-04, coverage 1.8 MB, progress 1행. alembic은 이미 `0051_provider_pointer_index_drop`.
+- 결정 없이 정할 수 있는 것은 순서뿐이라 문서만 바꿨다. weather route 제거는 Map 배포 뒤, 보존 축소는 소유자 결정이다
+  (`docs/tasks.md` 2026-12-05 절, 설계 [`weather-detail-state-cache.md`](design/weather-detail-state-cache.md) §9).
+
 ## 2026-12-04 — Common py 0.1.0.dev4 핀(주소 갱신 sensor `has_work` count 전환)
 
 - kor-travel-common #107(머지 `ebae0766`, `py-v0.1.0.dev4`): `DatabaseAddressSource.has_work`가 `LIMIT 1` nested loop(위치마다 entries PK probe) 대신 `count(*) > 0` hash join으로 원천을 비교한다. 술어·반환 같음, 코드·migration 변경 없음.

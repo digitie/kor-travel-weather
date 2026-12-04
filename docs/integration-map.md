@@ -3,7 +3,7 @@
 | consumer | reads | owns | does not own |
 | --- | --- | --- | --- |
 | PinVi | public weather REST/OpenAPI (`/resolve`, `/markers`, `/latest`, `/forecast`, `/nearby`). 상세 화면은 PinVi **서버**가 `/v1/service/weather/{resolve,locations/batch,status}`(전용 읽기 token `x-kor-travel-weather-service-token`, ADR-107 — Map ADR-135·PinVi ADR-086)로 읽는다. 기본 화면(마커·배지·날짜 칩)은 Map을 읽는다 | UI presentation, 장소별 `source_location_ids` 보관 | KMA credentials/ETL, weather Valkey(상세 상태 세대는 weather writer만 쓴다) |
-| kor-travel-map | service export `GET /v1/service/exports/{locations,current,forecasts,daily-summaries}`(W1·W2·W3·W5, `X-Admin-Token`). Map Dagster `weather_state_*` job 일곱이 첫 페이지 `If-None-Match`·cursor로 끝까지 읽어 **Valkey에 세대 단위로 교체**한다 | Valkey의 weather 상태 세대, Map REST `/v1/service/weather/*`(PinVi용) | weather 수집·승인·export 계약, Map PG의 날씨 저장(Map ADR-105 — Map DB에 날씨를 **저장하지 않는다**는 결정이며 Map ADR-114가 Valkey로 부분 대체) |
+| kor-travel-map | service export `GET /v1/service/exports/{locations,current,forecasts,daily-summaries}`(W1·W2·W3·W5, `X-Admin-Token`; W5는 Map `weather.daily_summaries` 퇴역 뒤 지운다 — [순서](design/weather-detail-state-cache.md#9-daily_summaries-퇴역-순서-2026-12-05)). Map Dagster `weather_state_*` job 일곱이 첫 페이지 `If-None-Match`·cursor로 끝까지 읽어 **Valkey에 세대 단위로 교체**한다 | Valkey의 weather 상태 세대, Map REST `/v1/service/weather/*`(PinVi용) | weather 수집·승인·export 계약, Map PG의 날씨 저장(Map ADR-105 — Map DB에 날씨를 **저장하지 않는다**는 결정이며 Map ADR-114가 Valkey로 부분 대체) |
 | Dagster | WeatherLocation catalog, KMA | source/fact publication, sync runs | consumer UI |
 | admin UI | admin REST proxy | location enablement, run observation | direct DB/raw SQL |
 

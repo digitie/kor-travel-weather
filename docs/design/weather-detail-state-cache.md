@@ -169,4 +169,36 @@ admin 표면처럼 열어 둔다(로컬 UI·시험).
   :25·:40) 1분 뒤 :26·:41에 같은 export를 읽어, Map 기본 화면(배지)과 상세 팝업이 같은 승인 집합을 본다
   (두 쓰기 사이 차이는 run 시간 정도). 예보는 매시 :18이고 Map 예보 적재 시각과는 맞추지 않았다 — 예보
   팝업과 Map 예보 배지는 최대 약 1시간(+run 시간) 다른 발표를 보일 수 있다.
-- Map `weather.daily_summaries` 퇴역은 Map 저장소 작업이다(Map ADR-135).
+- Map `weather.daily_summaries` 퇴역은 Map 저장소 작업이다(Map ADR-135). 순서와 이 저장소 몫은 §9.
+
+## 9. `daily_summaries` 퇴역 순서 (2026-12-05)
+
+세 구간 요약은 weather에서 사라지지 않는다 — 상세 표면이 그 원천이다. 사라지는 것은 **중계 경로 둘**이다: Map Valkey의
+`weather.daily_summaries` 데이터셋과, 그것만 부르던 weather W5 HTTP 경로.
+
+**읽는 곳(2026-12-05, 각 저장소 `origin/main`과 운영 log 기준)**
+
+| 무엇 | 누가 읽나 | 퇴역 뒤 |
+| --- | --- | --- |
+| weather 표 `weather_daily_summaries`·`_coverage`·`_progress`(publisher `refresh_daily_summaries`가 씀) | reader `DailySummaryExports`, DB 경로 `detail_fallback.fallback_daily`·`daily_progress_at` | 남는다(상세 원천) |
+| weather reader `DailySummaryExports`(`export_reader_factory`의 `daily-summaries`) | W5 HTTP route, writer `detail_builder.traverse_export`(in-process) | 남는다 |
+| weather HTTP `GET /v1/service/exports/daily-summaries`(W5) | Map Dagster `weather_state_daily_summaries`(`5 * * * *`, `days=14`) — 운영 log 310건/약 20시간, 전부 n150 | **퇴역**(3단계) |
+| weather `/v1/service/weather/*` `daily_summaries` 부분 | PinVi `weather_detail.py`(상세 팝업·날짜 "+N"·지난 날), 1단계 뒤 PinVi trip view | 남는다(유일한 소비자 표면) |
+| Map Valkey `weather.daily_summaries` + Map `/v1/service/weather/{nearest,locations/batch,locations/{id}}`의 `sections=daily_summaries` | PinVi `trip_weather_batch.py`(지난 일자·오늘 끝난 구간), `weather_map_resolver.RESOLVER_SECTIONS` | **퇴역**(2단계) |
+
+PinVi 카드(`weather_card.py`)는 Map에 `current`·`forecasts`만 요청해 요약과 무관하다. Map `weather.forecast_external`은
+PinVi 카드·trip이 style 기본값(네 style 전부)으로, resolver가 명시로 받으므로 퇴역 대상이 아니다.
+
+**순서** — 쓰는 쪽보다 읽는 쪽을 먼저 끊는다. 각 단계는 앞 단계가 운영에 있는 것을 확인한 뒤다.
+
+1. PinVi: trip view·resolver의 요약을 Map에서 weather 직결(`POST /v1/service/weather/locations/batch`,
+   `sections=["daily_summaries"]`, 요약 위치는 `/resolve`의 `daily_summaries` 선택)로. 배포.
+2. Map(`T-STATE-WEATHER-DAILY-RETIRE`): writer job·schedule을 지운 배포 → 일회 Valkey 키 정리 → section·데이터셋·설정
+   제거와 OpenAPI 재생성 → PinVi 재vendor·pair 회전. job이 남은 채 키를 지우면 다음 run이 되살린다(Map 설계 D3 7).
+3. weather(`W-DAILY-W5-HTTP-RETIRE-20261205`): 접근 log에서 W5가 하루 이상 0건이면 route를 지우고 OpenAPI 재생성.
+   reader는 남긴다. W5 사전 구성(`W-EXPORT-PREBUILT-W5-20261124`)은 소비자가 없어 취소.
+4. weather, 소유자 결정(`W-DAILY-RETENTION-20261205`): 보존 31일 → 15일. 지운 요약은 fact 보존(7일) 밖이라 되살릴 수
+   없다.
+
+weather 쪽에는 쓰기 중지 단계가 없다. publisher는 상세 표면 때문에 계속 요약을 쓰고, W5 HTTP route는 읽기 전용이라
+지우는 것만으로 끝난다. 그래서 weather 코드 변경은 Map 2단계 배포 뒤에만 안전하다(그 전에는 매시 Map job이 깨진다).
