@@ -251,6 +251,13 @@ def test_alembic_postgresql_schema_has_shared_safety_contract(monkeypatch) -> No
                 item["name"] for item in inspect(engine).get_indexes("weather_current_values")
             }
             assert "ix_weather_current_values_location_target" in projection_index_names
+            # 0050: fact 중복은 hash 기본키가 막는다(ADR-108). identity unique는 없다.
+            assert "uq_weather_values_identity" not in {
+                item["name"] for item in inspect(engine).get_unique_constraints("weather_values")
+            }
+            assert inspect(engine).get_pk_constraint("weather_values")["constrained_columns"] == [
+                "value_id", "known_at",
+            ]
             # 0049가 운영에서 읽히지 않은 (위치, 형식, 대상) 색인을 지웠다.
             assert "ix_weather_current_values_location_style_target" not in (
                 projection_index_names

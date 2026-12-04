@@ -23,6 +23,8 @@
 - 원천 필드와 raw payload를 weather fact에 남기고, `source_record_key`로 lineage를 추적한다.
 - 모든 날짜/시간은 timezone-aware KST로 입력받고 저장 시 UTC 변환이 가능한 형태를 유지한다.
 - 동일 identity를 재수집해도 결과가 하나만 남도록 unique key와 upsert를 함께 유지한다.
+  fact 표(`weather_values`)의 unique key는 identity 열의 hash인 기본키 `(value_id, known_at)`이고 별도
+  identity unique 제약은 두지 않는다 — 그 동치의 불변식은 `docs/adr/108-fact-identity-by-hash-key.md`.
 - admin write endpoint는 token이 설정된 환경에서 fail-closed하고, 삭제 대신 비활성화를 우선한다.
 - API DTO를 변경하면 OpenAPI export와 TypeScript client 타입을 같이 갱신한다.
 - 문서·주석은 한국어를 기본으로 하되 코드 식별자, URL, provider 원문은 그대로 둔다.

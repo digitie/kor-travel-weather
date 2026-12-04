@@ -185,10 +185,39 @@ SELECT pg_size_pretty(pg_indexes_size('weather_current_values'));
   위치·제공처 prefix로 묶는 색인이라 시험 상한(`test_provider_filter`, `test_marker_metric_batch_work` —
   60개 위치 generic plan 360행)이 걸려 있다. 지우면 그 조회는 위치 하나의 현재값 전체를 읽는다(시험에서
   28,800행). 그 필터를 쓰는 소비자가 없다고 소유자가 정하면 지우는 migration을 따로 낸다.
-- **`weather_values`의 `uq_weather_values_identity`**: 일별 파티션마다 가장 큰 색인(2026-12-02 1.38 GB,
-  파티션 색인 합의 약 절반)이고 모든 파티션에서 `idx_scan` 0이다. 열이 `value_id`
-  (`WeatherValue.identity_key` = 같은 열의 sha256)와 같아 기본키 `(value_id, known_at)`가 이미 같은
-  중복을 막는다. 지우면 fact `COPY`의 색인 쓰기가 절반 가까이 준다. 다만 분할 표의 제약 삭제는 부모와
-  모든 파티션의 ACCESS EXCLUSIVE가 필요하고(수집과의 잠금 순서는 `partitions.lock_for_partition_ddl`),
-  "unique key와 upsert를 함께 유지한다"(AGENTS.md)는 규칙을 기본키 hash로 대신한다는 결정이 먼저다.
-  `ix_weather_values_dataset_metric`(파티션당 35 MB)도 `idx_scan` 0이다.
+  2026-12-04 소비자 조사: Map(export만 읽음)·PinVi(`markers`에 `location_id`만)·concierge(호출 없음)는 쓰지
+  않지만, **weather 관리 지도**가 소스 필터를 고르면 `getCompactMarkers(..., providers, kinds)`로 이 조회를
+  부른다(늘 `kind`를 함께 보낸다). 그래서 아직 지우지 않았다.
+- `ix_weather_values_dataset_metric`(파티션당 35 MB)도 `idx_scan` 0이다.
+- (결정됨) `weather_values`의 `uq_weather_values_identity`는 0050이 지웠다 —
+  [ADR-108](../adr/108-fact-identity-by-hash-key.md). 배포·되돌리기는 아래 절.
+
+## 0050 배포와 되돌리기(`uq_weather_values_identity` 제거)
+
+배포 전(읽기 전용):
+
+1. 보존 따라잡기([weather-retention-catch-up.md](weather-retention-catch-up.md))를 먼저 끝낸다. 0050과
+   따라잡기 run이 같은 fact 트리 lock을 다툰다.
+2. 등식 점검 — 어긋난 행이 있으면(종료 코드 1) 배포하지 않는다:
+   `docker exec -i kor-travel-weather-dagster-code-server-latest python - < scripts/weather_values_identity_audit.py`
+3. 지울 사본의 수와 크기를 기록한다.
+
+   ```sql
+   SELECT count(*), pg_size_pretty(sum(pg_relation_size(c.conindid)))
+   FROM pg_constraint c JOIN pg_inherits i ON i.inhrelid = c.conrelid
+   WHERE i.inhparent = 'weather_values'::regclass AND c.contype = 'u';
+   ```
+4. Manager dump가 따라잡기·migrate와 겹치지 않게 한다. 0050의 사전 백업은 schema-only
+   `pg_dump -s`로 충분하다(행을 바꾸지 않는다).
+
+배포: [odroid-deploy-drain.md](odroid-deploy-drain.md)로 수집을 drain한 뒤 one-shot migrate를 따로 돌린다
+(0048 → 0049 → 0050), 그다음 `up -d --no-deps` api·code-server. 0050은 fact 트리 ACCESS EXCLUSIVE를 시도마다
+400 ms만 기다리고 300초까지 다시 하며, 잡은 뒤 수십~수백 ms(파티션 색인 파일 unlink·buffer 정리)를 쥔다.
+실패하면 아무것도 바뀌지 않았으므로 그대로 다시 migrate한다.
+
+**되돌리기는 앞으로 고친다.** downgrade는 파티션마다 unique 색인을 다시 지어 시간과 디스크(추정 색인 × 2)가
+들고, 추정이 1 GiB를 넘으면 `KOR_TRAVEL_WEATHER_0050_DOWNGRADE_FREE_BYTES`(운영자가 `df -B1`로 확인한 PG 볼륨
+여유)가 필요량 이상일 때만 진행한다. **이미지만 이전 버전으로 되돌릴 때**는 migrate를 건너뛰거나 먼저
+`alembic stamp 0049_current_style_index_drop`을 한다 — 아니면 이전 이미지의 one-shot migrate가 "Can't locate
+revision 0050_values_identity_drop"로 실패하고 api·code-server가 시작하지 않는다(`service_completed_successfully`).
+이전 코드는 이 제약 없이도 그대로 동작한다(제약 이름에 기대는 코드가 없다).

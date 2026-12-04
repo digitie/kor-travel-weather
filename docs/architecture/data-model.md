@@ -27,7 +27,8 @@ replay도 원본 lineage를 잃지 않는다.
 
 ADR-089 축은 `(location, provider, dataset, weather_domain, forecast_style, metric_key,
 target_at, source_record_key)`다. `value_id`는 이 축의 hash이며 source response 수정은
-새 key로 append된다. `issued_at`, `valid_at`, `observed_at`은 provider 원본 시각이고
+새 key로 append된다. 중복은 기본키 `(value_id, known_at)` 하나가 막는다 — 같은 열의 unique 제약은
+0050이 지웠다([ADR-108](../adr/108-fact-identity-by-hash-key.md)). `issued_at`, `valid_at`, `observed_at`은 provider 원본 시각이고
 `known_at`은 수신 시각이다. public latest/timeline은 logical target별 최신 revision 하나를
 선택하며 `history=true`일 때만 모든 revision을 반환한다.
 

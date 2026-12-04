@@ -1,3 +1,24 @@
+## 2026-12-04 — fact 표 identity unique 제거(0050, ADR-108), 제공처 색인 셋은 관리 지도가 써서 보류
+
+- 소유자 승인 두 건 중 하나. `weather_values`의 `uq_weather_values_identity`(일별 파티션마다 약 1.38 GB, 파티션 색인의
+  약 절반, 모든 파티션 `idx_scan` 0)를 지웠다. 기본키 `(value_id, known_at)`의 `value_id`가 같은 identity 열의 sha256이고
+  쓰는 길(`_resolve_fact_session`)이 hash 입력과 같은 값을 열에 저장하며, trigger가 UPDATE를 막는다 — 그래서 identity가 같은
+  행은 기본키가 거부한다. `ON CONFLICT`가 그 제약을 겨누는 곳·`value_id` 없이 넣는 길·다른 hash 버전 모두 없다(`identity_key`는
+  첫 commit 이후 그대로). AGENTS.md 규칙에 예외 근거를 달고 ADR-108(불변식 셋)을 썼다.
+- migration 0050: 분할 표 unique는 파티션 쪽만 CONCURRENTLY로 지울 수 없어 `ALTER TABLE weather_values DROP CONSTRAINT`(부모·
+  전 파티션 ACCESS EXCLUSIVE, catalog 삭제뿐). lock은 시도마다 400 ms(`lock_table` brief, autovacuum만 길게)·2초 쉬고 300초까지
+  다시 한다. 파티션은 `PARTITION OF`로만 생겨 이후 파티션에 다시 생기지 않는다(시험). downgrade는 파티션마다 `CREATE UNIQUE
+  INDEX CONCURRENTLY` → `ADD CONSTRAINT USING INDEX` → 부모 `ADD CONSTRAINT`(붙이기만, 시험이 `conparentid`로 확인).
+- 제공처 전용 색인 셋(`provider_marker`·`marker_provider_current/forecast`, 3.7 GB): 소비자 조사 결과 Map·PinVi·concierge는
+  `markers?provider=`를 쓰지 않지만 weather 관리 지도의 소스 필터가 쓴다(`getCompactMarkers(ids, signal, providers, kinds)`).
+  지시대로 보류하고 소유자에게 보고했다.
+- 리뷰(2인 조건부 승인) 반영: #337(`lock_table` 권한 없는 role의 autovacuum 판정) 위로 merge. downgrade는 추정 필요량
+  (색인 × 2)이 1 GiB를 넘으면 운영자가 확인한 여유(`KOR_TRAVEL_WEATHER_0050_DOWNGRADE_FREE_BYTES`) 없이는 거부, 운영 되돌리기는
+  앞으로 고치기·이미지만 되돌릴 땐 migrate 생략 또는 `stamp 0049`(runbook). upgrade가 중단된 downgrade의 파티션 사본도 지운다.
+  읽기 전용 등식 점검 `scripts/weather_values_identity_audit.py`(`kortravelweather.identity_audit`)와 받아들인 약화(쓰기 길
+  우회 시 같은 identity 두 행)를 고정하는 시험을 더했다. ADR-108 채택. 효과는 행당 색인 삽입 10→9, 색인 바이트·WAL 약 절반,
+  COPY 시간 10~30% 추정(미측정).
+
 ## 2026-12-04 — 보존 정리가 권한 없는 role에서 autovacuum을 못 알아봄 → 만료 partition 연기, 디스크 95%
 
 - 증상(odroid, 읽기 전용 조사): `weather_retention_job` 12-03 `deferred`(`…20261125` 못 뗌), 12-04 `failed`(`overdue
