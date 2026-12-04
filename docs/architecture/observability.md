@@ -303,3 +303,17 @@ curl -fsS http://127.0.0.1:14104/api/v1/targets \
 API health와 weather ingest 자체가 계속 동작하는지 별도로 점검한다. Prometheus
 container를 되돌릴 때는 API/Dagster를 중단하지 않고 `docker compose stop prometheus`
 후 원인을 조사할 수 있다.
+
+## pg_stat_statements로 FK(RI) 검사 세기 — PG 18 함정
+
+PG 18의 query jumbling은 relation을 OID가 아니라 **이름(별칭)**으로 섞는다. PostgreSQL이 만드는 FK 검사 문장은
+모두 별칭 `x`를 쓴다(`SELECT 1 FROM ONLY "public"."<부모>" x WHERE "<열>" = $1 FOR KEY SHARE OF x`). 그래서 부모 표가
+달라도 **참조 열의 attnum·타입·열 개수가 같은 FK 검사는 한 queryid로 합쳐지고**, 표시 문장은 처음 등록된 부모 표 이름이다.
+odroid weather DB에서 `weather_export_attempts`로 표시되는 RI 행(2026-12-04 기준 누적 1.9억 회)은 varchar 1열·attnum 1을
+참조하는 FK 전부 — `weather_values_*`→`weather_locations`·`weather_source_records`(행마다 2회), `weather_current_values`→
+`weather_locations`, `weather_sync_run_sources`, `weather_export_snapshot_refs`, export 수령 표 4개 등 — 의 합이다.
+export 표만의 검사 수는 자식 `n_tup_ins` 합과 1:1이다(로컬·운영 모두).
+
+- 표 하나의 RI 비용을 보려면 pg_stat_statements 대신 자식 표 `pg_stat_user_tables.n_tup_ins`(+FK 열을 바꾸는 UPDATE)를
+  FK별로 더해 같은 창의 RI `calls` 증가와 맞춘다. 창은 수 분 이상 — `n_tup_*`는 트랜잭션이 끝나야 반영된다.
+- 같은 모양의 composite 검사(`weather_export_chunks`로 표시되는 2열 검사)도 같은 규칙으로 합쳐질 수 있다.

@@ -4,6 +4,12 @@
 (ADR-108). 다음 한 작업: odroid drain 창에서 migrate(0050) → 파티션 색인 크기·`COPY weather_values` 평균 재측정. 제공처 전용
 색인 셋은 weather 관리 지도 소스 필터가 써서 보류(소유자 결정 대기). [상세](journal.md)
 
+## 2026-12-04 — export attempts RI 이상치 = PG 18 집계 착시(코드 변경 없음)
+
+`weather_export_attempts`로 표시된 RI 검사 폭증은 PG 18 pg_stat_statements가 별칭 `x`가 같은 FK 검사를 한 queryid로 합친
+결과다(실체는 weather_values의 위치·원천 FK 검사). 다음 한 작업 없음 — RI 비용을 줄이려면 weather_values FK를 다루는 작업에서
+본다. 측정법은 `docs/architecture/observability.md`. [상세](journal.md)
+
 ## 2026-12-03 — 수집 정지 경보 + 청정넷 drift metric, 배포 대기
 
 `KorTravelWeatherCollectionStalled`(켜진 정규 수집의 마지막 성공 나이 > 정규 간격 × 3)와 청정넷 warn drift의
