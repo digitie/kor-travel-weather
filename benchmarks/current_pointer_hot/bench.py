@@ -9,11 +9,13 @@
 - ``read``: API가 포인터 표를 읽는 메서드들의 지연(p50/p95)과, 그 메서드가 보낸 SQL마다
   ``EXPLAIN (ANALYZE, BUFFERS)``의 실행 시간·buffer.
 
-결과는 JSON 한 줄로 표준출력에 낸다. 2026-12-11 측정 결과는 ``benchmarks/results/current-pointer-hot-*.json``.
+결과는 JSON 한 줄로 표준출력에 낸다. 2026-12-11 측정 결과는
+``benchmarks/results/current-pointer-hot-*.json``.
 
-순서(전·후 각각 새 DB): ``alembic upgrade 0051_provider_pointer_index_drop`` → ``generate.py <url> 484`` →
-(후만) ``alembic upgrade head`` → ``PYTHONPATH=<main 또는 이 branch>/src python bench.py <url> write``
-→ ``... read``. ``compare.py``가 두 결과를 표로 만든다.
+순서(전·후 각각 새 DB): ``alembic upgrade 0051_provider_pointer_index_drop`` →
+``generate.py <url> 484`` → (후만) ``alembic upgrade head`` →
+``PYTHONPATH=<main 또는 이 branch>/src python bench.py <url> write`` → ``... read``.
+``compare.py``가 두 결과를 표로 만든다.
 """
 
 from __future__ import annotations
