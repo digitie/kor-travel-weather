@@ -121,6 +121,38 @@ def merge_observations(state: dict, points, *, key: tuple[str, str, str], now: d
     return result
 
 
+#: 저장하는 요약 JSON의 상한(byte). ``weather_daily_summaries``의 기본키가 ``summary``를
+#: INCLUDE하므로(0055) btree 항목 상한 2,704 B 안에 들어야 upsert가 실패하지 않는다. 기본키 열
+#: (위치 최대 120자·날짜·구간)과 tuple header를 빼고도 남게 잡았고, DB CHECK
+#: (``ck_weather_daily_summaries_summary_size``)도 같은 값이다. 운영 최대는 418 B(2026-12-11).
+#: 넘을 수 있는 것은 제공처 이름 목록뿐이다.
+SUMMARY_MAX_BYTES = 2000
+
+
+def summary_size(summary: dict[str, Any]) -> int:
+    """저장되는 JSON 텍스트의 byte 수(SQLAlchemy ``JSON``의 기본 직렬화와 같다)."""
+    return len(json.dumps(summary).encode())
+
+
+def bounded_summary(summary: dict[str, Any]) -> dict[str, Any]:
+    """``SUMMARY_MAX_BYTES``를 넘으면 ``source_providers``를 뒤에서부터 줄인다.
+
+    다른 값은 모양이 고정되어 상한에 닿지 않는다. 목록을 줄여도 넘으면(위치 ID 등 예상 밖 입력)
+    ``ValueError``로 알린다 — 그 행을 쓰면 기본키 색인 항목 상한에서 upsert가 실패한다.
+    """
+    if summary_size(summary) <= SUMMARY_MAX_BYTES:
+        return summary
+    providers = list(summary.get("source_providers") or [])
+    while providers and (
+        summary_size({**summary, "source_providers": providers}) > SUMMARY_MAX_BYTES
+    ):
+        providers.pop()
+    bounded = {**summary, "source_providers": providers}
+    if summary_size(bounded) > SUMMARY_MAX_BYTES:
+        raise ValueError(f"일별 요약이 {SUMMARY_MAX_BYTES} B를 넘습니다.")
+    return bounded
+
+
 def summarize(location_id, day, slot, state, *, now: datetime):
     """sample_count는 metric행 수가 아닌 채택된 관측 시간 bucket 수다."""
     now = _time(now)
@@ -142,7 +174,7 @@ def summarize(location_id, day, slot, state, *, now: datetime):
     covered = len(rain) == end_hour - start
     wet = unknown_rain or any(v > 0 for v in values["precip"])
     end = datetime.fromisoformat(day).replace(hour=end_hour, tzinfo=KST)
-    return {
+    return bounded_summary({
         "location_id": location_id,
         "date": day,
         "slot": slot,
@@ -159,4 +191,4 @@ def summarize(location_id, day, slot, state, *, now: datetime):
             {cell["provider"] for hour in state.values() for cell in hour.values()}
         ),
         "partial": now.astimezone(UTC) < end.astimezone(UTC),
-    }
+    })

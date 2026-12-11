@@ -243,3 +243,105 @@ def test_retained_lookup_preserves_full_earliest_row_and_missing_batch(
                 by_id[fact.value_id].known_at if fact.value_id in by_id
                 else NOW - timedelta(days=20)
             )
+
+
+def test_a_readmitted_row_days_after_the_first_fetch_is_still_found(repository, monkeypatch):
+    """재입장 조회 범위(첫 수신 ~ 배치 시각+1h) 안에서 며칠 뒤 재입장된 행을 찾는다.
+
+    원천은 T0에 처음 받았고, 그 fact는 원 clock의 partition이 없어 며칠 뒤(T1) 재입장됐다. 다음
+    replay는 fact의 ``known_at``이 T0인 채로 오며, 조회는 ``known_at >= T0``인 partition만 읽어 T1
+    행을 찾아야 한다.
+    """
+    repository.upsert_location(WeatherLocation(
+        location_id="retention-local", name="재입장범위", latitude=37, longitude=127,
+    ))
+    now = datetime.now(UTC)
+    first_fetch = now - timedelta(days=2, hours=3)
+    readmitted = now - timedelta(hours=20)
+    item = _value(
+        now + timedelta(days=1), source_record_key="readmit-window", known_at=readmitted,
+        collected_at=readmitted, issued_at=readmitted - timedelta(hours=1),
+    )
+    _record(repository, item)
+    monkeypatch.setattr(module, "kst_now", lambda: readmitted)
+    assert repository.upsert_values([item]) == 1
+    with repository._session_factory() as session:
+        row = session.scalars(select(WeatherValueRow)).one()
+        value_id, stored_known = row.value_id, row.known_at
+    assert stored_known == readmitted
+    statements = []
+
+    def capture(connection, cursor, statement, parameters, context, many):
+        if "retained_short_first_keys" in statement:
+            statements.append(statement)
+
+    fact = _ResolvedFact(item, "readmit-window", value_id, item.target_at, first_fetch,
+                         first_fetch, True)
+    event.listen(repository.engine, "before_cursor_execute", capture)
+    try:
+        with repository._session_factory() as session:
+            catalog = WeatherRepository._retention_catalog(session)
+            stored = {}
+            (result,) = WeatherRepository._readmit_retained_short_session(
+                session, [fact], stored, catalog=catalog, admitted_at=now,
+                short_cutoff=now - timedelta(hours=6),
+            )
+    finally:
+        event.remove(repository.engine, "before_cursor_execute", capture)
+    assert len(statements) == 1 and "known_at >=" in statements[0]
+    assert result.known_at == readmitted
+    assert (value_id, readmitted) in stored
+
+
+def test_a_fetch_clock_past_the_last_partition_readmits_once(repository, monkeypatch):
+    """첫 수신 시각이 마지막 날짜 partition보다 뒤면 fact는 그보다 이른 배치 시각으로 재입장한다.
+
+    다음 replay의 조회 하한은 원천 저장 시각까지 내려가야 그 행을 찾는다(첫 수신 시각만 하한으로
+    두면 replay마다 다시 재입장해 행이 늘었다).
+    """
+    from kortravelweather.partitions import (
+        DEFAULT_FLOOR_CONSTRAINT,
+        DEFAULT_PARTITION,
+        add_default_floor,
+        dated_partition_bounds,
+        default_partition_floor,
+        validate_default_floor,
+    )
+
+    repository.upsert_location(WeatherLocation(
+        location_id="retention-local", name="미래수신", latitude=37, longitude=127,
+    ))
+    with repository.engine.begin() as connection:
+        original_floor = default_partition_floor(connection)
+        bounds = dated_partition_bounds(connection)
+        connection.execute(text(
+            f"ALTER TABLE {DEFAULT_PARTITION} DROP CONSTRAINT IF EXISTS "
+            f"{DEFAULT_FLOOR_CONSTRAINT}"
+        ))
+        add_default_floor(connection, min(lower for lower, _ in bounds) - timedelta(days=30))
+        validate_default_floor(connection)
+    now = min(lower for lower, _ in bounds) + timedelta(hours=12)
+    future = max(upper for _, upper in bounds) + timedelta(days=5)
+    item = _value(
+        future + timedelta(days=1), source_record_key="future-fetch", known_at=future,
+        collected_at=future, issued_at=future - timedelta(hours=1),
+    )
+    try:
+        monkeypatch.setattr(module, "kst_now", lambda: now)
+        _record(repository, item)
+        loaded = [repository.upsert_values([item])]
+        for hours in (1, 2):
+            monkeypatch.setattr(module, "kst_now", lambda hours=hours: now + timedelta(hours=hours))
+            loaded.append(repository.upsert_values([item]))
+        assert loaded == [1, 0, 0]
+        with repository._session_factory() as session:
+            rows = session.scalars(select(WeatherValueRow)).all()
+        assert [row.known_at for row in rows] == [now]
+    finally:
+        with repository.engine.begin() as connection:
+            connection.execute(text(
+                f"ALTER TABLE {DEFAULT_PARTITION} DROP CONSTRAINT {DEFAULT_FLOOR_CONSTRAINT}"
+            ))
+            if original_floor is not None:
+                add_default_floor(connection, original_floor)
+                validate_default_floor(connection)

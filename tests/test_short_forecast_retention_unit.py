@@ -229,8 +229,10 @@ def test_prior_retained_pair_is_reused_and_checked_not_retimed():
 
 
 def test_prior_lookup_is_bounded_by_the_first_fetch_and_the_batch_clock():
-    """재입장 조회는 원천 첫 수신 시각 ~ 배치 시각(+여유) partition만 읽는다(범위 없는 조회가 운영
-    partition 16개의 기본키를 1,000번씩 찾았다). 첫 수신 순서로 묶어 묶음마다 하한을 좁힌다."""
+    """재입장 조회는 원천 첫 수신·저장 시각(-여유) ~ 배치 시각(+여유) partition만 읽는다.
+
+    범위 없는 조회가 운영 partition 16개의 기본키를 1,000번씩 찾았다. 하한 순서로 묶어 묶음마다
+    범위를 좁힌다."""
     from sqlalchemy.dialects.postgresql import dialect
 
     early, late = NOW - timedelta(days=3), NOW - timedelta(minutes=10)
@@ -255,7 +257,8 @@ def test_prior_lookup_is_bounded_by_the_first_fetch_and_the_batch_clock():
         bounds = sorted(
             value for value in compiled.params.values() if isinstance(value, datetime)
         )
-        assert bounds[0] == lower and bounds[-1] == NOW + module._READMIT_CLOCK_SKEW
+        skew = module._READMIT_CLOCK_SKEW
+        assert bounds[0] == lower - skew and bounds[-1] == NOW + skew
 
 
 def test_non_short_clock_and_missing_current_partition_are_not_silently_changed():

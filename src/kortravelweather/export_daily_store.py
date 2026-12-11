@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import (
     JSON,
+    CheckConstraint,
     Column,
     Date,
     DateTime,
@@ -22,7 +23,13 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import insert
 
 from .export_artifacts import ExportArtifactError, ExportArtifactStore
-from .export_daily import KST, merge_observations, observation, summarize
+from .export_daily import (
+    KST,
+    SUMMARY_MAX_BYTES,
+    merge_observations,
+    observation,
+    summarize,
+)
 from .export_heads import ExportHeads
 
 
@@ -70,6 +77,12 @@ def daily_summary_tables(metadata: MetaData):
         PrimaryKeyConstraint(
             "location_id", "date", "slot", name="weather_daily_summaries_pkey",
             postgresql_include=["summary"],
+        ),
+        # 기본키 색인 항목 상한(2,704 B)을 넘는 요약은 upsert를 깨뜨린다. writer는
+        # ``export_daily.bounded_summary``로 줄여 쓰고, 이 제약이 그 상한을 DB에서도 지킨다.
+        CheckConstraint(
+            f"octet_length(summary::text) <= {SUMMARY_MAX_BYTES}",
+            name="ck_weather_daily_summaries_summary_size",
         ),
         Index("ix_weather_daily_summaries_date", "date"),
         # index-only scan은 visibility map에 기댄다. 그 날 행을 여러 번 다시 쓰는 표라 기본 20%

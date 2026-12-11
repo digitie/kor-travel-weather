@@ -425,6 +425,32 @@ def test_other_errors_still_fail_the_run(
         repository.purge_expired_history(retention_days=2)
 
 
+def test_a_past_short_forecast_pointer_is_swept_and_its_fact_kept(
+    repository: WeatherRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """대상시각이 6시간 넘게 지난 단기예보 포인터는 야간 정리가 지운다(fact는 partition과 남는다).
+
+    단기예보 행 정리(ADR-110이 걷어냈다)가 fact와 함께 지우던 포인터다. 보존 안(최근 6시간·미래)의
+    포인터와 다른 dataset의 오래된 대상시각 포인터는 남는다.
+    """
+    now = datetime.now(KST)
+    real_now = module.kst_now
+    monkeypatch.setattr(module, "kst_now", lambda: now - timedelta(hours=13))
+    past = _publish(repository, "sf-past", now - timedelta(hours=13),
+                    short_valid_at=now - timedelta(hours=12))
+    monkeypatch.setattr(module, "kst_now", real_now)
+    recent = _publish(repository, "sf-recent", now, short_valid_at=now - timedelta(hours=3))
+    future = _publish(repository, "sf-future", now, short_valid_at=now + timedelta(days=1))
+    observed = _publish(repository, "observed", now)
+    facts = _count(repository, WeatherValueRow)
+    deleted, complete = repository._purge_expired_pointers(now - timedelta(days=7))
+    assert (deleted, complete) == (1, True)
+    with repository._session_factory() as session:
+        left = set(session.scalars(select(WeatherCurrentValueRow.source_record_key)))
+    assert left == {recent, future, observed}
+    assert past not in left and _count(repository, WeatherValueRow) == facts
+
+
 def test_the_pointer_batch_reads_only_its_page_range(repository: WeatherRepository) -> None:
     """포인터 batch는 TID 범위 읽기다 — 표 전체를 훑지 않는다(``known_at`` 색인 없이, ADR-109)."""
     now = datetime.now(KST)

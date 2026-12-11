@@ -2,7 +2,7 @@
 
 > **0052 뒤(ADR-109)에는 이 runbook의 REINDEX가 필요 없다.** 0052가 표를 HOT 모양(포인터 이동 열이 어떤
 > 색인에도 없음, fillfactor 50)으로 다시 지어 포인터 이동이 색인에 새 항목을 쓰지 않는다. 아래는 0052 전
-> schema용 기록이다. 배포 절차는 맨 아래 "0052·0053 배포" 절.
+> schema용 기록이다. 배포 절차는 맨 아래 "0052~0055 배포" 절.
 
 운영자 단계다. 코드 배포·migration이 하지 않는다. 언제 하는지·무엇을 확인하는지·되돌리는 법을 적는다.
 **효과는 오래가지 않는다**(아래 "다시 부푸는 속도") — 근본 해결은 색인 수를 줄이는 것이고, 이
@@ -250,19 +250,34 @@ api·code-server).
   0050_values_identity_drop`, 0050 전 이미지로는 `alembic stamp 0049_current_style_index_drop`을 먼저 하거나 migrate를
   건너뛴다(아니면 one-shot migrate가 "Can't locate revision"으로 실패해 api·code-server가 뜨지 않는다).
 
-## 0052·0053 배포(포인터 표 HOT 모양으로 다시 짓기, ADR-109)
+## 0052~0055 배포(포인터 표 HOT 모양 ADR-109, fact 색인 정리·요약 covering key ADR-110)
 
-시스템이 내부 시험 단계라 무중단을 목표로 하지 않는다.
+시스템이 내부 시험 단계라 무중단을 목표로 하지 않는다. **0052~0055를 한 창에서 한 번에 올린다** — 0052만 올리고 0054
+이후 코드(#345)를 늦게 올리면 그 사이 단기예보 행 정리 job이 포인터 FK 없이 fact를 지워 fact 없는 포인터가 생길 수
+있고, #345 코드는 그 포인터를 치우던 야간 조건을 걷어냈다. 그래서 이미지(#343·#345 포함)와 migration을 같은 창에서
+배포한다.
+
+**하지 않는다**: 호스트 load average가 수백(2026-12-11 약 400 — `kma_short_forecast_job` 겹침, weather #342 배포가
+줄인다)인 동안. 0052 재작성·0054 파티션 색인 빌드가 몇 배 늘어난다. `uptime`이 코어 수의 2배 아래일 때 시작한다.
 
 - **0052**: 한 transaction에서 포인터 표를 새로 쓴다(fact가 있는 포인터만, 위치·대상 시각 순서, fillfactor 50).
   기본키를 논리 지점으로, 색인 6개를 새 모양으로 짓고, 포인터 → fact FK를 지운다. 그동안 **포인터 표에만**
   ACCESS EXCLUSIVE를 쥔다(현재값 읽기·수집이 기다린다). fact 표는 잠그지 않는다.
 - **0053**: 0052가 commit된 뒤 자기 transaction에서 fact 표 `ix_weather_values_dataset_metric`을 지운다. fact 표
   트리에 ACCESS EXCLUSIVE를 짧게(색인 파일 unlink) 쥐고, lock 대기는 5초까지다.
+- **0054**: fact 표 부모에 `ON ONLY`로 `ix_weather_values_short_forecast_valid`를 만들고 파티션마다 `CREATE INDEX
+  CONCURRENTLY` + `ATTACH PARTITION`으로 채운다 — 빌드 동안 fact 읽기·쓰기를 막지 않는다(시작 전에 열린 transaction이
+  끝나기를 파티션마다 기다리며, 그 대기 상한은 300초). 모든 파티션이 붙어 새 색인이 유효해진 뒤에야 옛 색인 둘
+  (`short_forecast_retention`·`location_time`)을 각각 짧은 transaction으로 지운다(0053과 같은 짧은 ACCESS EXCLUSIVE,
+  lock 대기 5초). 중간에 끊기면 그대로 다시 migrate한다(남은 무효 파티션 색인은 지우고 다시 짓는다). 운영 파티션
+  8개 × 단기예보 약 350만 행.
+- **0055**: 일별 요약 기본키를 `INCLUDE (summary)`로 다시 짓고(표 약 235 MB — 그동안 요약 읽기·쓰기가 기다린다)
+  크기 CHECK를 `NOT VALID`로 붙인 뒤 따로 검증·VACUUM한다. migration마다 자기 transaction이라(`alembic/env.py`)
+  0055가 lock을 못 잡아도 0052~0054는 되돌아가지 않는다.
 
-1. 보존 정리(01:30~05:00 KST)와 겹치지 않는 **1시간 창**. [odroid-deploy-drain.md](odroid-deploy-drain.md)로 수집을
-   drain한다. 0052는 lock을 30초, 0053은 5초만 기다리고, 못 잡으면 그 revision은 아무것도 바꾸지 않고 실패한다 —
-   그대로 다시 migrate(0052가 이미 끝났으면 0053부터 이어 간다).
+1. 보존 정리(01:30~05:00 KST)와 겹치지 않는 **1시간 반 창**. [odroid-deploy-drain.md](odroid-deploy-drain.md)로 수집을
+   drain한다. 0052는 lock을 30초, 0053·0054의 DROP·0055는 5초만 기다리고, 못 잡으면 그 revision은 아무것도 바꾸지 않고
+   실패한다 — 그대로 다시 migrate(끝난 revision 다음부터 이어 간다).
 2. 디스크: 새 표(약 5 GB, 운영 915만 행 × fillfactor 50) + 정렬 임시 파일 + WAL(새 표·색인 약 8~10 GB, 공용
    인스턴스 `max_wal_size` 2 GB라 도중에 checkpoint가 몇 번 강제된다)만큼 여유. 끝나면 옛 표(약 18 GB)가
    돌아온다. `df -h /mnt/media/kor-travel/pg/pgdata`.
@@ -270,12 +285,19 @@ api·code-server).
    tmpfs 297만 행 20초를 운영 행 수·Cortex-A55·NVMe·포인터마다 fact 기본키 확인·checkpoint로 늘려 잡은 값,
    재지 않았다). `pg_stat_progress_copy`는 안 보이므로 진행은 `pg_stat_activity`의 `INSERT INTO
    weather_current_values_0052`·`CREATE INDEX` 문장과 `pg_relation_size('weather_current_values_0052')`로 본다.
+   0054 진행은 `pg_stat_progress_create_index`로 본다(파티션 하나씩). 0054는 수집을 drain하지 않아도 되지만 0052와
+   같은 창에서 이어 돌린다.
 4. 확인: `SELECT n_tup_upd, n_tup_hot_upd FROM pg_stat_user_tables WHERE relname='weather_current_values'`의
    HOT 비율이 다음 단기예보 run 뒤 대부분이어야 한다. `pg_stat_statements`의 포인터 upsert
    (`INSERT INTO weather_current_values AS cv ...`) `mean_exec_time`과 `kma_short_forecast_job` 시간을 전후 비교한다.
+   0054·0055 뒤: `ix_weather_values_short_forecast_valid`의 `indisvalid`, 옛 두 색인 없음, `weather_daily_summaries_pkey`
+   정의에 `INCLUDE (summary)`. 다음 날 `pg_stat_statements`의 `retained_short_first_keys`(6.3초 기준)·요약 reader
+   (143 ms 기준)·`COPY weather_values`(333 ms 기준) 평균. Dagster에 `weather_short_forecast_retention_job` schedule이
+   없다(남은 run 이력은 그대로).
 
 **되돌리기**: 이전 이미지를 올리기 **전에** 새 이미지로 `alembic downgrade 0051_provider_pointer_index_drop`을
-돌린다. downgrade가 fact 색인(0053)을 다시 짓고, 포인터 표를 0051 모양(기본키 `value_id`, unique 논리 지점, 색인
+돌린다. 0055·0054 downgrade가 먼저 돈다 — 0054 downgrade는 옛 두 색인을 부모 색인으로 다시 지어 그동안 fact 쓰기를
+막는다(CONCURRENTLY 아님). downgrade가 fact 색인(0053)을 다시 짓고, 포인터 표를 0051 모양(기본키 `value_id`, unique 논리 지점, 색인
 6개, `NOT VALID` FK)으로 다시 쓴다(0052와 같은 lock·시간). `alembic stamp`만으로 버전을 맞추면 안 된다 — 0051
 이전 코드는 `ON CONFLICT ON CONSTRAINT uq_weather_current_values_logical_point`로 upsert하므로 0052 schema에서는
 그 제약이 없어 수집이 실패한다.

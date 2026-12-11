@@ -1230,6 +1230,9 @@ class _ResolvedFact:
     #: ``_redate_forgotten_replays_session``).  ``False`` for a source this
     #: batch inserted, however old its ``fetched_at``.
     replayed: bool = False
+    #: 원천 행이 저장된 시각(``imported_at``). 그 원천을 인용하는 fact의 재입장 시각은 이보다
+    #: 이를 수 없다(``_readmit_retained_short_session``의 조회 하한).
+    source_imported_at: datetime | None = None
 
     @property
     def logical_key(self) -> tuple[Any, ...]:
@@ -1386,18 +1389,28 @@ def _keyset_purge_sql(
 POINTER_PURGE_BATCH_BLOCKS = 2048
 
 
+#: 단기예보 포인터(fact의 ``SHORT_FORECAST_PREDICATE``와 같은 상수)를 포인터 별칭 ``cv``로 고른다.
+_POINTER_SHORT_FORECAST = (
+    "cv.provider = 'python-kma-api' AND cv.dataset_key = 'kma_short_forecast' "
+    "AND cv.weather_domain = 'kma_short_forecast' AND cv.forecast_style = 'short'"
+)
+
+
 def pointer_purge_sql() -> str:
-    """현재값 포인터 정리 한 batch: heap page 범위 하나에서 만료 포인터를 지운다.
+    """현재값 포인터 정리 한 batch: heap page 범위 하나에서 둘을 지운다.
 
-    **만료 포인터**는 ``known_at < :cutoff``인 포인터다. 지운 뒤 그 일자 partition을 떼어낼 수
-    있다. 오래된 known_at이어도 최근 6시간·미래 valid_at의 단기예보를 가리키는 포인터는 남긴다(그
-    partition도 보존된다). 수집 CAS가 batch 사이에 포인터를 더 새 판으로 옮겼으면 DELETE의
-    known_at 조건을 다시 평가해 지우지 않는다.
+    1. **만료 포인터**: ``known_at < :cutoff``인 포인터. 지운 뒤 그 일자 partition을 떼어낼
+       수 있다. 오래된 known_at이어도 최근 6시간·미래 valid_at의 단기예보를 가리키는 포인터는
+       남긴다(그 partition도 보존된다). 수집 CAS가 batch 사이에 포인터를 더 새 판으로 옮겼으면
+       DELETE의 known_at 조건을 다시 평가해 지우지 않는다.
+    2. **지난 대상시각의 단기예보 포인터**: 대상시각이 6시간 넘게 지난 단기예보 포인터(fact는
+       partition과 함께 남는다, ADR-110). 단기예보 행 정리가 fact와 함께 지우던 포인터다 — 남겨
+       두면 현재값 읽기(``prefer_current`` fallback·위치별 LIMIT 꼬리·지난 구간 timeline)가 지난
+       예보를 고를 수 있고 포인터 표가 위치마다 하루 수백 행씩 는다. 포인터만 보는 조건이라 fact
+       조회가 없다. 밤마다 돌므로 지난 예보 포인터는 길어야 하루 남짓 남는다.
 
-    fact는 partition 단위로만 사라지므로(ADR-110) 그 partition을 가리키는 포인터는 떼기 전에 여기서
-    지워지고, fact 없는 포인터는 생기지 않는다(ADR-109의 불변식). 단기예보 행 정리가 있던 때는 그
-    정리와 수집이 겹쳐 생긴 fact 없는 단기예보 포인터도 지웠다 — 지난 대상 시각 포인터마다 fact
-    기본키를 확인하던 그 조건은 정리와 함께 걷어냈다.
+    fact는 partition 단위로만 사라지므로 그 partition을 가리키는 포인터는 떼기 전에 1로 지워지고,
+    fact 없는 포인터는 생기지 않는다(ADR-109의 불변식).
 
     범위는 ``[:low_tid, :high_tid)`` page의 TID 범위 읽기(TID Range Scan)다. 0052 전에는
     ``(known_at, value_id)`` 색인 keyset으로 만료 포인터만 읽었지만, 그 색인이 포인터 이동마다
@@ -1408,11 +1421,12 @@ def pointer_purge_sql() -> str:
         "WITH deleted AS ("
         "DELETE FROM weather_current_values cv"
         " WHERE cv.ctid >= CAST(:low_tid AS tid) AND cv.ctid < CAST(:high_tid AS tid)"
-        " AND cv.known_at < :cutoff "
+        " AND ((cv.known_at < :cutoff "
         "AND NOT EXISTS (SELECT 1 FROM weather_values wv "
         "WHERE wv.value_id = cv.value_id AND wv.known_at = cv.known_at AND "
         + _QUALIFIED_SHORT_FORECAST_PREDICATE
-        + " AND wv.valid_at >= :short_cutoff)"
+        + " AND wv.valid_at >= :short_cutoff))"
+        " OR (" + _POINTER_SHORT_FORECAST + " AND cv.target_at < :short_cutoff))"
         " RETURNING 1"
         ") SELECT (SELECT count(*) FROM deleted),"
         " pg_relation_size('weather_current_values') / current_setting('block_size')::int"
@@ -2438,6 +2452,10 @@ class WeatherRepository:
             known_at=canonical_known,
             collected_at=canonical_collected,
             replayed=source is not None and source_key not in inserted_sources,
+            source_imported_at=(
+                _canonical_datetime(source.imported_at) if source is not None
+                else _canonical_datetime(fallback.imported_at)
+            ),
         )
 
     @staticmethod
@@ -3337,19 +3355,23 @@ class WeatherRepository:
         # value_id별 최초 retained row를 최대1000개씩 조회해 재입장 clock을 재사용한다.
         #
         # ``known_at`` 범위로 partition을 좁힌다. ``value_id``는 원천 키를 hash에 넣으므로 같은
-        # ``value_id``의 행은 모두 그 원천을 인용하고, 그 ``known_at``은 원천의 첫 수신 시각
-        # (``fact.known_at``) 그대로거나 그 뒤의 재입장·재수집 시각이다 — 첫 수신보다 이를 수 없고
-        # 이번 배치 시각보다 늦을 수 없다. 범위가 없으면 ``value_id IN (...)``이 날짜 partition
-        # 전부(운영 16개)의 기본키를 1,000번씩 찾았다(2026-11-17~12-11 odroid 8,812번, 평균 6.3초,
-        # 블록 2억 2,577만, 결과는 늘 0행 — 대개 한 원천을 여러 위치 chunk가 나눠 쓸 때 뒤 chunk의
-        # 새 fact다). 첫 수신 순서로 정렬해 chunk마다 범위를 좁게 둔다.
+        # ``value_id``의 행은 모두 그 원천을 인용한다. 그 ``known_at``은 원천의 첫 수신 시각
+        # (``fact.known_at``)이거나 그 원천이 저장된 뒤 어느 배치의 재입장·재수집 시각이다. 그래서
+        # 하한은 둘 중 이른 쪽이다 — 첫 수신 시각이 마지막 날짜 partition보다 뒤라 재입장한 행은
+        # 첫 수신보다 이르다(배치 시각 < ``fetched_at``). 상한은 이번 배치 시각(+시계 여유)이다.
+        # 범위가 없으면 ``value_id IN (...)``이 날짜 partition 전부(운영 16개)의 기본키를 1,000번씩
+        # 찾았다(2026-11-17~12-11 odroid 8,812번, 평균 6.3초, 블록 2억 2,577만, 결과는 늘 0행 —
+        # 대개 한 원천을 여러 위치 chunk가 나눠 쓸 때 뒤 chunk의 새 fact다). 하한 순서로 정렬해
+        # chunk마다 범위를 좁게 둔다.
         clocks: dict[str, datetime] = {}
         for fact in protected:
             if fact.replayed and fact.known_at is not None:
+                lower = fact.known_at
+                if fact.source_imported_at is not None:
+                    lower = min(lower, fact.source_imported_at)
+                lower -= _READMIT_CLOCK_SKEW
                 clock = clocks.get(fact.value_id)
-                clocks[fact.value_id] = (
-                    fact.known_at if clock is None else min(clock, fact.known_at)
-                )
+                clocks[fact.value_id] = lower if clock is None else min(clock, lower)
         ids = sorted(clocks, key=lambda value_id: (clocks[value_id], value_id))
         latest = admitted_at + _READMIT_CLOCK_SKEW
         prior: dict[str, WeatherValueRow] = {}

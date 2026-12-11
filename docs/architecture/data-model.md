@@ -55,7 +55,9 @@ observed_at)`(0054)과 단기예보 행 정리 keyset 색인(0054)은 지웠다.
 위치·날짜·구간마다 요약 `summary`(작은 고정 모양 JSON)와 시간별 winner `hourly_winners`(평균 약 1 KB)를
 둔다. 기본키 `(location_id, date, slot) INCLUDE (summary)` — reader(export W5·상세 fallback)는 위치 묶음 ×
 날짜 범위의 `summary`만 읽으므로 index-only scan이다. 같은 날 행을 여러 번 다시 쓰는 표라 autovacuum 문턱을
-2%로 낮춰 visibility map을 자주 채운다.
+2%로 낮춰 visibility map을 자주 채운다. 요약 JSON은 2,000 B 상한(`export_daily.SUMMARY_MAX_BYTES`, 같은 값의 CHECK)
+안에서만 쓴다 — 기본키 색인 항목 상한(2,704 B)을 넘으면 upsert가 실패하기 때문이다(넘으면 제공처 목록을 줄인다).
+그날 다시 쓰인 행은 vacuum 전까지 heap을 다시 읽으므로 로컬 측정(vacuum 직후)의 이득은 상한이다.
 
 ## 현재값 포인터 (`weather_current_values`, 0052)
 
@@ -66,6 +68,7 @@ observed_at)`(0054)과 단기예보 행 정리 keyset 색인(0054)은 지웠다.
 - 세 열은 어떤 색인에도 없다. 그래서 포인터 이동은 HOT update이고 색인에 쓰지 않는다. 표는 fillfactor 50이다.
 - 포인터는 fact를 FK로 참조하지 않는다. 가리키는 fact가 있다는 것은 수집(fact 먼저)과 야간 정리(partition을
   떼기 전 만료 포인터 삭제)가 지킨다 — fact는 partition 단위로만 사라진다([ADR-110](../adr/110-short-forecast-partition-retention.md)).
+  야간 정리는 대상시각이 6시간 넘게 지난 단기예보 포인터도 지운다(fact는 남는다).
   읽기는 fact가 없는 포인터를 뺀다.
   [ADR-109](../adr/109-current-pointer-hot.md).
 - 읽기 색인(위치·선호·대상 시각, 마커 두 개, 특보, 위치·대상 시각)은 대상 시각까지다. revision 동률 깨기는

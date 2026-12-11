@@ -24,9 +24,13 @@
 | 수동 DEFAULT 전체 교체·잔여 DROP | `default_partition.swap_default` / `drop_old_default` | 테이블 잠금 후 보존 대상 fact 존재 검사, 있으면 작업 거절 |
 
 지난 대상시각의 단기예보 revision은 그 revision을 받은 날의 partition이 보존 기간
-(`KOR_TRAVEL_WEATHER_RETENTION_DAYS`, 운영 7일)을 넘길 때 함께 사라진다. 현재값·예보 읽기는 포인터와
-대상시각 조건으로 읽으므로 지난 revision이 남아 있어도 응답이 바뀌지 않는다. revision 이력을 직접 읽는 fact
+(`KOR_TRAVEL_WEATHER_RETENTION_DAYS`, 운영 7일)을 넘길 때 함께 사라진다. revision 이력을 직접 읽는 fact
 경로(`timeline(include_revisions=True)` 등)는 보존 기간 안의 지난 revision을 본다.
+
+지난 대상시각의 단기예보 **포인터**는 야간 포인터 정리(`pointer_purge_sql`의 둘째 조건 — 대상시각이 6시간 넘게
+지난 단기예보 포인터, 포인터 열만 본다)가 지운다. 그래서 대상시각 6시간 뒤부터 다음 야간 정리까지(길어야 하루
+남짓) 포인터를 읽는 현재값 경로(지난 구간 `timeline`, 위치별 LIMIT 꼬리의 `latest_values`, `prefer_current`의 예보
+fallback)가 지난 단기예보를 고를 수 있다([ADR-110](../adr/110-short-forecast-partition-retention.md) "결과").
 
 ## partition 보존 검사
 
