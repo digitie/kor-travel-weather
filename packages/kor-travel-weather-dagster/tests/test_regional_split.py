@@ -300,14 +300,55 @@ def _context(retry_number):
     )
 
 
-def test_transient_error_requests_a_delayed_op_retry() -> None:
+def test_transient_error_waits_inside_the_op_then_requests_a_retry(monkeypatch) -> None:
+    from kortravelweather_dagster import transient_retry
     from krex.exceptions import KrexConnectionError
 
+    waits: list[float] = []
+    monkeypatch.setattr(transient_retry, "_sleep", waits.append)
     with pytest.raises(RetryRequested) as raised:
         _decorated(KrexConnectionError("dns"))(_context(0))
     assert raised.value.max_retries == TRANSIENT_RETRY_MAX
-    assert 30 <= raised.value.seconds_to_wait <= 60
+    # 대기는 op 안에서 끝났다 — executor의 재시도 대기(종료 요청을 보지 않는 sleep)는 0이다.
+    assert len(waits) == 1 and 30 <= waits[0] <= 60
+    assert raised.value.seconds_to_wait == 0
     assert isinstance(raised.value.__cause__, KrexConnectionError)
+
+
+def test_the_failed_attempt_is_released_before_the_retry_wait(monkeypatch) -> None:
+    """대기 동안 실패한 시도의 frame(repository 연결 pool·provider client)을 붙잡지 않는다."""
+    import gc
+    import weakref
+
+    from kortravelweather_dagster import transient_retry
+    from krex.exceptions import KrexConnectionError
+
+    class Repository:
+        pass
+
+    refs: list[weakref.ref] = []
+
+    def compute(context):
+        repository = Repository()
+        refs.append(weakref.ref(repository))
+        try:
+            raise OSError("socket")
+        except OSError as inner:
+            raise KrexConnectionError("dns") from inner
+
+    alive_during_wait: list[bool] = []
+
+    def wait(seconds: float) -> None:
+        gc.collect()
+        alive_during_wait.append(refs[0]() is not None)
+
+    monkeypatch.setattr(transient_retry, "_sleep", wait)
+    with pytest.raises(RetryRequested) as raised:
+        retries_transient_network(compute)(_context(0))
+    assert alive_during_wait == [False]
+    # 예외 형식과 원인 사슬은 남는다.
+    assert isinstance(raised.value.__cause__, KrexConnectionError)
+    assert isinstance(raised.value.__cause__.__cause__, OSError)
 
 
 def test_last_attempt_and_deterministic_errors_fail_as_is() -> None:

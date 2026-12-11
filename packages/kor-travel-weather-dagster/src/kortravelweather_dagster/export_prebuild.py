@@ -21,8 +21,6 @@ from typing import Any
 from dagster import (
     DefaultScheduleStatus,
     Failure,
-    in_process_executor,
-    job,
     op,
 )
 from kortravelcommon.dagster import RecoveryPolicy, coalescing_schedule
@@ -33,6 +31,8 @@ from kortravelweather.export_prebuilt import (
     prebuild_enabled,
 )
 from kortravelweather.settings import WeatherSettings
+
+from .runtime import single_process_job
 
 JOB_NAME = "weather_export_prebuild_job"
 SCHEDULE_NAME = "weather_export_prebuild"
@@ -87,9 +87,8 @@ def weather_export_prebuild(context) -> dict[str, Any]:
     return report
 
 
-@job(
+@single_process_job(
     name=JOB_NAME,
-    executor_def=in_process_executor,
     # dagster/priority는 ``RUN_PRIORITY``(소유자 결정 예외 10) 설명을 본다. job tags에 달아
     # schedule·Launchpad·재실행 run이 모두 같은 값을 받는다.
     tags={**_POLICY.tags(project="weather", job_name=JOB_NAME), "dagster/priority": RUN_PRIORITY},

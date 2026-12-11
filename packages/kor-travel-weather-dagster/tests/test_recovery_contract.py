@@ -45,7 +45,6 @@ def test_actual_dagster_instance_accepts_recovery_and_slot_limits():
 
 
 def test_asset_jobs_use_a_single_step_worker():
+    # step을 run worker 안에서 하나씩 실행한다(step마다 자식 프로세스를 띄우지 않는다).
     job = definitions.defs.resolve_implicit_global_asset_job_def()
-    result = job.executor_def.apply_config_mapping({"config": {}})
-    assert result.success
-    assert result.value["config"]["max_concurrent"] == 1
+    assert job.executor_def.name == "in_process"

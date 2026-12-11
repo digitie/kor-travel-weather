@@ -43,8 +43,6 @@ from typing import Any
 from dagster import (
     DefaultScheduleStatus,
     Failure,
-    in_process_executor,
-    job,
     op,
 )
 from kortravelcommon.dagster import RecoveryPolicy, coalescing_schedule
@@ -60,6 +58,7 @@ from kortravelweather.metrics import observe_export_artifact_gc
 from kortravelweather.settings import WeatherSettings
 
 from .capacity import capacity_tags
+from .runtime import single_process_job
 
 JOB_NAME = "weather_export_maintenance_job"
 SCHEDULE_NAME = "hourly_weather_export_maintenance"
@@ -240,9 +239,8 @@ def maintenance_policy() -> RecoveryPolicy:
     return _POLICY
 
 
-@job(
+@single_process_job(
     name=JOB_NAME,
-    executor_def=in_process_executor,
     # dagster/priority 0: 매시지만 export 정리다(공용 queue 규칙). 분류의 정본은 definitions의
     # ``JOB_PRIORITIES``이고 tests/test_run_priority.py가 이 값과 대조한다(순환 import라
     # 상수로 둔다).
