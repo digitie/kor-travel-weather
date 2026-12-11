@@ -24,6 +24,7 @@ from dagster import (
     op,
 )
 from kortravelcommon.dagster import RecoveryPolicy, coalescing_schedule
+from kortravelcommon.dagster_runtime import single_process_job
 
 from kortravelweather.export_prebuilt import (
     SUCCESS_OUTCOMES,
@@ -31,8 +32,6 @@ from kortravelweather.export_prebuilt import (
     prebuild_enabled,
 )
 from kortravelweather.settings import WeatherSettings
-
-from .runtime import single_process_job
 
 JOB_NAME = "weather_export_prebuild_job"
 SCHEDULE_NAME = "weather_export_prebuild"

@@ -18,19 +18,23 @@ executor는 ``RetryRequested(seconds_to_wait=...)``의 대기를 op 밖 실행 l
 재시도를 요청한다. 종료 요청은 대기 중에도 곧바로 ``DagsterExecutionInterruptedError``로 op를
 끝낸다. 대기는 ``except`` 밖에서 하고 원인 사슬의 traceback을 끊어, 실패한 시도의 repository
 연결 pool·provider client를 대기 동안 붙잡지 않는다.
+
+op 안 대기·frame 해제·재시도 요청은 ``kortravelcommon.dagster_retry.retry_in_op``이 하고, 이
+모듈은 weather의 분류(어떤 오류가 일시 네트워크 오류인가)와 횟수·간격만 정한다.
 """
 
 from __future__ import annotations
 
 import contextvars
-import functools
 import random
 import socket
 import time
 from collections.abc import Callable
 from typing import Any, TypeVar
 
-from dagster import AssetExecutionContext, Failure, RetryRequested
+from dagster import Failure, RetryRequested
+from kortravelcommon import backoff as common_backoff
+from kortravelcommon.dagster_retry import retry_in_op
 
 _F = TypeVar("_F", bound=Callable[..., Any])
 
@@ -45,15 +49,20 @@ _MAX_CHAIN = 16
 _sleep: Callable[[float], None] = time.sleep
 
 
-def backoff_seconds(attempt: int, *, rng: Callable[[], float] = random.random) -> float:
+def backoff_seconds(attempt: int, *, rng: random.Random | None = None) -> float:
     """``attempt``번째(0부터) 재시도 전 대기. 상한의 절반 + 나머지 절반의 무작위(equal jitter).
 
     같은 DNS 장애로 함께 실패한 step들이 같은 순간에 다시 몰리지 않게 흩는다.
     """
     if attempt < 0:
         raise ValueError("재시도 번호는 0 이상이어야 합니다.")
-    ceiling = min(TRANSIENT_RETRY_CAP_SECONDS, TRANSIENT_RETRY_BASE_SECONDS * 2**attempt)
-    return ceiling / 2 + rng() * ceiling / 2
+    return common_backoff.backoff_seconds(
+        attempt + 1,
+        base_seconds=TRANSIENT_RETRY_BASE_SECONDS,
+        cap_seconds=TRANSIENT_RETRY_CAP_SECONDS,
+        jitter=0.5,
+        rng=rng,
+    )
 
 
 def _provider_network_types() -> tuple[type[BaseException], ...]:
@@ -119,21 +128,6 @@ FINAL_TRANSIENT_ATTEMPT: contextvars.ContextVar[bool] = contextvars.ContextVar(
 )
 
 
-def _release_frames(exc: BaseException) -> BaseException:
-    """원인 사슬의 traceback을 끊는다. traceback은 실패한 시도의 frame과 그 지역 변수를 붙잡는다.
-
-    재시도 전 대기(최대 240초) 동안 그 시도의 repository(연결 pool)·provider client가 살아 있지
-    않게 한다. 예외 형식·메시지·사슬은 그대로 남는다(``RetryRequested``의 원인으로 남긴다).
-    """
-    seen: set[int] = set()
-    current: BaseException | None = exc
-    while current is not None and id(current) not in seen and len(seen) < _MAX_CHAIN:
-        seen.add(id(current))
-        current.__traceback__ = None
-        current = current.__cause__ or current.__context__
-    return exc
-
-
 def retries_transient_network(compute: _F) -> _F:
     """자산 함수의 일시 네트워크 오류를 backoff·jitter가 있는 op 재시도로 바꾼다.
 
@@ -141,41 +135,14 @@ def retries_transient_network(compute: _F) -> _F:
     수집 기록은 이미 ``failed``로 닫혀 있어 승격되지 않는다. 마지막 시도의 오류는 그대로
     올라가 step·run이 실패한다(그 뒤는 schedule의 보충 tick이 맡는다).
     ``tests/test_transient_retry.py``가 지역 자산 네 개에 붙어 있는지 확인한다.
+    대기 함수(``_sleep``)와 간격(``backoff_seconds``)은 호출 때 이 모듈에서 읽는다(시험이 바꾼다).
     """
-
-    @functools.wraps(compute)
-    def wrapper(context: AssetExecutionContext, *args: Any, **kwargs: Any) -> Any:
-        token = FINAL_TRANSIENT_ATTEMPT.set(
-            int(getattr(context, "retry_number", 0) or 0) >= TRANSIENT_RETRY_MAX
-        )
-        retry: tuple[float, BaseException] | None = None
-        try:
-            return compute(context, *args, **kwargs)
-        except Exception as exc:
-            if not is_transient_network_error(exc):
-                raise
-            attempt = int(getattr(context, "retry_number", 0) or 0)
-            if attempt >= TRANSIENT_RETRY_MAX:
-                context.log.error(
-                    f"일시 네트워크 오류가 재시도 {TRANSIENT_RETRY_MAX}회 뒤에도 남았습니다: "
-                    f"{type(exc).__name__}"
-                )
-                raise
-            wait = backoff_seconds(attempt)
-            context.log.warning(
-                f"일시 네트워크 오류({type(exc).__name__})로 {wait:.0f}초 뒤 다시 시도합니다 "
-                f"({attempt + 1}/{TRANSIENT_RETRY_MAX})"
-            )
-            retry = (wait, _release_frames(exc))
-        finally:
-            FINAL_TRANSIENT_ATTEMPT.reset(token)
-        # executor의 재시도 대기(종료 요청을 보지 않는 sleep) 대신 op 안에서 기다린다. except 밖에서
-        # 기다려야 실패한 시도의 frame(repository engine·연결 pool, provider client)이 대기 동안
-        # 붙잡히지 않는다 — 다음 시도는 새 engine을 연다.
-        wait, cause = retry
-        del retry
-        _sleep(wait)
-        raise RetryRequested(max_retries=TRANSIENT_RETRY_MAX, seconds_to_wait=0) from cause
-
-    wrapper.retries_transient_network = True  # type: ignore[attr-defined]
-    return wrapper  # type: ignore[return-value]
+    return retry_in_op(
+        should_retry=is_transient_network_error,
+        max_retries=TRANSIENT_RETRY_MAX,
+        delay_seconds=lambda attempt: backoff_seconds(attempt),
+        sleep=lambda seconds: _sleep(seconds),
+        final_attempt=FINAL_TRANSIENT_ATTEMPT,
+        label="일시 네트워크 오류",
+        marker="retries_transient_network",
+    )(compute)

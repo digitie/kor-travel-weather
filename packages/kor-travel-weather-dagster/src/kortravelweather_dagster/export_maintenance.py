@@ -46,6 +46,7 @@ from dagster import (
     op,
 )
 from kortravelcommon.dagster import RecoveryPolicy, coalescing_schedule
+from kortravelcommon.dagster_runtime import single_process_job
 
 from kortravelweather.export_collector import (
     RETIRE_BATCH,
@@ -58,7 +59,6 @@ from kortravelweather.metrics import observe_export_artifact_gc
 from kortravelweather.settings import WeatherSettings
 
 from .capacity import capacity_tags
-from .runtime import single_process_job
 
 JOB_NAME = "weather_export_maintenance_job"
 SCHEDULE_NAME = "hourly_weather_export_maintenance"

@@ -22,6 +22,17 @@
   재판정 순회 자체), plan 존재 검산(다른 RR 선택 검산을 겸함), 제공처 필터 마커(운영 0건, fact 색인으로 돌려도 낫지 않음).
 - W3(재수집 확인 VALUES 조회)와 겹치는 파일 없음.
 
+## 2026-12-12 — Dagster 런타임·Prometheus multiprocess를 kortravelcommon(py 0.1.0.dev5)으로
+
+- 로컬 사본을 지우고 공용 모듈을 쓴다: `kortravelweather.prometheus_multiprocess` → `kortravelcommon.prometheus_multiprocess`
+  (extra `prometheus`), `kortravelweather_dagster.{runtime,process_role}` → `kortravelcommon.{dagster_runtime,process_role}`.
+  `transient_retry`는 분류(`is_transient_network_error`)·횟수·간격·`FINAL_TRANSIENT_ATTEMPT`만 두고 op 안 대기·frame 해제·
+  재시도 요청은 `kortravelcommon.dagster_retry.retry_in_op`이 한다. 로그 문구·대기 간격(equal jitter 60초 기준·600초
+  상한)·`retries_transient_network` 표식은 같다.
+- 이미지: 앱 소스 컴파일을 `compileall -q -j 0 --invalidation-mode checked-hash`에서 stdlib 준비와 같은 RUN의
+  `kortravelcommon.build_bytecode --stdlib --source ...`로 바꿨다(checked-hash·optimize 0, 결과 같음).
+- 일반 계약 시험(압축 단조성·공유 잠금·단일 비행, forkserver 판정, executor 선택, SIGINT 종료 재현)은 common으로 옮겼고,
+  weather에는 배선 시험(모든 job in-process, 재시도 대기를 executor에 맡기는 코드 없음, 지역 자산 표식)만 남긴다.
 ## 2026-12-11 — weather DB 상위 문장: 재입장 조회 범위, 단기예보 행 정리 퇴역(ADR-110), fact 색인, 일별 요약
 
 - 운영 읽기 전용 실측(odroid, `pg_stat_statements` 11-17~): 재입장 조회 `retained_short_first_keys` 8,812번 × 평균
