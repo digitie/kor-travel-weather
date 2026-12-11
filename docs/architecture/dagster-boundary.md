@@ -392,6 +392,15 @@ multiprocess 디렉터리 전체(파일 4,604개)를 병합하던 8.0초. 앞의
 
 남는 하한은 Dagster·SQLAlchemy·provider library import로 프로세스당 CPU 약 15초다.
 
+**step 프로세스는 없다.** 같은 72시간 weather run 1,358개는 모두 step 하나짜리였고 모두
+in-process executor("Executing steps in process")로 돌았다 — `STEP_WORKER_STARTING`(step 자식
+프로세스)은 0건이었다. 14일 동안 `Definitions` 기본 executor를 받는 run(asset graph Materialize,
+`address_refresh_job`)도 0건이었다. 그래서 transport가 겪은 step마다의 자식 프로세스(odroid p50 약
+20초)는 weather에 없고, 기본 executor도 in-process로 맞췄다(`runtime.SINGLE_PROCESS_EXECUTOR`,
+[실행기와 프로세스 경계](weather-recovery-executor-adoption.md)). 같은 이유로 일시 오류 재시도의
+대기는 op 안에서 한다 — executor 대기는 종료 요청을 그 대기(한 번 30~240초, 세 번 합 최대 420초)가
+끝날 때까지 보지 않았다.
+
 **자주 도는 job을 run 하나로 합치지 않은 이유.** run의 47%가 5분 특보(`kma_regional_alert_events_job`,
 시간당 9.2개, 실제 작업 p50 9초·최대 28초)다. 한 시간짜리 run 안에서 5분마다 도는 구조로 바꾸면 기동이
 시간당 약 8번 줄지만(위 개선 뒤 CPU 약 120초/시간, core 하나의 3% 남짓), 그 run이 weather location 상한(4)의 예약

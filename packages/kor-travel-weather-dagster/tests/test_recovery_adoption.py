@@ -24,6 +24,7 @@ from kortravelweather_dagster.recovery import (
     NATIVE_ORIGIN_ENV,
     optional_recovery_sensors,
 )
+from kortravelweather_dagster.runtime import SINGLE_PROCESS_EXECUTOR
 
 
 @pytest.fixture
@@ -45,9 +46,9 @@ def test_single_asset_jobs_in_process_and_regional_and_implicit_bounded():
     for job in jobs:
         assert len(job.graph.node_names()) == 1
         assert job.executor_def.name == "in_process"
+    # asset graph Materialize도 run worker 하나 안에서 직렬로 돈다(step 자식 프로세스 없음).
     implicit = definitions.defs.resolve_implicit_global_asset_job_def()
-    bounded = implicit.executor_def.apply_config_mapping({"config": {}})
-    assert bounded.success and bounded.value["config"]["max_concurrent"] == 1
+    assert implicit.executor_def.name == "in_process"
 
 
 def test_defaults_keep_reconciliation_running_and_export_publisher_stopped(mapping):
@@ -190,7 +191,7 @@ def test_opt_in_repository_is_loadable_without_resource_execution(mapping, monke
         schedules=definitions.defs.schedules,
         resources=definitions._resources,
         sensors=[definitions.weather_sync_recovery_sensor, *optional_recovery_sensors(mapping)],
-        executor=definitions._BOUNDED_MULTIPROCESS_EXECUTOR,
+        executor=SINGLE_PROCESS_EXECUTOR,
     )
     Definitions.validate_loadable(loaded)
     assert len(loaded.get_repository_def().sensor_defs) == 3
