@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -360,7 +361,8 @@ _PROJECTION_INDEXES = (
 _PURGE_LOOKUP_INDEXES = (
     "ix_weather_values_source_record_key",
     "ix_weather_sync_run_sources_source_record_key",
-    "ix_weather_current_values_known_at_value",
+    # 포인터 정리의 ``known_at_value`` 색인은 0052가 지웠다(TID 범위 batch, ADR-109).
+    "ix_weather_current_values_location_target",
 )
 
 
@@ -418,8 +420,10 @@ def test_create_all_and_alembic_build_identical_marker_indexes(monkeypatch) -> N
                 f"  alembic   : {from_alembic[name]}"
             )
             # The marker queries read revisions descending; an ascending index
-            # cannot serve that ordering.
-            assert "DESC" in from_alembic[name]
+            # cannot serve that ordering.  포인터 표의 예보 마커는 가까운 대상 시각부터 읽는다
+            # (ASC). 포인터 색인에는 revision 열이 없다(0052, ADR-109).
+            if name != "ix_weather_current_values_marker_forecast":
+                assert "DESC" in from_alembic[name]
 
         for name in _PURGE_LOOKUP_INDEXES:
             assert name in from_create_all, f"{name} missing from create_all schema"
@@ -518,7 +522,9 @@ def test_migration_leaves_a_pre_built_index_alone(monkeypatch) -> None:
         with engine.connect() as connection:
             before = oids(connection)
 
-        command.upgrade(config, "head")
+        # 0052는 포인터 표를 다시 짓는다(HOT 모양, ADR-109) — 그 전 revision까지만 미리 지은
+        # 색인이 살아남는지 본다. 0052 뒤의 모양은 아래에서 확인한다.
+        command.upgrade(config, "0051_provider_pointer_index_drop")
 
         with engine.connect() as connection:
             after = oids(connection)
@@ -545,6 +551,11 @@ def test_migration_leaves_a_pre_built_index_alone(monkeypatch) -> None:
         # And the migration must still have produced every index it owns.
         for name in names:
             assert name in definitions
+        command.upgrade(config, "head")
+        with engine.connect() as connection:
+            rebuilt = _index_definitions(connection, "weather_current_values")
+        for name in _PROJECTION_INDEXES:
+            assert name in rebuilt and "value_id" not in rebuilt[name]
     finally:
         get_settings.cache_clear()
 
@@ -782,10 +793,16 @@ def test_the_bundle_ordering_is_served_by_its_index(monkeypatch) -> None:
         assert "ix_weather_current_values_location_current" in plan, (
             f"the bundle read does not use its index:\n{plan}"
         )
-        assert "Sort" not in plan, (
+        # 색인은 (위치, 선호, 대상 시각)까지다(0052, ADR-109). revision 동률 깨기는 그 앞부분이
+        # 같은 작은 묶음 안의 Incremental Sort가 맡고 LIMIT에서 멈춘다. 앞부분까지 색인 순서여야
+        # 한다 — 일반 Sort(위치 slice 전체 정렬)는 안 된다.
+        assert re.search(r"(^|->\s+)Sort\b", plan, re.M) is None, (
             "PostgreSQL had to sort, so the query's ORDER BY and the index "
             f"expression are not the same expression:\n{plan}"
         )
+        assert "Incremental Sort" in plan and re.search(
+            r"Presorted Key: \(CASE WHEN .*\), weather_current_values\.target_at$", plan, re.M,
+        ), plan
     finally:
         get_settings.cache_clear()
 
@@ -1206,4 +1223,71 @@ def test_provider_marker_migration_recovers_an_invalid_concurrent_build(monkeypa
         command.upgrade(config, "head")
     finally:
         repo.engine.dispose()
+        get_settings.cache_clear()
+
+
+def test_0052_moves_only_pointers_with_a_fact_and_0053_drops_the_fact_index(monkeypatch) -> None:
+    """0052는 fact 없는 포인터를 옮기지 않고 NOT NULL 제약 이름을 create_all과 같게 둔다.
+
+    0053은 0052가 commit된 뒤 fact 색인을 지운다(ADR-109).
+    """
+    database_url = TEST_DATABASE_URL
+    monkeypatch.setenv("KOR_TRAVEL_WEATHER_DATABASE_URL", database_url)
+    get_settings.cache_clear()
+    try:
+        engine = WeatherRepository(database_url).engine
+        with engine.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA public CASCADE")
+            connection.exec_driver_sql("CREATE SCHEMA public")
+        config = Config("alembic.ini")
+        command.upgrade(config, "0051_provider_pointer_index_drop")
+        repository = WeatherRepository(database_url)
+        from kortravelweather.partitions import ensure_default_partition
+
+        with engine.begin() as connection:
+            ensure_default_partition(connection)
+            connection.execute(text(
+                "INSERT INTO weather_locations (location_id, name, latitude, longitude, "
+                "created_at, updated_at) VALUES ('m52', 'm52', 37, 127, now(), now())"
+            ))
+            connection.execute(text(
+                "INSERT INTO weather_source_records (source_record_key, provider, dataset_key, "
+                "source_entity_type, source_entity_id, raw_payload_hash, payload, fetched_at, "
+                "imported_at) VALUES ('s52', 'p', 'd', 'r', 'm52', 'h52', '{}', now(), now())"
+            ))
+            connection.execute(text(
+                "INSERT INTO weather_values (value_id, location_id, provider, dataset_key, "
+                "weather_domain, forecast_style, metric_key, target_at, known_at, "
+                "normalization_version, payload, collected_at, source_record_key, value_number) "
+                "VALUES ('kept', 'm52', 'p', 'd', 'w', 'short', 'TMP', "
+                "'2026-01-01 00:00+00', '2026-01-01 00:00+00', 't', '{}', now(), 's52', 1)"
+            ))
+            # FK trigger를 건너뛰어 fact 없는 포인터(옛 경합의 잔재)를 하나 만든다.
+            connection.execute(text("SET LOCAL session_replication_role = replica"))
+            connection.execute(text(
+                "INSERT INTO weather_current_values (value_id, location_id, provider, dataset_key, "
+                "weather_domain, forecast_style, metric_key, target_at, known_at, "
+                "source_record_key) VALUES "
+                "('kept', 'm52', 'p', 'd', 'w', 'short', 'TMP', '2026-01-01 00:00+00', "
+                "'2026-01-01 00:00+00', NULL), "
+                "('gone', 'm52', 'p', 'd', 'w', 'short', 'SKY', '2026-01-01 00:00+00', "
+                "'2026-01-01 00:00+00', 's52')"
+            ))
+        command.upgrade(config, "head")
+        with engine.connect() as connection:
+            rows = connection.execute(text(
+                "SELECT value_id, source_record_key FROM weather_current_values"
+            )).all()
+            names = set(connection.scalars(text(
+                "SELECT conname FROM pg_constraint "
+                "WHERE conrelid = 'weather_current_values'::regclass"
+            )))
+            fact_indexes = _index_definitions(connection)
+        # NULL 정렬 키는 fact에서 채우고, fact 없는 포인터는 옮기지 않는다.
+        assert rows == [("kept", "s52")]
+        assert not any(name.startswith("weather_current_values_0052") for name in names), names
+        assert "weather_current_values_pkey" in names
+        assert "ix_weather_values_dataset_metric" not in fact_indexes
+        repository.engine.dispose()
+    finally:
         get_settings.cache_clear()

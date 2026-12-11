@@ -1,3 +1,23 @@
+## 2026-12-11 — 포인터 표 HOT 모양(0052, ADR-109) 배포·후속
+
+- `W-CURRENT-HOT-DEPLOY-20261211`: 1시간 drain 창에서 one-shot migrate 0052·0053(`docs/runbooks/current-values-bloat.md` "0052·0053 배포").
+  확인: 다음 단기예보 run 뒤 `pg_stat_user_tables` HOT 비율 대부분, 포인터 upsert `mean_exec_time`(533 ms 기준),
+  `kma_short_forecast_job` 시간이 발표 간격(3시간) 안.
+- `W-SHORT-READMIT-PROBE-20261211`(다음 PR): `_readmit_retained_short_session`의 `value_id IN (...)` 조회가 known_at
+  범위 없이 모든 파티션 기본키를 읽는다(운영 8,805번, 평균 6.3초, 최대 77초, 결과 0행). 원천 `fetched_at` 하한 등으로
+  파티션을 줄인다.
+- `W-SHARED-WAL-CONFIG-20261211`(소유자 결정, docker-manager 소관): 공용 인스턴스 WAL 설정. 11-17~ 24일 동안 cluster WAL
+  2.46 TB 중 포인터 upsert가 923 GB(FPI 1억 7,800만)였고 checkpoint의 약 40%가 `max_wal_size`(2 GB)로 강제됐다.
+  `wal_compression` off. `max_wal_size` 8~16 GB·`wal_compression=lz4`를 검토한다. 0052 뒤 WAL 양을 다시 재고 정한다.
+- `W-SHORT-EXPORT-LIFECYCLE-20261211`(W1 PR, 리뷰 대기): 비용 분해 결과 export lifecycle 문장 시간은 작고 Python CPU
+  (증명용 재정규화·digest)와 왕복이 컸다. 준비·close를 각각 한 transaction으로, capture 검증은 bind 집합 재사용(로컬
+  collector 게시 −21%). 배포 뒤 단기예보 publish_ms 확인.
+- `W-EXPORT-READER-STATE-JOIN-20261211`(후속): 예보 inventory reader의 scope owner 상태 4표 join(호출당 2,430행, 운영
+  평균 907 ms × 31,687번)과 publisher fresh 후보 조회(937 ms × 26,396번)가 CPU 포화 호스트의 공용 부하다. 결과 재사용·
+  범위 축소를 본다(collector 경로 아님).
+- 받아들인 비용: 제공처 필터 마커(관리 지도 소스 필터, `markers?provider=`)가 포인터 색인에서 revision 열을 index-only로
+  읽지 못해 로컬 측정 약 4배 느려졌다(200위치 243 → 980 ms). 문제가 되면 그 경로만 fact 표 마커 색인으로 돌린다.
+
 ## 2026-12-05 — `daily_summaries` 퇴역 순서(Map `weather.daily_summaries` → weather W5 HTTP)
 
 결정은 이미 있다(Map ADR-135·PinVi ADR-086·이 저장소 ADR-107): 지난 날 아침/점심/저녁 요약은 상세라 PinVi가 weather

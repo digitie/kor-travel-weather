@@ -16,6 +16,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 from typing import Any, Protocol
 
 from kma import is_missing
@@ -223,7 +224,11 @@ class KmaNowcastRow:
         )
 
 
+@lru_cache(maxsize=4096)
 def _parse_datetime(date_text: str, time_text: str) -> datetime:
+    """KMA 날짜·시각 문자열 → KST aware datetime(불변). 한 응답의 row마다 같은 발표·대상
+    시각이 되풀이되어(단기예보 격자 하나에 약 900 row, 서로 다른 값은 수십 개) 결과를 기억한다.
+    ``strptime``이 정규화 CPU의 큰 몫이었다. 형식 오류는 기억하지 않고 매번 올린다."""
     if len(date_text) != 8 or len(time_text) != 4:
         raise ValueError(f"KMA datetime 형식 오류: {date_text!r} {time_text!r}")
     return datetime.strptime(f"{date_text} {time_text}", "%Y%m%d %H%M").replace(tzinfo=KST)

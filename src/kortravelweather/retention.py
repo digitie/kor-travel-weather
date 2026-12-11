@@ -17,8 +17,12 @@ SHORT_FORECAST_PREDICATE = (
     "AND weather_domain = 'kma_short_forecast' AND forecast_style = 'short' "
     "AND valid_at IS NOT NULL"
 )
+#: 뒤의 세 열(location_id·metric_key·target_at)은 그 fact를 가리킬 수 있는 포인터의 기본키
+#: 나머지다(제공처·dataset·domain·형식은 ``SHORT_FORECAST_PREDICATE``가 고정한다). 포인터 표에는
+#: ``value_id`` 색인이 없어(ADR-109) 포인터를 논리 지점으로 찾는다.
 _EXPIRED_ROWS = (
-    "SELECT value_id, known_at, valid_at, tableoid, ctid::text FROM weather_values WHERE "
+    "SELECT value_id, known_at, valid_at, tableoid, ctid::text, location_id, metric_key, "
+    "target_at FROM weather_values WHERE "
     + SHORT_FORECAST_PREDICATE
     + " AND valid_at < :cutoff"
 )
@@ -57,6 +61,20 @@ SHORT_FORECAST_DELETE_SQL = (
     "DELETE FROM weather_values WHERE tableoid = CAST(:relation AS oid) "
     "AND ctid = ANY(CAST(:tids AS tid[])) AND known_at >= :low AND known_at <= :high "
     "RETURNING value_id, known_at"
+)
+#: 고른 fact를 가리키는 포인터를 지운다. 배열의 같은 위치가 fact 하나다. 기본키(논리 지점)로
+#: 찾고, 포인터가 바로 그 판(``value_id``·``known_at``)을 가리킬 때만 지운다 — 더 새 판을
+#: 가리키는 포인터는 남는다.
+SHORT_FORECAST_POINTER_DELETE_SQL = (
+    "DELETE FROM weather_current_values cv USING unnest("
+    "CAST(:location_ids AS varchar[]), CAST(:metric_keys AS varchar[]), "
+    "CAST(:target_ats AS timestamptz[]), CAST(:value_ids AS varchar[]), "
+    "CAST(:known_ats AS timestamptz[])) "
+    "AS k(location_id, metric_key, target_at, value_id, known_at) "
+    "WHERE cv.location_id = k.location_id AND cv.provider = 'python-kma-api' "
+    "AND cv.dataset_key = 'kma_short_forecast' AND cv.weather_domain = 'kma_short_forecast' "
+    "AND cv.forecast_style = 'short' AND cv.metric_key = k.metric_key "
+    "AND cv.target_at = k.target_at AND cv.value_id = k.value_id AND cv.known_at = k.known_at"
 )
 #: 정상 문장의 예산. 이어 읽기·삭제·남은행 확인은 모두 이 안에 끝난다.
 STATEMENT_TIMEOUT_MS = 5000

@@ -9,6 +9,58 @@
 - 변경: `kortravelweather_dagster.runtime`(transport `runtime.py`와 같은 이름: `SINGLE_PROCESS_EXECUTOR`·
   `RETRY_WAIT_EXECUTOR`·`executor_for`·`single_process_job`), `Definitions` 기본 executor를 in-process로.
 
+## 2026-12-11 — 단기예보 export 게시의 격자당 transaction·정규화 CPU(W1)
+
+- 운영 읽기 전용 실측(odroid): run c870f335 publish 7,903,361 ms(300격자·327,978값, 격자당 약 26초). 같은 시각
+  호스트 load average 408(4코어 컨테이너). 3분 창 `pg_stat_statements` 차분에서 단기예보 격자 하나의 DB 문장 시간은
+  포인터 upsert·fact `COPY`·fact FK 검사가 거의 전부였고 export lifecycle 문장(잠금·계획·receipt)은 격자당 수십 ms였다.
+  리뷰가 export lifecycle로 돌린 약 5,000초는 문장 실행 시간이 아니라 Python CPU(증명용 재정규화·semantic digest)와
+  CPU 포화 아래 왕복 대기로 본다. `weather_export_attempts` RI 2.9억 번은 PG 18 별칭 집계 착시(2026-12-04 기록)로
+  fact·포인터 FK 검사다 — export 경로가 아니다.
+- 900 ms대 조회 둘은 collector 경로가 아니다: scope owner 상태 4표 join(호출당 2,430행)은 예보 inventory reader,
+  937 ms 후보 조회는 publisher fresh tick이다. artifact payload 재읽기·gc 후보·`scope_plans = ANY`도 reader·publisher·GC다.
+- 로컬 측정(PG 18 tmpfs, 운영 모양 300격자·410위치, 격자당 입력 1,056값 고정, 발표 3번, 같은 입력의 전/후 새 DB,
+  `benchmarks/kma_export_publish/bench.py`): collector 호출만(`collector_s`, 운영 publish_ms 범위) 정상 상태
+  132.4 → 104.6초(−21%), 준비 7.25 → 2.5초(−66%), 격자당 transaction 9 → 5, 문장 96 → 73. 단계별(ms/격자)
+  bind 65 → 50, 준비 24 → 8, close 17 → 11, `ingest_batch` 303 → 248(capture 검증이 bind의 정규화 집합을 다시 씀),
+  `expect_chunk` 26 그대로. publisher 승격 시간(39~43초/300 attempt)은 그대로. 리뷰어의 교차 4회 재현도 −21%.
+- 바꾼 것: 준비 한 transaction(`ExportHeads.begin_declared`), close 한 transaction(`close_source_and_plan`),
+  `_locked`의 run_id 기억, capture 검증의 bind 집합 재사용, KMA `_parse_datetime`·semantic UTC 변환 기억.
+- 운영 기대: 로컬 배수를 그대로 옮긴 거친 어림으로 이 변경만 publish 약 6,200~6,400초(104~107분). 0052(#343)와 합친 값은
+  로컬 DB·CPU 몫이 운영과 달라 비례로 옮길 수 없다 — 배포 뒤 `kma_short_forecast_job` publish_ms로 정한다.
+- 적대 리뷰 반영: 준비가 잠금·DB 오류로 실패하면 실패 attempt가 scope를 claim하지 않는다(살아 있는 이전 소유자를
+  밀어내던 회귀, 재현 시험 추가). capture 검증 집합은 예보만 기억하고 point 수 합(2만)으로 묶는다. bench는 격자당
+  입력을 고정하고 collector 호출만의 `collector_s`(운영 publish_ms 범위)를 따로 낸다.
+- 남은 것: fact 경로(포인터 upsert·COPY·재입장 조회, W2·#343), reader inventory 상태 join·publisher fresh 조회의 CPU.
+
+## 2026-12-11 — 포인터 표 HOT 모양(0052, ADR-109): 단기예보 게시 쓰기 비용
+
+- 운영 읽기 전용 실측(odroid, `pg_stat_statements` 11-17~): `kma_short_forecast_job` 2시간 10분~3시간(발표 3시간 간격,
+  최근 6 run 중 5개가 따라잡기). 포인터 upsert 1,148,827번 × 533 ms = 612,684초(weather DB 문장 시간 1위), fact `COPY`
+  290,483초, 포인터 → fact FK 검사 1억 1,900만 번(31,974초), 단기예보 정리의 역방향 FK 검사 4,670만 번(6,264초).
+  포인터 표 UPDATE 9,274만 번 중 HOT 0, heap 2.5 GB·색인 합 약 15.5 GB.
+- 색인 사용(`idx_scan`, 2026-11-09 재시작 뒤): 기본키 `value_id` 8,361만(포인터 upsert 부속 조회·역방향 FK),
+  `uq_..._logical_point` 1.5억(upsert arbiter), `known_at_value` 1,851만(야간 정리), `marker_current`·`marker_forecast` 각
+  18,480, `alert_lookup` 6,156, `location_current` 120, `location_target` 74. fact 파티션 `dataset_metric`은 16개 모두 0.
+- 0052: 기본키 = 논리 지점, 포인터 → fact FK 제거, 이동 열(`value_id`·`known_at`·`source_record_key`)을 모든 색인에서
+  뺌, `known_at_value` 제거(야간 정리는 heap TID 범위 batch), `source_record_key` NOT NULL(upsert 부속 조회 제거),
+  fillfactor 50 재작성, fact `ix_weather_values_dataset_metric` 제거(0053). partition DDL은 포인터 표를 더 잠그지 않는다.
+- `pg_settings` 조회(676만 번)는 #335(afc8a840)가 이미 없앴다 — 운영 카운터가 12-11 09:02·09:36 UTC 사이 늘지 않음을
+  확인했다. 남은 partition 보존 검사 한 곳도 `current_setting`으로 바꾸고, 수집 transaction 상한 설정을 3왕복 → 2왕복으로.
+- 로컬 측정(PG 18 tmpfs, 운영 1/3 축척 484위치·포인터 297만 행, 발표 하나 = 120위치 × 900 fact, 부하 없는 재측정):
+  게시 7,421 → 10,748 values/s(+45%, 두 번째 발표 +48%), 포인터 upsert 평균 43.3 → 7.5 ms, 포인터 HOT 0% → 100%,
+  WAL -51%, 포인터 색인 2.78 GB → 0.48 GB(heap 0.70 → 1.45 GB), migration 0052 297만 행 20초. 읽기(PR 본문 표)는 대조군
+  (바뀌지 않은 fact 경로)과 같은 ±10% 안이고, 제공처 필터 마커(관리 지도 소스 필터)만 약 4배(243 → 980 ms) 느려졌다.
+- 적대 리뷰 반영: fact 색인 제거를 0053(0052 commit 뒤 자기 transaction)으로 분리(0052가 fact 트리를 재작성 내내
+  잠그고 reader와 lock 순서가 뒤집히던 것), 0052 `work_mem` 256 MB, fact 없는 포인터는 옮기지 않음, 야간 포인터
+  정리가 fact 없는 만료 단기예보 포인터도 지움(FK 없는 경합 창), 죽은 IntegrityError 재시도 제거, NOT NULL 제약
+  이름 정리, 운영 시간 추정 20~50분(1시간 창).
+- 측정이 모델링하지 않은 것: export capture, 재입장 조회, 디스크 I/O(tmpfs), checkpoint·FPI, 운영의 insert 비중
+  (측정 게시는 갱신 98%, 운영 포인터 쓰기는 insert 약 22%). 운영 publish는 WAL·I/O 몫이 커서 이 측정의 배수를
+  그대로 옮기지 않는다 — 배포 뒤 `kma_short_forecast_job` 시간으로 확인한다.
+- 남은 것: 운영 배포(1시간 drain 창, `docs/runbooks/current-values-bloat.md` "0052·0053 배포"), 배포 뒤 HOT 비율·
+  upsert 평균·WAL 양·단기예보 job 시간 재측정. 후속 셋은 `docs/tasks.md` 2026-12-11.
+
 ## 2026-12-11 — Dagster run 하나의 프로세스 비용과 code server metrics scrape 적체
 
 - 운영 읽기 전용 실측(odroid, 부하 평균 50~100): weather code server container CPU 약 150%의 대부분은 run worker가 아니라

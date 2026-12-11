@@ -76,5 +76,7 @@ FROM pg_class c WHERE c.relname ~ '^weather_values_[0-9]{8}$' ORDER BY 1;
 - 밤마다 `foreign_key_validation_deferred=True`: 끝의 `VALIDATE CONSTRAINT`가 `weather_current_values` autovacuum을 취소하고
   자신은 10분 상한에 진다. 그 FK는 계속 `NOT VALID`이고, 취소된 autovacuum은 다시 처음부터 돈다. FK 자체를 없앨지(포인터
   정리 + detach 안의 범위 확인으로 대신) 결정이 필요하다 — 그러면 detach가 `weather_current_values`를 잠글 일이 없어진다.
+  **→ migration 0052([ADR-109](../adr/109-current-pointer-hot.md))가 그 FK를 지웠다.** 0052 뒤 partition DDL은 포인터 표를
+  잠그지 않고 `VALIDATE CONSTRAINT` 단계도 없다(검증할 FK가 없다).
 - 하루 fact가 2.0M → 5.1M 행으로 늘었다. 보존이 정상이어도 dated partition 8~9개 × 약 5.5 GB ≈ 45~50 GB에
   `weather_current_values` 22 GB(색인 20 GB)다. 볼륨 여유는 보존 정상화로 하루 약 5 GB씩의 증가를 멈출 뿐, 다른 표 증가는 남는다.

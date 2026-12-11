@@ -236,7 +236,9 @@ def test_same_value_id_other_known_at_pointer_is_not_deleted(repository, monkeyp
     with repository._session_factory() as session:
         assert session.get(WeatherValueRow, (old_id, NOW)) is None
         assert session.get(WeatherValueRow, (old_id, NOW + timedelta(seconds=1))) is not None
-        assert session.get(WeatherCurrentValueRow, old_id) is not None
+        assert session.scalar(
+            select(WeatherCurrentValueRow).where(WeatherCurrentValueRow.value_id == old_id)
+        ) is not None
 
 
 def test_old_known_partition_keeps_future_fact_pointer_and_source(repository, monkeypatch):

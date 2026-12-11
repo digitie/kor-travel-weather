@@ -232,7 +232,7 @@ def test_the_swap_commits_twice_and_takes_every_lock_up_front_in_ingest_order(
         "LOCK TABLE weather_source_records IN SHARE ROW EXCLUSIVE MODE",
         "LOCK TABLE weather_locations IN SHARE ROW EXCLUSIVE MODE",
         "LOCK TABLE weather_values IN ACCESS EXCLUSIVE MODE",
-        "LOCK TABLE weather_current_values IN ACCESS EXCLUSIVE MODE",
+        # 포인터 표는 fact를 FK로 참조하지 않아(0052, ADR-109) 잠그지 않는다.
     ]
     assert locks(drop) == [
         "LOCK TABLE weather_source_records IN ACCESS EXCLUSIVE MODE",
@@ -266,7 +266,7 @@ def test_the_swap_commits_twice_and_takes_every_lock_up_front_in_ingest_order(
                 "AND confrelid = 'weather_values'::regclass"
             )
         ).scalars().all()
-    assert rows and all(rows)
+    assert rows == []  # 포인터 → fact FK는 없다(0052, ADR-109).
 
 
 def test_an_ingest_holding_source_records_is_not_deadlocked_by_the_swap(

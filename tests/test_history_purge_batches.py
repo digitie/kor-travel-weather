@@ -107,12 +107,10 @@ def _statements(repository: WeatherRepository) -> tuple[list[str], object]:
 
 
 def test_batch_sql_resumes_after_the_last_candidate_and_inlines_the_limit() -> None:
-    first, resumed = pointer_purge_sql(resume=False), pointer_purge_sql(resume=True)
-    assert ":after" not in first
-    assert "(c.known_at, c.value_id) > (:after_at, :after_key)" in resumed
-    assert "ORDER BY c.known_at, c.value_id" in first
-    assert f"LIMIT {module.HISTORY_PURGE_BATCH_ROWS}" in first
-    assert ":batch_size" not in first
+    pointers = pointer_purge_sql()
+    # 포인터는 heap page 범위 하나씩이다(``known_at`` 색인이 없다, ADR-109).
+    assert "cv.ctid >= CAST(:low_tid AS tid) AND cv.ctid < CAST(:high_tid AS tid)" in pointers
+    assert "LIMIT" not in pointers and "ORDER BY" not in pointers
     sources = source_purge_sql(resume=True, held=" AND TRUE")
     assert "c.source_record_key > :after" in sources
     # 인용 확인 세 개와 떼어 둔 표 조건은 기존 DELETE 그대로 batch의 DELETE에 들어간다.
@@ -148,13 +146,13 @@ def test_pointers_and_sources_go_in_committed_keyset_batches(
 
     pointer_batches = [
         i for i, sql in enumerate(seen)
-        if "SELECT c.known_at AS candidate_at, c.value_id AS candidate_key" in sql
+        if "DELETE FROM weather_current_values cv WHERE cv.ctid >=" in sql
     ]
     source_batches = [
         i for i, sql in enumerate(seen) if "SELECT c.source_record_key AS candidate_key" in sql
     ]
-    # 만료 포인터·원천 5개씩을 2개씩: 후보 2·2·1 → 3 batch씩. 신선한 것은 후보가 아니다.
-    assert len(pointer_batches) == 3 and len(source_batches) == 3
+    # 원천 5개를 2개씩: 후보 2·2·1 → 3 batch. 포인터 6개는 heap page 하나라 page 범위 batch 하나다.
+    assert len(pointer_batches) == 1 and len(source_batches) == 3
     lock = "SELECT pg_advisory_xact_lock(hashtext('weather_history_purge'))"
     starts = []
     for index in pointer_batches + source_batches:
@@ -166,8 +164,34 @@ def test_pointers_and_sources_go_in_committed_keyset_batches(
             "SET LOCAL lock_timeout = '1000ms'",
         ]
     assert len(set(starts)) == len(starts)
-    assert "%(after_at)s" not in seen[pointer_batches[0]]
-    assert "(c.known_at, c.value_id) > (%(after_at)s, %(after_key)s)" in seen[pointer_batches[1]]
+
+
+def test_pointer_batches_walk_the_heap_one_page_range_at_a_time(
+    repository: WeatherRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """page 범위 batch마다 commit하고, 마지막 page까지 가면 끝난다. 신선한 포인터는 남는다."""
+    monkeypatch.setattr(module, "POINTER_PURGE_BATCH_BLOCKS", 1)
+    now = datetime.now(KST)
+    for index in range(60):
+        _publish(repository, f"walk-{index}", now - timedelta(days=30))
+    _publish(repository, "walk-fresh", now)
+    with repository.engine.connect() as connection:
+        pages = connection.execute(text(
+            "SELECT count(DISTINCT (ctid::text::point)[0]) FROM weather_current_values"
+        )).scalar_one()
+    assert pages >= 2, "시험 전제: 포인터가 여러 page에 걸친다"
+    seen, listener = _statements(repository)
+    try:
+        deleted, complete = repository._purge_expired_pointers(now - timedelta(days=7))
+    finally:
+        event.remove(repository.engine, "before_cursor_execute", listener)
+    assert (deleted, complete) == (60, True)
+    batches = [sql for sql in seen if "DELETE FROM weather_current_values cv" in sql]
+    assert len(batches) >= pages
+    with repository._session_factory() as session:
+        assert set(session.scalars(select(WeatherCurrentValueRow.source_record_key))) == {
+            "purge-batch-walk-fresh"
+        }
 
 
 def test_pointer_keyset_breaks_known_at_ties_by_value_id(
@@ -246,48 +270,54 @@ def test_a_locked_pointer_defers_the_rest_and_keeps_the_expired_day_attached(
 ) -> None:
     """수집 CAS가 쥔 포인터에서 batch가 끝내 지면 앞 batch는 남고 만료 일자는 떼지 않는다.
 
-    남은 포인터가 가리키는 fact를 떼어 내면 FK 검증이 그 포인터를 상한 없는 DELETE로 지우게
-    된다. 그래서 그 밤은 일자를 연기(표시)하고 다음 실행이 정상적으로 지운다.
+    남은 포인터가 가리키는 fact를 떼어 내면 그 포인터가 fact 없이 남는다. 그래서 그 밤은 일자를
+    연기(표시)하고 다음 실행이 정상적으로 지운다.
     """
-    monkeypatch.setattr(module, "HISTORY_PURGE_BATCH_ROWS", 1)
+    monkeypatch.setattr(module, "POINTER_PURGE_BATCH_BLOCKS", 1)
     now = datetime.now(KST)
     aged_at = now - timedelta(days=30)
-    for index in range(3):
+    total = 60
+    for index in range(total):
         _publish(repository, f"aged-{index}", aged_at)
     day = partition_name(aged_at.date())
-    with repository._session_factory() as session:
-        ordered = list(session.scalars(
-            select(WeatherCurrentValueRow.value_id).order_by(WeatherCurrentValueRow.value_id)
-        ))
+    with repository.engine.connect() as connection:
+        last_page = connection.execute(text(
+            "SELECT max((ctid::text::point)[0])::int FROM weather_current_values"
+        )).scalar_one()
+        on_last_page = connection.execute(text(
+            "SELECT count(*) FROM weather_current_values "
+            "WHERE (ctid::text::point)[0] = :page"
+        ), {"page": last_page}).scalar_one()
+    assert last_page >= 1, "시험 전제: 포인터가 여러 page에 걸친다"
     blocker_engine = create_engine(TEST_DATABASE_URL)
     blocker = blocker_engine.connect()
     held = blocker.begin()
     try:
-        # 두 번째 키의 행을 쥔다: 첫 batch는 commit되고 둘째 batch가 lock 상한에 진다.
-        blocker.execute(
-            text("SELECT 1 FROM weather_current_values WHERE value_id = :id FOR UPDATE"),
-            {"id": ordered[1]},
-        )
+        # 마지막 page의 행 하나를 쥔다: 앞 page batch는 commit되고 마지막 batch가 lock 상한에 진다.
+        blocker.execute(text(
+            "SELECT 1 FROM weather_current_values WHERE (ctid::text::point)[0] = :page "
+            "LIMIT 1 FOR UPDATE"
+        ), {"page": last_page})
         report = repository.purge_expired_history(retention_days=2)
     finally:
         held.rollback()
         blocker.close()
         blocker_engine.dispose()
 
-    assert report.pointers_deferred and report.pointers_deleted == 1
+    assert report.pointers_deferred and report.pointers_deleted == total - on_last_page
     assert day in report.partitions_deferred and day not in report.partitions_dropped
     with repository.engine.connect() as connection:
         assert day in {name for name, _ in existing_partitions(connection)}
     # 연기한 일자의 fact·원천은 그대로다(원천 정리는 인용 중인 것을 지우지 않는다).
-    assert _count(repository, WeatherValueRow) == 3
-    assert _count(repository, SourceRecordRow) == 3
-    assert _count(repository, WeatherCurrentValueRow) == 2
+    assert _count(repository, WeatherValueRow) == total
+    assert _count(repository, SourceRecordRow) == total
+    assert _count(repository, WeatherCurrentValueRow) == on_last_page
 
     again = repository.purge_expired_history(retention_days=2)
-    assert not again.pointers_deferred and again.pointers_deleted == 2
+    assert not again.pointers_deferred and again.pointers_deleted == on_last_page
     assert day in again.partitions_dropped
     assert _count(repository, WeatherValueRow) == 0
-    assert again.sources_deleted == 3
+    assert again.sources_deleted == total
 
 
 def test_a_source_batch_past_its_statement_limit_is_deferred_after_earlier_commits(
@@ -395,17 +425,53 @@ def test_other_errors_still_fail_the_run(
         repository.purge_expired_history(retention_days=2)
 
 
+def test_a_fact_less_expired_short_forecast_pointer_is_swept_the_same_night(
+    repository: WeatherRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FK 없는 경합 창(ADR-109): 단기예보 정리와 겹친 수집이 지운 fact로 옮긴 포인터.
+
+    known_at은 최근이라 만료 조건으로는 7일 뒤에야 지워진다. 대상 시각이 단기예보 보존 밖이고
+    fact가 없으면 같은 밤에 지운다. fact가 있는 같은 모양의 포인터와 보존 안의 포인터는 남는다.
+    """
+    now = datetime.now(KST)
+    past = now - timedelta(hours=12)
+    real_now = module.kst_now
+    monkeypatch.setattr(module, "kst_now", lambda: now - timedelta(hours=13))
+    gone = _publish(repository, "sf-gone", now - timedelta(hours=13), short_valid_at=past)
+    kept = _publish(repository, "sf-kept", now - timedelta(hours=13),
+                    short_valid_at=past - timedelta(hours=1))
+    monkeypatch.setattr(module, "kst_now", real_now)
+    future = _publish(repository, "sf-future", now, short_valid_at=now + timedelta(days=1))
+    with repository.engine.begin() as connection:
+        # 정리 transaction이 fact만 지우고 포인터는 경합으로 남은 상태를 만든다.
+        connection.execute(text(f"SET LOCAL {module.PURGE_GUC} = 'on'"))
+        connection.execute(
+            text("DELETE FROM weather_values WHERE source_record_key = :key"), {"key": gone},
+        )
+    deleted, complete = repository._purge_expired_pointers(now - timedelta(days=7))
+    assert (deleted, complete) == (1, True)
+    with repository._session_factory() as session:
+        left = set(session.scalars(select(WeatherCurrentValueRow.source_record_key)))
+    assert left == {kept, future}
+
+
+def test_the_pointer_batch_reads_only_its_page_range(repository: WeatherRepository) -> None:
+    """포인터 batch는 TID 범위 읽기다 — 표 전체를 훑지 않는다(``known_at`` 색인 없이, ADR-109)."""
+    now = datetime.now(KST)
+    with repository.engine.connect() as connection:
+        # 시험 표는 page 하나라 비용으로는 고를 수 없다 — "TID 범위로 읽을 수 있는가"를 묻는다.
+        connection.execute(text("SET enable_seqscan = off"))
+        plan = "\n".join(line for (line,) in connection.execute(
+            text("EXPLAIN " + pointer_purge_sql()),
+            {"cutoff": now, "short_cutoff": now, "low_tid": "(0,0)", "high_tid": "(2048,0)"},
+        ))
+    assert re.search(r"Tid Range Scan on weather_current_values cv", plan), plan
+    assert "Seq Scan on weather_current_values" not in plan, plan
+
+
 @pytest.mark.parametrize(
     ("statement", "index", "params", "position"),
     [
-        # 포인터는 ``(known_at, value_id)`` keyset이다. 만료 포인터만 범위로 읽는다(2026-11-30
-        # odroid: 예전 value_id 순서는 known_at 조건을 색인으로 거를 수 없어 batch마다 표 전체를
-        # 훑었다).
-        (
-            pointer_purge_sql(resume=True), "ix_weather_current_values_known_at_value",
-            {"short_cutoff": None, "after_at": None, "after_key": ""},
-            r"Index Cond: \(\(known_at < .*ROW\(known_at, value_id\) > ROW\(",
-        ),
         (
             source_purge_sql(resume=True), "weather_source_records_pkey", {"after": ""},
             r"Index Cond: \(.*> ''",

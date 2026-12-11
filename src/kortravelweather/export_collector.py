@@ -11,6 +11,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -97,6 +98,20 @@ class KmaNowcastExportCollector:
         # 서로 다른 thread에서 돌므로 갱신을 묶는다.
         self._lock_spent = 0.0
         self._lock_guard = threading.Lock()
+        self._execution_mode: str | None = None
+
+    def _run_execution_mode(self) -> str:
+        """이 run의 실행 방식(``dagster``/``native``). run의 ``orchestrator_run_id``는 시작 때
+        정해지고 바뀌지 않으므로 collector(run)마다 한 번만 읽는다. attempt 생성이 같은 값을
+        잠근 run 행과 다시 대조한다(``create_export_attempt``)."""
+        if self._execution_mode is None:
+            runs = self.heads.metadata.tables["weather_sync_runs"]
+            with self.heads._transaction() as session:
+                orchestrator_id = session.execute(
+                    select(runs.c.orchestrator_run_id).where(runs.c.run_id == self.run_id)
+                ).scalar_one()
+            self._execution_mode = "dagster" if orchestrator_id else "native"
+        return self._execution_mode
 
     def _retry_lock(self, step):
         """export 단계 하나를 잠금 경합(lock_timeout·deadlock)에 한해 짧게 다시 시도한다.
@@ -200,13 +215,8 @@ class KmaNowcastExportCollector:
                     else "kma-grid-forecast-v1"
                 ),
             )
-            runs = self.heads.metadata.tables["weather_sync_runs"]
-            with self.heads._transaction() as session:
-                orchestrator_id = session.execute(
-                    select(runs.c.orchestrator_run_id).where(runs.c.run_id == self.run_id)
-                ).scalar_one()
             identity = self._begin_declared(
-                descriptor, execution_mode="dagster" if orchestrator_id else "native"
+                descriptor, execution_mode=self._run_execution_mode()
             )
             return PreparedGridExport(identity, descriptor)
         except _PrepareRejected as rejected:
@@ -221,11 +231,30 @@ class KmaNowcastExportCollector:
             return None
 
     def _begin_declared(self, descriptor, *, execution_mode):
-        """attempt를 만들고 scope를 예약·선언한다. 각 단계는 잠금 경합을 재시도한다.
+        """attempt를 만들고 scope를 예약·선언한다 — 한 transaction(``ExportHeads.begin_declared``).
 
-        attempt를 만든 뒤의 실패는 ``_PrepareRejected``로 감싸 호출자가 그 attempt를
-        사유와 함께 거절하게 한다.
+        격자마다 세 transaction(생성·claim·declare)이던 왕복을 하나로 줄였다. 잠금 경합은
+        transaction 전체를 다시 시도한다(실패한 시도는 rollback되어 아무것도 남기지 않는다).
+        끝내 실패하면 사유를 남길 attempt를 만들고 ``_PrepareRejected``로 감싸 호출자가 그
+        attempt를 사유와 함께 거절하게 한다.
+
+        실패 attempt가 scope를 claim하는 것은 선언 검사(``ExportArtifactError``)로 실패했을 때뿐이다
+        (예전에도 claim이 commit된 뒤 declare가 거절된 경우다). 잠금 경합·문장 상한·그 밖의 DB
+        오류로 실패했으면 claim하지 않는다 — 예전에 claim 자체가 잠금으로 실패하면 이전 소유
+        attempt가 그대로 남았듯, 곧 거절될 attempt가 살아 있는 이전 소유자를 밀어내지 않는다.
         """
+        try:
+            return self._retry_lock(
+                lambda: self.heads.begin_declared(
+                    run_id=self.run_id, descriptor=descriptor, execution_mode=execution_mode,
+                )
+            )
+        except Exception as exc:
+            logger.warning(
+                "weather_export_prepare_failed run_id=%s reason=%s",
+                self.run_id, failure_reason(exc),
+            )
+            cause = exc
         identity = self._retry_lock(
             lambda: self.repository.begin_export_attempt(
                 run_id=self.run_id,
@@ -234,16 +263,10 @@ class KmaNowcastExportCollector:
                 execution_mode=execution_mode,
             )
         )
-        try:
-            self._retry_lock(lambda: self.heads.lifecycle.claim(identity))
-            self._retry_lock(lambda: self.heads.declare(identity, descriptor))
-        except Exception as exc:
-            logger.warning(
-                "weather_export_prepare_failed run_id=%s reason=%s",
-                self.run_id, failure_reason(exc),
-            )
-            raise _PrepareRejected(identity) from exc
-        return identity
+        if isinstance(cause, ExportArtifactError):
+            with suppress(Exception):
+                self._retry_lock(lambda: self.heads.lifecycle.claim(identity))
+        raise _PrepareRejected(identity) from cause
 
     def ingest(
         self,
@@ -282,11 +305,10 @@ class KmaNowcastExportCollector:
         if capture is not None:
             try:
                 self._retry_lock(
-                    lambda: self.heads.lifecycle.close_source(
+                    lambda: self.heads.lifecycle.close_source_and_plan(
                         prepared.identity, prepared.descriptor.source_scope, ["grid"]
                     )
                 )
-                self._retry_lock(lambda: self.heads.lifecycle.close_plan(prepared.identity))
             except Exception as exc:
                 logger.warning(
                     "weather_export_seal_failed attempt_id=%s reason=%s",
@@ -379,11 +401,10 @@ class KmaNowcastExportCollector:
         if bound:
             try:
                 self._retry_lock(
-                    lambda: self.heads.lifecycle.close_source(
+                    lambda: self.heads.lifecycle.close_source_and_plan(
                         prepared.identity, prepared.descriptor.source_scope, keys
                     )
                 )
-                self._retry_lock(lambda: self.heads.lifecycle.close_plan(prepared.identity))
             except Exception as exc:
                 self._reject(prepared.identity, "PLAN_SEAL_FAILED", exc)
         return loaded
