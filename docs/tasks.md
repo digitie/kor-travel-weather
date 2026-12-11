@@ -1,3 +1,10 @@
+## 2026-12-12 — H1 healthcheck 인터프리터 제거
+
+- [ ] H1-REPIN: Common #111(py 0.1.0.dev6) 병합·태그 뒤 kor-travel-common 핀을 그 병합 커밋으로 올린다 — Manager compose가 weather code
+  server를 `python -m kortravelcommon.heartbeat run --file /tmp/kt-heartbeat --grpc-port 12206 -- dagster code-server start ...`로 실행하려면
+  이미지에 `kortravelcommon.heartbeat`가 있어야 한다.
+- [ ] H1-DEPLOY: 이 저장소 H1 1단계(api·web 이미지 curl) 배포가 Manager H1 PR 배포보다 먼저.
+
 ## 2026-12-11 — weather DB 상위 문장(재입장 조회·단기예보 행 정리·fact 색인·일별 요약), 배포 대기
 
 - `W-DB-HOTSPOTS-DEPLOY-20261211`: `W-CURRENT-HOT-DEPLOY-20261211`과 **한 창에서** 0052~0055를 함께 올린다

@@ -1,3 +1,8 @@
+## 2026-12-12 — HTTP healthcheck curl exec(H1 1단계), PR 리뷰 대기
+
+api·web healthcheck을 curl exec로, Python·web 이미지에 curl을 넣었다(판정 같음). 다음 한 작업: PR 병합 → api·web 이미지 재빌드 배포 →
+Manager H1 PR(weather api probe를 curl로) 배포. 순서가 바뀌면 curl 없는 옛 이미지에서 unhealthy. [상세](journal.md)
+
 ## 2026-12-12 — Dagster 런타임 kortravelcommon 이관(py 0.1.0.dev5), PR 리뷰 대기
 
 `runtime`·`process_role`·`prometheus_multiprocess`·op 안 재시도 대기를 kortravelcommon 모듈로 바꿨다(동작 같음). 핀은

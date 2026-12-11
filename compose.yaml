@@ -169,7 +169,9 @@ services:
     command: ["uvicorn", "kortravelweather_api.app:app", "--host", "0.0.0.0", "--port", "14101"]
     working_dir: /app
     healthcheck:
-      test: ["CMD", "python", "-I", "-m", "kortravelcommon.http_health", "--port", "14101", "--path", "/health", "--timeout-seconds", "3"]
+      # 점검마다 Python을 띄우지 않는다(H1) — 이미지의 curl을 셸 없이 부른다. strict 2xx(`--max-redirs 0`이면
+      # 3xx 실패), 1MiB·전체 3초 상한은 옛 `kortravelcommon.http_health`와 같다.
+      test: ["CMD", "curl", "-q", "--silent", "--fail", "--location", "--max-redirs", "0", "--max-time", "3", "--max-filesize", "1048576", "--noproxy", "*", "--output", "/dev/null", "http://127.0.0.1:14101/health"]
       interval: 30s
       timeout: 5s
       retries: 12
@@ -492,12 +494,9 @@ services:
     healthcheck:
       # 자격증명 없이 /login만 GET한다(세션 cookie가 없으면 API를 부르지 않는다). 첫 점검이
       # Next route 모듈과 middleware를 올려 두어 첫 사용자 요청의 적재 비용을 줄인다.
-      # redirect를 따라가지 않고 200만 정상으로 본다.
-      test:
-        - CMD
-        - node
-        - -e
-        - "fetch('http://127.0.0.1:14105/login',{redirect:'manual',signal:AbortSignal.timeout(4000)}).then((r)=>process.exit(r.status===200?0:1),()=>process.exit(1))"
+      # redirect를 따라가지 않고 2xx만 정상으로 본다. 점검마다 Node를 띄우지 않게 runner 이미지의 curl을
+      # 셸 없이 부른다(H1).
+      test: ["CMD", "curl", "-q", "--silent", "--fail", "--location", "--max-redirs", "0", "--max-time", "4", "--max-filesize", "1048576", "--noproxy", "*", "--output", "/dev/null", "http://127.0.0.1:14105/login"]
       interval: 30s
       timeout: 5s
       retries: 12

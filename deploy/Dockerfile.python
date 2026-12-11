@@ -7,8 +7,9 @@ FROM python:3.12-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4d
 
 COPY --from=uv /uv /uvx /bin/
 
+# curl: API healthcheck이 점검마다 Python을 띄우지 않고 curl을 exec로 부른다(H1).
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git ca-certificates \
+    && apt-get install -y --no-install-recommends git ca-certificates curl \
     && apt-get clean
 
 WORKDIR /app

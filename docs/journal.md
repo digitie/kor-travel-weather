@@ -1,3 +1,16 @@
+## 2026-12-12 — HTTP healthcheck을 curl exec로(H1 1단계, `claude/h1-http-probes`)
+
+- 원인(odroid 읽기 전용 `docker inspect`): healthcheck이 점검마다 인터프리터를 띄운다 — 호스트 전체 Python 분당 약 7.5회·Node 약 6.7회.
+  weather api는 `python -I -m kortravelcommon.http_health`(Manager 90초, 이 compose 30초). 로컬 x86 30회 평균 자식 CPU: 그 probe 25.8 ms,
+  `node -e` 29.5 ms, curl 5.9 ms. 4코어 ARM 포화 때 probe 자체가 timeout으로 건강한 서비스를 unhealthy로 만든다.
+- 변경: `compose.yaml` api·web healthcheck을 curl exec 형식(셸 없음)으로 —
+  `curl -q --silent --fail --location --max-redirs 0 --max-time 3 --max-filesize 1048576 --noproxy * --output /dev/null <url>`(web은 4초,
+  `/login`). `--max-redirs 0`이면 3xx가 실패(47)라 옛 strict 2xx·redirect 비추종과 같다. 이미지에 curl을 넣었다: Python 이미지는 기존
+  apt 줄에 `curl`(+약 2.0 MB, amd64 layer 실측), web runner는 정적 스크립트 `deploy/healthcheck-curl/install.sh`(`apk add --no-cache curl`,
+  +5.38 MB) — Common Node guard가 Node Dockerfile의 `RUN apk`를 받지 않아서다.
+- 운영 probe는 Manager compose가 소유한다(Manager H1 PR). **이 PR의 이미지가 먼저 배포돼야 Manager의 curl probe가 통과한다.**
+- 2단계(code server → heartbeat 파일)는 Common #111(py 0.1.0.dev6) 뒤 Manager compose에서 `--grpc-port 12206` 래퍼로 바꾼다(이 저장소는 핀만).
+
 ## 2026-12-12 — Dagster 런타임·Prometheus multiprocess를 kortravelcommon(py 0.1.0.dev5)으로
 
 - 로컬 사본을 지우고 공용 모듈을 쓴다: `kortravelweather.prometheus_multiprocess` → `kortravelcommon.prometheus_multiprocess`

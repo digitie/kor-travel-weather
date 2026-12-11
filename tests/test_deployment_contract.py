@@ -800,4 +800,4 @@ def test_the_api_service_enables_the_startup_warmup() -> None:
         "${KOR_TRAVEL_WEATHER_API_PREWARM_ENABLED:-true}"
     )
     # /health는 그대로 생존 확인만 한다. warmup 중(/ready 503)이라고 컨테이너를 내리지 않는다.
-    assert "/health" in api["healthcheck"]["test"]
+    assert api["healthcheck"]["test"][-1] == "http://127.0.0.1:14101/health"
