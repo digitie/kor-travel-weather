@@ -37,8 +37,7 @@ _DDL_LOCK_TIMEOUT_MS = (
 #: 앱 연결(``WeatherRepository``)의 시작 옵션. JIT은 끈다: odroid(Cortex-A55)에서 LLVM JIT이
 #: 함수 하나에 17~31 ms였고 비용 10만을 넘는 짧은 OLTP 조회마다 수백 ms를 더했다
 #: (2026-11-17~12-03 weather DB 5,783초, 대부분 export fresh run 조회의 호출당 234 ms).
-#: 큰 정리 조회도 JIT이 오히려 느렸고(단기예보 정리 on 1,541 ms·off 747 ms,
-#: ``docs/architecture/shortterm-retention.md``) 이미 ``SET LOCAL jit = off``를 건다.
+#: 큰 정리 조회도 JIT이 오히려 느렸다(옛 단기예보 행 정리 on 1,541 ms·off 747 ms, 2026-10).
 APP_STARTUP_OPTIONS = ("-c jit=off",)
 
 

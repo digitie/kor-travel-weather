@@ -194,13 +194,14 @@ def test_alembic_postgresql_schema_has_shared_safety_contract(monkeypatch) -> No
                 column["name"] == "location_ids" and column["nullable"]
                 for column in inspector.get_columns("weather_export_generation_chunks")
             )
-            retention_index = next(
+            # 0054: 단기예보 행 정리 색인은 보존 검사용 좁은 색인으로 바뀌었다(ADR-110).
+            short_index = next(
                 item
                 for item in inspect(engine).get_indexes("weather_values")
-                if item["name"] == "ix_weather_values_short_forecast_retention"
+                if item["name"] == "ix_weather_values_short_forecast_valid"
             )
-            assert retention_index["column_names"] == ["valid_at", "known_at", "value_id"]
-            predicate = retention_index["dialect_options"]["postgresql_where"]
+            assert short_index["column_names"] == ["valid_at"]
+            predicate = short_index["dialect_options"]["postgresql_where"]
             for column, value in (
                 ("provider", "python-kma-api"),
                 ("dataset_key", "kma_short_forecast"),
@@ -213,9 +214,16 @@ def test_alembic_postgresql_schema_has_shared_safety_contract(monkeypatch) -> No
             assert connection.execute(
                 text(
                     "SELECT indisvalid,indisready FROM pg_index WHERE "
-                    "indexrelid='ix_weather_values_short_forecast_retention'::regclass"
+                    "indexrelid='ix_weather_values_short_forecast_valid'::regclass"
                 )
             ).one() == (True, True)
+            trimmed = {item["name"] for item in inspect(engine).get_indexes("weather_values")}
+            assert "ix_weather_values_short_forecast_retention" not in trimmed
+            assert "ix_weather_values_location_time" not in trimmed
+            # 0055: 일별 요약 기본키가 summary를 싣는다(reader index-only scan).
+            assert "INCLUDE (summary)" in connection.scalar(text(
+                "SELECT indexdef FROM pg_indexes WHERE indexname = 'weather_daily_summaries_pkey'"
+            ))
             assert "orchestrator_run_id" in {
                 column["name"] for column in inspect(engine).get_columns("weather_sync_runs")
             }

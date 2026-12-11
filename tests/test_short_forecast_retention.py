@@ -1,12 +1,12 @@
-"""소유 테스트 PostgreSQL에서만 실행하는 복합키·참조 보존 회귀."""
+"""소유 테스트 PostgreSQL에서만 실행하는 단기예보 보존·재입장 회귀(ADR-105, ADR-110)."""
 
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import event, func, select, text, update
+from sqlalchemy import event, func, select, text
 
 from kortravelweather import repository as module
-from kortravelweather.models import KST, WeatherLocation, WeatherValue
+from kortravelweather.models import WeatherLocation, WeatherValue
 from kortravelweather.repository import (
     SourceRecordRow,
     WeatherCurrentValueRow,
@@ -14,13 +14,7 @@ from kortravelweather.repository import (
     WeatherValueRow,
     _ResolvedFact,
 )
-from kortravelweather.retention import (
-    SHORT_FORECAST_PREDICATE,
-    ShortForecastKey,
-    ShortForecastPartitionRetained,
-    made_progress,
-    run_short_forecast_retention,
-)
+from kortravelweather.retention import ShortForecastPartitionRetained
 
 
 @pytest.fixture
@@ -56,190 +50,6 @@ def _record(repository, *values):
             source_entity_id=value.location_id, payload={"fixture": value.source_record_key},
             fetched_at=value.known_at,
         )
-
-def test_purge_keeps_boundary_future_other_provider_and_raw(repository, monkeypatch):
-    repository.upsert_location(WeatherLocation(
-        location_id="retention-local", name="보존시험", latitude=37, longitude=127,
-    ))
-    cutoff = NOW - timedelta(hours=6)
-    expired = _value(cutoff - timedelta(microseconds=1))
-    kept = [
-        _value(cutoff), _value(NOW + timedelta(days=1)),
-        _value(cutoff - timedelta(hours=1), provider="other"),
-        _value(cutoff - timedelta(hours=2), dataset_key="kma_ultra_short_forecast",
-               weather_domain="kma_ultra_short_forecast", forecast_style="ultra_short"),
-    ]
-    monkeypatch.setattr(module, "kst_now", lambda: NOW - timedelta(days=1))
-    _record(repository, expired, *kept)
-    assert repository.upsert_values([expired, *kept]) == 5
-    monkeypatch.setattr(module, "kst_now", lambda: NOW)
-    dry = repository.purge_expired_short_forecast(cutoff=cutoff)
-    assert dry["matched_in_batch"] == 1 and dry["facts_deleted"] == 0
-    report = repository.purge_expired_short_forecast(cutoff=cutoff, dry_run=False)
-    assert report["facts_deleted"] == report["pointers_deleted"] == 1
-    assert report["remaining"] is False
-    with repository._session_factory() as session:
-        assert session.scalar(select(func.count()).select_from(WeatherValueRow)) == 4
-        assert session.scalar(select(func.count()).select_from(SourceRecordRow)) == 5
-    # 이미 삭제한 과거 응답을 다시 받더라도 fact/projection을 되살리지 않는다.
-    assert repository.upsert_values([expired]) == 0
-    with repository._session_factory() as session:
-        assert session.scalar(select(func.count()).select_from(WeatherValueRow)) == 4
-
-
-_EXPIRED_ORDER = (
-    "SELECT value_id FROM weather_values WHERE " + SHORT_FORECAST_PREDICATE
-    + " AND valid_at < :cutoff ORDER BY valid_at, known_at, value_id"
-)
-
-
-def _expired_in_order(repository, cutoff):
-    with repository.engine.connect() as connection:
-        return list(connection.scalars(text(_EXPIRED_ORDER), {"cutoff": cutoff}))
-
-
-def test_backlog_drains_across_runs_in_index_order_without_failure(repository, monkeypatch):
-    """운영처럼 한 실행이 다 못 지우는 backlog를 위치에서 이어 여러 실행으로 비운다."""
-    from kortravelweather.partitions import ensure_partitions, kst_midnight
-
-    repository.upsert_location(WeatherLocation(
-        location_id="retention-local", name="이어정리", latitude=37, longitude=127,
-    ))
-    first_day = (NOW - timedelta(days=3)).astimezone(KST).date()
-    with repository.engine.begin() as connection:
-        ensure_partitions(connection, start=first_day, end=first_day + timedelta(days=1))
-    known = [kst_midnight(first_day + timedelta(days=day)) + timedelta(hours=2) for day in (0, 1)]
-    cutoff = NOW - timedelta(hours=6)
-    # 다섯 대상시각에 두 partition의 발표가 섞여 (valid_at, known_at) 동률이 batch 경계를 넘는다.
-    expired = [
-        _value(cutoff - timedelta(hours=1 + n % 5), known_at=known[n % 2],
-               collected_at=known[n % 2], metric_key=f"M{n:02d}",
-               source_record_key=f"drain-{n:02d}")
-        for n in range(25)
-    ]
-    future = [
-        _value(NOW + timedelta(hours=1 + n), known_at=known[1], collected_at=known[1],
-               metric_key=f"F{n}", source_record_key=f"future-{n}")
-        for n in range(3)
-    ]
-    monkeypatch.setattr(module, "kst_now", lambda: known[0] - timedelta(hours=1))
-    _record(repository, *expired, *future)
-    assert repository.upsert_values([*expired, *future]) == 28
-    monkeypatch.setattr(module, "kst_now", lambda: NOW)
-    order = _expired_in_order(repository, cutoff)
-    assert len(order) == 25
-    with repository.engine.connect() as connection:
-        assert connection.scalar(text(
-            "SELECT count(DISTINCT tableoid) FROM weather_values WHERE valid_at < :cutoff"
-        ), {"cutoff": cutoff}) == 2
-
-    runs, after = [], None
-    for _ in range(6):
-        result = run_short_forecast_retention(
-            repository, cutoff=cutoff, dry_run=False, batch_size=4, max_batches=2, after=after,
-        )
-        runs.append(result)
-        # 각 실행은 인덱스 순서의 다음 구간만 지우고 건너뛴 행이 없다.
-        deleted = sum(item["facts_deleted"] for item in runs)
-        assert _expired_in_order(repository, cutoff) == order[deleted:]
-        after = ShortForecastKey.from_metadata(result)
-        if result["status"] == "complete_snapshot":
-            break
-    assert [item["facts_deleted"] for item in runs] == [8, 8, 8, 1]
-    assert [item["pointers_deleted"] for item in runs] == [8, 8, 8, 1]
-    assert [item["status"] for item in runs] == ["budget_exhausted"] * 3 + ["complete_snapshot"]
-    # 남은 backlog가 있어도 지운 행이 있는 실행은 실패가 아니다.
-    assert all(made_progress(item) for item in runs)
-    assert [item["resumed"] for item in runs] == [False, True, True, True]
-    assert all(item["backlog_lag_seconds"] > 0 for item in runs[:3])
-    assert runs[-1]["backlog_lag_seconds"] == 0.0 and runs[-1]["remaining"] is False
-    with repository._session_factory() as session:
-        assert session.scalar(select(func.count()).select_from(WeatherValueRow)) == 3
-        assert session.scalar(select(func.count()).select_from(WeatherCurrentValueRow)) == 3
-        assert session.scalar(select(func.count()).select_from(SourceRecordRow)) == 28
-    # 다 지운 뒤 같은 위치로 다시 실행해도 진척 없음이 아니라 완료다.
-    again = run_short_forecast_retention(
-        repository, cutoff=cutoff, dry_run=False, batch_size=4, max_batches=2, after=after,
-    )
-    assert again["status"] == "complete_snapshot" and again["facts_deleted"] == 0
-    assert made_progress(again)
-
-
-def test_locked_expired_fact_defers_the_batch_instead_of_skipping(
-    repository, monkeypatch, weather_test_database_url,
-):
-    from sqlalchemy import create_engine
-
-    repository.upsert_location(WeatherLocation(
-        location_id="retention-local", name="잠금연기", latitude=37, longitude=127,
-    ))
-    cutoff = NOW - timedelta(hours=6)
-    rows = [_value(cutoff - timedelta(hours=2)),
-            _value(cutoff - timedelta(hours=1), metric_key="REH")]
-    monkeypatch.setattr(module, "kst_now", lambda: NOW - timedelta(days=1))
-    _record(repository, *rows)
-    assert repository.upsert_values(rows) == 2
-    monkeypatch.setattr(module, "kst_now", lambda: NOW)
-    later = _expired_in_order(repository, cutoff)[1]
-    other = create_engine(weather_test_database_url)
-    try:
-        with other.begin() as connection:
-            # 수집의 FK 검사와 같은 KEY SHARE 잠금이 두 번째 후보에 걸려 있다.
-            connection.execute(text(
-                "SELECT 1 FROM weather_values WHERE value_id = :id FOR KEY SHARE"
-            ), {"id": later})
-            report = repository.purge_expired_short_forecast(cutoff=cutoff, dry_run=False)
-            assert report["deferred"] is True and report["error_class"] == "LockNotAvailable"
-            assert report["deferred_reason"] == "LockNotAvailable"
-            assert report["facts_deleted"] == 0 and report["last_key"] is None
-        with other.begin() as connection:
-            # 일별 이력 정리가 같은 advisory lock을 쥔 동안은 기다리지 않고 양보한다.
-            connection.execute(text(
-                "SELECT pg_advisory_xact_lock(hashtext('weather_history_purge'))"
-            ))
-            report = repository.purge_expired_short_forecast(cutoff=cutoff, dry_run=False)
-            assert report["deferred"] is True and report["error_class"] is None
-            assert report["deferred_reason"] == "history_purge_running"
-        # 앞 행만 지우고 잠긴 행을 건너뛰면 위치 뒤에 행이 남는다. 연기는 둘 다 보존한다.
-        assert len(_expired_in_order(repository, cutoff)) == 2
-        report = repository.purge_expired_short_forecast(cutoff=cutoff, dry_run=False)
-        assert report["facts_deleted"] == report["pointers_deleted"] == 2
-        assert report["remaining"] is False and _expired_in_order(repository, cutoff) == []
-    finally:
-        other.dispose()
-
-
-def test_same_value_id_other_known_at_pointer_is_not_deleted(repository, monkeypatch):
-    repository.upsert_location(WeatherLocation(
-        location_id="retention-local", name="복합키시험", latitude=37, longitude=127,
-    ))
-    cutoff = NOW - timedelta(hours=6)
-    expired = _value(cutoff - timedelta(hours=1))
-    monkeypatch.setattr(module, "kst_now", lambda: NOW - timedelta(days=1))
-    _record(repository, expired)
-    assert repository.upsert_values([expired]) == 1
-    with repository._session_factory.begin() as session:
-        old = session.scalars(select(WeatherValueRow)).one()
-        fields = {column.key: getattr(old, column.key)
-                  for column in WeatherValueRow.__mapper__.column_attrs}
-        old_id = old.value_id
-        fields.update(known_at=NOW + timedelta(seconds=1),
-                      valid_at=NOW + timedelta(days=1), target_at=NOW + timedelta(days=1))
-        session.add(WeatherValueRow(**fields))
-        session.flush()
-        session.execute(update(WeatherCurrentValueRow).values(
-            known_at=fields["known_at"], target_at=fields["target_at"],
-        ))
-    monkeypatch.setattr(module, "kst_now", lambda: NOW)
-    report = repository.purge_expired_short_forecast(cutoff=cutoff, dry_run=False)
-    assert report["facts_deleted"] == 1 and report["pointers_deleted"] == 0
-    with repository._session_factory() as session:
-        assert session.get(WeatherValueRow, (old_id, NOW)) is None
-        assert session.get(WeatherValueRow, (old_id, NOW + timedelta(seconds=1))) is not None
-        assert session.scalar(
-            select(WeatherCurrentValueRow).where(WeatherCurrentValueRow.value_id == old_id)
-        ) is not None
-
 
 def test_old_known_partition_keeps_future_fact_pointer_and_source(repository, monkeypatch):
     from kortravelweather.partitions import ensure_partitions, kst_midnight, partition_name
@@ -433,3 +243,105 @@ def test_retained_lookup_preserves_full_earliest_row_and_missing_batch(
                 by_id[fact.value_id].known_at if fact.value_id in by_id
                 else NOW - timedelta(days=20)
             )
+
+
+def test_a_readmitted_row_days_after_the_first_fetch_is_still_found(repository, monkeypatch):
+    """재입장 조회 범위(첫 수신 ~ 배치 시각+1h) 안에서 며칠 뒤 재입장된 행을 찾는다.
+
+    원천은 T0에 처음 받았고, 그 fact는 원 clock의 partition이 없어 며칠 뒤(T1) 재입장됐다. 다음
+    replay는 fact의 ``known_at``이 T0인 채로 오며, 조회는 ``known_at >= T0``인 partition만 읽어 T1
+    행을 찾아야 한다.
+    """
+    repository.upsert_location(WeatherLocation(
+        location_id="retention-local", name="재입장범위", latitude=37, longitude=127,
+    ))
+    now = datetime.now(UTC)
+    first_fetch = now - timedelta(days=2, hours=3)
+    readmitted = now - timedelta(hours=20)
+    item = _value(
+        now + timedelta(days=1), source_record_key="readmit-window", known_at=readmitted,
+        collected_at=readmitted, issued_at=readmitted - timedelta(hours=1),
+    )
+    _record(repository, item)
+    monkeypatch.setattr(module, "kst_now", lambda: readmitted)
+    assert repository.upsert_values([item]) == 1
+    with repository._session_factory() as session:
+        row = session.scalars(select(WeatherValueRow)).one()
+        value_id, stored_known = row.value_id, row.known_at
+    assert stored_known == readmitted
+    statements = []
+
+    def capture(connection, cursor, statement, parameters, context, many):
+        if "retained_short_first_keys" in statement:
+            statements.append(statement)
+
+    fact = _ResolvedFact(item, "readmit-window", value_id, item.target_at, first_fetch,
+                         first_fetch, True)
+    event.listen(repository.engine, "before_cursor_execute", capture)
+    try:
+        with repository._session_factory() as session:
+            catalog = WeatherRepository._retention_catalog(session)
+            stored = {}
+            (result,) = WeatherRepository._readmit_retained_short_session(
+                session, [fact], stored, catalog=catalog, admitted_at=now,
+                short_cutoff=now - timedelta(hours=6),
+            )
+    finally:
+        event.remove(repository.engine, "before_cursor_execute", capture)
+    assert len(statements) == 1 and "known_at >=" in statements[0]
+    assert result.known_at == readmitted
+    assert (value_id, readmitted) in stored
+
+
+def test_a_fetch_clock_past_the_last_partition_readmits_once(repository, monkeypatch):
+    """첫 수신 시각이 마지막 날짜 partition보다 뒤면 fact는 그보다 이른 배치 시각으로 재입장한다.
+
+    다음 replay의 조회 하한은 원천 저장 시각까지 내려가야 그 행을 찾는다(첫 수신 시각만 하한으로
+    두면 replay마다 다시 재입장해 행이 늘었다).
+    """
+    from kortravelweather.partitions import (
+        DEFAULT_FLOOR_CONSTRAINT,
+        DEFAULT_PARTITION,
+        add_default_floor,
+        dated_partition_bounds,
+        default_partition_floor,
+        validate_default_floor,
+    )
+
+    repository.upsert_location(WeatherLocation(
+        location_id="retention-local", name="미래수신", latitude=37, longitude=127,
+    ))
+    with repository.engine.begin() as connection:
+        original_floor = default_partition_floor(connection)
+        bounds = dated_partition_bounds(connection)
+        connection.execute(text(
+            f"ALTER TABLE {DEFAULT_PARTITION} DROP CONSTRAINT IF EXISTS "
+            f"{DEFAULT_FLOOR_CONSTRAINT}"
+        ))
+        add_default_floor(connection, min(lower for lower, _ in bounds) - timedelta(days=30))
+        validate_default_floor(connection)
+    now = min(lower for lower, _ in bounds) + timedelta(hours=12)
+    future = max(upper for _, upper in bounds) + timedelta(days=5)
+    item = _value(
+        future + timedelta(days=1), source_record_key="future-fetch", known_at=future,
+        collected_at=future, issued_at=future - timedelta(hours=1),
+    )
+    try:
+        monkeypatch.setattr(module, "kst_now", lambda: now)
+        _record(repository, item)
+        loaded = [repository.upsert_values([item])]
+        for hours in (1, 2):
+            monkeypatch.setattr(module, "kst_now", lambda hours=hours: now + timedelta(hours=hours))
+            loaded.append(repository.upsert_values([item]))
+        assert loaded == [1, 0, 0]
+        with repository._session_factory() as session:
+            rows = session.scalars(select(WeatherValueRow)).all()
+        assert [row.known_at for row in rows] == [now]
+    finally:
+        with repository.engine.begin() as connection:
+            connection.execute(text(
+                f"ALTER TABLE {DEFAULT_PARTITION} DROP CONSTRAINT {DEFAULT_FLOOR_CONSTRAINT}"
+            ))
+            if original_floor is not None:
+                add_default_floor(connection, original_floor)
+                validate_default_floor(connection)

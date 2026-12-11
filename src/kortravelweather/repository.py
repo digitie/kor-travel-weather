@@ -162,15 +162,7 @@ from .partitions import (
 from .read_deadline import ReadDeadlineQueuePool
 from .read_scope import ReadScopedSessionmaker, read_connection, shared_read
 from .retention import (
-    MAX_BATCH_SIZE,
-    SHORT_FORECAST_CANDIDATES_AFTER_SQL,
-    SHORT_FORECAST_CANDIDATES_SQL,
-    SHORT_FORECAST_DELETE_SQL,
-    SHORT_FORECAST_EXISTS_AFTER_SQL,
-    SHORT_FORECAST_POINTER_DELETE_SQL,
     SHORT_FORECAST_PREDICATE,
-    STATEMENT_TIMEOUT_MS,
-    ShortForecastKey,
     ShortForecastPartitionRetained,
     expired_short_forecast,
     retained_short_forecast,
@@ -414,7 +406,6 @@ class WeatherValueRow(Base):
         # (``WeatherValue.identity_key``)이고 fact는 ``_resolve_fact_session``이 hash에 넣은
         # 값 그대로만 쓰므로, identity가 같은 두 행은 기본키에서 거부된다. 운영에서 한 번도
         # 읽히지 않으면서 파티션마다 가장 큰 색인이었다.
-        Index("ix_weather_values_location_time", "location_id", "valid_at", "observed_at"),
         Index("ix_weather_values_location_target_known", "location_id", "target_at", "known_at"),
         # (dataset_key, metric_key) 색인은 운영 파티션 16개 모두 ``idx_scan`` 0이었고 fact COPY마다
         # 쓰였다(2026-12-11 odroid). 0052가 지웠다.
@@ -475,10 +466,13 @@ class WeatherValueRow(Base):
         # whole purge transaction, and with it every lock the transaction had
         # taken, for as long as the scan ran.
         Index("ix_weather_values_source_record_key", "source_record_key"),
-        # valid_at 순서로 최대1000개만 고르는 단기예보 정리 전용 부분 인덱스.
+        # 야간 partition 정리가 "이 날에 아직 지나지 않은 단기예보가 남았나"를 묻는 부분 색인
+        # (``_preserve_short_forecast_partition``, ADR-105). 단기예보 행 정리(ADR-110이 걷어냈다)의
+        # keyset 색인 ``(valid_at, known_at, value_id)``는 운영 파티션마다 약 400 MB였다. 대상 시각
+        # 하나만 두면 같은 값이 많아 btree 중복 제거로 작아진다.
         Index(
-            "ix_weather_values_short_forecast_retention",
-            "valid_at", "known_at", "value_id",
+            "ix_weather_values_short_forecast_valid",
+            "valid_at",
             postgresql_where=text(SHORT_FORECAST_PREDICATE),
         ),
         CheckConstraint(
@@ -1236,6 +1230,9 @@ class _ResolvedFact:
     #: ``_redate_forgotten_replays_session``).  ``False`` for a source this
     #: batch inserted, however old its ``fetched_at``.
     replayed: bool = False
+    #: 원천 행이 저장된 시각(``imported_at``). 그 원천을 인용하는 fact의 재입장 시각은 이보다
+    #: 이를 수 없다(``_readmit_retained_short_session``의 조회 하한).
+    source_imported_at: datetime | None = None
 
     @property
     def logical_key(self) -> tuple[Any, ...]:
@@ -1300,9 +1297,9 @@ WHERE (
 
 PURGE_GUC = "kortravelweather.purge"
 
-#: 단기예보 정리 batch를 실패 대신 연기하는 SQLSTATE: 문장 timeout/취소(57014),
+#: 야간 정리 batch를 실패 대신 연기하는 SQLSTATE: 문장 timeout/취소(57014),
 #: 잠금 timeout(55P03), deadlock(40P01). 그 batch만 rollback되고 앞 commit은 유효하다.
-_SHORT_RETENTION_DEFERRABLE = frozenset({"57014", "55P03", "40P01"})
+_PURGE_DEFERRABLE = frozenset({"57014", "55P03", "40P01"})
 
 #: Delete a source record once nothing still cites it. Three ``NOT EXISTS``
 #: subqueries key on ``source_record_key``, served by
@@ -1329,10 +1326,8 @@ PURGE_SOURCE_RECORDS_SQL = (
 #: 예전에는 둘 다 상한 없는 단일 DELETE였다. 밀린 뒤 첫 실행이면 수백만 행의 WAL·bloat가 한
 #: transaction에 몰리고, 그동안 같은 포인터 행을 쓰는 수집 CAS가 그 행 lock 뒤에 줄을 섰다.
 #: 지금은 기본키 순서의 keyset batch마다 commit하고, batch마다 아래 문장·lock 상한을 건다.
-#: 1,000행은 단기예보 정리(``MAX_BATCH_SIZE``)와 같은 크기다. 그쪽 운영 실측(약 3초/1,000행,
-#: ``docs/architecture/shortterm-retention.md``)이 10초 문장 상한 안에 든다.
-#: 이 두 DELETE의 운영 시간은
-#: 재지 않았다.
+#: 1,000행은 옛 단기예보 행 정리(ADR-110이 걷어냈다)와 같은 크기였다. 그쪽 운영 실측
+#: (약 3초/1,000행)이 10초 문장 상한 안에 들었다.
 HISTORY_PURGE_BATCH_ROWS = 1000
 HISTORY_PURGE_STATEMENT_TIMEOUT_MS = 10_000
 HISTORY_PURGE_LOCK_TIMEOUT_MS = 1_000
@@ -1404,15 +1399,18 @@ _POINTER_SHORT_FORECAST = (
 def pointer_purge_sql() -> str:
     """현재값 포인터 정리 한 batch: heap page 범위 하나에서 둘을 지운다.
 
-    1. **만료 포인터**: ``known_at < :cutoff``인 포인터. 지운 뒤 그 일자 partition을 떼어낼 수
-       있다. 오래된 known_at이어도 최근 6시간·미래 valid_at의 단기예보를 가리키는 포인터는
+    1. **만료 포인터**: ``known_at < :cutoff``인 포인터. 지운 뒤 그 일자 partition을 떼어낼
+       수 있다. 오래된 known_at이어도 최근 6시간·미래 valid_at의 단기예보를 가리키는 포인터는
        남긴다(그 partition도 보존된다). 수집 CAS가 batch 사이에 포인터를 더 새 판으로 옮겼으면
        DELETE의 known_at 조건을 다시 평가해 지우지 않는다.
-    2. **fact 없는 단기예보 포인터**: 대상 시각이 단기예보 보존(최근 6시간) 밖인데 가리키는 fact가
-       없는 포인터. 포인터 → fact FK가 없어서(ADR-109) 단기예보 정리가 fact를 지우는 사이 수집이
-       같은 fact로 옮긴 포인터가 남을 수 있다 — 그 known_at은 최근이라 1로는 7일 뒤에야 지워진다.
-       단기예보 정리가 그 대상 시각의 포인터를 이미 지우므로 이 조건에 드는 행은 거의 없고, fact
-       기본키 확인도 그 행에만 돈다.
+    2. **지난 대상시각의 단기예보 포인터**: 대상시각이 6시간 넘게 지난 단기예보 포인터(fact는
+       partition과 함께 남는다, ADR-110). 단기예보 행 정리가 fact와 함께 지우던 포인터다 — 남겨
+       두면 현재값 읽기(``prefer_current`` fallback·위치별 LIMIT 꼬리·지난 구간 timeline)가 지난
+       예보를 고를 수 있고 포인터 표가 위치마다 하루 수백 행씩 는다. 포인터만 보는 조건이라 fact
+       조회가 없다. 밤마다 돌므로 지난 예보 포인터는 길어야 하루 남짓 남는다.
+
+    fact는 partition 단위로만 사라지므로 그 partition을 가리키는 포인터는 떼기 전에 1로 지워지고,
+    fact 없는 포인터는 생기지 않는다(ADR-109의 불변식).
 
     범위는 ``[:low_tid, :high_tid)`` page의 TID 범위 읽기(TID Range Scan)다. 0052 전에는
     ``(known_at, value_id)`` 색인 keyset으로 만료 포인터만 읽었지만, 그 색인이 포인터 이동마다
@@ -1428,9 +1426,7 @@ def pointer_purge_sql() -> str:
         "WHERE wv.value_id = cv.value_id AND wv.known_at = cv.known_at AND "
         + _QUALIFIED_SHORT_FORECAST_PREDICATE
         + " AND wv.valid_at >= :short_cutoff))"
-        " OR (" + _POINTER_SHORT_FORECAST + " AND cv.target_at < :short_cutoff"
-        " AND NOT EXISTS (SELECT 1 FROM weather_values wv"
-        " WHERE wv.value_id = cv.value_id AND wv.known_at = cv.known_at)))"
+        " OR (" + _POINTER_SHORT_FORECAST + " AND cv.target_at < :short_cutoff))"
         " RETURNING 1"
         ") SELECT (SELECT count(*) FROM deleted),"
         " pg_relation_size('weather_current_values') / current_setting('block_size')::int"
@@ -1508,6 +1504,9 @@ _ALERT_FIRST_SCAN_FACTOR = 4
 
 #: 배치 prefetch의 IN 목록 단위(파일의 다른 묶음 조회와 같은 1000).
 _IN_CHUNK = 1000
+#: 재입장 조회 상한의 여유. fact의 ``known_at``은 이 저장소가 안 시각이라 이번 배치 시각보다 늦을 수
+#: 없지만, 원천 ``fetched_at``은 다른 수집 프로세스의 시계일 수 있다.
+_READMIT_CLOCK_SKEW = timedelta(hours=1)
 
 #: Python ``str.isspace()``가 참인 문자 전부(U+3000이 가장 큼). PostgreSQL ``btrim``은 공백만
 #: 지우므로, API ``measurement_point_out``의 ``station_name.strip()`` 판정을 SQL 정규식
@@ -2453,6 +2452,10 @@ class WeatherRepository:
             known_at=canonical_known,
             collected_at=canonical_collected,
             replayed=source is not None and source_key not in inserted_sources,
+            source_imported_at=(
+                _canonical_datetime(source.imported_at) if source is not None
+                else _canonical_datetime(fallback.imported_at)
+            ),
         )
 
     @staticmethod
@@ -3350,10 +3353,36 @@ class WeatherRepository:
             return facts
         # 원 source가 새 것이면 FK상 기존 fact가 없다. 기존 source의 잊힌 clock만
         # value_id별 최초 retained row를 최대1000개씩 조회해 재입장 clock을 재사용한다.
-        ids = list(dict.fromkeys(fact.value_id for fact in protected if fact.replayed))
+        #
+        # ``known_at`` 범위로 partition을 좁힌다. ``value_id``는 원천 키를 hash에 넣으므로 같은
+        # ``value_id``의 행은 모두 그 원천을 인용한다. 그 ``known_at``은 원천의 첫 수신 시각
+        # (``fact.known_at``)이거나 그 원천이 저장된 뒤 어느 배치의 재입장·재수집 시각이다. 그래서
+        # 하한은 둘 중 이른 쪽이다 — 첫 수신 시각이 마지막 날짜 partition보다 뒤라 재입장한 행은
+        # 첫 수신보다 이르다(배치 시각 < ``fetched_at``). 상한은 이번 배치 시각(+시계 여유)이다.
+        # 범위가 없으면 ``value_id IN (...)``이 날짜 partition 전부(운영 16개)의 기본키를 1,000번씩
+        # 찾았다(2026-11-17~12-11 odroid 8,812번, 평균 6.3초, 블록 2억 2,577만, 결과는 늘 0행 —
+        # 대개 한 원천을 여러 위치 chunk가 나눠 쓸 때 뒤 chunk의 새 fact다). 하한 순서로 정렬해
+        # chunk마다 범위를 좁게 둔다.
+        clocks: dict[str, datetime] = {}
+        for fact in protected:
+            if fact.replayed and fact.known_at is not None:
+                lower = fact.known_at
+                if fact.source_imported_at is not None:
+                    lower = min(lower, fact.source_imported_at)
+                lower -= _READMIT_CLOCK_SKEW
+                clock = clocks.get(fact.value_id)
+                clocks[fact.value_id] = lower if clock is None else min(clock, lower)
+        ids = sorted(clocks, key=lambda value_id: (clocks[value_id], value_id))
+        latest = admitted_at + _READMIT_CLOCK_SKEW
         prior: dict[str, WeatherValueRow] = {}
         for offset in range(0, len(ids), 1000):
-            requested_ids = WeatherValueRow.value_id.in_(ids[offset:offset + 1000])
+            chunk = ids[offset:offset + 1000]
+            earliest = min(clocks[value_id] for value_id in chunk)
+            requested_ids = and_(
+                WeatherValueRow.value_id.in_(chunk),
+                WeatherValueRow.known_at >= earliest,
+                WeatherValueRow.known_at <= latest,
+            )
             # 먼저 좁은 PK만 정렬한다. 전체 fact/payload는 earliest winner만 읽으며,
             # 같은 SQL snapshot에서 결합해 보존 정리와의 두 문장 사이 경합을 만들지 않는다.
             first_keys = (
@@ -5367,139 +5396,6 @@ class WeatherRepository:
             observe_sync_finished(row.provider, row.dataset_key, status="failed")
         return recovered
 
-    def purge_expired_short_forecast(
-        self, *, cutoff: datetime, batch_size: int = 1000, dry_run: bool = True,
-        after: ShortForecastKey | None = None,
-        statement_timeout_ms: int = STATEMENT_TIMEOUT_MS,
-    ) -> dict[str, Any]:
-        """KMA 단기예보의 지난 valid_at만 복합키 단위로 유한 정리한다.
-
-        후보는 부분 인덱스 순서로 고르고, ``after``가 있으면 그 키 뒤에서 index scan을
-        시작한다. 지운 행의 인덱스 항목은 VACUUM 전까지 머리에 죽은 채 남는다.
-        2026-10-26 운영(odroid)에서 매 batch가 머리부터 후보 선택과 남은행 확인을
-        두 번 다시 읽어 약236만 죽은 항목을 지나느라 batch당5~8초가 걸렸고,
-        결국 첫 선택이5초 문장 예산을 넘었다. 이어 읽기는 그 항목을 다시 지나지 않는다.
-
-        ``statement_timeout_ms``는 후보 선택에만 쓴다. 위치가 없을 때 머리 탐색 한 번에
-        더 긴 상한을 줄 수 있게 하며, 삭제와 남은행 확인은 늘 정상 예산을 쓴다.
-        행 잠금은 SKIP LOCKED가 아니라 ``lock_timeout`` 안에서 기다린다. 이 batch가 건너뛴
-        잠긴 행이 위치 앞에 남지 않는다. 다만 위치 앞에 나중에 만료 행이 들어올 수는 있어
-        (복원·늦은 commit·시계 역행 등) 호출자가 위치를 검사하고 주기적으로 머리부터 훑는다
-        (``retention.resume_position``). 잠금/문장 timeout은 이 batch만 rollback하고
-        ``deferred``로 돌려 이미 commit한 앞 batch의 진척을 보존한다.
-        다른 SQL 오류는 그대로 전파한다.
-        """
-        latest_cutoff = short_forecast_cutoff(kst_now())
-        if cutoff.tzinfo is None or cutoff.utcoffset() is None:
-            raise ValueError("cutoff는 timezone-aware여야 합니다.")
-        cutoff = cutoff.astimezone(UTC)
-        if cutoff > latest_cutoff:
-            raise ValueError("cutoff는 현재시각에서6시간을 뺀 값보다 늦을 수 없습니다.")
-        if (
-            isinstance(batch_size, bool) or not isinstance(batch_size, int)
-            or not 1 <= batch_size <= MAX_BATCH_SIZE
-        ):
-            raise ValueError("batch_size는1~1000 정수여야 합니다.")
-        if (
-            isinstance(statement_timeout_ms, bool) or not isinstance(statement_timeout_ms, int)
-            or not STATEMENT_TIMEOUT_MS <= statement_timeout_ms <= 60000
-        ):
-            raise ValueError("statement_timeout_ms는5000~60000 정수여야 합니다.")
-        if after is not None and (
-            after.valid_at.tzinfo is None or after.known_at.tzinfo is None
-            or not isinstance(after.value_id, str)
-        ):
-            raise ValueError("이어 읽을 위치는 timezone-aware 키여야 합니다.")
-        started = time.monotonic()
-        report: dict[str, Any] = {
-            "cutoff": cutoff.isoformat(), "matched_in_batch": 0,
-            "pointers_deleted": 0, "facts_deleted": 0,
-            "remaining": None, "deferred": False, "last_key": None, "error_class": None,
-            "deferred_reason": None,
-        }
-        try:
-            with self._session_factory.begin() as session:
-                if dry_run:
-                    session.execute(text("SET TRANSACTION READ ONLY"))
-                session.execute(text(f"SET LOCAL statement_timeout = '{statement_timeout_ms}ms'"))
-                session.execute(text("SET LOCAL lock_timeout = '1000ms'"))
-                if not dry_run and not session.scalar(text(
-                    "SELECT pg_try_advisory_xact_lock(hashtext('weather_history_purge'))"
-                )):
-                    # 일별 이력 정리(weather_retention_job)가 같은 표를 정리하는 중이다.
-                    report["deferred"] = True
-                    report["deferred_reason"] = "history_purge_running"
-                    report["elapsed_seconds"] = time.monotonic() - started
-                    return report
-                statement = SHORT_FORECAST_CANDIDATES_SQL
-                params: dict[str, Any] = {"cutoff": cutoff, "batch_size": batch_size}
-                if after is not None:
-                    statement = SHORT_FORECAST_CANDIDATES_AFTER_SQL
-                    params.update(after.params())
-                if not dry_run:
-                    statement += " FOR UPDATE"
-                rows = session.execute(text(statement), params).all()
-                if statement_timeout_ms != STATEMENT_TIMEOUT_MS:
-                    session.execute(
-                        text(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT_MS}ms'")
-                    )
-                keys = [(row[0], row[1]) for row in rows]
-                report["matched_in_batch"] = len(keys)
-                if keys and not dry_run:
-                    # 포인터는 기본키(논리 지점)로 찾고, 그 fact를 가리킬 때만 지운다. 포인터 표에는
-                    # ``value_id`` 색인이 없다(ADR-109).
-                    report["pointers_deleted"] = int(session.execute(
-                        text(SHORT_FORECAST_POINTER_DELETE_SQL),
-                        {
-                            "location_ids": [row[5] for row in rows],
-                            "metric_keys": [row[6] for row in rows],
-                            "target_ats": [row[7] for row in rows],
-                            "value_ids": [row[0] for row in rows],
-                            "known_ats": [row[1] for row in rows],
-                        },
-                    ).rowcount or 0)
-                    session.execute(text(f"SET LOCAL {PURGE_GUC} = 'on'"))
-                    by_partition: dict[int, list[Any]] = {}
-                    for row in rows:
-                        by_partition.setdefault(int(row[3]), []).append(row)
-                    deleted: list[tuple[Any, ...]] = []
-                    for oid, group in by_partition.items():
-                        deleted.extend(tuple(item) for item in session.execute(
-                            text(SHORT_FORECAST_DELETE_SQL),
-                            {
-                                "relation": oid,
-                                "tids": "{" + ",".join(f'"{row[4]}"' for row in group) + "}",
-                                "low": min(row[1] for row in group),
-                                "high": max(row[1] for row in group),
-                            },
-                        ).all())
-                    report["facts_deleted"] = len(deleted)
-                    if sorted(deleted) != sorted(keys):
-                        raise RuntimeError("선택한 단기예보 fact 삭제 수가 일치하지 않습니다.")
-                last_key = ShortForecastKey(rows[-1][2], rows[-1][1], rows[-1][0]) if rows else None
-                report["last_key"] = last_key
-                if last_key is None or len(rows) < batch_size:
-                    # 잠금을 건너뛰지 않으므로 덜 찬 batch는 위치 뒤의 만료 행을 모두 고른 것이다.
-                    report["remaining"] = False
-                else:
-                    report["remaining"] = bool(session.scalar(
-                        text(SHORT_FORECAST_EXISTS_AFTER_SQL),
-                        {"cutoff": cutoff, **last_key.params()},
-                    ))
-        except OperationalError as exc:
-            sqlstate = getattr(getattr(exc, "orig", None), "sqlstate", None)
-            if sqlstate not in _SHORT_RETENTION_DEFERRABLE:
-                raise
-            # 이 batch는 rollback됐다. 앞 batch의 commit과 위치는 그대로 유효하다.
-            report.update(
-                matched_in_batch=0, pointers_deleted=0, facts_deleted=0,
-                remaining=None, deferred=True, last_key=None,
-                error_class=type(exc.orig).__name__,
-                deferred_reason=type(exc.orig).__name__,
-            )
-        report["elapsed_seconds"] = time.monotonic() - started
-        return report
-
     def purge_expired_history(
         self,
         *,
@@ -5720,10 +5616,10 @@ class WeatherRepository:
         """``batch``를 keyset 위치를 넘기며 batch마다 짧은 transaction으로 돌린다(L4).
 
         각 transaction은 예전처럼 ``weather_history_purge`` advisory lock을 먼저 기다려
-        잡고(운영자 DEFAULT 교체·단기예보 정리와 겹치지 않게), 그 뒤에만 문장 10초·lock 1초
+        잡고(운영자 DEFAULT 교체와 겹치지 않게), 그 뒤에만 문장 10초·lock 1초
         상한을 건다. lock 대기에 상한을 먼저 걸면 advisory lock 대기까지 1초에 끊긴다. batch는
         ``(후보 수, 마지막 후보 키, 지운 수)``를 돌려준다. lock/statement timeout·deadlock
-        (``_SHORT_RETENTION_DEFERRABLE``)에 진 batch는 rollback되고 같은 위치에서
+        (``_PURGE_DEFERRABLE``)에 진 batch는 rollback되고 같은 위치에서
         ``HISTORY_PURGE_BATCH_ATTEMPTS``번까지 다시 한다. 그래도 지면 앞 batch의 commit은 그대로
         두고 ``deferred``로 멈춘다. 다른 오류는 전파한다.
 
@@ -5751,7 +5647,7 @@ class WeatherRepository:
                     break
                 except OperationalError as exc:
                     sqlstate = getattr(getattr(exc, "orig", None), "sqlstate", None)
-                    if sqlstate not in _SHORT_RETENTION_DEFERRABLE:
+                    if sqlstate not in _PURGE_DEFERRABLE:
                         raise
                     if attempt == HISTORY_PURGE_BATCH_ATTEMPTS:
                         logger.warning(

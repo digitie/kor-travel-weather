@@ -1,3 +1,9 @@
+## 2026-12-11 — weather DB 상위 문장(재입장 조회·단기예보 행 정리 퇴역·fact 색인·일별 요약), 배포 대기
+
+재입장 조회를 원천 첫 수신 시각으로 좁히고(운영 EXPLAIN 14.4초 → 0.57초), 디스크를 돌려주지 못하던 단기예보 행 정리를
+걷어내며(ADR-110), fact 색인 둘을 줄이고(0054), 일별 요약 reader를 index-only로 바꾼다(0055). 다음 한 작업: draft PR 리뷰 →
+drain 창 migrate 0054·0055 → `pg_stat_statements` 재측정(`W-DB-HOTSPOTS-DEPLOY-20261211`). [상세](journal.md)
+
 ## 2026-12-11 — 단기예보 export 게시의 격자당 transaction·CPU 감소(W1), PR 리뷰 대기
 
 준비(생성·claim·declare)와 close(source·plan)를 각각 한 transaction으로, capture 검증은 bind가 정규화한 집합을 다시 쓴다.

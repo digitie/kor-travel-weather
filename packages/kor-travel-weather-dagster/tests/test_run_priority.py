@@ -44,11 +44,10 @@ from kortravelweather_dagster.recovery import (
 
 TAG = "dagster/priority"
 SEOUL = ZoneInfo("Asia/Seoul")
-#: 주기와 무관하게 0인 job(정리·유지보수). 주기만 보면 단기예보 정리(10분)는 10이 된다 —
+#: 주기와 무관하게 0인 job(정리·유지보수). 주기만 보면 매시 export 정리는 5가 된다 —
 #: 규칙은 "수집·상태 적재"만 올린다. 새 정리 job은 여기에도 넣어야 이 시험이 통과한다.
 MAINTENANCE_JOBS = frozenset({
     "weather_retention_job",
-    "weather_short_forecast_retention_job",
     "weather_export_maintenance_job",
     "address_refresh_job",
 })
@@ -146,7 +145,6 @@ def test_priority_follows_the_scheduled_period() -> None:
     assert seen["kma_ultra_short_forecast_job"] == (timedelta(hours=1), 5)
     assert seen["kma_regional_alert_events_job"] == (timedelta(minutes=5), 10)
     assert seen["weather_retention_job"] == (timedelta(days=1), 0)
-    assert seen["weather_short_forecast_retention_job"] == (timedelta(minutes=10), 0)
     assert seen["weather_export_maintenance_job"] == (timedelta(hours=1), 0)
     # 중기예보는 2026-11-27부터 하루 1회(18시)라 0이다. 12시간 경계는 지역 원천이 고정한다.
     assert seen["kma_mid_forecast_job"] == (timedelta(days=1), 0)

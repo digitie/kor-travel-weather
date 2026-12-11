@@ -35,8 +35,8 @@
 **상한과 순서.** batch마다 새 transaction에서 `weather_history_purge` advisory lock을 먼저 기다려
 잡고(예전과 같이 상한 없이), 그 뒤에 `SET LOCAL statement_timeout = '10000ms'`와
 `lock_timeout = '1000ms'`를 건다. lock 상한을 먼저 걸면 운영자 DEFAULT 교체가 쥔 advisory lock
-대기까지 1초에 끊긴다. 1,000행은 단기예보 정리 batch와 같은 크기다. 그쪽 운영 실측은 약 3초/1,000행
-(`docs/architecture/shortterm-retention.md`)이라 10초 안에 든다. 이 두 DELETE의 운영 batch 시간은 재지 않았다.
+대기까지 1초에 끊긴다. 1,000행은 옛 단기예보 행 정리 batch(ADR-110이 걷어냈다)와 같은 크기였다. 그쪽 운영 실측은 약
+3초/1,000행이라 10초 안에 들었다. 이 두 DELETE의 운영 batch 시간은 재지 않았다.
 
 **keyset 순서.** 처음(2026-11-24)에는 새 색인 없이 두 표 모두 기본키 순서로 읽었다.
 
@@ -93,8 +93,7 @@ run 연결 보존 정책이 생겨 다시 켜면 그 위치에서 이어 읽는�
   횟수·위치가 나간다).
 
 **예전과 달라진 점.** 예전에는 한 DELETE가 한 transaction이라 원자적이었다. 이제 batch 사이에 다른
-transaction이 끼어든다: 같은 advisory lock을 try로 잡는 단기예보 정리 batch, 운영자 DEFAULT 교체,
-수집. 지우는 조건은 각 batch의 DELETE가 다시 평가하므로 그 사이 수집 CAS가 더 새 판으로 옮긴 포인터는
+transaction이 끼어든다: 운영자 DEFAULT 교체, 수집. 지우는 조건은 각 batch의 DELETE가 다시 평가하므로 그 사이 수집 CAS가 더 새 판으로 옮긴 포인터는
 지우지 않는다. 특보 이벤트 정리(`purge_alert_events`)는 바꾸지 않았다(표가 작고 31일 보존). 원천
 정리보다 먼저 자기 transaction에서 끝낸다.
 

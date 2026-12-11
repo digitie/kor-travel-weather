@@ -41,6 +41,24 @@ KMA 단기예보의 미래·최근6시간 값은 원 fact가 없고 원 clock이
 collected_at/issued_at/valid_at/payload/lineage는 불변이다. 정상 DEFAULT 첫 입장과
 이미 보유한 최초 복합키는 유지한다. 자세한 예외는 [ADR-072](../adr/072-weather-bitemporal.md)를 따른다.
 
+fact는 행 단위로 지우지 않는다. KMA 단기예보도 다른 fact처럼 `known_at` 일자 partition DROP으로만 사라진다
+([ADR-110](../adr/110-short-forecast-partition-retention.md), [단기예보 보존](shortterm-retention.md)).
+
+fact 색인(0054 기준, partition마다): 기본키 `(value_id, known_at)`, 위치 앞 열 `(location_id, target_at,
+known_at)`, 마커 두 개(`marker_lookup`·`marker_observed`, 부분), 특보(부분), 원천 인용 `(source_record_key)`
+(원천 정리의 인용 확인·FK), 단기예보 보존 검사 `(valid_at)`(부분). 2026-12-11 odroid에서 `idx_scan`이
+0이거나 partition 수명 동안 수십 번이던 `(dataset_key, metric_key)`(0053)·`(location_id, valid_at,
+observed_at)`(0054)과 단기예보 행 정리 keyset 색인(0054)은 지웠다.
+
+## 일별 요약 (`weather_daily_summaries`, 0055)
+
+위치·날짜·구간마다 요약 `summary`(작은 고정 모양 JSON)와 시간별 winner `hourly_winners`(평균 약 1 KB)를
+둔다. 기본키 `(location_id, date, slot) INCLUDE (summary)` — reader(export W5·상세 fallback)는 위치 묶음 ×
+날짜 범위의 `summary`만 읽으므로 index-only scan이다. 같은 날 행을 여러 번 다시 쓰는 표라 autovacuum 문턱을
+2%로 낮춰 visibility map을 자주 채운다. 요약 JSON은 2,000 B 상한(`export_daily.SUMMARY_MAX_BYTES`, 같은 값의 CHECK)
+안에서만 쓴다 — 기본키 색인 항목 상한(2,704 B)을 넘으면 upsert가 실패하기 때문이다(넘으면 제공처 목록을 줄인다).
+그날 다시 쓰인 행은 vacuum 전까지 heap을 다시 읽으므로 로컬 측정(vacuum 직후)의 이득은 상한이다.
+
 ## 현재값 포인터 (`weather_current_values`, 0052)
 
 논리 지점(위치·제공처·dataset·domain·형식·metric·대상 시각)마다 최신 fact revision 하나를 가리킨다.
@@ -48,9 +66,10 @@ collected_at/issued_at/valid_at/payload/lineage는 불변이다. 정상 DEFAULT 
 쓴 같은 transaction에서 compare-and-set upsert로 포인터를 더 새 판으로만 옮긴다(같은 판이나 옛 판은 쓰지 않는다).
 
 - 세 열은 어떤 색인에도 없다. 그래서 포인터 이동은 HOT update이고 색인에 쓰지 않는다. 표는 fillfactor 50이다.
-- 포인터는 fact를 FK로 참조하지 않는다. 가리키는 fact가 있다는 것은 수집(fact 먼저)·단기예보 정리(포인터
-  먼저 삭제)·야간 정리(partition을 떼기 전 만료 포인터 삭제, fact 없는 단기예보 포인터 삭제)가 지킨다. 읽기는
-  fact가 없는 포인터를 뺀다.
+- 포인터는 fact를 FK로 참조하지 않는다. 가리키는 fact가 있다는 것은 수집(fact 먼저)과 야간 정리(partition을
+  떼기 전 만료 포인터 삭제)가 지킨다 — fact는 partition 단위로만 사라진다([ADR-110](../adr/110-short-forecast-partition-retention.md)).
+  야간 정리는 대상시각이 6시간 넘게 지난 단기예보 포인터도 지운다(fact는 남는다).
+  읽기는 fact가 없는 포인터를 뺀다.
   [ADR-109](../adr/109-current-pointer-hot.md).
 - 읽기 색인(위치·선호·대상 시각, 마커 두 개, 특보, 위치·대상 시각)은 대상 시각까지다. revision 동률 깨기는
   Incremental Sort가 한다.

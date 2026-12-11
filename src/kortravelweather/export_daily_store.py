@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import (
     JSON,
+    CheckConstraint,
     Column,
     Date,
     DateTime,
@@ -12,6 +13,7 @@ from sqlalchemy import (
     Index,
     Integer,
     MetaData,
+    PrimaryKeyConstraint,
     String,
     Table,
     select,
@@ -21,7 +23,13 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import insert
 
 from .export_artifacts import ExportArtifactError, ExportArtifactStore
-from .export_daily import KST, merge_observations, observation, summarize
+from .export_daily import (
+    KST,
+    SUMMARY_MAX_BYTES,
+    merge_observations,
+    observation,
+    summarize,
+)
 from .export_heads import ExportHeads
 
 
@@ -55,13 +63,34 @@ def daily_summary_tables(metadata: MetaData):
     summaries = Table(
         "weather_daily_summaries",
         metadata,
-        Column("location_id", String(120), primary_key=True),
-        Column("date", Date, primary_key=True),
-        Column("slot", String(10), primary_key=True),
+        Column("location_id", String(120), nullable=False),
+        Column("date", Date, nullable=False),
+        Column("slot", String(10), nullable=False),
         Column("summary", JSON, nullable=False),
         Column("hourly_winners", JSON, nullable=False),
         Column("updated_at", DateTime(timezone=True), nullable=False),
+        # 요약 reader(export W5·상세 fallback)는 위치 묶음 × 날짜 범위의 ``summary``만 읽는다.
+        # 기본키에 ``summary``를 실어 index-only scan으로 읽는다 — heap 행은 ``hourly_winners``
+        # (평균 약 1 KB) 때문에 넓고, 한 위치의 날짜·구간 행이 heap 곳곳에 흩어져 행마다 page
+        # 하나를 읽었다.
+        # ``summary``는 모양이 고정된 작은 JSON이다(운영 최대 418 B, btree 항목 상한 2,704 B).
+        PrimaryKeyConstraint(
+            "location_id", "date", "slot", name="weather_daily_summaries_pkey",
+            postgresql_include=["summary"],
+        ),
+        # 기본키 색인 항목 상한(2,704 B)을 넘는 요약은 upsert를 깨뜨린다. writer는
+        # ``export_daily.bounded_summary``로 줄여 쓰고, 이 제약이 그 상한을 DB에서도 지킨다.
+        CheckConstraint(
+            f"octet_length(summary::text) <= {SUMMARY_MAX_BYTES}",
+            name="ck_weather_daily_summaries_summary_size",
+        ),
         Index("ix_weather_daily_summaries_date", "date"),
+        # index-only scan은 visibility map에 기댄다. 그 날 행을 여러 번 다시 쓰는 표라 기본 20%
+        # 문턱이면 며칠에 한 번 vacuum되어 최근 행마다 heap을 다시 읽는다(0055).
+        postgresql_with={
+            "autovacuum_vacuum_scale_factor": "0.02",
+            "autovacuum_vacuum_insert_scale_factor": "0.02",
+        },
     )
     progress = Table(
         "weather_daily_summary_progress",

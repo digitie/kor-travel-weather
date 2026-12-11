@@ -1,3 +1,36 @@
+## 2026-12-11 — weather DB 상위 문장: 재입장 조회 범위, 단기예보 행 정리 퇴역(ADR-110), fact 색인, 일별 요약
+
+- 운영 읽기 전용 실측(odroid, `pg_stat_statements` 11-17~): 재입장 조회 `retained_short_first_keys` 8,812번 × 평균
+  6.3초(최대 77초, 블록 2억 2,577만, 결과 늘 0행) = 55,358초. 단기예보 행 정리(후보 `SELECT … FOR UPDATE` + ctid
+  `DELETE`) 약 9만 5천 번 = 31,171초. 일별 요약 reader 149,733번 × 143 ms = 21,456초(cache 적중 59%). fact 파티션
+  하나 약 2.9 GB heap + 1.4 GB 색인.
+- 재입장 조회: `value_id`가 원천 키를 hash에 넣으므로 같은 `value_id`의 행은 원천 첫 수신 시각 이후에만 있다.
+  `known_at ∈ [묶음의 가장 이른 첫 수신, 배치 시각 + 1시간]`으로 좁혔다. 운영에서 같은 모양(무작위 1,000개)
+  EXPLAIN: 범위 없음 14.4초·블록 31,720·파티션 16 → 범위 0.57초(warm)·블록 3,942·파티션 2.
+- 단기예보 행 정리: fact 표가 `known_at` 일자 partition이라 지난 partition에서 지운 행은 디스크를 돌려주지 않는다.
+  12월에 job이 하루 2~6번만 돌아 backlog 7.2일(12-05~12-11 partition `n_tup_del` 0) — 곧 DROP될 partition만 지우고
+  있었다. job·CLI·keyset 색인을 걷어내고 partition DROP만 남겼다(ADR-110, ADR-105 일부 대체). 수집 제외·미래 예보
+  partition 보존·재입장은 그대로. 야간 포인터 정리의 "fact 없는 단기예보 포인터" 조건도 뺐다(그 경합 창이 없어졌다).
+- fact 색인(0054): 행 정리 keyset 색인(파티션마다 약 400 MB) → 보존 검사용 `(valid_at)` 부분 색인(로컬 301 MB → 15 MB),
+  `idx_scan` 1~36이던 `(location_id, valid_at, observed_at)` 제거. `marker_lookup`(약 300 MB)은 `kinds` 없는 마커
+  fallback이 읽어 남겼다(후속). fact 표는 append-only라 fillfactor는 기본 100이 맞다.
+- 일별 요약(0055): 기본키 `(location_id, date, slot) INCLUDE (summary)` + autovacuum 문턱 2% → reader index-only scan.
+  `toast_tuple_target`으로 `hourly_winners`를 밀어내는 안은 행이 2 KB 미만이면 toaster가 돌지 않아 안 된다(로컬 확인).
+- 로컬 측정(PG 18 tmpfs, 700위치·fact 430만, 요약 139,200행, 같은 DB에서 downgrade/upgrade로 전·후를 번갈아 2회):
+  fact 색인 합 1,425 → 1,087 MB(-24%). 게시 처리량은 1회차 +23%(`COPY` 평균 38.8 → 30.1 ms, WAL -30%), 2회차 -3%로
+  다른 작업이 같은 호스트를 쓰는 동안의 잡음보다 크지 않았다 — 운영 `COPY` 평균으로 확인한다. 요약 묶음 읽기 buffer
+  278 → 49, 실행 0.32~0.46 → 0.14 ms. 재입장 조회 파티션 21 → 1, 실행 11.2~11.7 → 5.4~5.5 ms. 공개 읽기 10종은
+  두 회차 모두 -15%~+9%(잡음 안, PR 본문 표).
+- 적대 리뷰 반영: 0054를 `ON ONLY` + 파티션별 `CREATE INDEX CONCURRENTLY` + ATTACH로 바꾸고 옛 색인 DROP은 새 색인이 유효해진
+  뒤 따로(예전 모양은 DROP의 ACCESS EXCLUSIVE를 빌드 내내 쥐어 fact 읽기가 모두 멈췄다), alembic을 migration별
+  transaction으로(0055가 0054의 `SET LOCAL`을 물려받고 0055 실패가 0054를 되돌리던 것), 재입장 조회 하한을 첫 수신과
+  원천 저장 시각 중 이른 쪽 − 1시간으로(첫 수신이 마지막 partition 뒤면 더 이른 배치 시각으로 재입장해 replay마다
+  다시 재입장하던 것), 야간 포인터 정리가 6시간 넘게 지난 단기예보 포인터를 지움(행 정리가 지우던 것), 요약 JSON 2,000 B
+  상한(writer 축소 + CHECK), 0052~0055 한 창 배포 절차. 요약 읽기 이득(로컬)은 vacuum 직후의 상한이다 — 그날 다시 쓴
+  행은 heap을 다시 읽는다.
+- 남은 것: 0052~0055 한 창 배포(load 수백인 동안은 하지 않는다), 배포 뒤 재측정. 후속은 `docs/tasks.md`
+  2026-12-11(재수집 확인 join 42,000초 조사, `marker_lookup` 결정).
+
 ## 2026-12-11 — weather Dagster 실행기: step 프로세스 실측과 재시도 대기 중 종료
 
 - 운영 읽기 전용 실측(odroid 공용 Dagster, 72시간 weather run 1,358개): 모든 run이 step 하나, 모두 in-process

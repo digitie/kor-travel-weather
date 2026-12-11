@@ -47,7 +47,6 @@ const JOB_LABELS: Record<string, string> = {
   kma_mid_forecast_job: "기상청 중기예보 수집",
   kma_weather_alerts_job: "기상청 특보 수집",
   kma_regional_alert_events_job: "기상청 지역별 특보 발표 수집",
-  weather_short_forecast_retention_job: "단기예보 보존 기간 정리",
   airkorea_weather_job: "에어코리아 대기질 수집",
   weather_retention_job: "보존 기간 만료 데이터 정리",
   // 지역 원천은 원천마다 job 하나다(한 원천의 실패가 나머지의 승격을 막지 않게).
@@ -68,7 +67,6 @@ const STEP_LABELS: Record<string, string> = {
   kma_mid_forecast_sync: "기상청 중기예보 수집",
   kma_weather_alerts_sync: "기상청 특보 수집",
   kma_regional_alert_events_sync: "기상청 지역별 특보 발표 수집",
-  weather_short_forecast_retention: "단기예보 보존 기간 정리",
   airkorea_weather_sync: "에어코리아 대기질 수집",
   weather_retention_purge: "보존 기간 만료 데이터 정리",
   khoa_beach_index_sync: "해수욕장 지수 수집",

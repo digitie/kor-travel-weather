@@ -40,7 +40,13 @@ def run_migrations_online() -> None:
         connect_args=migration_connect_args(get_settings().database_url),
     )
     with connectable.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata)
+        # migration마다 자기 transaction이다. 한 revision의 ``SET LOCAL``(lock·문장 상한)이
+        # 다음 revision으로 새지 않고, 뒤 revision의 실패가 앞 revision의 commit된 작업을
+        # 되돌리지 않는다.
+        context.configure(
+            connection=connection, target_metadata=target_metadata,
+            transaction_per_migration=True,
+        )
         with context.begin_transaction():
             context.run_migrations()
 
