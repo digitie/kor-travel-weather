@@ -49,17 +49,15 @@ RUN --mount=type=cache,id=weather-uv-py312-f77ac9e44ae9-uv01121-${TARGETARCH},ta
       uv sync --locked --no-dev; \
     fi
 
-# 최종 runtime interpreter로 stdlib checked-hash cache를 준비한다. 실패는 빌드를 중단한다.
-RUN python -I -m kortravelcommon.build_bytecode --stdlib
-
-# 앱 소스(/app/src·packages/*/src)는 editable 설치라 UV_COMPILE_BYTECODE가 컴파일하지 않고, 실행 중에는
+# 최종 runtime interpreter로 stdlib과 앱 소스(/app/src·packages/*/src)의 checked-hash cache를 준비한다.
+# 앱 소스는 editable 설치라 UV_COMPILE_BYTECODE가 컴파일하지 않고, 실행 중에는
 # PYTHONDONTWRITEBYTECODE가 cache를 쓰지 않는다. 그래서 Dagster run worker가 실행마다 약 5만 줄을
 # 새로 컴파일했다(2026-12-11 odroid code server 실측: 프로세스당 CPU 2.9초, import 전체 18.5초 중).
-# 이미지 안에서 바뀌지 않는 소스라 checked-hash로 한 번 만든다. 실패는 빌드를 중단한다.
-RUN python -I -m compileall -q -j 0 --invalidation-mode checked-hash \
-      /app/src \
-      /app/packages/kor-travel-weather-api/src \
-      /app/packages/kor-travel-weather-dagster/src
+# 이미지 안에서 바뀌지 않는 소스라 한 번 만든다(kortravelcommon.build_bytecode --source). 실패는 빌드를 중단한다.
+RUN python -I -m kortravelcommon.build_bytecode --stdlib \
+      --source /app/src \
+      --source /app/packages/kor-travel-weather-api/src \
+      --source /app/packages/kor-travel-weather-dagster/src
 
 # Bake the deployed revision into the image rather than injecting it at run
 # time.  `.dockerignore` keeps `.git` out of the build context, so the value has

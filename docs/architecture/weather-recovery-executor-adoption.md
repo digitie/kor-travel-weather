@@ -13,18 +13,19 @@ resource와 기존 `weather_sync_recovery` 앱 DB 정산은 유지한다.
 
 ## 실행기와 프로세스 경계
 
-weather의 모든 job은 `in_process_executor`(`kortravelweather_dagster.runtime.SINGLE_PROCESS_EXECUTOR`)로
+weather의 모든 job은 `in_process_executor`(`kortravelcommon.dagster_runtime.SINGLE_PROCESS_EXECUTOR`)로
 실행한다 — 이름 붙은 job, `Definitions` 기본값을 받는 asset graph Materialize(`__ASSET_JOB`)와 common
 `address_refresh_job`까지(2026-12-11부터. 그 전 기본값은 `multiprocess_executor(max_concurrent=1)`로
 직렬이면서 step마다 자식 프로세스를 띄웠다). 같은 run 안에서 별도 step child를 시작하는 비용을 줄이려는
 변경이며 HTTP 요청 병렬도나 run 동시성을 높이지 않는다. in-process executor는 op 밖의 재시도 대기
 (`RetryPolicy.delay`, `RetryRequested(seconds_to_wait=...)`)를 종료 요청을 보지 않는 `time.sleep`으로
-하므로, 일시 네트워크 오류 재시도(`transient_retry`)는 대기를 op 안에서 끝내고 `seconds_to_wait=0`으로
-재시도를 요청한다. `RetryPolicy` 대기가 있는 op가 생기면 `runtime.executor_for`가 그 job을
+하므로, 일시 네트워크 오류 재시도(`transient_retry` — 분류·횟수·간격만 두고 대기는
+`kortravelcommon.dagster_retry.retry_in_op`)는 대기를 op 안에서 끝내고 `seconds_to_wait=0`으로
+재시도를 요청한다. `RetryPolicy` 대기가 있는 op가 생기면 `kortravelcommon.dagster_runtime.executor_for`가 그 job을
 `RETRY_WAIT_EXECUTOR`(multiprocess)로 보내야 하고, `tests/test_runtime.py`가 지금은 그런 op도, job
 수준 `op_retry_policy` 대기도, `RetryRequested(seconds_to_wait>0)`를 올리는 코드도 없음을 확인한다.
 (transport는 `RetryPolicy`가 있는 job을 multiprocess로 보내고, weather는 대기를 op 안으로 옮겼다.
-kortravelcommon 이관 때는 둘 다 — executor 선택과 op 안 backoff helper — 제공해야 한다.)
+kortravelcommon py 0.1.0.dev5가 둘 다 — executor 선택과 op 안 backoff helper — 제공한다.)
 
 **자산 여러 개를 한 run에 담는 경우의 대가.** 이름 붙은 weather job은 모두 자산 하나·step 하나라 해당이
 없다. asset graph Materialize(`__ASSET_JOB`)로 자산 여러 개를 한 run에 넣거나 common

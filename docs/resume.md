@@ -1,3 +1,9 @@
+## 2026-12-12 — Dagster 런타임 kortravelcommon 이관(py 0.1.0.dev5), common 병합 대기
+
+`runtime`·`process_role`·`prometheus_multiprocess`·op 안 재시도 대기를 kortravelcommon 모듈로 바꿨다(동작 같음). 핀은
+common PR #109 소스 `3acbe76`이고 policy ref는 그 PR head다. 다음 한 작업: common 병합·`py-v0.1.0.dev5` 발행 뒤 policy ref를
+발행 기록 커밋으로 바꾸고 병합 → 이미지 재빌드·code server 배포. [상세](journal.md)
+
 ## 2026-12-11 — weather DB 상위 문장(재입장 조회·단기예보 행 정리 퇴역·fact 색인·일별 요약), 배포 대기
 
 재입장 조회를 원천 첫 수신 시각으로 좁히고(운영 EXPLAIN 14.4초 → 0.57초), 디스크를 돌려주지 못하던 단기예보 행 정리를

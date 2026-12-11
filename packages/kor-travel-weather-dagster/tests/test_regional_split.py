@@ -224,10 +224,12 @@ def test_catch_up_gate_reads_real_run_storage() -> None:
 
 
 def test_backoff_doubles_to_a_cap_with_jitter() -> None:
+    lowest = SimpleNamespace(uniform=lambda low, high: low)
+    highest = SimpleNamespace(uniform=lambda low, high: high)
     for attempt, (low, high) in enumerate([(30, 60), (60, 120), (120, 240), (240, 480)]):
-        assert backoff_seconds(attempt, rng=lambda: 0.0) == low
-        assert backoff_seconds(attempt, rng=lambda: 1.0) == high
-    assert backoff_seconds(10, rng=lambda: 1.0) == 600
+        assert backoff_seconds(attempt, rng=lowest) == low
+        assert backoff_seconds(attempt, rng=highest) == high
+    assert backoff_seconds(10, rng=highest) == 600
     with pytest.raises(ValueError):
         backoff_seconds(-1)
 
