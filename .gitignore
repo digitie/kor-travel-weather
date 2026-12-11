@@ -78,3 +78,11 @@ node_modules/
 docs/deploy-runbook.local.md
 docs/prod-access.local.md
 .security-audit-patterns.local
+
+# PROMETHEUS_MULTIPROC_DIR 없이 multiprocess 시험·도구를 돌리면 저장소 루트에 남는 mmap 파일과
+# Git Bash 충돌 dump. 커밋하지 않는다.
+/counter_*.db
+/histogram_*.db
+/summary_*.db
+/gauge_*.db
+bash.exe.stackdump
