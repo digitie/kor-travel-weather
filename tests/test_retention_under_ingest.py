@@ -34,7 +34,6 @@ from kortravelweather.partitions import (
     BRIEF_DDL_LOCK_TIMEOUT_MS,
     DEFERRAL_MARK,
     VALUES_TABLE,
-    WAITING_ON_US,
     LockHolder,
     blocking_holder_kinds,
     conflicting_lock_holders,
@@ -180,7 +179,8 @@ def _foreign_keys_valid(repository: WeatherRepository) -> bool:
                 "AND confrelid = 'weather_values'::regclass"
             )
         ).scalars().all()
-    return bool(rows) and all(rows)
+    # 0052(ADR-109) 뒤 포인터 표는 fact를 FK로 참조하지 않는다 — 검증할 키가 없으면 참이다.
+    return all(rows)
 
 
 def test_retention_defers_instead_of_failing_while_ingest_never_pauses(
@@ -488,35 +488,15 @@ def test_three_deferrals_in_a_row_stop_the_run(
     assert len(calls) == 3 * 2  # three steps of two attempts, then nothing
 
 
-def test_a_validation_that_times_out_leaves_the_key_not_valid(
-    repository: WeatherRepository, monkeypatch: pytest.MonkeyPatch
+def test_without_a_projection_key_there_is_nothing_to_validate(
+    repository: WeatherRepository,
 ) -> None:
-    """The end-of-run VALIDATE scans the projection; past its statement
-    timeout it gives up and the next run validates instead."""
-    from types import SimpleNamespace
+    """0052(ADR-109)가 포인터 → fact FK를 지웠다. 야간 끝의 VALIDATE 단계는 할 일이 없다."""
+    from kortravelweather.partitions import unvalidated_foreign_keys_into_facts
 
-    from sqlalchemy.exc import OperationalError
-
-    from kortravelweather.partitions import (
-        VALIDATE_STATEMENT_TIMEOUT,
-        drop_foreign_keys_into_facts,
-        readd_foreign_keys_not_valid,
-    )
-
-    assert VALIDATE_STATEMENT_TIMEOUT == "10min"
-    with repository.engine.begin() as connection:
-        readd_foreign_keys_not_valid(connection, drop_foreign_keys_into_facts(connection))
-
-    def timed_out(connection):
-        raise OperationalError("VALIDATE", {}, SimpleNamespace(sqlstate="57014"))
-
-    monkeypatch.setattr(repository_module, "validate_foreign_keys_into_facts", timed_out)
-    assert repository._validate_fact_foreign_keys() is False
-    assert not _foreign_keys_valid(repository)
-    monkeypatch.undo()
+    with repository.engine.connect() as connection:
+        assert unvalidated_foreign_keys_into_facts(connection) == []
     assert repository._validate_fact_foreign_keys() is True
-    assert _foreign_keys_valid(repository)
-
 
 def test_only_the_drop_waits_for_location_readers(
     repository: WeatherRepository, monkeypatch: pytest.MonkeyPatch
@@ -908,7 +888,6 @@ def test_the_short_forecast_guard_runs_before_the_exclusive_locks(
         "LOCK TABLE weather_source_records IN SHARE ROW EXCLUSIVE MODE",
         "LOCK TABLE weather_locations IN SHARE ROW EXCLUSIVE MODE",
         "LOCK TABLE weather_values IN ACCESS EXCLUSIVE MODE",
-        "LOCK TABLE weather_current_values IN ACCESS EXCLUSIVE MODE",
     ]
     assert len(guards) == 2 and guards[0] < locks[0] and guards[1] > locks[-1], detach
     assert budget_before(detach, guards[0]) == "SET LOCAL statement_timeout = '5000ms'"
@@ -1090,7 +1069,6 @@ def test_only_an_autovacuum_blocker_gets_the_long_wait(
         ("weather_locations", "SHARE ROW EXCLUSIVE"),
         ("weather_values", "ACCESS EXCLUSIVE"),
         ("weather_values", "ACCESS EXCLUSIVE"),
-        ("weather_current_values", "ACCESS EXCLUSIVE"),
     ]
     assert 1.0 <= waited < 3.0, waited
     # 긴 대기는 그 한 lock에만 쓰고 짧은 상한으로 되돌린다.
@@ -1427,53 +1405,26 @@ class _CurrentValueReader:
             self.first_read.set()
 
 
-def test_a_reader_caught_in_a_lock_cycle_with_the_detach_does_not_defeat_it(
-    repository: WeatherRepository, monkeypatch: pytest.MonkeyPatch
+def test_a_current_value_reader_no_longer_meets_the_detach_in_a_lock_cycle(
+    repository: WeatherRepository,
 ) -> None:
-    """현재값 reader가 projection을 쥔 채 detach의 ACCESS EXCLUSIVE 뒤에 서면 lock 순환이다.
-
-    예전에는 detach가 400 ms에 물러나 reader가 이겼다(지도 읽기가 도는 한 매번). 지금은 그
-    reader를 ``WAITING_ON_US``로 보고 ``ddl_lock_timeout_ms``까지 기다린다. 먼저 기다린 reader의
-    deadlock 검사(1 s)가 순환을 끊고, reader는 재시도할 수 있는 40P01을 받는다.
+    """현재값 reader는 포인터 표를 쥔 채 fact를 읽는다. 0052(ADR-109) 전에는 detach가 포인터 표도
+    ACCESS EXCLUSIVE로 잡아 lock 순환이 됐다(한쪽이 40P01). 지금 partition DDL은 포인터 표를 잡지
+    않으므로 reader를 기다리지 않고, reader는 DDL이 끝난 뒤 fact를 읽는다 — 아무도 취소되지 않는다.
     """
-    real_lock_table = partitions_module.lock_table
-    real_holders = partitions_module.conflicting_lock_holders
-    kinds: list[set[str]] = []
-
     with _CurrentValueReader(repository) as reader:
-
-        def lock_table(connection, table, mode, *, brief=False):
-            if table == "weather_current_values":
-                # detach가 weather_values를 쥔 뒤: reader가 그 뒤에 줄을 서게 한다.
-                reader.go.set()
-                deadline = time.monotonic() + 10
-                while time.monotonic() < deadline:
-                    waiting = connection.execute(
-                        text(
-                            "SELECT pg_backend_pid() = ANY (pg_blocking_pids(:p))"
-                        ),
-                        {"p": reader.pid},
-                    ).scalar()
-                    if waiting:
-                        break
-                    time.sleep(0.02)
-            return real_lock_table(connection, table, mode, brief=brief)
-
-        def holders(connection, table, mode):
-            found = real_holders(connection, table, mode)
-            if table == "weather_current_values":
-                kinds.append({h.kind for h in found if h.pid == reader.pid})
-            return found
-
-        monkeypatch.setattr(partitions_module, "lock_table", lock_table)
-        monkeypatch.setattr(partitions_module, "conflicting_lock_holders", holders)
         began = time.monotonic()
         with repository.engine.begin() as connection:
             lock_for_partition_ddl(connection, drop_foreign_keys=True, brief=True)
+            locked = connection.execute(text(
+                "SELECT relation::regclass::text FROM pg_locks "
+                "WHERE pid = pg_backend_pid() AND locktype = 'relation'"
+            )).scalars().all()
+            reader.go.set()
         waited = time.monotonic() - began
-    assert {WAITING_ON_US} in kinds, kinds
-    assert 0.4 <= waited < 3.5, waited
-    assert len(reader.errors) == 1 and is_lock_conflict(reader.errors[0]), reader.errors
+    assert "weather_current_values" not in locked
+    assert waited < 0.4, waited
+    assert reader.errors == []
 
 
 def test_an_overdue_day_gets_one_long_attempt_and_a_first_miss_does_not(

@@ -18,7 +18,7 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import create_engine, event, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from kortravelweather import repository as repository_module
 from kortravelweather.models import ForecastStyle, WeatherLocation, WeatherValue, kst_now
@@ -221,22 +221,17 @@ def test_projection_tie_on_known_at_breaks_bytewise_like_python() -> None:
     assert _pointer(repo) == "a-source"
 
 
-@pytest.mark.parametrize(
-    ("first", "second", "expected"),
-    [("B-source", "a-source", "a-source"), ("a-source", "B-source", None)],
-)
-def test_legacy_pointer_without_sort_key_compares_against_its_fact(
-    first: str, second: str, expected: str | None
-) -> None:
-    # A pointer written during a deploy carries no ``source_record_key``; the
-    # tie-break then reads it from the fact the pointer names.
+def test_a_pointer_cannot_lose_its_sort_key() -> None:
+    # 0052 filled the deploy-era NULL ``source_record_key``s from their facts and made the
+    # column NOT NULL, so the upsert no longer reads the fact to break a tie (ADR-109).
     repo = _repository("loc")
     _record_same_time(repo, "B-source", "a-source")
-    repo.ingest_batch(values=[_fact(first, hour=0)])
-    with repo.engine.begin() as connection:
+    repo.ingest_batch(values=[_fact("B-source", hour=0)])
+    with pytest.raises(IntegrityError), repo.engine.begin() as connection:
         connection.execute(text("UPDATE weather_current_values SET source_record_key = NULL"))
-    repo.ingest_batch(values=[_fact(second, hour=0)])
-    assert _pointer(repo) == expected
+    repo.ingest_batch(values=[_fact("a-source", hour=0)])
+    # bytewise: 'a' (0x61) > 'B' (0x42), same known_at -> the later key wins.
+    assert _pointer(repo) == "a-source"
 
 
 def test_ingest_gives_up_on_a_stuck_location_lock_instead_of_queueing(monkeypatch) -> None:

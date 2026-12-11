@@ -26,7 +26,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import Connection, Engine, text
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import OperationalError
 
 from .models import KST, kst_now
 from .partitions import (
@@ -37,7 +37,6 @@ from .partitions import (
     add_default_floor,
     ddl_lock_timeout_ms,
     default_partition_floor,
-    delete_dangling_projection_rows,
     detached_default_present,
     drop_detached_partition,
     drop_foreign_keys_into_facts,
@@ -448,11 +447,10 @@ def purge_report(engine: Engine, *, retention_days: int, log: Log, exact: bool) 
             report.update(rows=rows, expired_rows=expired)
             log(f"exact: {rows:,} rows, {expired:,} before the cutoff")
         log(
-            f"FK impact: {pointers:,} weather_current_values rows point before the cutoff "
-            "and are deleted first (the foreign key is ON DELETE RESTRICT); newer pointers "
-            "are untouched. "
-            "The swap drops that foreign key for the catalog change and re-validates it "
-            "afterwards under SHARE UPDATE EXCLUSIVE."
+            f"pointer impact: {pointers:,} weather_current_values rows point before the cutoff "
+            "and are deleted first, so no pointer is left without its fact; newer pointers "
+            "are untouched. (Before migration 0052 a foreign key enforced this and the swap "
+            "dropped and re-validated it; ADR-109 removed it.)"
         )
         if floor is None:
             log("no validated floor yet: run weather_values_forward_partitions.py first")
@@ -587,33 +585,29 @@ def purge_expired_rows(
     """Delete DEFAULT's rows dated before ``cutoff`` in short batches.
 
     The immutability trigger lets the DELETE through only inside these
-    transactions (``SET LOCAL``).  A projection row written to an expired
-    fact after the pointer pass makes a batch fail on the foreign key; the
-    pointers are cleared again and the batch redone.
+    transactions (``SET LOCAL``).  Pointers into the expired days are cleared
+    before and again after the facts go: without the pointer → fact foreign key
+    (migration 0052, ADR-109) nothing refuses a pointer written in between, so
+    the second pass removes it instead.
     """
     _delete_expired_pointers(engine, cutoff, log)
-    for _ in range(3):
-        try:
-            deleted = _walk_delete(
-                engine,
-                table=DEFAULT_PARTITION,
-                predicate=(
-                    "known_at < :cutoff AND NOT (" + SHORT_FORECAST_PREDICATE
-                    + " AND valid_at >= :short_cutoff)"
-                ),
-                params={"cutoff": cutoff, "short_cutoff": short_forecast_cutoff(kst_now())},
-                log=log,
-                batch_blocks=batch_blocks,
-                pause_seconds=pause_seconds,
-                start_block=start_block,
-                purge=True,
-            )
-            log(f"deleted {deleted:,} expired rows from {DEFAULT_PARTITION}")
-            return deleted
-        except IntegrityError:
-            log("a projection row points at an expired fact; clearing pointers and resuming")
-            _delete_expired_pointers(engine, cutoff, log)
-    raise RuntimeError("projection rows keep pointing at expired facts; is an ingest replaying?")
+    deleted = _walk_delete(
+        engine,
+        table=DEFAULT_PARTITION,
+        predicate=(
+            "known_at < :cutoff AND NOT (" + SHORT_FORECAST_PREDICATE
+            + " AND valid_at >= :short_cutoff)"
+        ),
+        params={"cutoff": cutoff, "short_cutoff": short_forecast_cutoff(kst_now())},
+        log=log,
+        batch_blocks=batch_blocks,
+        pause_seconds=pause_seconds,
+        start_block=start_block,
+        purge=True,
+    )
+    log(f"deleted {deleted:,} expired rows from {DEFAULT_PARTITION}")
+    _delete_expired_pointers(engine, cutoff, log)
+    return deleted
 
 
 #: Manual VACUUM is unthrottled by default; this caps its I/O so ingest keeps
@@ -640,14 +634,13 @@ def vacuum_default(engine: Engine, log: Log) -> None:
 
 
 def _validate_foreign_keys(engine: Engine, log: Log) -> None:
+    """Validate any foreign key into the facts the swap re-added ``NOT VALID``.
+
+    0052 뒤에는 fact를 참조하는 FK가 없어 할 일이 없다(ADR-109). 옛 schema에서 위반이 나면
+    그대로 실패한다 — 그 schema의 정리 경로(포인터 먼저 삭제)를 따르지 않았다는 뜻이다.
+    """
     started = time.monotonic()
-    try:
-        validated = _with_lock_retries(engine, validate_foreign_keys_into_facts, log)
-    except IntegrityError:
-        with engine.begin() as connection:
-            removed = delete_dangling_projection_rows(connection)
-        log(f"removed {removed:,} projection rows pointing at dropped facts")
-        validated = _with_lock_retries(engine, validate_foreign_keys_into_facts, log)
+    validated = _with_lock_retries(engine, validate_foreign_keys_into_facts, log)
     log(f"validated {validated} in {time.monotonic() - started:.1f}s")
 
 

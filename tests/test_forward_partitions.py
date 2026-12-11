@@ -221,7 +221,9 @@ def test_partition_ddl_gives_way_to_an_ingest_instead_of_deadlocking(monkeypatch
 
     writer = repository.engine.connect()
     writer_tx = writer.begin()
-    writer.execute(text("LOCK TABLE weather_current_values IN ROW EXCLUSIVE MODE"))
+    # 0052 뒤 partition DDL은 포인터 표를 잠그지 않는다(ADR-109). 수집이 쥐는 fact 표 쪽
+    # lock(원천 기록 ROW EXCLUSIVE)으로 같은 물러남을 확인한다.
+    writer.execute(text("LOCK TABLE weather_source_records IN ROW EXCLUSIVE MODE"))
     try:
         with pytest.raises(OperationalError) as caught:
             repository._partition_ddl(create)
@@ -505,8 +507,8 @@ def test_the_lock_wait_outlasts_the_deadlock_check(monkeypatch) -> None:
     command.upgrade(Config("alembic.ini"), "head")
 
 
-def test_dropping_a_partition_keeps_the_projection_foreign_key_valid(monkeypatch) -> None:
-    """H1: the foreign key is dropped around the detach and validated after."""
+def test_dropping_a_partition_needs_no_projection_foreign_key(monkeypatch) -> None:
+    """0052 뒤 포인터 표는 fact를 FK로 참조하지 않는다 — detach는 그 표를 검사·잠그지 않는다."""
     from kortravelweather.partitions import ensure_partitions
 
     repository = _fresh_database(monkeypatch, "head")
@@ -523,7 +525,7 @@ def test_dropping_a_partition_keeps_the_projection_foreign_key_valid(monkeypatch
                 "AND confrelid = 'weather_values'::regclass"
             )
         ).all()
-    assert rows and all(valid for _, valid in rows), rows
+    assert rows == [], rows
 
 
 def test_a_replayed_expired_source_is_skipped_not_fatal(monkeypatch) -> None:

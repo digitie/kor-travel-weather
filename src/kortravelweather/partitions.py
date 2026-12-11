@@ -409,10 +409,19 @@ def lock_for_partition_ddl(
     for table in referenced_tables(connection):
         lock_table(connection, table, "SHARE ROW EXCLUSIVE", brief=brief)
     lock_table(connection, VALUES_TABLE, "ACCESS EXCLUSIVE", brief=brief)
-    has_projection = connection.execute(
-        text("SELECT to_regclass('weather_current_values') IS NOT NULL")
+    # 포인터 표가 fact를 FK로 참조할 때만 그 표가 partition DDL에 끼어든다(FK trigger 복제·
+    # 제거). 0052가 그 FK를 지웠으므로(ADR-109) 지금 schema에서는 포인터 표를 잠그지 않는다 —
+    # 수집·지도 읽기와 야간 보존이 이 표에서 서로 기다리지 않는다. 0052 전 schema(옛 migration
+    # 시험·되돌린 DB)는 예전처럼 잠근다.
+    has_projection_key = connection.execute(
+        text(
+            "SELECT count(*) > 0 FROM pg_constraint WHERE contype = 'f' "
+            "AND conrelid = to_regclass('weather_current_values') "
+            "AND confrelid = to_regclass(:t)"
+        ),
+        {"t": VALUES_TABLE},
     ).scalar_one()
-    if has_projection:
+    if has_projection_key:
         mode = "ACCESS EXCLUSIVE" if drop_foreign_keys else "SHARE ROW EXCLUSIVE"
         lock_table(connection, "weather_current_values", mode, brief=brief)
 
@@ -903,7 +912,7 @@ def validate_foreign_keys_into_facts(connection: Connection) -> list[str]:
     ``VALIDATE CONSTRAINT`` takes SHARE UPDATE EXCLUSIVE on the referencing
     table and ROW SHARE on the fact table: readers and writers carry on while
     it reads the projection once.  Raises the foreign-key violation if a row
-    points at a fact that is gone (see ``delete_dangling_projection_rows``).
+    points at a fact that is gone.
     """
     connection.execute(text(f"SET LOCAL lock_timeout = '{ddl_lock_timeout_ms(connection)}ms'"))
     connection.execute(text(f"SET LOCAL statement_timeout = '{VALIDATE_STATEMENT_TIMEOUT}'"))
@@ -912,24 +921,6 @@ def validate_foreign_keys_into_facts(connection: Connection) -> list[str]:
         connection.execute(text(f"ALTER TABLE {table} VALIDATE CONSTRAINT {name}"))
         validated.append(name)
     return validated
-
-
-def delete_dangling_projection_rows(connection: Connection) -> int:
-    """Delete projection rows whose fact is gone, so the foreign key validates.
-
-    Only reachable when a pointer to an expiring fact was written between the
-    pointer delete and the drop; a plain DELETE, so writers carry on.
-    """
-    return int(
-        connection.execute(
-            text(
-                "DELETE FROM weather_current_values c WHERE NOT EXISTS ("
-                f"  SELECT 1 FROM {VALUES_TABLE} v "
-                "  WHERE v.value_id = c.value_id AND v.known_at = c.known_at)"
-            )
-        ).rowcount
-        or 0
-    )
 
 
 def forward_partition_days(connection: Connection, *, today: date) -> int | None:

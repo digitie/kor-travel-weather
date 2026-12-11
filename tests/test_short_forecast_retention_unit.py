@@ -88,8 +88,9 @@ _TIDS = itertools.count(1)
 
 
 def row(value_id, known_at, valid_at, relation=16384):
-    """실제 후보 SQL의 열 순서: value_id, known_at, valid_at, tableoid, ctid::text."""
-    return (value_id, known_at, valid_at, relation, f"(0,{next(_TIDS)})")
+    """실제 후보 SQL의 열 순서: value_id, known_at, valid_at, tableoid, ctid::text, location_id,
+    metric_key, target_at(뒤 셋은 포인터 기본키의 나머지, 0052)."""
+    return (value_id, known_at, valid_at, relation, f"(0,{next(_TIDS)})", "loc", "TMP", valid_at)
 
 
 class Session:
@@ -107,6 +108,10 @@ class Session:
     def execute(self, statement, params=None):
         sql = str(statement.compile(dialect=postgresql.dialect()))
         self.statements.append((sql, params, statement))
+        if "current_setting" in sql:
+            # ``guc.settings_ms``: 시험이 흉내 내는 값은 예전 ``pg_settings`` 조회 자리에서 준다.
+            value = self.scalar("SELECT setting::bigint FROM pg_settings")
+            return SimpleNamespace(all=lambda: [("statement_timeout", value)])
         if sql.startswith("SELECT value_id"):
             if self.select_error is not None:
                 raise self.select_error
@@ -161,8 +166,12 @@ def test_exact_pair_deletes_pointers_before_facts_and_keeps_source(monkeypatch):
     statements = [item for item in session.statements if item[0].startswith("DELETE")]
     sql = [item[0] for item in session.statements]
     assert statements[0][0].startswith("DELETE FROM weather_current_values ")
-    assert "known_at = expired_short_keys.known_at" in statements[0][0]
-    assert "value_id = expired_short_keys.value_id" in statements[0][0]
+    # 포인터는 기본키(논리 지점)로 찾고 바로 그 판일 때만 지운다(0052, ADR-109).
+    assert "cv.known_at = k.known_at" in statements[0][0]
+    assert "cv.value_id = k.value_id" in statements[0][0]
+    assert "cv.location_id = k.location_id" in statements[0][0]
+    assert statements[0][1]["value_ids"] == ["same", "same"]
+    assert statements[0][1]["target_ats"] == [expired, expired]
     # fact는 잠근 행의 물리 위치로 partition마다 지우며, PK를 다시 찾지 않는다.
     fact_deletes = statements[1:]
     assert [params["relation"] for _, params, _ in fact_deletes] == [16384, 7]
@@ -409,7 +418,10 @@ def test_manual_default_delete_keeps_future_fact_and_exact_pointer(monkeypatch):
     calls = []
     monkeypatch.setattr(default, "_walk_delete", lambda engine, **kwargs: calls.append(kwargs) or 0)
     default.purge_expired_rows(None, cutoff=NOW, log=lambda _: None)
-    assert len(calls) == 2
+    # 포인터 → fact → 포인터: 사이에 쓰인 포인터는 FK가 없으니(0052) 두 번째 포인터 단계가 지운다.
+    assert len(calls) == 3
+    assert calls[2]["table"] == calls[0]["table"] == "weather_current_values"
+    assert calls[2]["predicate"] == calls[0]["predicate"]
     assert "wv.known_at = weather_current_values.known_at" in calls[0]["predicate"]
     assert "wv.value_id = weather_current_values.value_id" in calls[0]["predicate"]
     assert "wv.valid_at >= :short_cutoff" in calls[0]["predicate"]

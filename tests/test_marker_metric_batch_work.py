@@ -199,7 +199,10 @@ def test_sixty_location_kind_batches_preserve_provider_and_alert_results(
                     # 필터만 쓰는 길) 선택 제공처마다 위치의 그 종류 slice를 읽는다 — 제공처 하나에
                     # 60 × 6 metric × 80 시각 = 28,800행(둘이면 57,600행)이 상한이다. 다른 종류·
                     # 다른 위치의 행은 읽지 않는다.
-                    bound = 360 if provider is None else 60 * 6 * 80 * len(provider)
+                    # 0052(ADR-109) 뒤 색인은 대상 시각까지라 Incremental Sort가 같은 대상
+                    # 시각 묶음을 끝까지 읽고 다음 묶음 첫 행 하나를 더 본다 — 대표 하나당
+                    # 2행(720행)이 상한이다.
+                    bound = 720 if provider is None else 60 * 6 * 80 * len(provider)
                     assert scans and examined <= bound, (kind, provider, mode, examined)
                     # 제공처 둘의 상한(57,600)은 fixture 표 전체와 같아 상한만으로는 전체 훑기를
                     # 못 잡는다. 포인터 표 접근이 색인 경로인지 따로 본다(enable_seqscan은 켠 채).

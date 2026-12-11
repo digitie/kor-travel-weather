@@ -41,6 +41,21 @@ KMA 단기예보의 미래·최근6시간 값은 원 fact가 없고 원 clock이
 collected_at/issued_at/valid_at/payload/lineage는 불변이다. 정상 DEFAULT 첫 입장과
 이미 보유한 최초 복합키는 유지한다. 자세한 예외는 [ADR-072](../adr/072-weather-bitemporal.md)를 따른다.
 
+## 현재값 포인터 (`weather_current_values`, 0052)
+
+논리 지점(위치·제공처·dataset·domain·형식·metric·대상 시각)마다 최신 fact revision 하나를 가리킨다.
+기본키가 그 논리 지점이고, 가리키는 판은 `value_id`·`known_at`·`source_record_key` 세 열이다. 수집은 fact를
+쓴 같은 transaction에서 compare-and-set upsert로 포인터를 더 새 판으로만 옮긴다(같은 판이나 옛 판은 쓰지 않는다).
+
+- 세 열은 어떤 색인에도 없다. 그래서 포인터 이동은 HOT update이고 색인에 쓰지 않는다. 표는 fillfactor 50이다.
+- 포인터는 fact를 FK로 참조하지 않는다. 가리키는 fact가 있다는 것은 수집(fact 먼저)·단기예보 정리(포인터
+  먼저 삭제)·야간 정리(partition을 떼기 전 만료 포인터 삭제, fact 없는 단기예보 포인터 삭제)가 지킨다. 읽기는
+  fact가 없는 포인터를 뺀다.
+  [ADR-109](../adr/109-current-pointer-hot.md).
+- 읽기 색인(위치·선호·대상 시각, 마커 두 개, 특보, 위치·대상 시각)은 대상 시각까지다. revision 동률 깨기는
+  Incremental Sort가 한다.
+- 야간 포인터 정리는 heap을 TID 범위 batch로 한 번 훑는다(`docs/architecture/write-path-bounds.md` L4).
+
 ## 좌표 기반 파생 주소
 
 `0021_reverse_addresses`에서 `reverse_address_entries`와 `reverse_address_control`을 추가한다.

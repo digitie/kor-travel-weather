@@ -5,7 +5,7 @@
 
 | # | 위치 | 전 | 후 |
 | --- | --- | --- | --- |
-| L4 | `purge_expired_history` 포인터·원천 정리 | 상한 없는 단일 DELETE 두 문장 | keyset batch 1,000행(포인터 `(known_at, value_id)` 색인, 원천 기본키), batch마다 commit·문장 10초·lock 1초. 원천은 실행당 1,800초 예산과 다음 실행 이어 읽기 — 운영 job은 2026-11-30부터 원천 단계를 건너뛴다 |
+| L4 | `purge_expired_history` 포인터·원천 정리 | 상한 없는 단일 DELETE 두 문장 | 포인터는 heap page 2,048개 TID 범위 batch(0052 전 `(known_at, value_id)` 색인 keyset 1,000행), 원천은 기본키 keyset batch 1,000행, batch마다 commit·문장 10초·lock 1초. 원천은 실행당 1,800초 예산과 다음 실행 이어 읽기 — 운영 job은 2026-11-30부터 원천 단계를 건너뛴다 |
 | L5 | 수집 writer transaction | lock 대기 상한만 | 문장 300초·문장 사이 유휴 60초를 그 transaction에만 |
 | L6 | 재수집 판정 조회 | 원천 원문 payload(최대 8MiB)까지 읽어 identity map에 보관 | `defer(SourceRecordRow.payload)` |
 | L7 | `alembic/env.py` | migration 기본 `lock_timeout` 없음 | 연결 시작 옵션 `-c lock_timeout=5s`, migration 자신의 설정이 우선 |
@@ -14,11 +14,13 @@
 
 `purge_expired_history`의 두 DELETE를 같은 틀(`_run_history_purge_batches`)로 나눈다.
 
-- **현재값 포인터**(`pointer_purge_sql`): `known_at < cutoff`인 포인터를 `(known_at, value_id)`
-  순서(`ix_weather_current_values_known_at_value`, migration 0045)로 1,000개 후보로 고르고, 그중
-  보존할 단기예보(최근 6시간·미래 `valid_at`)를 가리키지 않는 것만 지운다. 다음 batch는 마지막 후보의
-  `(known_at, value_id)` 뒤에서 시작한다(같은 수집 batch의 포인터는 `known_at`이 같아 `value_id`로
-  동률을 끊는다).
+- **현재값 포인터**(`pointer_purge_sql`): heap page `POINTER_PURGE_BATCH_BLOCKS`(2,048)개 범위마다
+  TID 범위 읽기로 `known_at < cutoff`인 포인터 중 보존할 단기예보(최근 6시간·미래 `valid_at`)를 가리키지
+  않는 것과, 대상 시각이 단기예보 보존 밖인데 fact가 없는 단기예보 포인터(ADR-109의 경합 창)를 지운다. 다음 batch는 다음 page 범위이고, 표 끝(batch마다 다시 읽는 page 수)에 닿으면 끝이다.
+  0052 전에는 `(known_at, value_id)` 색인(0045) keyset으로 만료 포인터만 읽었지만, 그 색인이 포인터
+  이동을 HOT이 못 되게 해 0052가 지웠다([ADR-109](../adr/109-current-pointer-hot.md)). 밤마다 heap을
+  한 번(운영 약 5 GB, page당 순차 읽기) 읽는 비용과 맞바꿨다. 아래 "keyset 순서"의 포인터 항목은 그
+  이전 기록이다.
 - **원천 기록**(`source_purge_sql`): `fetched_at < cutoff`인 원천을 `source_record_key`(기본키) 순서로
   1,000개 후보로 고르고, 기존 `PURGE_SOURCE_RECORDS_SQL`(fact·run 연결·특보 인용 세 `NOT EXISTS`)과
   떼어 두고 아직 못 지운 표의 인용 조건을 만족하는 것만 지운다. 그 표 목록은 batch마다 advisory lock
@@ -78,8 +80,8 @@ run 연결 보존 정책이 생겨 다시 켜면 그 위치에서 이어 읽는�
 몇 초 뒤 다시 들어갈 수 있다. 그래도 지면 앞 batch의 commit은 그대로 두고 그 단계를 멈춘다.
 
 - 포인터: `pointers_deferred`. 이번 실행은 **만료 일자를 떼지 않는다.** 남은 포인터가 가리키는 fact를
-  떼어 내면 FK 검증이 그 포인터를 상한 없는 DELETE(`delete_dangling_projection_rows`)로 지우게 되기
-  때문이다. 그 날들은 할 일을 못 한 것으로 표시되고(`partitions_deferred`) 다음 밤에도 못 하면
+  떼어 내면 그 포인터가 fact 없이 남기 때문이다(0052 전에는 FK 검증이 그 포인터를 상한 없는 DELETE로
+  지웠다. 지금은 FK가 없고 쓰는 쪽이 이 순서를 지킨다, ADR-109). 그 날들은 할 일을 못 한 것으로 표시되고(`partitions_deferred`) 다음 밤에도 못 하면
   overdue → `partial`/`failed`다. 이미 떼어 둔 표의 DROP은 계속한다. `failed`의 Failure 설명에 포인터
   연기가 원인이었음을 덧붙인다. 포인터 표는 실행마다 처음부터 읽는다(만료 일자를 떼기 전에 끝까지
   해야 하므로).
