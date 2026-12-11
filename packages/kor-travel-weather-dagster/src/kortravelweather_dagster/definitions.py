@@ -12,7 +12,6 @@ from typing import Any
 
 from dagster import (
     AssetExecutionContext,
-    AssetMaterialization,
     AssetObservation,
     DefaultScheduleStatus,
     Definitions,
@@ -44,17 +43,6 @@ from kortravelweather.providers.krforest import KRFOREST_MOUNTAIN_DATASET, KRFOR
 from kortravelweather.providers.krforest_dust import KRFOREST_DUST_DATASET
 from kortravelweather.providers.sampling import spatially_even_subset
 from kortravelweather.repository import SyncRunAlreadyActive, WeatherRepository
-from kortravelweather.retention import (
-    NO_PROGRESS_ALERT_RUNS,
-    RESUME_METADATA_KEYS,
-    backlog_stalled,
-    lag_stall_runs,
-    made_progress,
-    no_progress_runs,
-    resume_position,
-    run_short_forecast_retention,
-    short_forecast_cutoff,
-)
 from kortravelweather.settings import WeatherSettings
 from kortravelweather.sync_freshness import SKIP_CREDENTIAL_MISSING, SKIP_MID_TARGETS_MISSING
 
@@ -990,8 +978,6 @@ def _job_policy(job_name: str) -> RecoveryPolicy:
         seconds = 300
     if job_name == "address_refresh_job":
         seconds = 120
-    if job_name == "weather_short_forecast_retention_job":
-        seconds = 300
     if job_name == weather_export_prebuild_job.name:
         # 사전 구성 job의 상한·태그는 그 모듈이 정한다(job 정의의 tags와 같은 객체).
         return prebuild_policy()
@@ -1766,148 +1752,6 @@ def weather_retention_purge(context: AssetExecutionContext) -> dict[str, object]
     return result
 
 
-@asset(
-    name="weather_short_forecast_retention",
-    required_resource_keys={"weather_repository"},
-    description="단기예보의 지난 대상시각6시간 밖을 유한 batch로 정리한다.",
-)
-def weather_short_forecast_retention(context: AssetExecutionContext) -> dict[str, object]:
-    repository = context.resources.weather_repository.create_repository()
-
-    def log_progress(progress: dict[str, object]) -> None:
-        if progress["phase"] == "BATCH_COMMITTED":
-            # Python INFO 로그가 차단되어도 다음 SQL 예외 전에 확정 숫자를 영속화한다.
-            context.log_event(AssetObservation(
-                asset_key=context.asset_key,
-                metadata={
-                    key: progress[key] for key in (
-                        "phase", "operation_id", "batches", "matched_in_batches",
-                        "facts_deleted", "pointers_deleted", "remaining", "elapsed_seconds",
-                    )
-                },
-            ))
-            context.log.info(
-                "단기예보 정리 BATCH_COMMITTED operation_id=%s batches=%s "
-                "facts_deleted=%s pointers_deleted=%s remaining=%s elapsed_seconds=%s",
-                progress["operation_id"], progress["batches"], progress["facts_deleted"],
-                progress["pointers_deleted"], progress["remaining"], progress["elapsed_seconds"],
-            )
-
-    now = kst_now()
-    cutoff = short_forecast_cutoff(now)
-    database = getattr(getattr(getattr(repository, "engine", None), "url", None), "database", None)
-    previous = _short_retention_previous_metadata(context)
-    decision = resume_position(previous, cutoff=cutoff, database=database, now=now)
-    try:
-        result = run_short_forecast_retention(
-            repository, cutoff=cutoff, dry_run=False, on_progress=log_progress,
-            budget_seconds=WeatherSettings().short_forecast_retention_budget_seconds,
-            after=decision.after, fallback=decision.fallback, database=database,
-            head_scan_at=decision.head_scan_at, now=now,
-        )
-    finally:
-        repository.engine.dispose()
-    if decision.discarded is not None and result.get("resume_discarded") is None:
-        result["resume_discarded"] = decision.discarded
-    # 정책·DB·시계가 달라 위치를 버렸으면 앞 지연·연속 횟수도 같은 기준이 아니므로 새로 센다.
-    baseline = {} if result.get("resume_discarded") in _UNTRUSTED_HISTORY else previous
-    result["lag_stall_runs"] = lag_stall_runs(baseline, result)
-    result[_NO_PROGRESS_KEY] = no_progress_runs(_previous_no_progress_runs(previous), result)
-    if not made_progress(result):
-        # 진척이 없으면 다음 실행의 출발점(이어 읽을 위치·머리 훑기 시각·지연 기준)을 앞 실행의
-        # 것 그대로 넘긴다. 이 실행의 materialization이 위치를 비우면(주기 머리 훑기 중 연기)
-        # 다음 실행이 저장 위치 없이 머리부터 다시 훑어 같은 timeout을 반복한다.
-        result.update({key: baseline[key] for key in _CARRIED_ON_NO_PROGRESS if key in baseline})
-    context.add_output_metadata(result)
-    if not made_progress(result):
-        # 진척 0(연기·잠금/timeout·머리 탐색 실패). 연속 횟수는 이 실행의 materialization에 남는다.
-        if result[_NO_PROGRESS_KEY] >= NO_PROGRESS_ALERT_RUNS:
-            # raise 뒤 STEP_OUTPUT이 없어도 Failure 이벤트 자체에 결과 metadata를 남긴다.
-            raise Failure(
-                description=(
-                    f"단기예보 정리가 {result[_NO_PROGRESS_KEY]}회 연속 진척 없이 끝났습니다."
-                ),
-                metadata=result,
-            )
-        if not backlog_stalled(result):
-            context.log.warning(
-                "단기예보 정리 연기 status=%s deferred_reason=%s error_class=%s "
-                "no_progress_runs=%s (연속 %s회부터 실패)",
-                result["status"], result.get("deferred_reason"), result.get("error_class"),
-                result[_NO_PROGRESS_KEY], NO_PROGRESS_ALERT_RUNS,
-            )
-            _record_collection_outcome(context, "deferred")
-            return result
-        # 정체 중의 진척 0은 연기 경고로 두지 않고 아래 정체 실패로 보낸다. 진척 없는 실행은 앞
-        # 실행의 지연 기준(lag_stall_runs)을 그대로 넘겨받으므로, 정체는 지연이 실제로 줄 때까지
-        # 풀리지 않는다. 일별 정리와의 lock 양보도 무진척 횟수로는 세지 않지만 정체 실패는 그대로다.
-    if backlog_stalled(result):
-        # backlog가 24시간 넘게 뒤처진 채 연속으로 줄지 않는다(이번 실행은 지운 행이 있거나
-        # 진척 0이다). 다음 실행이 위치와 연속 횟수를 이어받도록 materialization을 먼저 남기고
-        # 실패로 알린다.
-        context.log_event(AssetMaterialization(asset_key=context.asset_key, metadata=result))
-        description = (
-            "단기예보 정리 backlog가 24시간 넘게 뒤처진 채 "
-            f"{result['lag_stall_runs']}회 연속 줄지 않았습니다."
-        )
-        if not made_progress(result):
-            description += (
-                " 이번 실행도 진척 없이 끝났습니다"
-                f"(deferred_reason={result.get('deferred_reason')})."
-            )
-        raise Failure(description=description, metadata=result)
-    if result["status"] != "complete_snapshot":
-        # 지운 행이 있으면 성공이다(뒤처져도 줄고 있으면 따라잡는 중). 남은 backlog는
-        # 다음 실행이 위치에서 이어 정리한다.
-        context.log.warning(
-            "단기예보 정리 backlog 남음 status=%s facts_deleted=%s backlog_lag_seconds=%s "
-            "lag_stall_runs=%s error_class=%s",
-            result["status"], result["facts_deleted"], result.get("backlog_lag_seconds"),
-            result["lag_stall_runs"], result.get("error_class"),
-        )
-    return result
-
-
-_NO_PROGRESS_KEY = "no_progress_runs"
-#: 진척 없는 실행이 앞 실행에서 그대로 넘기는 metadata
-#: (``resume_position``·``lag_stall_runs``의 입력).
-_CARRIED_ON_NO_PROGRESS = (
-    *RESUME_METADATA_KEYS, "resume_policy", "resume_database", "head_scan_at",
-    "backlog_lag_seconds", "lag_stall_runs",
-)
-
-
-def _previous_no_progress_runs(previous: Mapping[str, object]) -> int:
-    """앞 실행 materialization이 남긴 연속 무진척 횟수. 없거나 이상하면 0.
-
-    진척 없는 실행도 materialization을 남기므로(출발점은 앞 실행 것 그대로) 횟수가 이어진다.
-    실패로 끝난 실행은 materialization이 없어 다음 실행도 같은 횟수에서 다시 센다.
-    """
-    count = previous.get(_NO_PROGRESS_KEY)
-    return count if isinstance(count, int) and not isinstance(count, bool) and count > 0 else 0
-
-
-#: 앞 실행의 지연 기준을 이어 쓰지 않는 위치 폐기 사유(주기 머리 훑기는 같은 기준이라 제외).
-_UNTRUSTED_HISTORY = frozenset({"policy_changed", "database_changed", "ahead_of_cutoff"})
-
-
-def _short_retention_previous_metadata(context: AssetExecutionContext) -> dict[str, object]:
-    """앞 실행이 materialization metadata에 남긴 위치·정책·DB·머리 훑기 기록.
-
-    기록은 ``resume_position``이 검사한다. 없으면 빈 dict이고 첫 선택이 인덱스 머리부터 시작한다.
-    """
-    instance = getattr(context, "instance", None)
-    if instance is None:
-        return {}
-    event = instance.get_latest_materialization_event(context.asset_key)
-    materialization = event.asset_materialization if event is not None else None
-    if materialization is None:
-        return {}
-    return {
-        key: getattr(value, "value", value) for key, value in materialization.metadata.items()
-    }
-
-
 #: Dagster ``QueuedRunCoordinatorDaemon``의 dequeue 순서 tag(정수 문자열, 클수록 먼저, 없으면
 #: 0, 같은 값은 FIFO). 공용 Dagster(odroid: transport·weather·geo가 instance queue 하나를
 #: 나눠 쓴다)에서는 instance 전체의 순서라 다른 테넌트와 같은 척도로 비교된다.
@@ -1953,7 +1797,6 @@ JOB_PRIORITIES: Mapping[str, int] = MappingProxyType({
     },
     # 0 — 정리: 일별 보존(01:45), 단기예보 정리(10분 주기지만 수집이 아닌 정리).
     "weather_retention_job": PRIORITY_BATCH,
-    "weather_short_forecast_retention_job": PRIORITY_BATCH,
     # 0 — export 일괄 퇴역·artifact GC(매시 :52지만 정리). tag는 export_maintenance가 job 정의에
     # 직접 단다(이 모듈을 import할 수 없다) — 이 값과의 일치는 시험이 본다.
     weather_export_maintenance_job.name: PRIORITY_BATCH,
@@ -2006,7 +1849,6 @@ _ASSETS = [
     krforest_dust_sync,
     krex_restarea_sync,
     weather_retention_purge,
-    weather_short_forecast_retention,
 ]
 
 _unresolved_kma_ultra_short_nowcast_job = define_asset_job(
@@ -2056,11 +1898,6 @@ _unresolved_retention_job = define_asset_job(
     "weather_retention_job",
     selection=[weather_retention_purge],
     tags=_job_tags("weather_retention_job"),
-)
-_unresolved_short_retention_job = define_asset_job(
-    "weather_short_forecast_retention_job",
-    selection=[weather_short_forecast_retention],
-    tags=_job_tags("weather_short_forecast_retention_job"),
 )
 _unresolved_regional_jobs = {
     collection.job_name: define_asset_job(
@@ -2123,7 +1960,6 @@ external_weather_jobs = {
     key: _resolve_job(unresolved) for key, unresolved in _unresolved_external_jobs.items()
 }
 weather_retention_job = _resolve_job(_unresolved_retention_job)
-weather_short_forecast_retention_job = _resolve_job(_unresolved_short_retention_job)
 regional_weather_jobs = {
     name: _resolve_job(unresolved) for name, unresolved in _unresolved_regional_jobs.items()
 }
@@ -2328,15 +2164,6 @@ missed_tick_catch_up_schedules = [
 ]
 
 
-short_forecast_retention_schedule = _weather_schedule(
-    name="short_forecast_retention_every_ten_minutes",
-    cron_schedule="*/10 * * * *",
-    job=weather_short_forecast_retention_job,
-    execution_timezone="Asia/Seoul",
-    default_status=DefaultScheduleStatus.RUNNING,
-)
-
-
 _COLLECTION_JOBS = [
     kma_ultra_short_nowcast_job,
     kma_ultra_short_forecast_job,
@@ -2348,7 +2175,6 @@ _COLLECTION_JOBS = [
     *external_weather_jobs.values(),
     *regional_weather_jobs.values(),
     weather_retention_job,
-    weather_short_forecast_retention_job,
 ]
 
 
@@ -2370,7 +2196,6 @@ defs = Definitions(
         *external_weather_schedules,
         *regional_weather_schedules,
         daily_weather_retention_schedule,
-        short_forecast_retention_schedule,
         weather_export_maintenance_schedule,
         *missed_tick_catch_up_schedules,
     ],

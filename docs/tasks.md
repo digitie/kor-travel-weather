@@ -1,11 +1,19 @@
+## 2026-12-11 — weather DB 상위 문장(재입장 조회·단기예보 행 정리·fact 색인·일별 요약), 배포 대기
+
+- `W-DB-HOTSPOTS-DEPLOY-20261211`: drain 창에서 migrate 0054(fact 부모 색인 생성 — 파티션 8개 × 단기예보 약 350만 행,
+  fact 쓰기를 그동안 막는다)·0055(일별 요약 기본키 재작성, 짧다). 배포 뒤 Dagster의 `weather_short_forecast_retention_job`
+  schedule 상태가 사라졌는지, `pg_stat_statements`의 `retained_short_first_keys` 평균(6.3초 기준)·요약 reader 평균
+  (143 ms 기준)·`COPY weather_values` 평균(333 ms 기준)을 다시 잰다.
+- `W-EXISTING-FACTS-JOIN-20261211`(조사): 수집의 재수집 확인(`_existing_facts_session`, `VALUES` pair join + known_at
+  범위)이 운영 16만 번 × 평균 222~309 ms = 약 42,000초로 상위다. 계획(파티션 수·join 방식)부터 본다.
+- `W-MARKER-LOOKUP-INDEX-20261211`(결정 필요): fact `ix_weather_values_marker_lookup`(파티션마다 약 300 MB)은
+  `kinds` 없는 마커 fallback(운영 24일 35번)만 읽는다. 그 경로를 포인터 표로 옮기면 지울 수 있다.
+
 ## 2026-12-11 — 포인터 표 HOT 모양(0052, ADR-109) 배포·후속
 
 - `W-CURRENT-HOT-DEPLOY-20261211`: 1시간 drain 창에서 one-shot migrate 0052·0053(`docs/runbooks/current-values-bloat.md` "0052·0053 배포").
   확인: 다음 단기예보 run 뒤 `pg_stat_user_tables` HOT 비율 대부분, 포인터 upsert `mean_exec_time`(533 ms 기준),
   `kma_short_forecast_job` 시간이 발표 간격(3시간) 안.
-- `W-SHORT-READMIT-PROBE-20261211`(다음 PR): `_readmit_retained_short_session`의 `value_id IN (...)` 조회가 known_at
-  범위 없이 모든 파티션 기본키를 읽는다(운영 8,805번, 평균 6.3초, 최대 77초, 결과 0행). 원천 `fetched_at` 하한 등으로
-  파티션을 줄인다.
 - `W-SHARED-WAL-CONFIG-20261211`(소유자 결정, docker-manager 소관): 공용 인스턴스 WAL 설정. 11-17~ 24일 동안 cluster WAL
   2.46 TB 중 포인터 upsert가 923 GB(FPI 1억 7,800만)였고 checkpoint의 약 40%가 `max_wal_size`(2 GB)로 강제됐다.
   `wal_compression` off. `max_wal_size` 8~16 GB·`wal_compression=lz4`를 검토한다. 0052 뒤 WAL 양을 다시 재고 정한다.

@@ -52,8 +52,7 @@ def test_each_three_hourly_or_slower_regular_schedule_gets_one_catch_up_schedule
         assert catch_up.regular_cron == regular.cron_schedule, name
     # 매시·더 잦은 schedule은 보충하지 않는다(다음 tick이 한 시간 안에 온다).
     for name in ("hourly_kma_ultra_short_forecast", "hourly_kma_ultra_short_nowcast",
-                 "hourly_weather_export_maintenance", "regional_alert_events_every_five_minutes",
-                 "short_forecast_retention_every_ten_minutes"):
+                 "hourly_weather_export_maintenance", "regional_alert_events_every_five_minutes"):
         assert f"{name}{CATCH_UP_SUFFIX}" not in schedules, name
 
 

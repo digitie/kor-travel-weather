@@ -1,21 +1,14 @@
-"""소유 PostgreSQL의 TEMP 파티션으로 정리 계획·상속·조회 예산을 검증한다."""
+"""소유 PostgreSQL의 TEMP 파티션으로 단기예보 보존 검사의 색인·조회 예산을 검증한다."""
 
 import importlib.util
 from pathlib import Path
 
 import pytest
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 from sqlalchemy import create_engine, text
-from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateIndex
 
 from kortravelweather.repository import WeatherRepository, WeatherValueRow
-from kortravelweather.retention import (
-    SHORT_FORECAST_CANDIDATES_AFTER_SQL,
-    SHORT_FORECAST_CANDIDATES_SQL,
-    SHORT_FORECAST_PREDICATE,
-)
+from kortravelweather.retention import SHORT_FORECAST_PREDICATE
 
 
 @pytest.mark.parametrize("original", ["0", "60s", "2s", "50ms"])
@@ -43,17 +36,20 @@ def _nodes(node):
     return [node, *(item for child in node.get("Plans", []) for item in _nodes(child))]
 
 
-def test_retention_index_plan_migration_and_future_leaf(weather_test_database_url):
-    path = Path("alembic/versions/0020_short_forecast_retention_index.py")
-    spec = importlib.util.spec_from_file_location("retention_index_migration", path)
+def test_partition_guard_reads_the_narrow_valid_at_index(weather_test_database_url):
+    """야간 partition 보존 검사(EXISTS)는 좁은 부분 색인 ``(valid_at)``을 읽는다(ADR-110, 0054)."""
+    path = Path("alembic/versions/0054_fact_index_trim.py")
+    spec = importlib.util.spec_from_file_location("fact_index_trim_migration", path)
     revision = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(revision)
     index = next(index for index in WeatherValueRow.__table__.indexes
-                 if index.name == revision.INDEX)
+                 if index.name == revision.NEW_INDEX)
     assert str(index.dialect_options["postgresql"]["where"]) == SHORT_FORECAST_PREDICATE
     assert revision.PREDICATE == SHORT_FORECAST_PREDICATE
-    compiled = str(CreateIndex(index).compile(dialect=postgresql.dialect()))
-    assert "(valid_at, known_at, value_id)" in compiled
+    assert [column.name for column in index.columns] == ["valid_at"]
+    names = {index.name for index in WeatherValueRow.__table__.indexes}
+    assert revision.OLD_RETENTION_INDEX not in names
+    assert revision.LOCATION_TIME_INDEX not in names
     engine = create_engine(weather_test_database_url)
     try:
         with engine.begin() as connection:
@@ -65,67 +61,30 @@ def test_retention_index_plan_migration_and_future_leaf(weather_test_database_ur
                 "PARTITION BY RANGE(known_at)"
             ))
             connection.execute(text(
-                "CREATE TEMP TABLE retention_leaf PARTITION OF weather_values "
+                "CREATE TEMP TABLE weather_values_20400101 PARTITION OF weather_values "
                 "FOR VALUES FROM ('2040-01-01') TO ('2040-01-02')"
             ))
             connection.execute(text(
                 "INSERT INTO weather_values SELECT n::text,'2040-01-01'::timestamptz,"
-                "'2040-01-01'::timestamptz+n*interval '1 second',"
-                "CASE WHEN n%10=0 THEN 'python-kma-api' ELSE 'other' END,"
+                "'2040-01-01'::timestamptz+mod(n,72)*interval '1 hour',"
+                "CASE WHEN mod(n,10)=0 THEN 'other' ELSE 'python-kma-api' END,"
                 "'kma_short_forecast','kma_short_forecast','short' "
-                "FROM generate_series(1,10000) n"
+                "FROM generate_series(1,20000) n"
             ))
+            connection.execute(CreateIndex(index))
             connection.execute(text("ANALYZE weather_values"))
-            query = text(SHORT_FORECAST_CANDIDATES_SQL)
-            params = {"cutoff": "2040-01-03", "batch_size": 25}
-            before = connection.execute(query, params).all()
-            old = connection.scalar(text("EXPLAIN (FORMAT JSON) " + str(query)), params)
-            assert any(n["Node Type"] == "Sort" for n in _nodes(old[0]["Plan"]))
-            with Operations.context(MigrationContext.configure(connection)):
-                revision.upgrade()
-            after = connection.execute(query, params).all()
-            assert after == before and len(after) == 25
-            plan = connection.scalar(text("EXPLAIN (FORMAT JSON) " + str(query)), params)
-            nodes = _nodes(plan[0]["Plan"])
-            assert not any(n["Node Type"] == "Sort" for n in nodes)
-            assert any(n["Node Type"] in {"Index Scan", "Index Only Scan"} for n in nodes)
-            # 이어 읽기: 앞 batch의 마지막 키는 index scan의 시작 조건(Index Cond)이어야
-            # 이미 지운 머리의 죽은 항목을 다시 지나지 않는다. Filter면 머리부터 읽는다.
-            last = after[11]
-            resume = {**params, "after_valid_at": last.valid_at,
-                      "after_known_at": last.known_at, "after_value_id": last.value_id}
-            continued = connection.execute(text(SHORT_FORECAST_CANDIDATES_AFTER_SQL), resume).all()
-            assert continued[:13] == after[12:] and len(continued) == 25
-            plan = connection.scalar(
-                text("EXPLAIN (FORMAT JSON) " + SHORT_FORECAST_CANDIDATES_AFTER_SQL), resume,
+            # 시험 표는 작아 비용으로는 고를 수 없다 — "이 색인으로 읽을 수 있는가"를 묻는다.
+            connection.execute(text("SET LOCAL enable_seqscan = off"))
+            guard = (
+                "SELECT EXISTS (SELECT 1 FROM weather_values_20400101 WHERE "
+                + SHORT_FORECAST_PREDICATE + " AND valid_at >= :short_cutoff)"
             )
-            scans = [n for n in _nodes(plan[0]["Plan"])
-                     if n["Node Type"] in {"Index Scan", "Index Only Scan"}]
-            assert scans and all("ROW(" in n["Index Cond"] for n in scans)
-            assert not any("ROW(" in n.get("Filter", "") for n in scans)
-            assert not any(n["Node Type"] == "Sort" for n in _nodes(plan[0]["Plan"]))
-            valid = connection.scalar(text(
-                "SELECT indisvalid FROM pg_index WHERE indexrelid=CAST(:name AS regclass)"
-            ), {"name": revision.INDEX})
-            assert valid
-            connection.execute(text(
-                "CREATE TEMP TABLE retention_future_leaf PARTITION OF weather_values "
-                "FOR VALUES FROM ('2040-01-02') TO ('2040-01-03')"
-            ))
-            assert connection.scalar(text(
-                "SELECT count(*) FROM pg_inherits i JOIN pg_index x ON x.indexrelid=i.inhrelid "
-                "WHERE i.inhparent=CAST(:name AS regclass) AND x.indisvalid"
-            ), {"name": revision.INDEX}) == 2
-            with Operations.context(MigrationContext.configure(connection)):
-                revision.downgrade()
-            assert not connection.scalar(text(
-                "SELECT EXISTS (SELECT 1 FROM pg_class WHERE relnamespace=pg_my_temp_schema() "
-                "AND relname=:name)"
-            ), {"name": revision.INDEX})
-            assert connection.execute(query, params).all() == before
-            with Operations.context(MigrationContext.configure(connection)):
-                revision.upgrade()
-            assert connection.execute(query, params).all() == before
+            for cutoff, expected in (("2040-01-03 23:00+00", True), ("2040-01-05", False)):
+                params = {"short_cutoff": cutoff}
+                assert connection.scalar(text(guard), params) is expected
+                plan = connection.scalar(text("EXPLAIN (FORMAT JSON) " + guard), params)
+                scans = [n for n in _nodes(plan[0]["Plan"]) if "Index Name" in n]
+                assert scans and all(n["Index Name"].endswith("valid_at_idx") for n in scans)
             connection.execute(text("DROP TABLE weather_values CASCADE"))
     finally:
         engine.dispose()

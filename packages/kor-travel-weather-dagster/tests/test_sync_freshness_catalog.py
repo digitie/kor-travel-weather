@@ -121,7 +121,6 @@ def test_every_schedule_is_either_a_collection_or_known_not_to_be_one() -> None:
         definitions.weather_export_maintenance_schedule.name,
         *(schedule.name for schedule in definitions.DETAIL_STATE_SCHEDULES),
         definitions.daily_weather_retention_schedule.name,
-        definitions.short_forecast_retention_schedule.name,
         # 놓친 정규 tick 보충: 정규 schedule과 같은 job이고 간격은 정규 cron으로 잰다.
         *(schedule.name for schedule in definitions.missed_tick_catch_up_schedules),
     }
@@ -131,10 +130,7 @@ def test_every_schedule_is_either_a_collection_or_known_not_to_be_one() -> None:
     assert collections <= names
     # 수집 아님 목록에는 sync run을 쓰는 수집 job의 정규 schedule이 끼면 안 된다(보충 제외).
     collection_job_names = {job.name for job in definitions._COLLECTION_JOBS}
-    retention_jobs = {
-        definitions.daily_weather_retention_schedule.job_name,
-        definitions.short_forecast_retention_schedule.job_name,
-    }
+    retention_jobs = {definitions.daily_weather_retention_schedule.job_name}
     catch_ups = {schedule.name for schedule in definitions.missed_tick_catch_up_schedules}
     for schedule in defs.schedules:
         if schedule.name in not_collections - catch_ups:

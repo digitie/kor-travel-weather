@@ -472,19 +472,6 @@ def test_external_schedules_keep_volume_and_three_hour_freshness_across_month_bo
     assert all(b - a >= timedelta(minutes=10) for a, b in pairwise(ordered))
 
 
-def test_short_forecast_retention_has_its_own_bounded_schedule() -> None:
-    from dagster import DefaultScheduleStatus
-
-    schedule = _schedule("short_forecast_retention_every_ten_minutes")
-    assert schedule.cron_schedule == "*/10 * * * *"
-    assert schedule.job_name == "weather_short_forecast_retention_job"
-    assert schedule.execution_timezone == "Asia/Seoul"
-    assert schedule.default_status == DefaultScheduleStatus.RUNNING
-    job = defs.get_repository_def().get_job(schedule.job_name)
-    assert job.tags["dagster/max_runtime"] == "300"
-
-
-
 @pytest.mark.parametrize(("code_server", "started"), [(True, [12203]), (False, [])])
 def test_only_the_code_server_binds_the_metrics_listener(monkeypatch, code_server, started) -> None:
     """run worker·executor forkserver는 port를 잡지 않고 실패 counter도 남기지 않는다.

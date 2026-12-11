@@ -82,7 +82,8 @@ $Q status
 ```
 
 - `pause-long`이 1단계에 남기는 것(transport 스크립트가 자동으로 고른다 — 출력의 "계속 도는 짧은 주기"로 확인):
-  - schedule: `regional_alert_events_every_five_minutes`(`*/5`, 특보), `short_forecast_retention_every_ten_minutes`(`*/10`).
+  - schedule: `regional_alert_events_every_five_minutes`(`*/5`, 특보). 단기예보 행 정리(`short_forecast_retention_every_ten_minutes`)는
+    2026-12-11에 걷어냈다(ADR-110) — 남아 있는 배포라면 그 schedule도 여기 남는다.
   - sensor: `weather_sync_recovery`(끼인 sync run 정산 — 특보 run이 끼면 이것이 푼다, 겨누는 job 없음),
     `weather_native_incarnation_recovery`(설정돼 있으면, 겨누는 job 없음), `weather_export_publisher`(RUNNING이면; run을 내지 않아
     drain에 영향 없음).

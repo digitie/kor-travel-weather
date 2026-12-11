@@ -425,36 +425,6 @@ def test_other_errors_still_fail_the_run(
         repository.purge_expired_history(retention_days=2)
 
 
-def test_a_fact_less_expired_short_forecast_pointer_is_swept_the_same_night(
-    repository: WeatherRepository, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """FK 없는 경합 창(ADR-109): 단기예보 정리와 겹친 수집이 지운 fact로 옮긴 포인터.
-
-    known_at은 최근이라 만료 조건으로는 7일 뒤에야 지워진다. 대상 시각이 단기예보 보존 밖이고
-    fact가 없으면 같은 밤에 지운다. fact가 있는 같은 모양의 포인터와 보존 안의 포인터는 남는다.
-    """
-    now = datetime.now(KST)
-    past = now - timedelta(hours=12)
-    real_now = module.kst_now
-    monkeypatch.setattr(module, "kst_now", lambda: now - timedelta(hours=13))
-    gone = _publish(repository, "sf-gone", now - timedelta(hours=13), short_valid_at=past)
-    kept = _publish(repository, "sf-kept", now - timedelta(hours=13),
-                    short_valid_at=past - timedelta(hours=1))
-    monkeypatch.setattr(module, "kst_now", real_now)
-    future = _publish(repository, "sf-future", now, short_valid_at=now + timedelta(days=1))
-    with repository.engine.begin() as connection:
-        # 정리 transaction이 fact만 지우고 포인터는 경합으로 남은 상태를 만든다.
-        connection.execute(text(f"SET LOCAL {module.PURGE_GUC} = 'on'"))
-        connection.execute(
-            text("DELETE FROM weather_values WHERE source_record_key = :key"), {"key": gone},
-        )
-    deleted, complete = repository._purge_expired_pointers(now - timedelta(days=7))
-    assert (deleted, complete) == (1, True)
-    with repository._session_factory() as session:
-        left = set(session.scalars(select(WeatherCurrentValueRow.source_record_key)))
-    assert left == {kept, future}
-
-
 def test_the_pointer_batch_reads_only_its_page_range(repository: WeatherRepository) -> None:
     """포인터 batch는 TID 범위 읽기다 — 표 전체를 훑지 않는다(``known_at`` 색인 없이, ADR-109)."""
     now = datetime.now(KST)
