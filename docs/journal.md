@@ -9,15 +9,22 @@
   18,480, `alert_lookup` 6,156, `location_current` 120, `location_target` 74. fact 파티션 `dataset_metric`은 16개 모두 0.
 - 0052: 기본키 = 논리 지점, 포인터 → fact FK 제거, 이동 열(`value_id`·`known_at`·`source_record_key`)을 모든 색인에서
   뺌, `known_at_value` 제거(야간 정리는 heap TID 범위 batch), `source_record_key` NOT NULL(upsert 부속 조회 제거),
-  fillfactor 50 재작성, fact `ix_weather_values_dataset_metric` 제거. partition DDL은 포인터 표를 더 잠그지 않는다.
+  fillfactor 50 재작성, fact `ix_weather_values_dataset_metric` 제거(0053). partition DDL은 포인터 표를 더 잠그지 않는다.
 - `pg_settings` 조회(676만 번)는 #335(afc8a840)가 이미 없앴다 — 운영 카운터가 12-11 09:02·09:36 UTC 사이 늘지 않음을
   확인했다. 남은 partition 보존 검사 한 곳도 `current_setting`으로 바꾸고, 수집 transaction 상한 설정을 3왕복 → 2왕복으로.
 - 로컬 측정(PG 18 tmpfs, 운영 1/3 축척 484위치·포인터 297만 행, 발표 하나 = 120위치 × 900 fact, 부하 없는 재측정):
   게시 7,421 → 10,748 values/s(+45%, 두 번째 발표 +48%), 포인터 upsert 평균 43.3 → 7.5 ms, 포인터 HOT 0% → 100%,
   WAL -51%, 포인터 색인 2.78 GB → 0.48 GB(heap 0.70 → 1.45 GB), migration 0052 297만 행 20초. 읽기(PR 본문 표)는 대조군
   (바뀌지 않은 fact 경로)과 같은 ±10% 안이고, 제공처 필터 마커(관리 지도 소스 필터)만 약 4배(243 → 980 ms) 느려졌다.
-- 남은 것: 운영 배포(drain 창, `docs/runbooks/current-values-bloat.md` "0052 배포"), 배포 뒤 HOT 비율·upsert 평균·
-  단기예보 job 시간 재측정. `_readmit_retained_short_session`의 value_id 전 파티션 조회(8,784번 × 6.3초)는 별건.
+- 적대 리뷰 반영: fact 색인 제거를 0053(0052 commit 뒤 자기 transaction)으로 분리(0052가 fact 트리를 재작성 내내
+  잠그고 reader와 lock 순서가 뒤집히던 것), 0052 `work_mem` 256 MB, fact 없는 포인터는 옮기지 않음, 야간 포인터
+  정리가 fact 없는 만료 단기예보 포인터도 지움(FK 없는 경합 창), 죽은 IntegrityError 재시도 제거, NOT NULL 제약
+  이름 정리, 운영 시간 추정 20~50분(1시간 창).
+- 측정이 모델링하지 않은 것: export capture, 재입장 조회, 디스크 I/O(tmpfs), checkpoint·FPI, 운영의 insert 비중
+  (측정 게시는 갱신 98%, 운영 포인터 쓰기는 insert 약 22%). 운영 publish는 WAL·I/O 몫이 커서 이 측정의 배수를
+  그대로 옮기지 않는다 — 배포 뒤 `kma_short_forecast_job` 시간으로 확인한다.
+- 남은 것: 운영 배포(1시간 drain 창, `docs/runbooks/current-values-bloat.md` "0052·0053 배포"), 배포 뒤 HOT 비율·
+  upsert 평균·WAL 양·단기예보 job 시간 재측정. 후속 셋은 `docs/tasks.md` 2026-12-11.
 
 ## 2026-12-05 — `daily_summaries` 퇴역 순서
 

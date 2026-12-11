@@ -16,7 +16,7 @@
 
 - **현재값 포인터**(`pointer_purge_sql`): heap page `POINTER_PURGE_BATCH_BLOCKS`(2,048)개 범위마다
   TID 범위 읽기로 `known_at < cutoff`인 포인터 중 보존할 단기예보(최근 6시간·미래 `valid_at`)를 가리키지
-  않는 것을 지운다. 다음 batch는 다음 page 범위이고, 표 끝(batch마다 다시 읽는 page 수)에 닿으면 끝이다.
+  않는 것과, 대상 시각이 단기예보 보존 밖인데 fact가 없는 단기예보 포인터(ADR-109의 경합 창)를 지운다. 다음 batch는 다음 page 범위이고, 표 끝(batch마다 다시 읽는 page 수)에 닿으면 끝이다.
   0052 전에는 `(known_at, value_id)` 색인(0045) keyset으로 만료 포인터만 읽었지만, 그 색인이 포인터
   이동을 HOT이 못 되게 해 0052가 지웠다([ADR-109](../adr/109-current-pointer-hot.md)). 밤마다 heap을
   한 번(운영 약 5 GB, page당 순차 읽기) 읽는 비용과 맞바꿨다. 아래 "keyset 순서"의 포인터 항목은 그

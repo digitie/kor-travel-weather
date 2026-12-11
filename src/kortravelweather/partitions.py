@@ -912,7 +912,7 @@ def validate_foreign_keys_into_facts(connection: Connection) -> list[str]:
     ``VALIDATE CONSTRAINT`` takes SHARE UPDATE EXCLUSIVE on the referencing
     table and ROW SHARE on the fact table: readers and writers carry on while
     it reads the projection once.  Raises the foreign-key violation if a row
-    points at a fact that is gone (see ``delete_dangling_projection_rows``).
+    points at a fact that is gone.
     """
     connection.execute(text(f"SET LOCAL lock_timeout = '{ddl_lock_timeout_ms(connection)}ms'"))
     connection.execute(text(f"SET LOCAL statement_timeout = '{VALIDATE_STATEMENT_TIMEOUT}'"))
@@ -921,24 +921,6 @@ def validate_foreign_keys_into_facts(connection: Connection) -> list[str]:
         connection.execute(text(f"ALTER TABLE {table} VALIDATE CONSTRAINT {name}"))
         validated.append(name)
     return validated
-
-
-def delete_dangling_projection_rows(connection: Connection) -> int:
-    """Delete projection rows whose fact is gone, so the foreign key validates.
-
-    Only reachable when a pointer to an expiring fact was written between the
-    pointer delete and the drop; a plain DELETE, so writers carry on.
-    """
-    return int(
-        connection.execute(
-            text(
-                "DELETE FROM weather_current_values c WHERE NOT EXISTS ("
-                f"  SELECT 1 FROM {VALUES_TABLE} v "
-                "  WHERE v.value_id = c.value_id AND v.known_at = c.known_at)"
-            )
-        ).rowcount
-        or 0
-    )
 
 
 def forward_partition_days(connection: Connection, *, today: date) -> int | None:

@@ -418,7 +418,10 @@ def test_manual_default_delete_keeps_future_fact_and_exact_pointer(monkeypatch):
     calls = []
     monkeypatch.setattr(default, "_walk_delete", lambda engine, **kwargs: calls.append(kwargs) or 0)
     default.purge_expired_rows(None, cutoff=NOW, log=lambda _: None)
-    assert len(calls) == 2
+    # 포인터 → fact → 포인터: 사이에 쓰인 포인터는 FK가 없으니(0052) 두 번째 포인터 단계가 지운다.
+    assert len(calls) == 3
+    assert calls[2]["table"] == calls[0]["table"] == "weather_current_values"
+    assert calls[2]["predicate"] == calls[0]["predicate"]
     assert "wv.known_at = weather_current_values.known_at" in calls[0]["predicate"]
     assert "wv.value_id = weather_current_values.value_id" in calls[0]["predicate"]
     assert "wv.valid_at >= :short_cutoff" in calls[0]["predicate"]

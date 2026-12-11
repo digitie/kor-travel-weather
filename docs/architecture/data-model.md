@@ -49,7 +49,8 @@ collected_at/issued_at/valid_at/payload/lineage는 불변이다. 정상 DEFAULT 
 
 - 세 열은 어떤 색인에도 없다. 그래서 포인터 이동은 HOT update이고 색인에 쓰지 않는다. 표는 fillfactor 50이다.
 - 포인터는 fact를 FK로 참조하지 않는다. 가리키는 fact가 있다는 것은 수집(fact 먼저)·단기예보 정리(포인터
-  먼저 삭제)·야간 정리(partition을 떼기 전 만료 포인터 삭제)가 지킨다. 읽기는 fact가 없는 포인터를 뺀다.
+  먼저 삭제)·야간 정리(partition을 떼기 전 만료 포인터 삭제, fact 없는 단기예보 포인터 삭제)가 지킨다. 읽기는
+  fact가 없는 포인터를 뺀다.
   [ADR-109](../adr/109-current-pointer-hot.md).
 - 읽기 색인(위치·선호·대상 시각, 마커 두 개, 특보, 위치·대상 시각)은 대상 시각까지다. revision 동률 깨기는
   Incremental Sort가 한다.

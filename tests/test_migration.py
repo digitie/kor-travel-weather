@@ -1224,3 +1224,70 @@ def test_provider_marker_migration_recovers_an_invalid_concurrent_build(monkeypa
     finally:
         repo.engine.dispose()
         get_settings.cache_clear()
+
+
+def test_0052_moves_only_pointers_with_a_fact_and_0053_drops_the_fact_index(monkeypatch) -> None:
+    """0052는 fact 없는 포인터를 옮기지 않고 NOT NULL 제약 이름을 create_all과 같게 둔다.
+
+    0053은 0052가 commit된 뒤 fact 색인을 지운다(ADR-109).
+    """
+    database_url = TEST_DATABASE_URL
+    monkeypatch.setenv("KOR_TRAVEL_WEATHER_DATABASE_URL", database_url)
+    get_settings.cache_clear()
+    try:
+        engine = WeatherRepository(database_url).engine
+        with engine.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA public CASCADE")
+            connection.exec_driver_sql("CREATE SCHEMA public")
+        config = Config("alembic.ini")
+        command.upgrade(config, "0051_provider_pointer_index_drop")
+        repository = WeatherRepository(database_url)
+        from kortravelweather.partitions import ensure_default_partition
+
+        with engine.begin() as connection:
+            ensure_default_partition(connection)
+            connection.execute(text(
+                "INSERT INTO weather_locations (location_id, name, latitude, longitude, "
+                "created_at, updated_at) VALUES ('m52', 'm52', 37, 127, now(), now())"
+            ))
+            connection.execute(text(
+                "INSERT INTO weather_source_records (source_record_key, provider, dataset_key, "
+                "source_entity_type, source_entity_id, raw_payload_hash, payload, fetched_at, "
+                "imported_at) VALUES ('s52', 'p', 'd', 'r', 'm52', 'h52', '{}', now(), now())"
+            ))
+            connection.execute(text(
+                "INSERT INTO weather_values (value_id, location_id, provider, dataset_key, "
+                "weather_domain, forecast_style, metric_key, target_at, known_at, "
+                "normalization_version, payload, collected_at, source_record_key, value_number) "
+                "VALUES ('kept', 'm52', 'p', 'd', 'w', 'short', 'TMP', "
+                "'2026-01-01 00:00+00', '2026-01-01 00:00+00', 't', '{}', now(), 's52', 1)"
+            ))
+            # FK trigger를 건너뛰어 fact 없는 포인터(옛 경합의 잔재)를 하나 만든다.
+            connection.execute(text("SET LOCAL session_replication_role = replica"))
+            connection.execute(text(
+                "INSERT INTO weather_current_values (value_id, location_id, provider, dataset_key, "
+                "weather_domain, forecast_style, metric_key, target_at, known_at, "
+                "source_record_key) VALUES "
+                "('kept', 'm52', 'p', 'd', 'w', 'short', 'TMP', '2026-01-01 00:00+00', "
+                "'2026-01-01 00:00+00', NULL), "
+                "('gone', 'm52', 'p', 'd', 'w', 'short', 'SKY', '2026-01-01 00:00+00', "
+                "'2026-01-01 00:00+00', 's52')"
+            ))
+        command.upgrade(config, "head")
+        with engine.connect() as connection:
+            rows = connection.execute(text(
+                "SELECT value_id, source_record_key FROM weather_current_values"
+            )).all()
+            names = set(connection.scalars(text(
+                "SELECT conname FROM pg_constraint "
+                "WHERE conrelid = 'weather_current_values'::regclass"
+            )))
+            fact_indexes = _index_definitions(connection)
+        # NULL 정렬 키는 fact에서 채우고, fact 없는 포인터는 옮기지 않는다.
+        assert rows == [("kept", "s52")]
+        assert not any(name.startswith("weather_current_values_0052") for name in names), names
+        assert "weather_current_values_pkey" in names
+        assert "ix_weather_values_dataset_metric" not in fact_indexes
+        repository.engine.dispose()
+    finally:
+        get_settings.cache_clear()

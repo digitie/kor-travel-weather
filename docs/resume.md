@@ -1,7 +1,7 @@
 ## 2026-12-11 — 포인터 표 HOT 모양(0052, ADR-109), 배포 대기
 
 단기예보 게시가 발표 간격을 넘는 원인(포인터 upsert의 색인 8개·FK 검사)을 없앤다. 포인터 이동이 HOT update가 되고
-포인터 → fact FK가 없어진다. 다음 한 작업: draft PR 리뷰 → drain 창에서 one-shot migrate 0052 → 다음 단기예보 run 뒤
+포인터 → fact FK가 없어진다. 다음 한 작업: draft PR 리뷰 → 1시간 drain 창에서 one-shot migrate 0052·0053 → 다음 단기예보 run 뒤
 `n_tup_hot_upd` 비율·포인터 upsert 평균·`kma_short_forecast_job` 시간 확인. [상세](journal.md)
 
 ## 2026-12-05 — `daily_summaries` 퇴역 순서 기록(문서만), Map 배포 대기

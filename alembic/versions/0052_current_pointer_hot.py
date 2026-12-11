@@ -21,16 +21,18 @@ UPDATE 9,274만 번 중 HOT 0, 색인 합 약 15.5 GB(heap 2.5 GB), 포인터 up
   시각까지만, ``location_target``은 ``(location_id, target_at)``. ``known_at_value``(야간 정리
   keyset)는 지우고, 야간 정리는 heap을 TID 범위로 훑는다.
 - ``source_record_key``의 NULL을 fact에서 채우고 NOT NULL로 올린다(upsert의 fact 재조회 부속
-  조회를 지운다). fact가 없는 포인터는 옮기지 않는다.
-- fillfactor 50으로 다시 쓰고, 위치·대상 시각 순서로 모은다.
-- ``weather_values``의 ``ix_weather_values_dataset_metric``(운영 파티션 16개 모두 ``idx_scan`` 0)을
-  지운다.
+  조회를 지운다). **가리키는 fact가 없는 포인터는 옮기지 않는다**(키가 있어도).
+- fillfactor 50으로 다시 쓰고, 위치·대상 시각 순서로 모은다. NOT NULL 제약 이름은 ``create_all``과
+  같게 바꾼다.
+- fact 표 ``ix_weather_values_dataset_metric`` 제거는 0053이 이 transaction 뒤에 따로 한다.
 
 배포: 시스템이 아직 내부 시험 단계라 무중단을 목표로 하지 않는다. 표를 새로 쓰는 한 transaction이고
-그동안 포인터 표에 ACCESS EXCLUSIVE를 쥔다(읽기·쓰기 모두 기다린다). 수집을 drain한 창에서 one-shot
-migrate로 돌린다. 시간은 행 수에 비례한다(로컬 PG 18 tmpfs, 297만 행 20초 — 운영 915만 행·
-Cortex-A55·NVMe는 수 분~수십 분으로 본다). 새 표·정렬 임시 파일만큼 디스크가 더 든다(운영 약
-5 GB, 끝나면 옛 표 약 18 GB가 돌아온다). 실패하면 아무것도 바뀌지 않는다.
+그동안 **포인터 표에만** ACCESS EXCLUSIVE를 쥔다(현재값 읽기·수집이 기다린다. fact 표는 잠그지
+않는다). 수집을 drain한 창에서 one-shot migrate로 돌린다. 시간은 행 수에 비례한다 — 로컬 PG 18
+tmpfs 297만 행 20초. 운영(915만 행, 비대한 2.5 GB heap, 포인터마다 fact 기본키 확인, 새 표·색인
+WAL 약 8~10 GB가 ``max_wal_size`` 2 GB를 넘어 강제 checkpoint, Cortex-A55·NVMe)은 20~50분으로 보고
+1시간 창을 잡는다. 새 표·정렬 임시 파일만큼 디스크가 더 든다(운영 약 5 GB, 끝나면 옛 표 약 18 GB가
+돌아온다). 실패하면 아무것도 바뀌지 않는다.
 
 downgrade는 0051의 모양(기본키 ``value_id``, unique 논리 지점, 색인 여섯 개, ``NOT VALID`` FK)으로
 다시 짓는다. 다음 야간 보존이 FK를 검증한다.
@@ -120,19 +122,40 @@ def _bound(bind) -> None:
     bind.execute(sa.text("SET LOCAL statement_timeout = 0"))
     bind.execute(sa.text("SET LOCAL lock_timeout = '30s'"))
     bind.execute(sa.text("SET LOCAL maintenance_work_mem = '256MB'"))
+    # 위치·대상 시각 순서 정렬(운영 약 900만 행)이 기본 16 MB에서는 디스크로 넘친다.
+    bind.execute(sa.text("SET LOCAL work_mem = '256MB'"))
+
+
+def _rename_not_null(bind) -> None:
+    """이름 바꾼 표의 NOT NULL 제약 이름을 ``create_all``과 같은 ``<표>_<열>_not_null``로.
+
+    PostgreSQL 18은 NOT NULL을 이름 있는 제약으로 두고, 표 이름을 바꿔도 제약 이름은 그대로다
+    (``weather_current_values_0052_<열>_not_null``). PostgreSQL 16은 이름이 없어 할 일이 없다.
+    """
+    names = bind.execute(sa.text(
+        "SELECT conname FROM pg_constraint WHERE conrelid = to_regclass(:t) AND contype = 'n' "
+        "AND left(conname, :n) = :staging"
+    ), {"t": TABLE, "n": len(STAGING) + 1, "staging": f"{STAGING}_"}).scalars().all()
+    for name in names:
+        bind.execute(sa.text(
+            f'ALTER TABLE {TABLE} RENAME CONSTRAINT "{name}" TO '
+            f'"{TABLE}{name[len(STAGING):]}"'
+        ))
 
 
 def upgrade() -> None:
     bind = op.get_bind()
     _bound(bind)
-    bind.execute(sa.text("DROP INDEX IF EXISTS ix_weather_values_dataset_metric"))
+    # 포인터 표만 잠근다. fact 표 lock은 잡지 않는다(fact 읽기는 계속된다). fact 색인 제거는
+    # 이 transaction이 commit된 뒤 0053이 따로 한다.
     bind.execute(sa.text(f"LOCK TABLE {TABLE} IN ACCESS EXCLUSIVE MODE"))
     bind.execute(sa.text(
         f"CREATE TABLE {STAGING} ({_COLUMNS.format(srk_null='NOT NULL')}) "
         f"WITH (fillfactor = {FILLFACTOR})"
     ))
-    # NULL인 정렬 키만 fact에서 읽는다(COALESCE는 앞 값이 NULL일 때만 부속 조회를 돈다). fact가
-    # 없는 포인터(그 키도 없다)는 옮기지 않는다 — 가리킬 것이 없다.
+    # fact가 있는 포인터만 옮긴다(FK가 사라지므로 처음부터 fact 없는 포인터를 남기지 않는다,
+    # ADR-109). 그 확인은 포인터마다 fact 기본키 하나(실행 시 partition 하나로 좁혀진다)이고, NULL인
+    # 정렬 키는 같은 fact에서 채운다(COALESCE는 앞 값이 NULL일 때만 부속 조회를 돈다).
     bind.execute(sa.text(
         f"INSERT INTO {STAGING} ({_COPY_COLUMNS}) "
         f"SELECT {_COPY_COLUMNS} FROM ("
@@ -140,13 +163,14 @@ def upgrade() -> None:
         " c.metric_key, c.target_at, c.value_id, c.known_at,"
         " COALESCE(c.source_record_key, (SELECT wv.source_record_key FROM weather_values wv"
         "  WHERE wv.value_id = c.value_id AND wv.known_at = c.known_at)) AS source_record_key"
-        f" FROM {TABLE} c) AS moved "
-        "WHERE source_record_key IS NOT NULL "
+        f" FROM {TABLE} c WHERE EXISTS (SELECT 1 FROM weather_values wv"
+        "  WHERE wv.value_id = c.value_id AND wv.known_at = c.known_at)) AS moved "
         "ORDER BY location_id, target_at"
     ))
     # 옛 표와 함께 그 FK(fact·파티션 사본·위치)와 색인이 모두 사라진다.
     bind.execute(sa.text(f"DROP TABLE {TABLE}"))
     bind.execute(sa.text(f"ALTER TABLE {STAGING} RENAME TO {TABLE}"))
+    _rename_not_null(bind)
     bind.execute(sa.text(
         f"ALTER TABLE {TABLE} ADD CONSTRAINT weather_current_values_pkey PRIMARY KEY ({_LOGICAL})"
     ))
@@ -170,6 +194,7 @@ def downgrade() -> None:
     ))
     bind.execute(sa.text(f"DROP TABLE {TABLE}"))
     bind.execute(sa.text(f"ALTER TABLE {STAGING} RENAME TO {TABLE}"))
+    _rename_not_null(bind)
     bind.execute(sa.text(
         f"ALTER TABLE {TABLE} ADD CONSTRAINT weather_current_values_pkey PRIMARY KEY (value_id)"
     ))
@@ -189,8 +214,4 @@ def downgrade() -> None:
     ))
     for name, definition in OLD_INDEXES.items():
         bind.execute(sa.text(f"CREATE INDEX {name} ON {TABLE} {definition}"))
-    bind.execute(sa.text(
-        "CREATE INDEX IF NOT EXISTS ix_weather_values_dataset_metric "
-        "ON weather_values (dataset_key, metric_key)"
-    ))
     bind.execute(sa.text(f"ANALYZE {TABLE}"))

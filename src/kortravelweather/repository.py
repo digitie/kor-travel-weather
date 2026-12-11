@@ -131,7 +131,6 @@ from .partitions import (
     default_partition_is_empty,
     default_partition_rows,
     deferral_marked,
-    delete_dangling_projection_rows,
     detach_partition,
     detached_default_present,
     detached_leftovers,
@@ -1395,14 +1394,27 @@ def _keyset_purge_sql(
 POINTER_PURGE_BATCH_BLOCKS = 2048
 
 
+#: 단기예보 포인터(fact의 ``SHORT_FORECAST_PREDICATE``와 같은 상수)를 포인터 별칭 ``cv``로 고른다.
+_POINTER_SHORT_FORECAST = (
+    "cv.provider = 'python-kma-api' AND cv.dataset_key = 'kma_short_forecast' "
+    "AND cv.weather_domain = 'kma_short_forecast' AND cv.forecast_style = 'short'"
+)
+
+
 def pointer_purge_sql() -> str:
-    """만료 일자의 fact를 가리키는 현재값 포인터를 heap page 범위 하나에서 지운다.
+    """현재값 포인터 정리 한 batch: heap page 범위 하나에서 둘을 지운다.
 
-    지운 뒤 그 일자 partition을 떼어낼 수 있다. 오래된 known_at이어도 최근 6시간·미래 valid_at의
-    단기예보를 가리키는 포인터는 남긴다(그 partition도 보존된다). 수집 CAS가 batch 사이에 포인터를
-    더 새 판으로 옮겼으면 DELETE의 known_at 조건을 다시 평가해 지우지 않는다.
+    1. **만료 포인터**: ``known_at < :cutoff``인 포인터. 지운 뒤 그 일자 partition을 떼어낼 수
+       있다. 오래된 known_at이어도 최근 6시간·미래 valid_at의 단기예보를 가리키는 포인터는
+       남긴다(그 partition도 보존된다). 수집 CAS가 batch 사이에 포인터를 더 새 판으로 옮겼으면
+       DELETE의 known_at 조건을 다시 평가해 지우지 않는다.
+    2. **fact 없는 단기예보 포인터**: 대상 시각이 단기예보 보존(최근 6시간) 밖인데 가리키는 fact가
+       없는 포인터. 포인터 → fact FK가 없어서(ADR-109) 단기예보 정리가 fact를 지우는 사이 수집이
+       같은 fact로 옮긴 포인터가 남을 수 있다 — 그 known_at은 최근이라 1로는 7일 뒤에야 지워진다.
+       단기예보 정리가 그 대상 시각의 포인터를 이미 지우므로 이 조건에 드는 행은 거의 없고, fact
+       기본키 확인도 그 행에만 돈다.
 
-    범위는 ``[:low_block, :high_block)`` page의 TID 범위 읽기(TID Range Scan)다. 0052 전에는
+    범위는 ``[:low_tid, :high_tid)`` page의 TID 범위 읽기(TID Range Scan)다. 0052 전에는
     ``(known_at, value_id)`` 색인 keyset으로 만료 포인터만 읽었지만, 그 색인이 포인터 이동마다
     새 항목을 쓰게 해(HOT 불가) 수집 쓰기 비용이 훨씬 컸다. heap을 한 번 순서대로 읽는 비용은
     밤마다 표 크기(운영 약 5 GB)만큼이다. 결과 한 행은 (지운 수, 표의 지금 page 수)다.
@@ -1411,11 +1423,14 @@ def pointer_purge_sql() -> str:
         "WITH deleted AS ("
         "DELETE FROM weather_current_values cv"
         " WHERE cv.ctid >= CAST(:low_tid AS tid) AND cv.ctid < CAST(:high_tid AS tid)"
-        " AND cv.known_at < :cutoff "
+        " AND ((cv.known_at < :cutoff "
         "AND NOT EXISTS (SELECT 1 FROM weather_values wv "
         "WHERE wv.value_id = cv.value_id AND wv.known_at = cv.known_at AND "
         + _QUALIFIED_SHORT_FORECAST_PREDICATE
-        + " AND wv.valid_at >= :short_cutoff)"
+        + " AND wv.valid_at >= :short_cutoff))"
+        " OR (" + _POINTER_SHORT_FORECAST + " AND cv.target_at < :short_cutoff"
+        " AND NOT EXISTS (SELECT 1 FROM weather_values wv"
+        " WHERE wv.value_id = cv.value_id AND wv.known_at = cv.known_at)))"
         " RETURNING 1"
         ") SELECT (SELECT count(*) FROM deleted),"
         " pg_relation_size('weather_current_values') / current_setting('block_size')::int"
@@ -5570,9 +5585,9 @@ class WeatherRepository:
         with self.engine.connect() as connection:
             forward_days = forward_partition_days(connection, today=today)
         pointers, pointers_complete = self._purge_expired_pointers(cutoff)
-        # 남은 포인터가 가리키는 fact를 떼어 내면 FK 검증이 그 포인터를 한 번의 상한 없는
-        # DELETE(``delete_dangling_projection_rows``)로 지우게 된다. 포인터 정리를 끝내지 못한
-        # 밤에는 만료 일자를 떼지 않고 다음 실행에 맡긴다(이미 떼어 둔 표의 DROP은 계속한다).
+        # 남은 포인터가 가리키는 fact를 떼어 내면 그 포인터가 fact 없이 남는다(FK가 없다, ADR-109).
+        # 포인터 정리를 끝내지 못한 밤에는 만료 일자를 떼지 않고 다음 실행에 맡긴다(이미 떼어 둔
+        # 표의 DROP은 계속한다). 정리와 detach 사이에 그 일자로 쓰인 포인터는 다음 밤 정리가 지운다.
         dropped, deferred, overdue, unmarked, retained = self._drop_expired_partitions(
             cutoff.date(), prior_unmarked=frozenset(prior_unmarked), detach=pointers_complete
         )
@@ -6241,11 +6256,10 @@ class WeatherRepository:
     def _validate_fact_foreign_keys(self) -> bool:
         """Validate the keys ``_detach_expired`` re-added; ``False`` if deferred.
 
-        SHARE UPDATE EXCLUSIVE on the projection: writers carry on.  A pointer
-        written to an expiring fact between the pointer delete and the drop
-        would fail validation; such dangling rows are deleted and validation
-        retried.  A validation that keeps losing its lock race is left to the
-        next run -- new rows are checked by the ``NOT VALID`` key meanwhile.
+        SHARE UPDATE EXCLUSIVE on the projection: writers carry on.  A
+        validation that keeps losing its lock race is left to the next run --
+        new rows are checked by the ``NOT VALID`` key meanwhile.  0052 뒤에는 fact를
+        참조하는 FK가 없어 바로 True다(ADR-109).
         """
         with self.engine.connect() as connection:
             if not unvalidated_foreign_keys_into_facts(connection):
@@ -6265,9 +6279,6 @@ class WeatherRepository:
                 if getattr(getattr(exc, "orig", None), "sqlstate", None) == "57014":
                     return False
                 raise
-            except IntegrityError:
-                with self.engine.begin() as connection:
-                    delete_dangling_projection_rows(connection)
         return False
 
     def oldest_partition_age_days(self) -> int | None:
