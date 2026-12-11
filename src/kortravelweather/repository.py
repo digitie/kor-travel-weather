@@ -1507,6 +1507,9 @@ _IN_CHUNK = 1000
 #: 재입장 조회 상한의 여유. fact의 ``known_at``은 이 저장소가 안 시각이라 이번 배치 시각보다 늦을 수
 #: 없지만, 원천 ``fetched_at``은 다른 수집 프로세스의 시계일 수 있다.
 _READMIT_CLOCK_SKEW = timedelta(hours=1)
+#: 재수집 확인(``_existing_facts_session``)이 한 문장에 묻는 ``(원천, known_at)`` 쌍 수. 쌍마다
+#: 원천 하나의 행(단기예보 약 1,500행)을 읽으므로 fact 키 묶음(1,000)보다 작게 둔다.
+_SOURCE_PROBE_CHUNK = 100
 
 #: Python ``str.isspace()``가 참인 문자 전부(U+3000이 가장 큼). PostgreSQL ``btrim``은 공백만
 #: 지우므로, API ``measurement_point_out``의 ``station_name.strip()`` 판정을 SQL 정규식
@@ -2462,52 +2465,78 @@ class WeatherRepository:
     def _existing_facts_session(
         session: Session, facts: Sequence[_ResolvedFact]
     ) -> dict[tuple[str, datetime | None], WeatherValueRow]:
-        """재수집 fact를 정확한 복합 키로 1,000개씩 조회한다.
+        """재수집 fact의 저장 행을 원천 단위로 찾는다(정확한 복합 키만 돌려준다).
 
-        같은 clock은 scalar 조건으로 partition을 좁히고, 서로 다른 clock은
-        typed VALUES와 정확한 pair로 JOIN한다. 대량 tuple IN의 OR 확장을 피하며
-        시간 범위를 함께 주어 해당 범위 밖 partition을 제외한다. 이번 transaction의
-        새 source는 FK상 기존 fact가 없고, NULL clock은 NOT NULL PK와 일치하지 않는다.
+        재수집 fact의 ``known_at``은 원천의 첫 수신 시각이고 ``value_id``는 원천 키를 hash에
+        넣는다. ADR-108 불변식 1(hash 입력 = 저장 열)로 ``(value_id, known_at)`` 행은 늘 그
+        원천 키를 ``source_record_key`` 열에 갖는다. 그래서 fact마다 기본키를 찾지 않고
+        ``(원천, known_at)`` 쌍마다 원천 색인을 한 번 읽어 그 원천·clock의 행을 모두 가져온 뒤
+        요청한 키만 남긴다.
+
+        기본키 ``value_id``는 무작위 hash라 fact마다 서로 다른 색인 leaf를 읽는다. 운영 파티션
+        기본키(파티션마다 약 450 MB)는 shared_buffers보다 커서 키 200개 조회가 leaf 200~370개를
+        디스크에서 읽었다(2026-11-17~12-12 odroid 18만 번, 평균 222~309 ms, 약 44,600초). 원천
+        색인은 한 원천의 행이 이웃하고(파티션마다 약 55 MB) heap도 원천 단위로 함께 쓰여, 같은
+        조회가 몇십 쪽으로 끝난다.
+
+        같은 원천을 다른 위치 chunk가 함께 쓰면 그 위치의 행도 읽힌다(운영 단기예보 원천당 평균
+        1.6위치). 이번 transaction의 새 원천은 FK상 기존 fact가 없고, NULL clock은 NOT NULL PK와
+        일치하지 않는다. 쌍은 clock 순으로 묶어 묶음마다 ``known_at`` 범위가 좁고, 범위 밖
+        partition은 계획에서 빠진다.
         """
-        keys = list(
-            dict.fromkeys(
-                (fact.value_id, fact.known_at)
+        wanted = {
+            (fact.value_id, fact.known_at)
+            for fact in facts
+            if fact.replayed and fact.known_at is not None
+        }
+        probes = sorted(
+            {
+                (fact.known_at, fact.source_key)
                 for fact in facts
                 if fact.replayed and fact.known_at is not None
-            )
+            }
         )
         found: dict[tuple[str, datetime | None], WeatherValueRow] = {}
-        for offset in range(0, len(keys), 1000):
-            batch = keys[offset : offset + 1000]
-            lower = min(clock for _, clock in batch)
-            upper = max(clock for _, clock in batch)
+        for offset in range(0, len(probes), _SOURCE_PROBE_CHUNK):
+            batch = probes[offset : offset + _SOURCE_PROBE_CHUNK]
+            lower = batch[0][0]
+            upper = batch[-1][0]
+            table = WeatherValueRow.__table__
             if lower == upper:
-                statement = select(WeatherValueRow).where(
-                    WeatherValueRow.known_at == lower,
-                    WeatherValueRow.value_id.in_([value_id for value_id, _ in batch]),
+                candidates = select(table).where(
+                    table.c.known_at == lower,
+                    table.c.source_record_key.in_([key for _, key in batch]),
                 )
             else:
                 requested = values(
-                    column("value_id", WeatherValueRow.value_id.type),
-                    column("known_at", WeatherValueRow.known_at.type),
-                    name="requested_fact_keys",
-                ).data(batch)
-                statement = (
-                    select(WeatherValueRow)
+                    column("source_record_key", table.c.source_record_key.type),
+                    column("known_at", table.c.known_at.type),
+                    name="requested_fact_sources",
+                ).data([(key, clock) for clock, key in batch])
+                candidates = (
+                    select(table)
                     .join(
                         requested,
-                        (WeatherValueRow.value_id == requested.c.value_id)
-                        & (WeatherValueRow.known_at == requested.c.known_at),
+                        (table.c.source_record_key == requested.c.source_record_key)
+                        & (table.c.known_at == requested.c.known_at),
                     )
-                    .where(
-                        WeatherValueRow.known_at >= lower,
-                        WeatherValueRow.known_at <= upper,
-                    )
+                    .where(table.c.known_at >= lower, table.c.known_at <= upper)
                 )
-            rows = session.scalars(statement).all()
-            found.update(
-                {(row.value_id, _canonical_row_datetime(row.known_at)): row for row in rows}
+            # MATERIALIZED는 아래 ``value_id`` 조건이 원천 조회 안으로 내려가 무작위 기본키 탐색으로
+            # 바뀌지 않게 막는다. 그 조건은 다른 위치 chunk의 행을 DB에서 걸러 ORM으로 펼치지 않는다
+            # (운영 단기예보 원천 하나는 약 1,500행이다).
+            source_rows = candidates.cte("fact_source_rows").prefix_with(
+                "MATERIALIZED", dialect="postgresql"
             )
+            row = aliased(WeatherValueRow, source_rows)
+            sources = {key for _, key in batch}
+            ids = sorted(
+                {fact.value_id for fact in facts if fact.replayed and fact.source_key in sources}
+            )
+            for stored in session.scalars(select(row).where(source_rows.c.value_id.in_(ids))):
+                key = (stored.value_id, _canonical_row_datetime(stored.known_at))
+                if key in wanted:
+                    found[key] = stored
         return found
 
     def _insert_value_session(

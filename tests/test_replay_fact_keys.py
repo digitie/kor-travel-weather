@@ -44,12 +44,15 @@ class CaptureSession:
     def all(self):
         return []
 
+    def __iter__(self):
+        return iter(())
+
 
 def compiled(session):
     return [s.compile(dialect=postgresql.dialect()) for s in session.statements]
 
 
-def test_same_clock_probe_shape_uses_one_clock_even_with_equivalent_timezone():
+def test_same_clock_probe_shape_reads_sources_at_one_clock_even_with_equivalent_timezone():
     clock = datetime(2026, 10, 16, tzinfo=UTC)
     session = CaptureSession()
     WeatherRepository._existing_facts_session(
@@ -58,12 +61,13 @@ def test_same_clock_probe_shape_uses_one_clock_even_with_equivalent_timezone():
     query, = compiled(session)
     sql = str(query)
     assert "weather_values.known_at = " in sql
-    assert "weather_values.value_id IN " in sql
-    assert "(weather_values.value_id, weather_values.known_at) IN " not in sql
+    assert "weather_values.source_record_key IN " in sql
+    # 무작위 hash 기본키를 fact마다 찾지 않는다(운영 leaf 디스크 읽기의 원인).
+    assert "weather_values.value_id" not in sql.split("WHERE", 1)[1]
     assert "JOIN (VALUES" not in sql
 
 
-def test_mixed_clock_probe_shape_joins_exact_pairs_and_bounds_partitions():
+def test_mixed_clock_probe_shape_joins_source_clock_pairs_and_bounds_partitions():
     before = datetime(2026, 10, 15, 15, tzinfo=UTC)
     after = before + timedelta(days=1)
     session = CaptureSession()
@@ -73,27 +77,48 @@ def test_mixed_clock_probe_shape_joins_exact_pairs_and_bounds_partitions():
     query, = compiled(session)
     sql = str(query)
     assert "JOIN (VALUES" in sql
-    assert "weather_values.value_id = requested_fact_keys.value_id" in sql
-    assert "weather_values.known_at = requested_fact_keys.known_at" in sql
+    assert "weather_values.source_record_key = requested_fact_sources.source_record_key" in sql
+    assert "weather_values.known_at = requested_fact_sources.known_at" in sql
+    assert "weather_values.value_id = " not in sql
     assert "weather_values.known_at >= " in sql and "weather_values.known_at <= " in sql
     assert query.params["known_at_1"] == before
     assert query.params["known_at_2"] == after
 
 
-def test_probe_queries_are_bounded_after_duplicate_and_fresh_filtering():
+def test_probe_queries_ask_once_per_source_clock_and_stay_bounded():
     clock = datetime(2026, 10, 16, tzinfo=UTC)
     seed = resolved("seed", clock)
+    # fact 1,001개가 원천 3개 x clock 3개 = 쌍 9개다: 문장 하나.
     facts = [
-        replace(seed, value_id=f"value-{i}", known_at=clock + timedelta(seconds=i % 3))
+        replace(
+            seed, value_id=f"value-{i}", source_key=f"source-{i % 3}",
+            known_at=clock + timedelta(seconds=(i // 3) % 3),
+        )
         for i in range(1001)
     ]
     session = CaptureSession()
     WeatherRepository._existing_facts_session(
         session, facts + facts[:50] + [replace(seed, value_id="fresh", replayed=False)]
     )
+    query, = compiled(session)
+    # 쌍 9개 + 범위 2개 + 요청 id 목록 하나(중복·새 원천 fact는 빠진다).
+    assert len(query.params) == 9 * 2 + 2 + 1
+    assert len(query.params["value_id_1"]) == 1001
+    assert "WITH fact_source_rows AS MATERIALIZED" in str(query)
+    assert "fact_source_rows.value_id IN " in str(query)
+    # 원천이 많으면 쌍 100개씩 나눠 묻고, 묶음은 clock 순이라 범위가 겹치지 않는다.
+    many = [
+        replace(seed, value_id=f"v-{i}", source_key=f"s-{i}", known_at=clock + timedelta(minutes=i))
+        for i in range(250)
+    ]
+    session = CaptureSession()
+    WeatherRepository._existing_facts_session(session, list(reversed(many)))
     queries = compiled(session)
-    assert len(queries) == 2
-    assert all(len(q.params) <= 2002 for q in queries)
+    assert len(queries) == 3
+    bounds = [(q.params["known_at_1"], q.params["known_at_2"]) for q in queries]
+    assert bounds == sorted(bounds)
+    pairs = zip(bounds, bounds[1:], strict=False)
+    assert all(upper < next_lower for (_, upper), (next_lower, _) in pairs)
 
 
 def test_nonnullable_clock_keys_cannot_match_or_trigger_a_probe():
@@ -123,7 +148,7 @@ def stored_fact(repository, key, clock):
         }],
         values=[value],
     )
-    return resolved(value.identity_key(key, target_at=clock), clock)
+    return replace(resolved(value.identity_key(key, target_at=clock), clock), source_key=key)
 
 
 def test_postgresql_same_id_different_clocks_does_not_overfetch(repository):
@@ -148,6 +173,33 @@ def test_postgresql_same_id_different_clocks_does_not_overfetch(repository):
             session, [fact, replace(fact, known_at=after.astimezone(KST))]
         )
         assert set(both) == {(fact.value_id, before), (fact.value_id, after)}
+
+
+def test_postgresql_source_probe_returns_only_requested_keys(repository):
+    """원천을 다른 위치 chunk와 함께 써도 요청하지 않은 저장 행은 돌려주지 않는다."""
+    repository.upsert_location(
+        WeatherLocation(location_id="other", name="이웃", latitude=37, longitude=127)
+    )
+    clock = kst_now().astimezone(UTC)
+    shared = {
+        "source_record_key": "shared", "provider": "test", "dataset_key": "replay",
+        "source_entity_type": "shared_response", "source_entity_id": "grid",
+        "payload": {"response": "shared"}, "fetched_at": clock,
+    }
+    base = resolved("unused", clock).value.model_copy(update={"source_record_key": "shared"})
+    mine = base
+    theirs = base.model_copy(update={"location_id": "other"})
+    later = base.model_copy(update={"target_at": clock + timedelta(hours=1)})
+    repository.ingest_batch(source_records=[shared], values=[mine, theirs])
+    facts = [
+        resolved(value.identity_key("shared", target_at=value.target_at), clock)
+        for value in (mine, later)
+    ]
+    facts = [replace(fact, source_key="shared") for fact in facts]
+    with repository._session_factory() as session:
+        found = repository._existing_facts_session(session, facts)
+    # 이웃 위치의 행은 같은 원천·clock이라 읽히지만 요청한 키가 아니다. later는 아직 없다.
+    assert set(found) == {(facts[0].value_id, clock)}
 
 
 def test_postgresql_none_clock_does_not_overfetch_in_single_clock_path(repository):
