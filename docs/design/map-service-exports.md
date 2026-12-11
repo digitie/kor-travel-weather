@@ -356,6 +356,16 @@ header를 반환한다. source failure나 stale threshold 경과는 health valid
 > 넘지 않으며, 응답 직전의 60초 검사(`require_current_selection`)도 그대로다. 응답 header
 > `x-export-status-proof`가 `frozen`·`reused`·`computed`로 출처를 알린다.
 
+> **일별 요약(W5)의 건강도 공유(2026-12-12).** 일별 요약 페이지 meta의 건강도 — 전체 roster의
+> coverage, 승인 선택, scope 소유·시도·run·공개 세대 상태로 정하는 `source_status`·
+> `source_collected_at`과 ETag의 건강도 digest — 도 current와 같은 계약으로 나눠 쓴다. 첫 페이지는
+> 늘 새로 계산하고(Map의 304 기준), 이어지는 cursor 페이지는 같은 snapshot·reader 설정의 판정을
+> 삭제 변경 번호가 같고 남은 수명이 20초 이상일 때 잇는다(최대60초 지연). 요약 값 자체는 페이지마다
+> 그 RR에서 다시 읽는다. coverage를 못 읽은 판정(미준비)은 남기지 않는다. 예전에는 페이지마다 전체
+> roster(운영 2,430 scope)를 다시 판정해 상세 상태 writer의 W5 순회 한 번(2,000항목 페이지 약 50개)이
+> 같은 판정을 50번 했다(2026-11-17~12-11 odroid: scope 상태 join 31,687번 × 평균 907 ms, coverage 조회
+> 24,333번 × 267 ms). 응답 header `x-export-status-proof`가 `computed`·`reused`를 알린다.
+
 > **예보 첫 페이지의 완성 페이지 재사용(2026-11-24, 호출 검토 A5).** 예보 첫 페이지는
 > `If-None-Match`가 없어도 앱의 완성 페이지 캐시(완성 뒤 최대60초, target·snapshot 경계 이내)를
 > 쓴다. hit마다 새 RR freeze로 최신 승인 선택과 head vector를 다시 읽어 같은 snapshot handle·
