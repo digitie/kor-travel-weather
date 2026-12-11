@@ -22,7 +22,7 @@ import yaml
 from grpc_health.v1 import health_pb2, health_pb2_grpc
 
 ROOT = Path(__file__).resolve().parents[1]
-COMMON_COMMIT = "8216eeb4007eef8d34cf882d1e8af6a63d979650"
+COMMON_COMMIT = "291cc6d67e3fc41610aa95679dcba2b1440eb78d"
 COMMAND = ["python", "-m", "kortravelcommon.grpc_health", "14106", "--check", "live"]
 
 # SERVING이 성공하려면 CLI가 Dagster 없이 실행돼야 한다. 예외를 숨긴 경우도 exit1로 실패한다.
@@ -98,10 +98,18 @@ def test_common_health_is_pinned_installed_and_scoped_to_dagster_extra() -> None
 def test_code_server_health_is_liveness_without_changing_monitoring() -> None:
     compose = yaml.safe_load((ROOT / "compose.yaml").read_text())
     check = compose["services"]["dagster-code-server"]["healthcheck"]
+    # H1: 판정은 heartbeat 래퍼(`--grpc-port`, grpc_health live와 같은 판정)가 프로세스 안에서 한다.
     assert check == {
-        "test": ["CMD", *COMMAND], "interval": "90s", "timeout": "10s",
-        "retries": 5, "start_period": "30s",
+        "test": ["CMD", "find", "/tmp/kt-heartbeat", "-mmin", "+2", "-exec", "false", "{}", "+"],
+        "interval": "90s", "timeout": "10s", "retries": 5, "start_period": "30s",
     }
+    command = compose["services"]["dagster-code-server"]["command"]
+    assert command[:9] == [
+        "python", "-m", "kortravelcommon.heartbeat", "run", "--file", "/tmp/kt-heartbeat",
+        "--grpc-port", "14106", "--",
+    ]
+    assert command[9:12] == ["dagster", "api", "grpc"]
+    assert command[command.index("-p") + 1] == "14106"
     instance = yaml.safe_load((ROOT / "deploy/dagster.yaml").read_text())
     assert instance["run_monitoring"]["enabled"] is True
     assert instance["run_retries"]["enabled"] is True

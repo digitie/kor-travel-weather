@@ -1,3 +1,12 @@
+## 2026-12-12 — code server healthcheck heartbeat(H1 2단계, `claude/h1-common-heartbeat-pin`)
+
+- kor-travel-common 핀을 Common #111 head(`291cc6d`, py 0.1.0.dev6 후보)로 올렸다 — 이미지에 `kortravelcommon.heartbeat`가 들어가야
+  Manager compose가 운영 code server를 `python -m kortravelcommon.heartbeat run --file /tmp/kt-heartbeat --grpc-port 12206 --
+  dagster code-server start ...`로 실행할 수 있다. **#111 병합·태그 뒤 병합 커밋으로 다시 핀한다**(policy ref 포함).
+- 이 저장소 `compose.yaml`의 code server도 같은 방식: 래퍼가 같은 프로세스에서 `dagster api grpc`를 실행하고 30초마다 `DagsterApi`
+  SERVING(옛 `grpc_health --check live`와 같은 판정)을 확인해 성공할 때만 파일을 갱신, healthcheck은
+  `find /tmp/kt-heartbeat -mmin +2 -exec false {} +`. 점검마다 Python+grpc(로컬 x86 81.5 ms CPU)를 띄우지 않는다.
+
 ## 2026-12-12 — Dagster 런타임·Prometheus multiprocess를 kortravelcommon(py 0.1.0.dev5)으로
 
 - 로컬 사본을 지우고 공용 모듈을 쓴다: `kortravelweather.prometheus_multiprocess` → `kortravelcommon.prometheus_multiprocess`

@@ -1,3 +1,8 @@
+## 2026-12-12 — code server heartbeat(H1 2단계), Common #111 대기
+
+Common 핀을 #111 head로 올리고 로컬 compose code server를 heartbeat 래퍼 + find 신선도 점검으로 바꿨다. 다음 한 작업: #111 병합·태그
+→ 핀을 병합 커밋으로 재핀 → 병합·이미지 배포 → Manager H1 2단계 PR 배포. [상세](journal.md)
+
 ## 2026-12-12 — Dagster 런타임 kortravelcommon 이관(py 0.1.0.dev5), PR 리뷰 대기
 
 `runtime`·`process_role`·`prometheus_multiprocess`·op 안 재시도 대기를 kortravelcommon 모듈로 바꿨다(동작 같음). 핀은
