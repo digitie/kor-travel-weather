@@ -73,6 +73,7 @@
 | [106](106-provider-quota-bounds-collection.md) | 외부 provider 수집 범위는 무료 quota 안에서 정한다 | 채택 |
 | [107](107-detail-state-valkey.md) | 소비자 상세 읽기를 위해 weather가 자기 Valkey 상태 캐시를 갖는다 | 제안 |
 | [108](108-fact-identity-by-hash-key.md) | fact 중복은 identity hash 기본키 하나로 막는다 | 채택 |
+| [109](109-current-pointer-hot.md) | 현재값 포인터는 논리 지점이 키이고 fact를 FK로 참조하지 않는다 | 제안 |
 
 ### 다른 저장소의 결정 (링크만)
 
