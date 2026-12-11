@@ -70,7 +70,7 @@ def _rebuild(bind, name: str, columns: str) -> None:
 
 
 def _apply(*, compression: str, build: str, columns: str, drop: str) -> None:
-    """모두 autocommit이다: 압축 방식(짧은 ACCESS EXCLUSIVE, lock 대기 5초) → 색인 교체(CONCURRENTLY)."""
+    """모두 autocommit: 압축 방식(짧은 ACCESS EXCLUSIVE, lock 대기 5초) → 색인 교체."""
     with op.get_context().autocommit_block():
         bind = op.get_bind()
         previous = bind.execute(sa.text(
