@@ -29,6 +29,7 @@ from sqlalchemy import (
     String,
     Table,
     delete,
+    event,
     select,
     text,
 )
@@ -59,6 +60,31 @@ _context = threading.local()
 _sqlite_lock = threading.RLock()
 _cache_registry = WeakKeyDictionary()
 _cache_registry_lock = threading.Lock()
+#: payload 읽기 문장의 execution option. psycopg가 결과를 binary 형식으로 받는다.
+BINARY_RESULTS_OPTION = "weather_binary_results"
+
+
+def install_binary_results(engine):
+    """``BINARY_RESULTS_OPTION``을 단 문장만 psycopg binary 결과로 실행한다(engine마다 한 번).
+
+    text 형식의 bytea는 서버가 hex 문자열(원문의 2배)로 바꿔 보내고 client가 되돌린다. payload
+    읽기는 한 번에 수 MB라(운영 평균 artifact 약 67만 B) 그 변환·전송이 문장 시간의 대부분이었다
+    (운영 표본 21개 읽기 로컬 p50 523 → 237 ms). ``do_execute`` 안에서 바꾸므로 cursor 실행 event
+    (요청 취소·공개 읽기 마감·SQL 단계 관측)는 다른 문장과 똑같이 돈다.
+    """
+    if engine.dialect.name != "postgresql" or engine.dialect.driver != "psycopg":
+        return
+    with _cache_registry_lock:
+        if getattr(engine, "_weather_binary_results", False):
+            return
+        engine._weather_binary_results = True
+
+    @event.listens_for(engine, "do_execute")
+    def execute(cursor, statement, parameters, context):
+        if context.execution_options.get(BINARY_RESULTS_OPTION):
+            cursor.execute(statement, parameters, binary=True)
+            return True
+        return None
 
 
 def _decode_json_line(line):
@@ -120,6 +146,11 @@ def install_artifact_immutability(connection):
         "BEFORE UPDATE ON weather_export_artifacts "
         "FOR EACH ROW EXECUTE FUNCTION weather_export_artifacts_reject_update()"
     )
+    # payload는 lz4로 압축한다(migration 0056). pglz보다 INSERT 압축·읽기 해제가 빠르고 이
+    # JSON Lines에서는 크기도 작다. SQLAlchemy Column에는 압축 방식 선언이 없어 여기서 둔다.
+    connection.exec_driver_sql(
+        "ALTER TABLE weather_export_artifacts ALTER COLUMN payload SET COMPRESSION lz4"
+    )
 
 
 def export_artifact_store(repository, artifact_root: Path):
@@ -138,6 +169,7 @@ class DatabaseExportArtifactStore:
         from .repository import Base
 
         self.table = export_artifact_table(Base.metadata)
+        install_binary_results(self.engine)
         with _cache_registry_lock:
             if self.engine not in _cache_registry:
                 _cache_registry[self.engine] = _DecodedCache()
@@ -262,7 +294,9 @@ class DatabaseExportArtifactStore:
         with self._connection() as connection:
             row = connection.execute(select(
                 self.table.c.payload, self.table.c.byte_count, self.table.c.point_count,
-            ).where(self.table.c.digest == digest)).one_or_none()
+            ).where(self.table.c.digest == digest).execution_options(
+                **{BINARY_RESULTS_OPTION: True},
+            )).one_or_none()
         from .metrics import observe_database_payload_read
 
         observe_database_payload_read("single", [] if row is None else [row])
@@ -409,7 +443,9 @@ class DatabaseExportArtifactStore:
             rows = {row.digest: row for row in connection.execute(select(
                 self.table.c.digest, self.table.c.payload,
                 self.table.c.byte_count, self.table.c.point_count,
-            ).where(self.table.c.digest.in_(list(expected))))}
+            ).where(self.table.c.digest.in_(list(expected))).execution_options(
+                **{BINARY_RESULTS_OPTION: True},
+            ))}
             from .metrics import observe_database_payload_read
 
             observe_database_payload_read("batch", list(rows.values()))

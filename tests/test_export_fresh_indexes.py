@@ -28,6 +28,8 @@ from kortravelweather.export_collector import _fresh_run_window, _publisher_head
 from kortravelweather.repository import Base, WeatherRepository
 
 FRESH = "ix_weather_export_attempts_fresh"
+#: 0056이 FRESH를 대신한 ``(run_id, attempt_id)`` 색인(현재 모델).
+FRESH_KEYS = "ix_weather_export_attempts_fresh_keys"
 RECENT = "ix_weather_sync_runs_success_recent"
 HEARTBEAT = "ix_weather_sync_runs_heartbeat"
 
@@ -48,10 +50,17 @@ def repository(weather_test_database_url):
     # create_all은 이미 있는 표에 새 색인을 만들지 않는다 — 선생성 경로를 명시적으로 만든다.
     for table in Base.metadata.tables.values():
         for index in table.indexes:
-            if index.name in {FRESH, RECENT}:
+            if index.name in {FRESH_KEYS, RECENT}:
                 index.create(repository.engine, checkfirst=True)
     with repository.engine.begin() as connection:
         connection.execute(text(f"DROP INDEX IF EXISTS {HEARTBEAT}"))
+        # 0048 시점의 FRESH 정의(현재 모델은 0056의 FRESH_KEYS다). 0048 시험의 "이미 있는 같은
+        # 정의" 경로를 그 revision의 정의로 만든다.
+        _, _, columns, predicate = _migration().INDEXES[0]
+        connection.execute(text(
+            f"CREATE INDEX IF NOT EXISTS {FRESH} ON weather_export_attempts "
+            f"({', '.join(columns)}) WHERE {predicate}"
+        ))
         connection.execute(text("TRUNCATE weather_export_attempts CASCADE"))
     yield repository
     repository.engine.dispose()
@@ -138,6 +147,8 @@ def _nodes(node: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def test_fresh_run_window_reads_two_partial_indexes_without_a_seq_scan(repository) -> None:
+    with repository.engine.begin() as connection:
+        connection.execute(text(f"DROP INDEX {FRESH}"))  # 현재 모델(0056) 색인만 둔다.
     expected = _seed(repository)
     heads = _publisher_heads(repository)
     query = _fresh_run_window(heads, after=None, size=2)
@@ -150,10 +161,10 @@ def test_fresh_run_window_reads_two_partial_indexes_without_a_seq_scan(repositor
     used = {node.get("Index Name") for node in nodes}
     # run 쪽은 추정에 따라 최신 순 색인을 걷거나(운영 추정: 후보 run 수백 개) 후보 run마다
     # PK로 찾는다(추정이 정확할 때). 어느 쪽도 seq scan은 아니다.
-    assert FRESH in used and used & {RECENT, "weather_sync_runs_pkey"}, used
+    assert FRESH_KEYS in used and used & {RECENT, "weather_sync_runs_pkey"}, used
     # attempt heap(운영 1 GB)을 훑지 않는다: index-only scan이다. Heap Fetches는 visibility
     # map에 달렸고, 다른 시험의 열린 snapshot이 VACUUM을 막을 수 있어 세지 않는다.
-    fresh = [node for node in nodes if node.get("Index Name") == FRESH]
+    fresh = [node for node in nodes if node.get("Index Name") == FRESH_KEYS]
     assert fresh and all(node["Node Type"] == "Index Only Scan" for node in fresh), fresh
     # 다음 묶음(keyset)도 같은 길로 나머지를 준다.
     after = (rows[-1].finished_at, rows[-1].run_id)
