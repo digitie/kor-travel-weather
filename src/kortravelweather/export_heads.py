@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections import Counter
+import threading
+from collections import Counter, OrderedDict
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -45,7 +46,7 @@ from .export_artifacts import (
 )
 from .export_lifecycle import ExportLifecycle, _current_owners
 from .export_page_liveness import register_page_liveness
-from .export_receipts import ExportAttempt, source_scope_key
+from .export_receipts import ExportAttempt, create_export_attempt, source_scope_key
 from .models import KST, WeatherValue
 
 NOWCAST_REQUIRED_CATEGORIES = frozenset({"T1H", "RN1", "UUU", "VVV", "REH", "PTY", "VEC", "WSD"})
@@ -94,6 +95,19 @@ def descriptor_namespace(descriptor: BaseModel) -> str:
         return _digest(descriptor.model_dump(mode="json"))
 
 
+def _utc_isoformat(at: datetime) -> str:
+    if at.tzinfo is None or at.utcoffset() is None:
+        raise ExportArtifactError("semantic point 시각에는 timezone이 필요합니다.")
+    return at.astimezone(UTC).isoformat()
+
+
+@lru_cache(maxsize=4096)
+def _utc_isoformat_text(value: str) -> str:
+    """ISO 문자열 시각 → UTC ISO 문자열. 한 원천의 point들은 발표·대상 시각이 되풀이되어(단기예보
+    격자 하나에 약 900 point, 서로 다른 시각은 수십 개) 결과를 기억한다. 오류는 기억하지 않는다."""
+    return _utc_isoformat(datetime.fromisoformat(value))
+
+
 def semantic_point_digest(point: Mapping[str, Any]) -> str:
     result = {
         k: v
@@ -105,11 +119,54 @@ def semantic_point_digest(point: Mapping[str, Any]) -> str:
     for key in ("issued_at", "valid_at", "valid_from", "valid_until", "observed_at", "target_at"):
         if result.get(key) is not None:
             value = result[key]
-            at = datetime.fromisoformat(value) if isinstance(value, str) else value
-            if at.tzinfo is None or at.utcoffset() is None:
-                raise ExportArtifactError("semantic point 시각에는 timezone이 필요합니다.")
-            result[key] = at.astimezone(UTC).isoformat()
+            result[key] = (
+                _utc_isoformat_text(value) if isinstance(value, str) else _utc_isoformat(value)
+            )
     return _digest(result)
+
+
+#: ``bind_kma_response``가 원천 전체(선언한 위치 모두)를 정규화해 얻은 semantic point digest 집합을
+#: ``(attempt_id, normalization_digest)``로 기억한다. 같은 프로세스의 capture 검증
+#: (``validate_head_capture``)이 원천을 다시 정규화하지 않고 이 집합과 대조한다. key의 digest는
+#: 집합을 만든 목록의 ``_digest(sorted(...))``라 승격 계획(plan)의 ``normalization_digest``와 같을
+#: 때만 찾아진다 — 계획이 확정한 바로 그 집합이다. 없으면(다른 프로세스·밀려남) 전처럼
+#: 다시 계산한다.
+#: 기억하는 digest 수의 합 상한(entry 수가 아니라 point 수). digest 하나는 64자 str(약 113 B)과
+#: frozenset 칸이라 약 2만 개에 3~4 MB다. 단기예보 격자 하나는 약 900~3,600 point다(위치 1~4곳).
+#: 상한보다 큰 집합 하나는 기억하지 않는다(검증이 다시 정규화한다).
+_EXPECTED_POINTS_MAX_DIGESTS = 20_000
+_expected_points: OrderedDict[tuple[str, str], frozenset[str]] = OrderedDict()
+_expected_points_size = [0]
+_expected_points_lock = threading.Lock()
+
+
+def _remember_expected_points(attempt_id: str, normalization_digest: str, expected) -> None:
+    points = frozenset(expected)
+    if len(points) > _EXPECTED_POINTS_MAX_DIGESTS:
+        return
+    key = (attempt_id, normalization_digest)
+    with _expected_points_lock:
+        previous = _expected_points.pop(key, None)
+        if previous is not None:
+            _expected_points_size[0] -= len(previous)
+        _expected_points[key] = points
+        _expected_points_size[0] += len(points)
+        while _expected_points_size[0] > _EXPECTED_POINTS_MAX_DIGESTS:
+            _, evicted = _expected_points.popitem(last=False)
+            _expected_points_size[0] -= len(evicted)
+
+
+def _forget_expected_points() -> None:
+    with _expected_points_lock:
+        _expected_points.clear()
+        _expected_points_size[0] = 0
+
+
+def _recall_expected_points(attempt_id: str, normalization_digest: str | None):
+    if normalization_digest is None:
+        return None
+    with _expected_points_lock:
+        return _expected_points.get((attempt_id, normalization_digest))
 
 
 def _semantic_model_point_digest(point: BaseModel) -> str:
@@ -467,11 +524,23 @@ def validate_head_capture(session, metadata, attempt, records, values, observed)
         # 위치별 bounded capture를 허용한다. 빠진 위치/metric, 중복 chunk는 승격 시
         # 전체 정규화 digest와 대조하므로 부분 성공 head가 될 수 없다.
         wanted = {_semantic_model_point_digest(v) for v in values}
-        expected = {
-            _semantic_model_point_digest(v)
-            for v in _normalize(descriptor, records[0], sorted({v.location_id for v in values}))
-        }
-        if not wanted or len(wanted) != len(values) or not wanted.issubset(expected):
+        if not wanted or len(wanted) != len(values):
+            raise ExportArtifactError("예보 capture가 원천 normalizer 결과와 다릅니다.")
+        # bind가 같은 원천(위 source_input_digest 대조)을 선언 위치 전부로 정규화한 집합이다.
+        # point digest는 location을 포함하고 capture 위치는 선언 위치의 부분집합이라, capture
+        # 위치만 다시 정규화한 집합과의 포함 관계가 같다.
+        expected = (
+            _recall_expected_points(attempt.attempt_id, plan.get("normalization_digest"))
+            if isinstance(descriptor, ScopeDescriptor) else None
+        )
+        if expected is None:
+            expected = {
+                _semantic_model_point_digest(v)
+                for v in _normalize(
+                    descriptor, records[0], sorted({v.location_id for v in values}),
+                )
+            }
+        if not wanted.issubset(expected):
             raise ExportArtifactError("예보 capture가 원천 normalizer 결과와 다릅니다.")
         return
     if (
@@ -550,37 +619,64 @@ class ExportHeads:
                 is not None
             ):
                 raise ExportArtifactError("응답 계획 전에 descriptor를 선언해야 합니다.")
-            catalog = self.metadata.tables["weather_locations"]
-            selection = select(catalog.c.location_id).where(
-                catalog.c.location_id.in_(descriptor.location_ids), catalog.c.enabled.is_(True)
-            )
-            if isinstance(descriptor, ScopeDescriptor):
-                selection = selection.where(
-                    catalog.c.nx == descriptor.nx, catalog.c.ny == descriptor.ny
-                )
-            elif descriptor.coverage_contract == "kma-mid-region-v1":
-                from .export_mid_anchor import mid_region_expression
+            self._insert_plan(session, identity, descriptor)
 
-                selection = selection.where(
-                    mid_region_expression(catalog, descriptor.source_part) == descriptor.region_code
-                )
-            else:
-                selection = selection.where(
-                    catalog.c.latitude == descriptor.latitude,
-                    catalog.c.longitude == descriptor.longitude,
-                )
-            targets = session.execute(selection).scalars().all()
-            if set(targets) != set(descriptor.location_ids):
-                raise ExportArtifactError("선택 위치의 catalog/grid가 선언과 다릅니다.")
-            session.execute(
-                self.plans.insert().values(
-                    attempt_id=identity.attempt_id,
-                    source_scope=descriptor.source_scope,
-                    namespace=descriptor.namespace,
-                    descriptor=descriptor.model_dump(mode="json"),
-                    bound_at=datetime.now(UTC),
-                )
+    def begin_declared(self, *, run_id: str, descriptor, execution_mode) -> ExportAttempt:
+        """attempt 생성·scope 예약(``claim``)·선언(``declare``)을 한 transaction으로 한다.
+
+        세 단계를 따로 commit하던 것과 같은 검사·기록이다. 같은 transaction에서 방금 만든
+        attempt라 ``claim``·``declare``가 다시 확인하던 것(진행 중 run·preparing·receipt/계획
+        없음·planned source 하나·방금 올린 owner epoch)은 이미 참이다. run 행은
+        ``create_export_attempt``가, owner 행은 upsert가 commit까지 잠근다. 어느 단계가
+        실패하면 셋 다 rollback되어 attempt도 owner epoch 변경도 남지 않는다.
+        """
+        with self._transaction() as session:
+            identity = create_export_attempt(
+                session,
+                metadata=self.metadata,
+                run_id=run_id,
+                scope_key=descriptor.namespace,
+                planned_sources=[descriptor.source_scope],
+                execution_mode=execution_mode,
+                orchestrator_run_id=self.repository.orchestrator_run_id,
             )
+            self.lifecycle._claim_scopes(session, identity, [descriptor.source_scope])
+            self._insert_plan(session, identity, descriptor)
+        self.lifecycle.remember_run(identity, run_id)
+        return identity
+
+    def _insert_plan(self, session, identity: ExportAttempt, descriptor) -> None:
+        catalog = self.metadata.tables["weather_locations"]
+        selection = select(catalog.c.location_id).where(
+            catalog.c.location_id.in_(descriptor.location_ids), catalog.c.enabled.is_(True)
+        )
+        if isinstance(descriptor, ScopeDescriptor):
+            selection = selection.where(
+                catalog.c.nx == descriptor.nx, catalog.c.ny == descriptor.ny
+            )
+        elif descriptor.coverage_contract == "kma-mid-region-v1":
+            from .export_mid_anchor import mid_region_expression
+
+            selection = selection.where(
+                mid_region_expression(catalog, descriptor.source_part) == descriptor.region_code
+            )
+        else:
+            selection = selection.where(
+                catalog.c.latitude == descriptor.latitude,
+                catalog.c.longitude == descriptor.longitude,
+            )
+        targets = session.execute(selection).scalars().all()
+        if set(targets) != set(descriptor.location_ids):
+            raise ExportArtifactError("선택 위치의 catalog/grid가 선언과 다릅니다.")
+        session.execute(
+            self.plans.insert().values(
+                attempt_id=identity.attempt_id,
+                source_scope=descriptor.source_scope,
+                namespace=descriptor.namespace,
+                descriptor=descriptor.model_dump(mode="json"),
+                bound_at=datetime.now(UTC),
+            )
+        )
 
     def bind_kma_response(self, identity: ExportAttempt, record: Mapping[str, Any]) -> None:
         """public KMA metadata와 실제 rows의 동일 grid/base·완결을 확인한다."""
@@ -668,6 +764,9 @@ class ExportHeads:
                     "이전 성공 대비 절반 미만으로 축소된 원천은 재확인이 필요합니다."
                 )
             normalization_digest = _digest(sorted(expected))
+            if descriptor.forecast_style != "nowcast":
+                # capture 검증이 이 집합을 다시 쓰는 것은 예보뿐이다(실황은 전체 digest와 대조한다).
+                _remember_expected_points(identity.attempt_id, normalization_digest, expected)
             digest = source_input_digest(record)
             if revision > fetched.astimezone(UTC):
                 raise ExportArtifactError("발표 revision이 실제 조회 이후 시각입니다.")

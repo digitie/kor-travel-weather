@@ -590,10 +590,13 @@ def test_latest_cohort_prepare_before_claim_failure_cannot_hide_behind_old_owner
     }).status_code == 304
     old_attempt_ids = set(a.attempt_id for a in attempts)
 
-    def fail_before_claim(**kwargs):
+    def fail_before_claim(*_args, **_kwargs):
         raise TimeoutError("bounded attempt prepare lock timeout")
 
     if failure_phase == "prepare":
+        # 준비는 생성·claim·declare 한 transaction(ExportHeads.begin_declared)이고, 그 실패 뒤
+        # 사유를 남기는 attempt 생성(begin_export_attempt)도 실패하는 경계다.
+        monkeypatch.setattr(ExportHeads, "begin_declared", fail_before_claim)
         monkeypatch.setattr(repo, "begin_export_attempt", fail_before_claim)
     else:
         from kortravelweather import export_external_cohorts

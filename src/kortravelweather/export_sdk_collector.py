@@ -3,8 +3,6 @@
 import logging
 from dataclasses import dataclass
 
-from sqlalchemy import select
-
 from .export_collector import _PrepareRejected, failure_reason
 from .export_external_collector import ExternalExportCollector
 from .export_receipts import ExportAttempt
@@ -43,13 +41,8 @@ class SdkExportCollector(ExternalExportCollector):
     def prepare(self, *, location, provider, dataset_key):
         try:
             descriptor = sdk_descriptor(location, provider=provider, dataset_key=dataset_key)
-            runs = self.heads.metadata.tables["weather_sync_runs"]
-            with self.heads._transaction() as session:
-                orchestrator = session.scalar(
-                    select(runs.c.orchestrator_run_id).where(runs.c.run_id == self.run_id)
-                )
             identity = self._begin_declared(
-                descriptor, execution_mode="dagster" if orchestrator else "native"
+                descriptor, execution_mode=self._run_execution_mode()
             )
             return PreparedSdkExport(identity, descriptor)
         except _PrepareRejected as rejected:

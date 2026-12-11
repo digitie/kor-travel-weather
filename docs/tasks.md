@@ -17,8 +17,12 @@
 - `W-SHARED-WAL-CONFIG-20261211`(소유자 결정, docker-manager 소관): 공용 인스턴스 WAL 설정. 11-17~ 24일 동안 cluster WAL
   2.46 TB 중 포인터 upsert가 923 GB(FPI 1억 7,800만)였고 checkpoint의 약 40%가 `max_wal_size`(2 GB)로 강제됐다.
   `wal_compression` off. `max_wal_size` 8~16 GB·`wal_compression=lz4`를 검토한다. 0052 뒤 WAL 양을 다시 재고 정한다.
-- `W-SHORT-EXPORT-LIFECYCLE-20261211`(조사): 단기예보 publish 7,903초 중 export lifecycle(`expect_chunk`·`close_source`·
-  `ExportCapture`)이 약 5,000초로 보인다. 0052는 이 부분을 건드리지 않는다 — 비용 분해부터 한다.
+- `W-SHORT-EXPORT-LIFECYCLE-20261211`(W1 PR, 리뷰 대기): 비용 분해 결과 export lifecycle 문장 시간은 작고 Python CPU
+  (증명용 재정규화·digest)와 왕복이 컸다. 준비·close를 각각 한 transaction으로, capture 검증은 bind 집합 재사용(로컬
+  collector 게시 −21%). 배포 뒤 단기예보 publish_ms 확인.
+- `W-EXPORT-READER-STATE-JOIN-20261211`(후속): 예보 inventory reader의 scope owner 상태 4표 join(호출당 2,430행, 운영
+  평균 907 ms × 31,687번)과 publisher fresh 후보 조회(937 ms × 26,396번)가 CPU 포화 호스트의 공용 부하다. 결과 재사용·
+  범위 축소를 본다(collector 경로 아님).
 - 받아들인 비용: 제공처 필터 마커(관리 지도 소스 필터, `markers?provider=`)가 포인터 색인에서 revision 열을 index-only로
   읽지 못해 로컬 측정 약 4배 느려졌다(200위치 243 → 980 ms). 문제가 되면 그 경로만 fact 표 마커 색인으로 돌린다.
 

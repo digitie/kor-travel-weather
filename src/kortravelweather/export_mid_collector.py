@@ -3,8 +3,6 @@
 import logging
 from dataclasses import dataclass
 
-from sqlalchemy import select
-
 from .export_collector import KmaNowcastExportCollector, _PrepareRejected, failure_reason
 from .export_mid import MidScopeDescriptor
 from .export_receipts import ExportAttempt
@@ -21,13 +19,8 @@ class PreparedMidExport:
 class MidExportCollector(KmaNowcastExportCollector):
     def prepare(self, *, descriptor: MidScopeDescriptor):
         try:
-            runs = self.heads.metadata.tables["weather_sync_runs"]
-            with self.heads._transaction() as session:
-                orchestrator = session.scalar(
-                    select(runs.c.orchestrator_run_id).where(runs.c.run_id == self.run_id)
-                )
             identity = self._begin_declared(
-                descriptor, execution_mode="dagster" if orchestrator else "native"
+                descriptor, execution_mode=self._run_execution_mode()
             )
             return PreparedMidExport(identity, descriptor)
         except _PrepareRejected as rejected:
