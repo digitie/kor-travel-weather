@@ -16,7 +16,9 @@ declare·bind·expect_chunk·capture·close)를 지나지 않는다. 여기서�
 
 사용: ``alembic upgrade head`` 뒤
 ``python bench.py <url> --grids 300 --issuances 3 --promote``. 같은 DB에서 전(main)·후(branch)를
-비교할 때는 ``PYTHONPATH``로 소스만 바꾼다(발표 base는 실행 시각 기준 직전 정시들이다).
+비교할 때는 ``PYTHONPATH``로 소스만 바꾼다(발표 base는 실행 시각 기준 직전 정시들이고 — 단기예보 보존
+6시간 안이어야 한다 — 격자당 입력 크기는 ``HOURLY_SLOTS``로 고정한다). ``collector_s``가 운영 publish_ms와
+같은 범위(collector 호출만)이고 ``wall_s``는 합성 입력 생성·정규화까지 포함한다.
 """
 
 from __future__ import annotations
@@ -132,11 +134,14 @@ class Stages:
         return rows
 
 
-def _rows(base: datetime, nx: int, ny: int) -> list[dict[str, Any]]:
-    """운영 단기예보 응답 모양: 1시간 간격 정시(발표 base가 공개하는 만큼) 뒤 3시간 간격 8개."""
-    from kortravelweather.export_heads import _short_hourly_slots
+#: 1시간 간격 정시 수. 발표 base가 공개하는 최소 수(base 시각에 따라 64~79)보다 늘 크게 고정해
+#: 실행 시각과 무관하게 격자당 입력 크기가 같다((80 + 8) × 12 = 1,056 값).
+HOURLY_SLOTS = 80
 
-    hourly = _short_hourly_slots(base.astimezone(UTC))
+
+def _rows(base: datetime, nx: int, ny: int) -> list[dict[str, Any]]:
+    """운영 단기예보 응답 모양: 1시간 간격 정시 ``HOURLY_SLOTS``개 뒤 3시간 간격 8개."""
+    hourly = HOURLY_SLOTS
     first = base.replace(minute=0) + timedelta(hours=1)
     times = [first + timedelta(hours=i) for i in range(hourly)]
     times += [times[-1] + timedelta(hours=3 * (i + 1)) for i in range(8)]
@@ -214,6 +219,9 @@ def issuance(repository, groups, base: datetime, stages: Stages, label: str) -> 
                 dataset_key="kma_short_forecast",
             )
     prepare_s = time.perf_counter() - started
+    #: collector 호출(cohort·prepare·ingest_fanout)에 쓴 시간만. 운영 publish_ms와 같은 범위다 —
+    #: 아래 합성 rows 생성과 collector 밖 정규화(운영의 fetch·normalize 단계)는 넣지 않는다.
+    collector_s = prepare_s
     grid_ms: list[float] = []
     loaded = 0
     for (nx, ny), ids in groups.items():
@@ -246,7 +254,8 @@ def issuance(repository, groups, base: datetime, stages: Stages, label: str) -> 
                 max_values=2500, max_locations=50,
             )
         grid_ms.append((time.perf_counter() - t0) * 1000)
-    publish_s = time.perf_counter() - started
+        collector_s += grid_ms[-1] / 1000
+    wall_s = time.perf_counter() - started
     repository.finish_sync_run(run.run_id, status="success")
     with repository.engine.connect() as connection:
         outcome = dict(connection.execute(text(
@@ -256,7 +265,7 @@ def issuance(repository, groups, base: datetime, stages: Stages, label: str) -> 
         ), {"run": run.run_id}).all())
     return {
         "run_id": run.run_id, "loaded": loaded, "prepare_s": round(prepare_s, 1),
-        "publish_s": round(publish_s, 1),
+        "collector_s": round(collector_s, 1), "wall_s": round(wall_s, 1),
         "grid_ms_p50": round(statistics.median(grid_ms), 1),
         "grid_ms_p95": round(sorted(grid_ms)[int(0.95 * (len(grid_ms) - 1))], 1),
         "attempts": outcome,

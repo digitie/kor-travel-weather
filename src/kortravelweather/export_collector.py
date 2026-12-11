@@ -235,9 +235,13 @@ class KmaNowcastExportCollector:
 
         격자마다 세 transaction(생성·claim·declare)이던 왕복을 하나로 줄였다. 잠금 경합은
         transaction 전체를 다시 시도한다(실패한 시도는 rollback되어 아무것도 남기지 않는다).
-        끝내 실패하면 전처럼 attempt를 만들고(가능하면 claim까지) ``_PrepareRejected``로 감싸
-        호출자가 그 attempt를 사유와 함께 거절하게 한다 — 실패 사유가 attempt에 남고, claim이
-        되면 그 scope의 이전 소유 attempt는 전처럼 밀려난다.
+        끝내 실패하면 사유를 남길 attempt를 만들고 ``_PrepareRejected``로 감싸 호출자가 그
+        attempt를 사유와 함께 거절하게 한다.
+
+        실패 attempt가 scope를 claim하는 것은 선언 검사(``ExportArtifactError``)로 실패했을 때뿐이다
+        (예전에도 claim이 commit된 뒤 declare가 거절된 경우다). 잠금 경합·문장 상한·그 밖의 DB
+        오류로 실패했으면 claim하지 않는다 — 예전에 claim 자체가 잠금으로 실패하면 이전 소유
+        attempt가 그대로 남았듯, 곧 거절될 attempt가 살아 있는 이전 소유자를 밀어내지 않는다.
         """
         try:
             return self._retry_lock(
@@ -259,8 +263,9 @@ class KmaNowcastExportCollector:
                 execution_mode=execution_mode,
             )
         )
-        with suppress(Exception):
-            self._retry_lock(lambda: self.heads.lifecycle.claim(identity))
+        if isinstance(cause, ExportArtifactError):
+            with suppress(Exception):
+                self._retry_lock(lambda: self.heads.lifecycle.claim(identity))
         raise _PrepareRejected(identity) from cause
 
     def ingest(

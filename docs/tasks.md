@@ -11,7 +11,7 @@
   `wal_compression` off. `max_wal_size` 8~16 GB·`wal_compression=lz4`를 검토한다. 0052 뒤 WAL 양을 다시 재고 정한다.
 - `W-SHORT-EXPORT-LIFECYCLE-20261211`(W1 PR, 리뷰 대기): 비용 분해 결과 export lifecycle 문장 시간은 작고 Python CPU
   (증명용 재정규화·digest)와 왕복이 컸다. 준비·close를 각각 한 transaction으로, capture 검증은 bind 집합 재사용(로컬
-  publish −19%). 배포 뒤 단기예보 publish_ms 확인.
+  collector 게시 −21%). 배포 뒤 단기예보 publish_ms 확인.
 - `W-EXPORT-READER-STATE-JOIN-20261211`(후속): 예보 inventory reader의 scope owner 상태 4표 join(호출당 2,430행, 운영
   평균 907 ms × 31,687번)과 publisher fresh 후보 조회(937 ms × 26,396번)가 CPU 포화 호스트의 공용 부하다. 결과 재사용·
   범위 축소를 본다(collector 경로 아님).

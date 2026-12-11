@@ -249,9 +249,31 @@ def test_capture_check_reuses_bound_points_but_rejects_foreign_values(
             validate_head_capture(
                 session, collector.heads.metadata, prepared.identity, [record], forged, observed,
             )
-        # 선언하지 않은 위치의 point도 집합 밖이다.
+        # 원천에 없는 대상 시각(선언 위치·정상 모양)은 재사용한 집합과의 포함 검사가 거절한다.
+        # ``_normalize``가 막혀 있으니 이 거절은 bind 집합에서 나온 것이다.
+        shifted = [
+            values[0].model_copy(update={
+                "target_at": values[0].target_at + timedelta(minutes=1),
+                "valid_at": values[0].valid_at + timedelta(minutes=1),
+            }),
+            *values[1:],
+        ]
+        with pytest.raises(ExportArtifactError, match="원천 normalizer"):
+            validate_head_capture(
+                session, collector.heads.metadata, prepared.identity, [record], shifted, observed,
+            )
+        # 다른 위치의 값을 이 위치 point로 옮겨도(같은 위치 집합 안) 원천과 다르면 거절한다.
+        swapped = [
+            values[0].model_copy(update={"location_id": keys[0], "value_number": 999}),
+            *values[1:],
+        ]
+        with pytest.raises(ExportArtifactError, match="원천 normalizer"):
+            validate_head_capture(
+                session, collector.heads.metadata, prepared.identity, [record], swapped, observed,
+            )
+        # 선언하지 않은 위치는 집합 대조 전에 계획 대조(location 검사)가 거절한다.
         stranger = [value.model_copy(update={"location_id": "not-declared"}) for value in values]
-        with pytest.raises(ExportArtifactError):
+        with pytest.raises(ExportArtifactError, match="승격 계획의 원천"):
             validate_head_capture(
                 session, collector.heads.metadata, prepared.identity, [record], stranger,
                 observed,
@@ -259,12 +281,99 @@ def test_capture_check_reuses_bound_points_but_rejects_foreign_values(
         session.close()
 
 
+def test_nowcast_bind_does_not_fill_the_capture_cache(repository, tmp_path):
+    from test_export_heads import _candidate, _descriptor
+
+    export_heads._forget_expected_points()
+    _, identity, *_ = _candidate(repository, tmp_path, _descriptor(repository), finish=None)
+    # 실황 capture 검증은 전체 digest와 대조하므로 집합을 쓰지 않는다 — 기억하지 않는다.
+    assert not any(key[0] == identity.attempt_id for key in export_heads._expected_points)
+    assert export_heads._expected_points_size[0] == 0
+
+
+def test_capture_cache_is_bounded_by_total_points(monkeypatch):
+    monkeypatch.setattr(export_heads, "_EXPECTED_POINTS_MAX_DIGESTS", 10)
+    export_heads._forget_expected_points()
+    try:
+        export_heads._remember_expected_points("a", "d1", [str(i) for i in range(6)])
+        export_heads._remember_expected_points("b", "d2", [str(i) for i in range(6)])
+        # 합이 상한을 넘으면 오래된 것부터 밀린다.
+        assert export_heads._recall_expected_points("a", "d1") is None
+        assert export_heads._recall_expected_points("b", "d2") is not None
+        # 상한보다 큰 집합 하나는 기억하지 않는다.
+        export_heads._remember_expected_points("c", "d3", [str(i) for i in range(11)])
+        assert export_heads._recall_expected_points("c", "d3") is None
+        assert export_heads._expected_points_size[0] == 6
+    finally:
+        export_heads._forget_expected_points()
+
+
+def test_prepare_lock_timeout_does_not_displace_the_live_owner(repository, tmp_path, monkeypatch):
+    """리뷰 재현: owner 행이 잡혀 준비가 잠금으로 끝내 실패하면, 사유를 남기는 실패 attempt가
+    살아 있는 이전 소유 attempt를 밀어내지 않는다(예전 claim 잠금 실패와 같은 끝 상태)."""
+    import threading
+    import time
+
+    from sqlalchemy import create_engine, text
+
+    from kortravelweather import export_collector, guc
+
+    monkeypatch.setattr(export_collector, "EXPORT_LOCK_STEP_SECONDS", 1.0)
+    monkeypatch.setattr(export_collector, "EXPORT_LOCK_PAUSE_SECONDS", (0.05, 0.1))
+    monkeypatch.setattr(guc, "_DDL_LOCK_TIMEOUT_MS", 200)
+    nx, ny = 61, 125
+    keys = sorted("rev-" + uuid.uuid4().hex for _ in range(2))
+    for key in keys:
+        repository.create_location(WeatherLocation(
+            location_id=key, name="r", latitude=37.5, longitude=127, nx=nx, ny=ny,
+        ))
+    run1 = repository.start_sync_run(provider="python-kma-api", dataset_key="kma_short_forecast")
+    _, first = _prepare(repository, tmp_path / "a", run1, nx, ny, keys)
+    assert first is not None
+    repository.finish_sync_run(run1.run_id, status="success")
+    run2 = repository.start_sync_run(provider="python-kma-api", dataset_key="kma_short_forecast")
+    scope = first.descriptor.source_scope
+    engine = create_engine(os.environ["KOR_TRAVEL_WEATHER_TEST_DATABASE_URL"])
+    ready = threading.Event()
+
+    def hold():
+        with engine.begin() as connection:
+            connection.execute(text(
+                "SELECT 1 FROM weather_export_scope_owners WHERE source_scope = :s FOR UPDATE"
+            ), {"s": scope})
+            ready.set()
+            time.sleep(2.0)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+        assert ready.wait(10)
+        collector, second = _prepare(repository, tmp_path / "b", run2, nx, ny, keys)
+    finally:
+        holder.join()
+        engine.dispose()
+    try:
+        assert second is None
+        lifecycle = collector.heads.lifecycle
+        with repository.engine.connect() as connection:
+            owner = connection.execute(select(lifecycle.owners).where(
+                lifecycle.owners.c.source_scope == scope,
+            )).mappings().one()
+            rows = connection.execute(select(
+                lifecycle.attempts.c.status, lifecycle.attempts.c.error_code,
+            ).where(lifecycle.attempts.c.run_id == run2.run_id)).all()
+        assert owner["active_attempt_id"] == first.identity.attempt_id
+        assert [tuple(row) for row in rows] == [("failed", "PREPARE_FAILED:lock_timeout")]
+    finally:
+        repository.finish_sync_run(run2.run_id, status="failed")
+
+
 def test_capture_check_without_bound_points_renormalizes(repository, tmp_path, grid):
     run, nx, ny, keys = grid
     collector, prepared = _prepare(repository, tmp_path, run, nx, ny, keys)
     record = _record(run, nx, ny)
     collector.heads.bind_kma_response(prepared.identity, record)
-    export_heads._expected_points.clear()  # 다른 프로세스가 검증하는 경우와 같다.
+    export_heads._forget_expected_points()  # 다른 프로세스가 검증하는 경우와 같다.
     values = short_forecast_to_weather_values(
         record["payload"]["rows"], location_id=keys[0],
         source_record_key=record["source_record_key"], known_at=record["fetched_at"],

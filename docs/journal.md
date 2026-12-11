@@ -8,15 +8,18 @@
   fact·포인터 FK 검사다 — export 경로가 아니다.
 - 900 ms대 조회 둘은 collector 경로가 아니다: scope owner 상태 4표 join(호출당 2,430행)은 예보 inventory reader,
   937 ms 후보 조회는 publisher fresh tick이다. artifact payload 재읽기·gc 후보·`scope_plans = ANY`도 reader·publisher·GC다.
-- 로컬 측정(PG 18 tmpfs, 운영 모양 300격자·410위치, 발표 3번, 같은 입력의 전/후 새 DB,
-  `benchmarks/kma_export_publish/bench.py`): 정상 상태 publish 162.4 → 131.8초(−19%), 준비 8.3 → 3.1초(−63%),
-  격자당 transaction 9 → 5, 문장 94 → 71. 단계별(ms/격자) bind 77 → 63, 준비 27 → 10, close 21.5 → 14,
-  `ingest_batch` 346 → 291(capture 검증이 bind의 정규화 집합을 다시 씀), `expect_chunk` 31 그대로.
-  publisher 승격 시간(45~51초/300 attempt)은 그대로.
+- 로컬 측정(PG 18 tmpfs, 운영 모양 300격자·410위치, 격자당 입력 1,056값 고정, 발표 3번, 같은 입력의 전/후 새 DB,
+  `benchmarks/kma_export_publish/bench.py`): collector 호출만(`collector_s`, 운영 publish_ms 범위) 정상 상태
+  132.4 → 104.6초(−21%), 준비 7.25 → 2.5초(−66%), 격자당 transaction 9 → 5, 문장 96 → 73. 단계별(ms/격자)
+  bind 65 → 50, 준비 24 → 8, close 17 → 11, `ingest_batch` 303 → 248(capture 검증이 bind의 정규화 집합을 다시 씀),
+  `expect_chunk` 26 그대로. publisher 승격 시간(39~43초/300 attempt)은 그대로. 리뷰어의 교차 4회 재현도 −21%.
 - 바꾼 것: 준비 한 transaction(`ExportHeads.begin_declared`), close 한 transaction(`close_source_and_plan`),
   `_locked`의 run_id 기억, capture 검증의 bind 집합 재사용, KMA `_parse_datetime`·semantic UTC 변환 기억.
-- 운영 기대: 같은 배수로 옮기면 publish 약 6,400초(107분). 0052(#343) 포인터 upsert 감소까지 더하면 4,000~4,500초
-  (70~75분) 어림. 배포 뒤 `kma_short_forecast_job` publish_ms로 확인한다.
+- 운영 기대: 로컬 배수를 그대로 옮긴 거친 어림으로 이 변경만 publish 약 6,200~6,400초(104~107분). 0052(#343)와 합친 값은
+  로컬 DB·CPU 몫이 운영과 달라 비례로 옮길 수 없다 — 배포 뒤 `kma_short_forecast_job` publish_ms로 정한다.
+- 적대 리뷰 반영: 준비가 잠금·DB 오류로 실패하면 실패 attempt가 scope를 claim하지 않는다(살아 있는 이전 소유자를
+  밀어내던 회귀, 재현 시험 추가). capture 검증 집합은 예보만 기억하고 point 수 합(2만)으로 묶는다. bench는 격자당
+  입력을 고정하고 collector 호출만의 `collector_s`(운영 publish_ms 범위)를 따로 낸다.
 - 남은 것: fact 경로(포인터 upsert·COPY·재입장 조회, W2·#343), reader inventory 상태 join·publisher fresh 조회의 CPU.
 
 ## 2026-12-11 — 포인터 표 HOT 모양(0052, ADR-109): 단기예보 게시 쓰기 비용

@@ -26,7 +26,9 @@ DB 게시자는 하나이며 기존 source lineage, 고유 키/upsert, 실행 �
 
 1. 준비(HTTP 전, 모든 격자를 먼저): `ExportHeads.begin_declared` — attempt 생성·scope claim·descriptor
    선언을 **한 transaction**으로 한다. 실행 방식(`dagster`/`native`)은 collector가 run마다 한 번 읽는다.
-   실패하면 셋 다 rollback되고, 전처럼 attempt를 만들어 claim한 뒤 `PREPARE_FAILED:<사유>`로 거절한다.
+   실패하면 셋 다 rollback되고, 사유를 남길 attempt를 새로 만들어 `PREPARE_FAILED:<사유>`로 거절한다.
+   그 실패 attempt가 scope를 claim(이전 소유 attempt를 밀어냄)하는 것은 선언 검사(`proof`)로 실패했을
+   때뿐이다. 잠금 경합·문장 상한·DB 오류로 실패하면 claim하지 않아 살아 있는 이전 소유자가 그대로 남는다.
 2. `bind_kma_response` — 원천 전체(선언 위치 모두)를 정규화해 계획(plan)에 완결 증거를 고정한다.
 3. chunk마다 `expect_chunk` → `ingest_batch(export_capture=…)`(fact·receipt·artifact 한 transaction).
    capture 검증은 같은 프로세스에서 bind가 정규화한 semantic point 집합을 다시 쓴다(key가 plan의
@@ -34,7 +36,7 @@ DB 게시자는 하나이며 기존 source lineage, 고유 키/upsert, 실행 �
 4. `ExportLifecycle.close_source_and_plan` — source 완결 선언과 계획 닫기(seal)를 **한 transaction**으로.
 
 `ExportLifecycle._locked`는 한 번 본 attempt의 `run_id`(바뀌지 않는 열)를 기억해 다시 묻지 않고, 잠근
-attempt 행과 대조한다. 1개 chunk 격자의 게시 transaction은 9개 → 5개, 문장은 약 94개 → 71개다
+attempt 행과 대조한다. 1개 chunk 격자의 게시 transaction은 9개 → 5개, 문장은 약 96개 → 73개다
 (2026-12-11 로컬 측정, 300격자·410위치, `benchmarks/results/kma-export-publish-*.json`).
 KMA 정규화의 날짜·시각 해석(`_parse_datetime`)은 같은 문자열이 되풀이되어 결과를 기억한다.
 측정은 `benchmarks/kma_export_publish/bench.py`(실제 collector 순서, 단계별 벽시계·DB 시간·문장 수).

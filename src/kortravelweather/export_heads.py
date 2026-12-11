@@ -131,17 +131,35 @@ def semantic_point_digest(point: Mapping[str, Any]) -> str:
 #: 집합을 만든 목록의 ``_digest(sorted(...))``라 승격 계획(plan)의 ``normalization_digest``와 같을
 #: 때만 찾아진다 — 계획이 확정한 바로 그 집합이다. 없으면(다른 프로세스·밀려남) 전처럼
 #: 다시 계산한다.
-_EXPECTED_POINTS_CACHE = 32
+#: 기억하는 digest 수의 합 상한(entry 수가 아니라 point 수). digest 하나는 64자 str(약 113 B)과
+#: frozenset 칸이라 약 2만 개에 3~4 MB다. 단기예보 격자 하나는 약 900~3,600 point다(위치 1~4곳).
+#: 상한보다 큰 집합 하나는 기억하지 않는다(검증이 다시 정규화한다).
+_EXPECTED_POINTS_MAX_DIGESTS = 20_000
 _expected_points: OrderedDict[tuple[str, str], frozenset[str]] = OrderedDict()
+_expected_points_size = [0]
 _expected_points_lock = threading.Lock()
 
 
 def _remember_expected_points(attempt_id: str, normalization_digest: str, expected) -> None:
+    points = frozenset(expected)
+    if len(points) > _EXPECTED_POINTS_MAX_DIGESTS:
+        return
+    key = (attempt_id, normalization_digest)
     with _expected_points_lock:
-        _expected_points[(attempt_id, normalization_digest)] = frozenset(expected)
-        _expected_points.move_to_end((attempt_id, normalization_digest))
-        while len(_expected_points) > _EXPECTED_POINTS_CACHE:
-            _expected_points.popitem(last=False)
+        previous = _expected_points.pop(key, None)
+        if previous is not None:
+            _expected_points_size[0] -= len(previous)
+        _expected_points[key] = points
+        _expected_points_size[0] += len(points)
+        while _expected_points_size[0] > _EXPECTED_POINTS_MAX_DIGESTS:
+            _, evicted = _expected_points.popitem(last=False)
+            _expected_points_size[0] -= len(evicted)
+
+
+def _forget_expected_points() -> None:
+    with _expected_points_lock:
+        _expected_points.clear()
+        _expected_points_size[0] = 0
 
 
 def _recall_expected_points(attempt_id: str, normalization_digest: str | None):
@@ -746,7 +764,9 @@ class ExportHeads:
                     "이전 성공 대비 절반 미만으로 축소된 원천은 재확인이 필요합니다."
                 )
             normalization_digest = _digest(sorted(expected))
-            _remember_expected_points(identity.attempt_id, normalization_digest, expected)
+            if descriptor.forecast_style != "nowcast":
+                # capture 검증이 이 집합을 다시 쓰는 것은 예보뿐이다(실황은 전체 digest와 대조한다).
+                _remember_expected_points(identity.attempt_id, normalization_digest, expected)
             digest = source_input_digest(record)
             if revision > fetched.astimezone(UTC):
                 raise ExportArtifactError("발표 revision이 실제 조회 이후 시각입니다.")

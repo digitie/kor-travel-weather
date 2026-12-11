@@ -1,7 +1,7 @@
 ## 2026-12-11 — 단기예보 export 게시의 격자당 transaction·CPU 감소(W1), PR 리뷰 대기
 
 준비(생성·claim·declare)와 close(source·plan)를 각각 한 transaction으로, capture 검증은 bind가 정규화한 집합을 다시 쓴다.
-로컬 publish −19%, 격자당 transaction 9 → 5. 다음 한 작업: draft PR 리뷰 → code-server 배포 → 다음 단기예보 run의 publish_ms
+로컬 collector 게시 시간 −21%, 격자당 transaction 9 → 5. 다음 한 작업: draft PR 리뷰 → code-server 배포 → 다음 단기예보 run의 publish_ms
 (기준 7,903초). [상세](journal.md)
 
 ## 2026-12-11 — 포인터 표 HOT 모양(0052, ADR-109), 배포 대기
