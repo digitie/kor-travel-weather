@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import atexit
 import glob
-import json
 import os
 import re
 import signal
@@ -40,6 +39,8 @@ from prometheus_client.multiprocess import MultiProcessCollector
 from kortravelweather.prometheus_multiprocess import (
     SingleFlightRegistry,
     compact_dead_multiprocess_files,
+    multiprocess_read_lock,
+    valid_metric_key,
 )
 from kortravelweather.sync_freshness import (
     ScheduledDataset,
@@ -68,25 +69,9 @@ _MALFORMED_FILE_ERRORS = (
 )
 
 
-def _valid_metric_key(key: str) -> bool:
-    """Check the JSON shape expected by ``MultiProcessCollector``."""
-    try:
-        decoded = json.loads(key)
-    except (TypeError, ValueError, UnicodeError):
-        return False
-    if not isinstance(decoded, list) or len(decoded) != 4:
-        return False
-    metric_name, sample_name, labels, help_text = decoded
-    return (
-        isinstance(metric_name, str)
-        and isinstance(sample_name, str)
-        and isinstance(labels, dict)
-        and all(
-            isinstance(label, str) and isinstance(value, str)
-            for label, value in labels.items()
-        )
-        and isinstance(help_text, str)
-    )
+#: 읽기 preflight와 압축이 같은 규칙을 쓴다(압축이 받아들인 key를 scrape가 거절하면 archive 전체가
+#: 조용히 사라진다).
+_valid_metric_key = valid_metric_key
 
 
 def cleanup_dead_multiprocess_gauges() -> int:
@@ -218,20 +203,27 @@ class _CleaningMultiProcessCollector(MultiProcessCollector):
         # scrape가 읽는 파일 수가 run 수만큼 늘어 수집이 scrape 간격보다 길어진다
         # (prometheus_multiprocess 설명).
         try:
-            compact_dead_multiprocess_files(self._path)
+            compact_dead_multiprocess_files(
+                self._path,
+                on_skip=lambda reason: observe_metric_error("multiprocess_compaction_skip"),
+            )
         except Exception:
             observe_metric_error("multiprocess_compaction")
-        files = _readable_multiprocess_files(self._path)
-        try:
-            yield from self.merge(files)
-        except _MALFORMED_FILE_ERRORS:
-            # A writer may race the validation pass.  Retry with a fresh file
-            # list; if it is still malformed, return an empty scrape rather
-            # than propagating parser errors as HTTP 500.
+        # 압축(배타 잠금)의 archive 교체와 원본 삭제 사이를 읽으면 같은 값을 두 번 센다. 나열·병합을
+        # 공유 잠금 안에서 끝내고 결과만 내보낸다.
+        with multiprocess_read_lock(self._path):
+            files = _readable_multiprocess_files(self._path)
             try:
-                yield from self.merge(_readable_multiprocess_files(self._path))
+                families = list(self.merge(files))
             except _MALFORMED_FILE_ERRORS:
-                return
+                # A writer may race the validation pass.  Retry with a fresh file
+                # list; if it is still malformed, return an empty scrape rather
+                # than propagating parser errors as HTTP 500.
+                try:
+                    families = list(self.merge(_readable_multiprocess_files(self._path)))
+                except _MALFORMED_FILE_ERRORS:
+                    families = []
+        yield from families
 
 
 def _registries() -> tuple[CollectorRegistry, CollectorRegistry]:

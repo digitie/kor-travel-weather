@@ -485,14 +485,17 @@ def test_short_forecast_retention_has_its_own_bounded_schedule() -> None:
 
 
 
-@pytest.mark.parametrize(("parent", "started"), [(None, [12203]), (object(), [])])
-def test_only_the_code_server_binds_the_metrics_listener(monkeypatch, parent, started) -> None:
-    """run worker(multiprocessing spawn 자식)는 port를 잡지 않고 실패 counter도 남기지 않는다."""
+@pytest.mark.parametrize(("code_server", "started"), [(True, [12203]), (False, [])])
+def test_only_the_code_server_binds_the_metrics_listener(monkeypatch, code_server, started) -> None:
+    """run worker·executor forkserver는 port를 잡지 않고 실패 counter도 남기지 않는다.
+
+    프로세스 판정 자체는 test_process_role.py가 실제 spawn·forkserver 자식으로 확인한다.
+    """
     from kortravelweather_dagster import definitions
 
     calls: list[int] = []
     monkeypatch.setenv("KOR_TRAVEL_WEATHER_METRICS_PORT", "12203")
-    monkeypatch.setattr(definitions.multiprocessing, "parent_process", lambda: parent)
+    monkeypatch.setattr(definitions, "is_code_server_process", lambda: code_server)
     monkeypatch.setattr(
         definitions, "start_metrics_server", lambda port: calls.append(port) or True
     )

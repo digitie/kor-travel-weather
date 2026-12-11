@@ -1,7 +1,6 @@
 """Dagster Definitions and hourly KMA sync schedule."""
 
 import logging
-import multiprocessing
 import os
 from collections.abc import Mapping
 from contextlib import suppress
@@ -94,6 +93,7 @@ from .kma_weather import (
     targets_from_settings,
 )
 from .overlap import log_overlap_skip, overlap_skip_result, skips_live_overlap
+from .process_role import is_code_server_process
 from .recovery import optional_recovery_sensors
 from .regional_sources import (
     run_khoa_beach_index_sync,
@@ -126,8 +126,8 @@ def _start_metrics_server_from_env() -> None:
     raw_port = os.getenv("KOR_TRAVEL_WEATHER_METRICS_PORT", "").strip()
     if not raw_port:
         return
-    if multiprocessing.parent_process() is not None:
-        # run worker(code server의 multiprocessing spawn 자식)는 listener를 띄우지 않는다. port는
+    if not is_code_server_process():
+        # run worker·executor forkserver(이 module을 preload한다)는 listener를 띄우지 않는다. port는
         # code server가 이미 쥐고 있어 bind가 늘 실패했고, 그 실패 counter·상태 gauge가 run마다
         # multiprocess 파일을 새로 남겼다. worker 값은 PROMETHEUS_MULTIPROC_DIR로 모인다.
         return

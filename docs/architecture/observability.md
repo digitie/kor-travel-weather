@@ -24,26 +24,43 @@ Dagster는 `/var/run/kor-travel-weather-metrics` tmpfs를
 `PROMETHEUS_MULTIPROC_DIR`로 공유해 multiprocess executor의 모든 worker 샘플을
 14103 listener에서 합산한다. listener bind 충돌은
 `ktw_metrics_server_bind_failures_total`로 확인할 수 있다. listener는 code server(gRPC server)
-프로세스만 띄운다 — run worker(code server의 multiprocessing spawn 자식)는 port를 잡으려 하지 않는다.
-예전에는 run마다 bind에 실패하며 실패 counter·상태 gauge 파일을 새로 남겼다.
+프로세스만 띄운다. 판정은 interpreter 명령행 `sys.orig_argv`의 `api grpc` 진입점이다
+(`kortravelweather_dagster.process_role`). run worker(multiprocessing spawn 자식)와 multiprocess
+executor의 forkserver(code location module을 preload하고 `parent_process()`가 비어 있을 수 있다)는
+`-c` 명령으로 시작해 port를 잡으려 하지 않는다. 예전에는 run마다 bind에 실패하며 실패 counter·상태
+gauge 파일을 새로 남겼다.
 
 **죽은 worker 파일 압축과 scrape 단일 비행**(`kortravelweather.prometheus_multiprocess`). Dagster는
 run마다 새 프로세스를 띄우고, 끝난 worker의 counter·histogram 파일(각 64KiB)은 counter 단조성 때문에
 지울 수 없어 scrape가 읽는 파일 수가 run 수만큼 늘었다. 2026-12-11 odroid code server(7일 가동)는
-4,596개였고 scrape 한 번이 `scrape_timeout`(10초)을 넘겼다. `start_http_server`는 요청마다 thread를
+4,604개였고 scrape 한 번이 `scrape_timeout`(10초)을 넘겼다. `start_http_server`는 요청마다 thread를
 만들고 끊긴 요청도 끝까지 계산하므로 scrape가 쌓였다 — CLOSE-WAIT 연결 265개·thread 약 290개가 GIL을
-다투며 gRPC server 프로세스 하나가 core 1.5개(그중 2/3이 sys time)를 썼다. 지금은 둘로 끊는다.
+다투며 gRPC server 프로세스 하나가 core 1.5개(그중 2/3이 sys time)를 썼다. 지금은 이렇게 끊는다.
 
+- metrics import는 디렉터리를 읽지 않는다. 예전에는 `CollectorRegistry(auto_describe=True)`가 등록 때
+  `collect()`를 불러 run worker마다 전체를 병합했다(파일 4,604개에서 CPU 8초).
 - scrape마다(collector `collect()`) 죽은 pid의 `counter`·`histogram`·`summary` 파일을 값의 합으로,
   `gauge_mostrecent` 파일을 가장 최근 값으로 종류별 archive(`<종류>_0.db`, pid 0은 실제 프로세스가
-  될 수 없다) 하나에 접고 원본을 지운다. `MultiProcessCollector.merge`와 같은 결과라 scrape 값은
-  바뀌지 않는다. 같은 디렉터리를 쓰는 프로세스 중 하나만 접는다(`flock`). 깨진 파일은 접지 않고
-  기존 격리 규칙에 맡긴다. 실패는 `ktw_metrics_errors_total{operation="multiprocess_compaction"}`.
+  될 수 없다) 하나에 접고 원본을 지운다. 압축은 `.multiprocess.lock` 배타 잠금(못 얻으면 이번엔
+  건너뜀)을, 파일 나열·병합은 같은 파일의 공유 잠금을 쥔다 — archive 교체와 원본 삭제 사이를 읽어
+  두 번 세는 일이 없다.
+- float 합은 더하는 순서에 따라 마지막 자리가 달라지므로, 순서와 무관하게 정확한 경우(정수, 짧은 이진
+  소수)를 빼고는 archive 값을 순서 오차 상한만큼 올려 둔다. 압축 전후 scrape 값이 줄지 않는다
+  (Prometheus counter reset 없음). 올림은 압축마다 상대 1e-14 정도다.
+- key 검증은 scrape preflight와 압축이 같은 함수(`valid_metric_key`)를 쓴다. 깨진 원본·깨진 archive·
+  읽을 수 없는 살아 있는 파일은 접지 않고 `ktw_metrics_errors_total{operation="multiprocess_compaction_skip"}`로,
+  압축 자체의 예외는 `operation="multiprocess_compaction"`으로 센다.
 - code server listener는 수집을 한 번에 하나만 하고 결과를 10초 재사용한다. 겹친 scrape는 최대 5초
-  기다렸다가 그 결과를, 그래도 끝나지 않으면 직전 결과를 받는다(API `/metrics`는 원래 직렬 수집이다).
+  기다렸다가 그 결과를, 그래도 끝나지 않으면 직전 결과를 받는다. 직전 결과가 없으면(첫 수집 중) 그
+  scrape는 HTTP 500이다 — 빈 200은 series가 사라진 것처럼 보인다. API `/metrics`는 원래 직렬 수집이다.
 
-archive와 원본 삭제 사이에 프로세스가 죽으면 그 원본 값이 두 번 세어질 수 있다(반대 순서는 값을
-잃는다). 차이 기반 규칙(아래 `KorTravelWeatherValuesMissingHigh` 등)은 그런 증가를 한 창 동안만 본다.
+multiprocess 디렉터리는 tmpfs다(운영 odroid weather code server `HostConfig.Tmpfs`
+`/var/run/kor-travel-weather-metrics`, 2026-12-11 `docker inspect`로 확인). container를 다시 만들면
+비므로 배포 직후에는 접을 파일이 없고, 이후 scrape마다 그사이 끝난 worker 파일만 접는다. 남는 위험은
+둘이다. (1) 압축하던 프로세스가 archive 교체(`os.replace`)와 원본 삭제 사이에 죽으면 그 원본 값이 두 번
+세어진다(반대 순서는 값을 영구히 잃는다). (2) 죽은 pid를 확인한 직후 새 프로세스가 같은 pid로 같은
+파일을 열어 이어 쓰면 그 프로세스의 이후 증가분이 사라질 수 있다.
+
 정상 종료(SIGTERM/프로세스 exit)에는 worker가 자신의 live-gauge 파일을 정리하고,
 비정상 종료(SIGKILL/OOM)로 남은 live-gauge 파일은 다음 scrape 때 PID 생존 확인으로
 제거한다. 초기화 중 잘린/손상된 live-gauge 파일은 해당 scrape에서 격리하고, 죽은

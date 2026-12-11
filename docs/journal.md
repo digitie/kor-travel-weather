@@ -9,6 +9,10 @@
 - 변경: `prometheus_multiprocess`(죽은 worker 파일 압축·scrape 단일 비행, weather 식별자 없음), collector `describe()`,
   run worker의 listener 생략, 이미지의 앱 소스 checked-hash bytecode. 5분 특보를 한 시간 run으로 합치는 안은 슬롯·상주
   메모리 비용 때문에 보류했다(근거 [`dagster-boundary.md`](architecture/dagster-boundary.md) "run 하나의 프로세스 비용").
+- 적대적 리뷰 반영: float 합의 압축 전후 감소(1 ULP, counter reset) — 순서 무관 정확성 검사와 오차 상한 올림,
+  압축·읽기 검증 함수 통일과 건너뜀 계수, 읽기 공유 잠금(압축 중 두 번 세기), 첫 수집 중 기다림 초과는 HTTP 500,
+  listener 판정을 `sys.orig_argv`의 `api grpc` 진입점으로(executor forkserver도 제외). multiprocess 디렉터리는
+  운영에서 tmpfs임을 `docker inspect`로 확인했다(재생성 때 빈다).
 
 ## 2026-12-05 — `daily_summaries` 퇴역 순서
 
