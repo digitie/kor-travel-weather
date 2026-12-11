@@ -23,7 +23,27 @@ odroid 이전 뒤의 관측(federate)은 아래 "odroid 이전 뒤 관측" 절�
 Dagster는 `/var/run/kor-travel-weather-metrics` tmpfs를
 `PROMETHEUS_MULTIPROC_DIR`로 공유해 multiprocess executor의 모든 worker 샘플을
 14103 listener에서 합산한다. listener bind 충돌은
-`ktw_metrics_server_bind_failures_total`로 확인할 수 있다.
+`ktw_metrics_server_bind_failures_total`로 확인할 수 있다. listener는 code server(gRPC server)
+프로세스만 띄운다 — run worker(code server의 multiprocessing spawn 자식)는 port를 잡으려 하지 않는다.
+예전에는 run마다 bind에 실패하며 실패 counter·상태 gauge 파일을 새로 남겼다.
+
+**죽은 worker 파일 압축과 scrape 단일 비행**(`kortravelweather.prometheus_multiprocess`). Dagster는
+run마다 새 프로세스를 띄우고, 끝난 worker의 counter·histogram 파일(각 64KiB)은 counter 단조성 때문에
+지울 수 없어 scrape가 읽는 파일 수가 run 수만큼 늘었다. 2026-12-11 odroid code server(7일 가동)는
+4,596개였고 scrape 한 번이 `scrape_timeout`(10초)을 넘겼다. `start_http_server`는 요청마다 thread를
+만들고 끊긴 요청도 끝까지 계산하므로 scrape가 쌓였다 — CLOSE-WAIT 연결 265개·thread 약 290개가 GIL을
+다투며 gRPC server 프로세스 하나가 core 1.5개(그중 2/3이 sys time)를 썼다. 지금은 둘로 끊는다.
+
+- scrape마다(collector `collect()`) 죽은 pid의 `counter`·`histogram`·`summary` 파일을 값의 합으로,
+  `gauge_mostrecent` 파일을 가장 최근 값으로 종류별 archive(`<종류>_0.db`, pid 0은 실제 프로세스가
+  될 수 없다) 하나에 접고 원본을 지운다. `MultiProcessCollector.merge`와 같은 결과라 scrape 값은
+  바뀌지 않는다. 같은 디렉터리를 쓰는 프로세스 중 하나만 접는다(`flock`). 깨진 파일은 접지 않고
+  기존 격리 규칙에 맡긴다. 실패는 `ktw_metrics_errors_total{operation="multiprocess_compaction"}`.
+- code server listener는 수집을 한 번에 하나만 하고 결과를 10초 재사용한다. 겹친 scrape는 최대 5초
+  기다렸다가 그 결과를, 그래도 끝나지 않으면 직전 결과를 받는다(API `/metrics`는 원래 직렬 수집이다).
+
+archive와 원본 삭제 사이에 프로세스가 죽으면 그 원본 값이 두 번 세어질 수 있다(반대 순서는 값을
+잃는다). 차이 기반 규칙(아래 `KorTravelWeatherValuesMissingHigh` 등)은 그런 증가를 한 창 동안만 본다.
 정상 종료(SIGTERM/프로세스 exit)에는 worker가 자신의 live-gauge 파일을 정리하고,
 비정상 종료(SIGKILL/OOM)로 남은 live-gauge 파일은 다음 scrape 때 PID 생존 확인으로
 제거한다. 초기화 중 잘린/손상된 live-gauge 파일은 해당 scrape에서 격리하고, 죽은

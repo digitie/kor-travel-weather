@@ -1,3 +1,15 @@
+## 2026-12-11 — Dagster run 하나의 프로세스 비용과 code server metrics scrape 적체
+
+- 운영 읽기 전용 실측(odroid, 부하 평균 50~100): weather code server container CPU 약 150%의 대부분은 run worker가 아니라
+  gRPC server 프로세스의 metrics listener였다. multiprocess 디렉터리 4,604파일(counter 3,598·histogram 939, 7일 가동)을
+  scrape마다 병합하느라 `scrape_timeout`(10초)을 넘겼고, 요청마다 thread를 만드는 listener에 CLOSE-WAIT 265개·thread
+  약 290개가 쌓여 30초 동안 CPU 45초(2/3 sys)를 썼다.
+- run 기동(72시간 1,396 run): STARTING→프로세스 p50 약 30초, 프로세스→RunStart p50 약 36초. 프로세스당 import CPU 약 26초 중
+  8.0초는 `kortravelweather.metrics` import가 auto_describe 때문에 디렉터리 전체를 병합한 비용, 2.9초는 앱 소스 재컴파일.
+- 변경: `prometheus_multiprocess`(죽은 worker 파일 압축·scrape 단일 비행, weather 식별자 없음), collector `describe()`,
+  run worker의 listener 생략, 이미지의 앱 소스 checked-hash bytecode. 5분 특보를 한 시간 run으로 합치는 안은 슬롯·상주
+  메모리 비용 때문에 보류했다(근거 [`dagster-boundary.md`](architecture/dagster-boundary.md) "run 하나의 프로세스 비용").
+
 ## 2026-12-05 — `daily_summaries` 퇴역 순서
 
 - 읽는 곳 조사(weather·Map·PinVi `origin/main`): weather W5 HTTP(`/v1/service/exports/daily-summaries`)의 외부 호출자는 Map

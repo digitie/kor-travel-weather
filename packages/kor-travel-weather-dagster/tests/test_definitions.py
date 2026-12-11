@@ -483,3 +483,18 @@ def test_short_forecast_retention_has_its_own_bounded_schedule() -> None:
     job = defs.get_repository_def().get_job(schedule.job_name)
     assert job.tags["dagster/max_runtime"] == "300"
 
+
+
+@pytest.mark.parametrize(("parent", "started"), [(None, [12203]), (object(), [])])
+def test_only_the_code_server_binds_the_metrics_listener(monkeypatch, parent, started) -> None:
+    """run worker(multiprocessing spawn 자식)는 port를 잡지 않고 실패 counter도 남기지 않는다."""
+    from kortravelweather_dagster import definitions
+
+    calls: list[int] = []
+    monkeypatch.setenv("KOR_TRAVEL_WEATHER_METRICS_PORT", "12203")
+    monkeypatch.setattr(definitions.multiprocessing, "parent_process", lambda: parent)
+    monkeypatch.setattr(
+        definitions, "start_metrics_server", lambda port: calls.append(port) or True
+    )
+    definitions._start_metrics_server_from_env()
+    assert calls == started

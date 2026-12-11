@@ -172,3 +172,45 @@ def test_installed_http_cli_closed_port_is_quiet_failure() -> None:
             capture_output=True, text=True, timeout=5, check=False,
         )
     assert result.returncode == 1 and result.stdout == result.stderr == ""
+
+
+def test_app_sources_are_compiled_once_in_the_image(tmp_path: Path) -> None:
+    """run worker가 실행마다 앱 소스를 다시 컴파일하지 않도록 이미지가 bytecode를 만든다.
+
+    앱 소스는 editable 설치라 ``UV_COMPILE_BYTECODE``가 덮지 않고, 실행 중에는
+    ``PYTHONDONTWRITEBYTECODE``가 cache를 쓰지 않는다.
+    """
+    dockerfile = (ROOT / "deploy/Dockerfile.python").read_text()
+    lines = re.sub(r"\\\n", " ", dockerfile).splitlines()
+    instructions = [
+        (match[1], match[2]) for line in lines
+        if (match := re.match(r"^(FROM|RUN|COPY|ENV)\s+(.*)", line))
+    ]
+    compiles = [(i, value) for i, (kind, value) in enumerate(instructions)
+                if kind == "RUN" and "compileall" in value]
+    assert len(compiles) == 1
+    index, command = compiles[0]
+    argv = shlex.split(command)
+    assert argv[:4] == ["python", "-I", "-m", "compileall"]
+    assert argv[argv.index("--invalidation-mode") + 1] == "checked-hash"
+    roots = [arg for arg in argv if arg.startswith("/app/")]
+    pythonpath = next(
+        re.search(r"PYTHONPATH=(\S+)", value)[1]
+        for kind, value in instructions if kind == "ENV" and "PYTHONPATH=" in value
+    )
+    assert set(roots) == {"/app/src", *pythonpath.split(":")}
+    # 소스 COPY와 마지막 설치가 모두 끝난 뒤다.
+    assert max(i for i, (kind, _) in enumerate(instructions) if kind == "COPY") < index
+    assert max(i for i, (kind, value) in enumerate(instructions)
+               if kind == "RUN" and "uv sync" in value) < index
+
+    package = tmp_path / "src" / "sample"
+    package.mkdir(parents=True)
+    source = package / "__init__.py"
+    source.write_text("VALUE = 42\n")
+    fixture = [sys.executable, *argv[1:argv.index(roots[0])], str(tmp_path / "src")]
+    assert subprocess.run(fixture, check=False).returncode == 0
+    cache = Path(importlib.util.cache_from_source(str(source)))
+    assert int.from_bytes(cache.read_bytes()[4:8], "little") == 3
+    source.write_text("invalid syntax !\n")
+    assert subprocess.run(fixture, check=False, capture_output=True).returncode != 0

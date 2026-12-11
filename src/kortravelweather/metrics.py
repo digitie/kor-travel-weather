@@ -37,6 +37,10 @@ from prometheus_client.core import GaugeMetricFamily
 from prometheus_client.mmap_dict import MmapedDict
 from prometheus_client.multiprocess import MultiProcessCollector
 
+from kortravelweather.prometheus_multiprocess import (
+    SingleFlightRegistry,
+    compact_dead_multiprocess_files,
+)
 from kortravelweather.sync_freshness import (
     ScheduledDataset,
     SyncFreshness,
@@ -201,8 +205,22 @@ def _readable_multiprocess_files(path: str) -> list[str]:
 class _CleaningMultiProcessCollector(MultiProcessCollector):
     """Run dead-worker cleanup before the built-in collector reads files."""
 
+    def describe(self) -> list[object]:
+        # ``CollectorRegistry(auto_describe=True)``는 describe가 없는 collector를 등록할 때
+        # ``collect()``를 한 번 불러 이름을 얻는다. 그러면 이 모듈을 import하는 모든 프로세스 —
+        # Dagster run worker 하나하나 — 가 multiprocess 디렉터리 전체를 병합했다(2026-12-11 odroid,
+        # 파일 4,604개에서 import 한 번 CPU 8초). 이름 충돌을 검사할 series가 없으니 빈 목록이다.
+        return []
+
     def collect(self) -> Iterator[object]:
         cleanup_dead_multiprocess_gauges()
+        # 끝난 run worker의 counter·histogram 파일을 archive 하나로 접는다. 접지 않으면
+        # scrape가 읽는 파일 수가 run 수만큼 늘어 수집이 scrape 간격보다 길어진다
+        # (prometheus_multiprocess 설명).
+        try:
+            compact_dead_multiprocess_files(self._path)
+        except Exception:
+            observe_metric_error("multiprocess_compaction")
         files = _readable_multiprocess_files(self._path)
         try:
             yield from self.merge(files)
@@ -1124,6 +1142,9 @@ def metrics_content_type() -> str:
 
 _server_lock = Lock()
 _server_ports: set[int] = set()
+#: Dagster code server listener용. scrape 간격(30초)보다 짧게 재사용하고 Prometheus
+#: ``scrape_timeout``(10초)보다 짧게 기다린다.
+_SCRAPE_REGISTRY = SingleFlightRegistry(REGISTRY, max_age_seconds=10.0, wait_seconds=5.0)
 
 
 def start_metrics_server(port: int, *, address: str = "0.0.0.0") -> bool:
@@ -1134,7 +1155,8 @@ def start_metrics_server(port: int, *, address: str = "0.0.0.0") -> bool:
         if port in _server_ports:
             return True
         try:
-            start_http_server(port, addr=address, registry=REGISTRY)
+            # 요청마다 thread를 만드는 listener라, 겹친 scrape가 수집을 각자 다시 하지 않게 한다.
+            start_http_server(port, addr=address, registry=_SCRAPE_REGISTRY)
         except OSError:
             _safe("metrics_server_bind", lambda: METRICS_SERVER_BIND_FAILURES.inc())
             _safe("metrics_server_state", lambda: METRICS_SERVER_UP.set(0))

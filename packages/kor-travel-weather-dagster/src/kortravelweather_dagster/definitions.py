@@ -1,6 +1,7 @@
 """Dagster Definitions and hourly KMA sync schedule."""
 
 import logging
+import multiprocessing
 import os
 from collections.abc import Mapping
 from contextlib import suppress
@@ -124,6 +125,11 @@ def _start_metrics_server_from_env() -> None:
     """Expose worker metrics on the internal compose network when enabled."""
     raw_port = os.getenv("KOR_TRAVEL_WEATHER_METRICS_PORT", "").strip()
     if not raw_port:
+        return
+    if multiprocessing.parent_process() is not None:
+        # run worker(code server의 multiprocessing spawn 자식)는 listener를 띄우지 않는다. port는
+        # code server가 이미 쥐고 있어 bind가 늘 실패했고, 그 실패 counter·상태 gauge가 run마다
+        # multiprocess 파일을 새로 남겼다. worker 값은 PROMETHEUS_MULTIPROC_DIR로 모인다.
         return
     try:
         port = int(raw_port)
