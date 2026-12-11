@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import atexit
 import glob
-import json
 import os
 import re
 import signal
@@ -37,6 +36,12 @@ from prometheus_client.core import GaugeMetricFamily
 from prometheus_client.mmap_dict import MmapedDict
 from prometheus_client.multiprocess import MultiProcessCollector
 
+from kortravelweather.prometheus_multiprocess import (
+    SingleFlightRegistry,
+    compact_dead_multiprocess_files,
+    multiprocess_read_lock,
+    valid_metric_key,
+)
 from kortravelweather.sync_freshness import (
     ScheduledDataset,
     SyncFreshness,
@@ -64,25 +69,9 @@ _MALFORMED_FILE_ERRORS = (
 )
 
 
-def _valid_metric_key(key: str) -> bool:
-    """Check the JSON shape expected by ``MultiProcessCollector``."""
-    try:
-        decoded = json.loads(key)
-    except (TypeError, ValueError, UnicodeError):
-        return False
-    if not isinstance(decoded, list) or len(decoded) != 4:
-        return False
-    metric_name, sample_name, labels, help_text = decoded
-    return (
-        isinstance(metric_name, str)
-        and isinstance(sample_name, str)
-        and isinstance(labels, dict)
-        and all(
-            isinstance(label, str) and isinstance(value, str)
-            for label, value in labels.items()
-        )
-        and isinstance(help_text, str)
-    )
+#: 읽기 preflight와 압축이 같은 규칙을 쓴다(압축이 받아들인 key를 scrape가 거절하면 archive 전체가
+#: 조용히 사라진다).
+_valid_metric_key = valid_metric_key
 
 
 def cleanup_dead_multiprocess_gauges() -> int:
@@ -201,19 +190,40 @@ def _readable_multiprocess_files(path: str) -> list[str]:
 class _CleaningMultiProcessCollector(MultiProcessCollector):
     """Run dead-worker cleanup before the built-in collector reads files."""
 
+    def describe(self) -> list[object]:
+        # ``CollectorRegistry(auto_describe=True)``는 describe가 없는 collector를 등록할 때
+        # ``collect()``를 한 번 불러 이름을 얻는다. 그러면 이 모듈을 import하는 모든 프로세스 —
+        # Dagster run worker 하나하나 — 가 multiprocess 디렉터리 전체를 병합했다(2026-12-11 odroid,
+        # 파일 4,604개에서 import 한 번 CPU 8초). 이름 충돌을 검사할 series가 없으니 빈 목록이다.
+        return []
+
     def collect(self) -> Iterator[object]:
         cleanup_dead_multiprocess_gauges()
-        files = _readable_multiprocess_files(self._path)
+        # 끝난 run worker의 counter·histogram 파일을 archive 하나로 접는다. 접지 않으면
+        # scrape가 읽는 파일 수가 run 수만큼 늘어 수집이 scrape 간격보다 길어진다
+        # (prometheus_multiprocess 설명).
         try:
-            yield from self.merge(files)
-        except _MALFORMED_FILE_ERRORS:
-            # A writer may race the validation pass.  Retry with a fresh file
-            # list; if it is still malformed, return an empty scrape rather
-            # than propagating parser errors as HTTP 500.
+            compact_dead_multiprocess_files(
+                self._path,
+                on_skip=lambda reason: observe_metric_error("multiprocess_compaction_skip"),
+            )
+        except Exception:
+            observe_metric_error("multiprocess_compaction")
+        # 압축(배타 잠금)의 archive 교체와 원본 삭제 사이를 읽으면 같은 값을 두 번 센다. 나열·병합을
+        # 공유 잠금 안에서 끝내고 결과만 내보낸다.
+        with multiprocess_read_lock(self._path):
+            files = _readable_multiprocess_files(self._path)
             try:
-                yield from self.merge(_readable_multiprocess_files(self._path))
+                families = list(self.merge(files))
             except _MALFORMED_FILE_ERRORS:
-                return
+                # A writer may race the validation pass.  Retry with a fresh file
+                # list; if it is still malformed, return an empty scrape rather
+                # than propagating parser errors as HTTP 500.
+                try:
+                    families = list(self.merge(_readable_multiprocess_files(self._path)))
+                except _MALFORMED_FILE_ERRORS:
+                    families = []
+        yield from families
 
 
 def _registries() -> tuple[CollectorRegistry, CollectorRegistry]:
@@ -1124,6 +1134,9 @@ def metrics_content_type() -> str:
 
 _server_lock = Lock()
 _server_ports: set[int] = set()
+#: Dagster code server listener용. scrape 간격(30초)보다 짧게 재사용하고 Prometheus
+#: ``scrape_timeout``(10초)보다 짧게 기다린다.
+_SCRAPE_REGISTRY = SingleFlightRegistry(REGISTRY, max_age_seconds=10.0, wait_seconds=5.0)
 
 
 def start_metrics_server(port: int, *, address: str = "0.0.0.0") -> bool:
@@ -1134,7 +1147,8 @@ def start_metrics_server(port: int, *, address: str = "0.0.0.0") -> bool:
         if port in _server_ports:
             return True
         try:
-            start_http_server(port, addr=address, registry=REGISTRY)
+            # 요청마다 thread를 만드는 listener라, 겹친 scrape가 수집을 각자 다시 하지 않게 한다.
+            start_http_server(port, addr=address, registry=_SCRAPE_REGISTRY)
         except OSError:
             _safe("metrics_server_bind", lambda: METRICS_SERVER_BIND_FAILURES.inc())
             _safe("metrics_server_state", lambda: METRICS_SERVER_UP.set(0))

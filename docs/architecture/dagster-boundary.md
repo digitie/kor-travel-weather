@@ -371,6 +371,37 @@ weather의 긴 sweep(측정상 ~13시간인 weatherapi 등 외부 provider 전�
 (`<provider>_weather_job`, `kma_*_job`, `airkorea_weather_job` 등)의 Launchpad로 띄운다.
 짧은 단건 재적재는 asset graph로 띄워도 된다.
 
+## run 하나의 프로세스 비용
+
+공용 instance는 run launcher를 따로 두지 않아 `DefaultRunLauncher`다(Manager registry
+`config/docker-targets.yml` `hosts.odroid`에서 렌더하는 호스트 `dagster.yaml`). run마다 code server의
+gRPC server가 multiprocessing spawn으로 새 Python 프로세스를 띄우고, 그 프로세스가 Dagster와
+`kortravelweather_dagster.definitions` 전체를 다시 import한다. Dagster 안에서 run을 기존 프로세스에서
+실행하는 운영용 launcher는 없으므로, 줄일 수 있는 것은 프로세스 하나의 import 비용과 run 수다.
+
+2026-12-11 odroid 실측(읽기 전용, 72시간 weather run 1,396개·시간당 19.4개): run 하나의 기동은
+`PIPELINE_STARTING`→프로세스 시작 p50 약 30초, 프로세스 시작→`RunStart` p50 약 36초(부하 평균
+50~100에서의 벽시계)다. 같은 container에서 import만 재면 CPU 약 26초였다: Dagster 7.0초,
+repository와 SQLAlchemy 6.4초, 나머지 definitions 4.7초, 그리고 `kortravelweather.metrics` import가
+multiprocess 디렉터리 전체(파일 4,604개)를 병합하던 8.0초. 앞의 셋 안에는 앱 소스를 매번 새로
+컴파일하는 2.9초가 들어 있었다. 지금은
+
+- metrics import가 디렉터리를 읽지 않는다(collector `describe()`), 죽은 worker 파일은 scrape가 접는다,
+- 이미지가 앱 소스 bytecode를 미리 만든다(`deploy/Dockerfile.python`),
+- run worker는 metrics listener를 띄우지 않는다([observability](observability.md)).
+
+남는 하한은 Dagster·SQLAlchemy·provider library import로 프로세스당 CPU 약 15초다.
+
+**자주 도는 job을 run 하나로 합치지 않은 이유.** run의 47%가 5분 특보(`kma_regional_alert_events_job`,
+시간당 9.2개, 실제 작업 p50 9초·최대 28초)다. 한 시간짜리 run 안에서 5분마다 도는 구조로 바꾸면 기동이
+시간당 약 8번 줄지만(위 개선 뒤 CPU 약 120초/시간, core 하나의 3% 남짓), 그 run이 weather location 상한(4)의 예약
+슬롯과 전역 상한(5)의 한 자리를 늘 쥐고 run worker 하나(RSS 150~200MB, 운영 host는 swap 사용 중)가
+상주한다. 같은 슬롯을 쓰는 `kma_weather_alerts_job`·`weather_export_prebuild_job`은 batch 뒤로 밀린다.
+같은 날 code server CPU의 대부분은 run 기동이 아니라 metrics scrape 적체(core 약 1.5개)였으므로,
+적체를 없앤 뒤 다시 재고 Manager 상한(weather location·전역 각 +1)과 함께 결정한다. 상세 상태·사전
+구성 job을 합치는 안은 실행 시간(상세 현황 p50 7분)이 간격(15분)에 가까워 coalescing으로 tick을 잃거나
+예약 슬롯을 batch 작업이 쥐게 되어 고르지 않았다.
+
 ## 공용 queue 우선순위(`dagster/priority`)
 
 공용 Dagster(odroid)는 transport·weather·geo가 instance queue 하나를 나눠 쓴다
