@@ -140,6 +140,59 @@ class DailySummaryExports(FrozenCurrentExports):
             self._daily_coverage_memo = connection, tuple(keys), result
         return result
 
+    def _daily_health(self, connection, frozen, keys, *, reuse):
+        """페이지 meta의 현재 건강도: ``(coverage를 읽었나, 수집 시각, 미확인)``.
+
+        ``daily_health_digest``도 정한다. 전체 roster의 coverage·승인 선택·scope 상태(운영 2,430
+        scope)를 페이지마다 다시 읽던 것을, current와 같은 상태 판정 공유로 바꾼다
+        (``FrozenCurrentExports._current_state_stale``): 판정은 snapshot·reader 설정마다 승인 수명
+        (최대 60초) 안에서 한 번 계산하고, 이어지는 cursor 페이지는 같은 RR에서 삭제 변경
+        번호(page liveness)만 읽어 같으면 다시 쓴다. 첫 페이지(``reuse=False``)는 Map의 304 판단
+        기준이라 늘 새로 계산하고 결과를 남긴다. 운영(2026-11-17~12-11 odroid)에서 이 reader의
+        scope 상태 4표 join이 31,687번 × 평균 907 ms(2,430행), coverage 조회가 24,333번 × 267 ms였다
+        — 상세 상태 writer의 W5 순회 한 번이 2,000항목 페이지 약 50개라 같은 판정을 50번 했다.
+        coverage를 못 읽은 결과(미준비)는 남기지 않는다 — 다음 페이지가 다시 본다.
+        """
+        cache = self._state_proof_cache()
+        token = started = None
+        key = (id(self.repository.engine), self._state_signature(),
+               frozen["snapshot_id"], frozen["manifest_digest"])
+        if cache is not None:
+            from .export_page_liveness import capture_liveness
+            from .export_snapshots import STATUS_PROOF_MIN_REMAINING
+
+            started = cache.clock()
+            token = capture_liveness(connection, self.heads.metadata)
+            proof = (cache.read_status(key, token, min_remaining=STATUS_PROOF_MIN_REMAINING)
+                     if reuse else None)
+            if proof is not None:
+                (source, unconfirmed, self.daily_health_digest), deadline = proof
+                self.selection_deadline = min(self.selection_deadline or deadline, deadline)
+                if self.reuse_liveness is None:
+                    self.reuse_liveness = token
+                self.page_status_proof = "reused"
+                return True, source, unconfirmed
+            if self.reuse_liveness is None and token is not None:
+                self.reuse_liveness = token
+        try:
+            coverage, unconfirmed = self._selected_coverage(connection, keys)
+        except ExportSnapshotUnavailable:
+            # 이전 승인 roster의 값은 유지한다. 처음 조회한 미준비 위치에는
+            # snapshot 자체가 없으므로 _freeze_daily가 여전히503을 반환한다.
+            self.daily_health_digest = "coverage-unavailable"
+            self.page_status_proof = "computed"
+            return False, None, True
+        source = freshness_min(
+            (r["source_collected_at"] for r in coverage), datetime.now(UTC), dataset=None,
+        )
+        if cache is not None and self.selection_deadline is not None:
+            cache.put_status(
+                key, (source, bool(unconfirmed), self.daily_health_digest),
+                min(self.selection_deadline, started + 60), token,
+            )
+        self.page_status_proof = "computed"
+        return True, source, unconfirmed
+
     def validate_reusable_page(self):
         from .export_page_cache import PageReuseExpired
 
@@ -496,23 +549,15 @@ class DailySummaryExports(FrozenCurrentExports):
             progress = getattr(self, "_daily_progress_memo", None)
             ready = (progress[1] if progress is not None and progress[0] is s else
                      s.execute(select(self.progress)).mappings().one_or_none())
-            try:
-                coverage, unconfirmed = self._selected_coverage(s, keys)
-            except ExportSnapshotUnavailable:
-                # 이전 승인 roster의 값은 유지한다. 처음 조회한 미준비 위치에는
-                # snapshot 자체가 없으므로 _freeze_daily가 여전히503을 반환한다.
-                coverage, unconfirmed = None, True
-                self.daily_health_digest = "coverage-unavailable"
+            covered, source, unconfirmed = self._daily_health(
+                s, frozen, keys, reuse=cursor is not None,
+            )
         more = state["g"] < len(keys)
         if ready is None or ready["source_collected_at"] is None:
             raise ExportSnapshotUnavailable("사전 계산 요약 checkpoint가 없습니다.")
         # roster/날짜 범위를 고정하고 각 페이지의 최신 사전계산 값을 반환한다.
-        source = (
-            freshness_min(
-                (r["source_collected_at"] for r in coverage), datetime.now(UTC), dataset=None,
-            )
-            if coverage is not None else frozen["source_collected_at"]
-        )
+        if not covered:
+            source = frozen["source_collected_at"]
         status = "stale" if (
             unconfirmed or source is None or manifest.get("fallback_unconfirmed")
             or not self.source_inventory and now - source > timedelta(hours=3)
@@ -539,7 +584,7 @@ class DailySummaryExports(FrozenCurrentExports):
         # checkpoint(reducer 진도)를 넣어 뒤 페이지만 바뀌어도 첫 페이지 ETag가 바뀌게 한다.
         progress_token = (
             [ready["generation_id"], ready["published_at"].isoformat()]
-            if manifest.get("fallback_unconfirmed") or coverage is None else None
+            if manifest.get("fallback_unconfirmed") or not covered else None
         )
         return page, content_etag(
             frozen["manifest_digest"], page_key, status, page["meta"]["source_collected_at"],

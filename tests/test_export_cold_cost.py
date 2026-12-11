@@ -97,7 +97,9 @@ def test_daily_first_page_coverage_uses_one_rr_and_does_not_escape_request(
     second = client.get("/v1/service/exports/daily-summaries", params={
         "days": 1, "limit": 1, "cursor": cursor,
     }, headers={"x-admin-token": "daily-one-rr"})
-    assert second.status_code == 200 and len(seen) == 2 and seen[0] is not seen[1]
+    # cursor 페이지는 첫 페이지 판정을 승인 수명 안에서 잇는다(coverage를 다시 읽지 않는다).
+    assert second.status_code == 200 and len(seen) == 1
+    assert second.headers["x-export-status-proof"] == "reused"
     assert (first.json()["meta"]["source_collected_at"]
             == second.json()["meta"]["source_collected_at"])
     assert all(r._daily_connection is None and r._daily_coverage_memo is None for r in readers)
