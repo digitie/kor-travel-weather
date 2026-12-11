@@ -512,7 +512,7 @@ def validate_head_capture(session, metadata, attempt, records, values, observed)
         # point digest는 location을 포함하고 capture 위치는 선언 위치의 부분집합이라, capture
         # 위치만 다시 정규화한 집합과의 포함 관계가 같다.
         expected = (
-            _recall_expected_points(attempt.attempt_id, plan["normalization_digest"])
+            _recall_expected_points(attempt.attempt_id, plan.get("normalization_digest"))
             if isinstance(descriptor, ScopeDescriptor) else None
         )
         if expected is None:
