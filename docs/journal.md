@@ -25,6 +25,18 @@
   238~264 ms, 전부 재수집 174~188 → 159~167 ms(p50) — 회귀 없음(재수집 묶음은 방금 쓴 warm 행이라 이득이 작다).
   측정: `benchmarks/existing_facts/`, 결과 `benchmarks/results/existing-facts-*.json`.
 
+## 2026-12-12 — Dagster 런타임·Prometheus multiprocess를 kortravelcommon(py 0.1.0.dev5)으로
+
+- 로컬 사본을 지우고 공용 모듈을 쓴다: `kortravelweather.prometheus_multiprocess` → `kortravelcommon.prometheus_multiprocess`
+  (extra `prometheus`), `kortravelweather_dagster.{runtime,process_role}` → `kortravelcommon.{dagster_runtime,process_role}`.
+  `transient_retry`는 분류(`is_transient_network_error`)·횟수·간격·`FINAL_TRANSIENT_ATTEMPT`만 두고 op 안 대기·frame 해제·
+  재시도 요청은 `kortravelcommon.dagster_retry.retry_in_op`이 한다. 로그 문구·대기 간격(equal jitter 60초 기준·600초
+  상한)·`retries_transient_network` 표식은 같다.
+- 이미지: 앱 소스 컴파일을 `compileall -q -j 0 --invalidation-mode checked-hash`에서 stdlib 준비와 같은 RUN의
+  `kortravelcommon.build_bytecode --stdlib --source ...`로 바꿨다(checked-hash·optimize 0, 결과 같음).
+- 일반 계약 시험(압축 단조성·공유 잠금·단일 비행, forkserver 판정, executor 선택, SIGINT 종료 재현)은 common으로 옮겼고,
+  weather에는 배선 시험(모든 job in-process, 재시도 대기를 executor에 맡기는 코드 없음, 지역 자산 표식)만 남긴다.
+
 ## 2026-12-11 — weather DB 상위 문장: 재입장 조회 범위, 단기예보 행 정리 퇴역(ADR-110), fact 색인, 일별 요약
 
 - 운영 읽기 전용 실측(odroid, `pg_stat_statements` 11-17~): 재입장 조회 `retained_short_first_keys` 8,812번 × 평균
@@ -760,6 +772,7 @@ wall은 로컬 tmpfs 값이라 운영 배율로 옮기지 않는다. 운영 odro
 1.4초 이상이었다. limit 5000이면 6페이지·최대 1,019,839 bytes(4MiB 상한 안)다. Map의
 `kor_travel_weather_page_size`(2000)는 W1·W2·W5가 함께 쓰므로 바꾸지 않았고, 바꾸지 않아도
 페이지 수는 23→14다.
+
 ## 2026-11-24 — AirKorea 광주 통합 주소 측정소 13곳 누락과 partial 노출
 
 감사(Map `docs/reports/2026-11-23-collection-failure-audit.md` §2.5 P1 #10, §4 #17): `airkorea_weather_job`이 매 run 13개 측정소를 못 받고도 SUCCESS로 끝났다(302회 중 301회). odroid 읽기 전용 조회로 원인을 확인했다. 13곳은 모두 광주 도심 측정소(두암동·건국동·주월동·운암동·우산동(광주)·서석동·노대동·농성동·유촌동·치평동·오선동·일곡동·평동)이고, 측정소 목록의 주소 첫 토큰이 `전남광주통합특별시`라 `normalize_sido_name`이 `전남`으로 묶었다. 전남 시도별 bulk 응답에는 이들이 없어 `not_in_response`로 빠졌다. 2026-10-14 첫 수집부터 측정 원천에 `sidoName=광주` 행은 0건이다 — 폐쇄 측정소도 일시 오류도 아닌 결정적 매핑 결함이다(오류 문자열의 예외 종류가 비어 있던 이유).
@@ -887,6 +900,7 @@ kor-travel-common이 다섯 저장소를 다시 조사해 계획을 냈다(Commo
 ## 2026-11-17 — 읽기 성능 계획 포인터
 
 Map 저장소가 Map·weather·transport의 읽기 경로 검토와 작업 목록을 한 문서로 정리했고, weather 쪽 요청 네 건(`T-READ-WEA-01`~`04`)을 `docs/tasks.md`의 `READ-PLAN-20261117`로 가리킨다. 코드는 main `e68f16a7`을 읽기만 했다. odroid에서는 2026-11-17 03:38~03:46Z에 읽기 전용으로 부하·mount·`/health` 3회·위치 목록 1건만 확인했다 — CPU idle 0%(Dagster run 작업), export artifact volume은 eMMC, PG 데이터가 있는 NVMe의 남은 공간 1.9 GB. 한 시점의 표본이며 지속 여부는 확인하지 않았다. 제품 코드·설정·운영 변경0. [계획](https://github.com/digitie/kor-travel-map/blob/main/docs/reports/2026-11-17-read-performance-plan.md).
+
 ## 2026-11-17 — 관리자 로컬 경로 정규화 검사 정렬
 
 관리자 프론트 서버 쪽 `lib/navigation.ts`의 `sanitizeLocalPath`에 공통 `@kor-travel/ui/navigation`과 Transport 사본이 이미 갖고 있는 검증 하나를 더해 세 사본의 판정을 맞췄다. 수정 전 실패하는 단위 시험 한 건을 추가했다. 호출부·세션·화면은 바꾸지 않았다. 운영 이미지·수집·DB 변경0이며 반영에는 Weather 관리자 이미지 배포가 필요하다. 다음 한 작업은 바뀌지 않는다.
@@ -945,6 +959,7 @@ Weather 상세의 정보·갱신·위치·접기·닫기와 정보 팝업 닫기
 public 자산/worker는 기존 빌드 산출물을 그대로 보존한다. host chmod·root ENV·backend UID·UI/라이브러리 변경0이다.
 이는 소스 후보이며 실제 새 이미지의 uid/config/cache/worker/start·로그인fixture·SSR/health QA는 미실행이다.
 기존 native QA를 새 image profile 수용으로 소급하지 않는다. 실제 Common guard ref/새 이미지 QA/원2리뷰 뒤 최종 merged source에서 한 번 배포한다.
+
 ## 2026-11-13 — Node/npm 선택과 빈 테스트 성공 예외 제거 후보
 
 - actual main faca2cee에서 agent/build-rules-weather-20261113을 만들고 기존 C11 branch를 보존했다.
@@ -1681,6 +1696,7 @@ ee82c26 전체CI 통과 뒤 James가 전체 종류 선택의 예보 마커 누�
 특보·실황·초단기·단기·중기·관측 종류 필터를 제공한다. 제공처와 종류는 같은 저장 행에서 LIMIT 전에 선택한다. 특보는 observed와 분리한다. 마커는 metric별 대표를 보존하고 미래 예보는 별도 forecast 배열로 반환한다. OpenAPI와 TypeScript client를 함께 갱신했다. KMA 중기 문자열·강수 우선순위를 보강하고 상세는 지도 위에서 닫기/Escape·포커스 반환을 지원한다.
 
 WSL 타입·frontend251·종류/제공처 PostgreSQL20 PASS. Chromium375/1440px 필터30px·176px·PC한줄·실제좌표/줌·종류요청·상세배치·선택위치이동·Escape/포커스·가로 overflow2 PASS. 독립 Popper 지적을 반영했다. 전체 Python·CI·최종 소비자 통합 gate는 아직 정산 전이다. [정산](reports/2026-10-24-shared-map-ui.md). 다음은 후보 CI/최종 소비자 검증이며 자체 운영 빌드·배포는 하지 않는다.
+
 ## 2026-10-24 — 여섯 프로젝트 npm 보안·버전 정합
 
 - 이 저장소의 기존 프론트엔드/공용 테스트 243개와 타입·린트·빌드 PASS. [버전·예외·검증 범위](archive/npm-security-alignment-2026-10-24.md).
@@ -1791,6 +1807,7 @@ WSL 타입·frontend251·종류/제공처 PostgreSQL20 PASS. Chromium375/1440px 
 - 단계1 PR135 main9d75b64와 단계2 PR136 main91801d4를 머지했다. PR136 최종9bd5f21의 두 독립 적대 리뷰·CI PASS, WSL 전체Python756 PASS1150초(시작6d764da)+수정집중24 PASS29.29초, frontend243/type-check PASS, 격리실제API3범주/UI11 PASS다. 운영 배포/collector opt-in/실제 W1~W5 데이터 공개는 아직 아니다.
 - 잠금 실패표시의 원본 rollback/P1·후속 무한대기/P2·run미지정 원천혼입/P2·FIFO open 대기/P2를 실제PG/소유child 회귀와 함께 해소했다. [단계2 기록](reports/2026-10-23-map-export-receipts.md).
 - 다음은 [단계3A 계획·완결·terminal 검증, 3B 성공head](design/map-export-promotion-plan.md). COW 합산비용 gate·frozen pagination/GC·W5는 미완이다. 기존현재pointer의 실패값을 성공값처럼 내보내지 않는다.
+
 ## 2026-10-23 — Map API 단계1 머지·단계2 receipt 기반 구현 중
 
 - 계약·인증 경계 PR135는 두 독립 리뷰·CI·전체Python738/frontend243·격리실제API3범주/UI11 뒤 main9d75b64로 머지했다. 운영 배포는 아직 하지 않았다.

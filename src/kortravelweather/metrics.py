@@ -22,6 +22,12 @@ from threading import Lock
 from time import perf_counter
 from typing import Any
 
+from kortravelcommon.prometheus_multiprocess import (
+    SingleFlightRegistry,
+    compact_dead_multiprocess_files,
+    multiprocess_read_lock,
+    valid_metric_key,
+)
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
     CollectorRegistry,
@@ -36,12 +42,6 @@ from prometheus_client.core import GaugeMetricFamily
 from prometheus_client.mmap_dict import MmapedDict
 from prometheus_client.multiprocess import MultiProcessCollector
 
-from kortravelweather.prometheus_multiprocess import (
-    SingleFlightRegistry,
-    compact_dead_multiprocess_files,
-    multiprocess_read_lock,
-    valid_metric_key,
-)
 from kortravelweather.sync_freshness import (
     ScheduledDataset,
     SyncFreshness,
@@ -201,7 +201,7 @@ class _CleaningMultiProcessCollector(MultiProcessCollector):
         cleanup_dead_multiprocess_gauges()
         # 끝난 run worker의 counter·histogram 파일을 archive 하나로 접는다. 접지 않으면
         # scrape가 읽는 파일 수가 run 수만큼 늘어 수집이 scrape 간격보다 길어진다
-        # (prometheus_multiprocess 설명).
+        # (kortravelcommon.prometheus_multiprocess 설명).
         try:
             compact_dead_multiprocess_files(
                 self._path,

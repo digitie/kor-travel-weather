@@ -476,7 +476,8 @@ def test_external_schedules_keep_volume_and_three_hour_freshness_across_month_bo
 def test_only_the_code_server_binds_the_metrics_listener(monkeypatch, code_server, started) -> None:
     """run worker·executor forkserver는 port를 잡지 않고 실패 counter도 남기지 않는다.
 
-    프로세스 판정 자체는 test_process_role.py가 실제 spawn·forkserver 자식으로 확인한다.
+    프로세스 판정 자체는 kortravelcommon test_process_role.py가 실제 spawn·forkserver 자식으로
+    확인한다.
     """
     from kortravelweather_dagster import definitions
 

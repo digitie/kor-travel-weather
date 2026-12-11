@@ -17,6 +17,7 @@ from dagster import (
 from dagster._core.events import JobFailureData, RunFailureReason
 from dagster._core.execution.retries import auto_reexecution_should_retry_run
 from kortravelcommon.dagster import INFRA_RETRY_PARENT_TAG, RecoveryPolicy
+from kortravelcommon.dagster_runtime import SINGLE_PROCESS_EXECUTOR
 from kortravelweather_dagster import definitions as definitions
 from kortravelweather_dagster.recovery import (
     INFRA_RETRY_ENABLED_ENV,
@@ -24,7 +25,6 @@ from kortravelweather_dagster.recovery import (
     NATIVE_ORIGIN_ENV,
     optional_recovery_sensors,
 )
-from kortravelweather_dagster.runtime import SINGLE_PROCESS_EXECUTOR
 
 
 @pytest.fixture

@@ -22,7 +22,9 @@ from dagster import (
 )
 from kma.exceptions import KmaError
 from kortravelcommon.dagster import RecoveryPolicy
+from kortravelcommon.dagster_runtime import SINGLE_PROCESS_EXECUTOR
 from kortravelcommon.deadline import DeadlineExceeded
+from kortravelcommon.process_role import is_code_server_process
 from kortravelcommon.scheduling import staggered_cron
 
 from kortravelweather.metrics import start_metrics_server
@@ -79,7 +81,6 @@ from .kma_weather import (
     targets_from_settings,
 )
 from .overlap import log_overlap_skip, overlap_skip_result, skips_live_overlap
-from .process_role import is_code_server_process
 from .recovery import optional_recovery_sensors
 from .regional_sources import (
     run_khoa_beach_index_sync,
@@ -98,7 +99,6 @@ from .resources import (
     WeatherRepositoryResource,
 )
 from .retention import FORWARD_PARTITION_ALERT_DAYS, run_weather_retention_purge
-from .runtime import SINGLE_PROCESS_EXECUTOR
 from .schedule_catch_up import CatchUpCron, catch_up_schedule
 from .sync_recovery import terminal_worker, weather_sync_recovery_sensor
 from .transient_retry import retries_transient_network

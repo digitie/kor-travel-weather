@@ -5,6 +5,12 @@
 EXPLAIN 98~372 → 10~59 ms. 다음 한 작업: draft PR 리뷰 → 배포(이미지 교체만) → `pg_stat_statements`에서 `WITH fact_source_rows`
 평균·호출 수 확인. [상세](journal.md)
 
+## 2026-12-12 — Dagster 런타임 kortravelcommon 이관(py 0.1.0.dev5), PR 리뷰 대기
+
+`runtime`·`process_role`·`prometheus_multiprocess`·op 안 재시도 대기를 kortravelcommon 모듈로 바꿨다(동작 같음). 핀은
+`py-v0.1.0.dev5`(common #109 병합 커밋 `8216eeb`)이고 policy ref는 발행 기록 병합 커밋(`f300405`)이다. 다음 한 작업:
+PR 병합 → 이미지 재빌드·code server 배포. [상세](journal.md)
+
 ## 2026-12-11 — weather DB 상위 문장(재입장 조회·단기예보 행 정리 퇴역·fact 색인·일별 요약), 배포 대기
 
 재입장 조회를 원천 첫 수신 시각으로 좁히고(운영 EXPLAIN 14.4초 → 0.57초), 디스크를 돌려주지 못하던 단기예보 행 정리를
@@ -309,6 +315,7 @@ old r1 앱 소스 QA는 새 image profile 결과가 아니며 build/apply는 실
 public 자산/worker는 기존 빌드 산출물을 그대로 보존한다. host chmod·root ENV·backend UID·UI/라이브러리 변경0이다.
 이는 소스 후보이며 실제 새 이미지의 uid/config/cache/worker/start·로그인fixture·SSR/health QA는 미실행이다.
 기존 native QA를 새 image profile 수용으로 소급하지 않는다. 실제 Common guard ref/새 이미지 QA/원2리뷰 뒤 최종 merged source에서 한 번 배포한다.
+
 ## 2026-11-13 — Node/npm 선택과 빈 테스트 성공 예외 제거 후보
 
 - actual main faca2cee에서 agent/build-rules-weather-20261113을 만들고 기존 C11 branch를 보존했다.
