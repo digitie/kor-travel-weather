@@ -29,6 +29,7 @@ from dagster import (
     op,
 )
 from kortravelcommon.dagster import RecoveryPolicy, coalescing_schedule
+from kortravelcommon.dagster_runtime import single_process_job
 
 from kortravelweather.detail_builder import (
     CURRENT_GROUP,
@@ -39,7 +40,6 @@ from kortravelweather.detail_state import DetailDataset
 from kortravelweather.settings import WeatherSettings
 
 from .capacity import capacity_tags
-from .runtime import single_process_job
 
 LOCATION_NAME = "kortravelweather_dagster.definitions"
 CURRENT_JOB_NAME = "weather_detail_state_current_job"

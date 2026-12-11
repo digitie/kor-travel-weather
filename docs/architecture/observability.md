@@ -25,12 +25,12 @@ Dagster는 `/var/run/kor-travel-weather-metrics` tmpfs를
 14103 listener에서 합산한다. listener bind 충돌은
 `ktw_metrics_server_bind_failures_total`로 확인할 수 있다. listener는 code server(gRPC server)
 프로세스만 띄운다. 판정은 interpreter 명령행 `sys.orig_argv`의 `api grpc` 진입점이다
-(`kortravelweather_dagster.process_role`). run worker(multiprocessing spawn 자식)와 multiprocess
+(`kortravelcommon.process_role`). run worker(multiprocessing spawn 자식)와 multiprocess
 executor의 forkserver(code location module을 preload하고 `parent_process()`가 비어 있을 수 있다)는
 `-c` 명령으로 시작해 port를 잡으려 하지 않는다. 예전에는 run마다 bind에 실패하며 실패 counter·상태
 gauge 파일을 새로 남겼다.
 
-**죽은 worker 파일 압축과 scrape 단일 비행**(`kortravelweather.prometheus_multiprocess`). Dagster는
+**죽은 worker 파일 압축과 scrape 단일 비행**(`kortravelcommon.prometheus_multiprocess`, extra `prometheus`). Dagster는
 run마다 새 프로세스를 띄우고, 끝난 worker의 counter·histogram 파일(각 64KiB)은 counter 단조성 때문에
 지울 수 없어 scrape가 읽는 파일 수가 run 수만큼 늘었다. 2026-12-11 odroid code server(7일 가동)는
 4,604개였고 scrape 한 번이 `scrape_timeout`(10초)을 넘겼다. `start_http_server`는 요청마다 thread를
