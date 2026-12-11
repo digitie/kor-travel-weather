@@ -20,8 +20,6 @@ from dagster import (
     MetadataValue,
     asset,
     define_asset_job,
-    in_process_executor,
-    multiprocess_executor,
 )
 from kma.exceptions import KmaError
 from kortravelcommon.dagster import RecoveryPolicy
@@ -112,6 +110,7 @@ from .resources import (
     WeatherRepositoryResource,
 )
 from .retention import FORWARD_PARTITION_ALERT_DAYS, run_weather_retention_purge
+from .runtime import SINGLE_PROCESS_EXECUTOR
 from .schedule_catch_up import CatchUpCron, catch_up_schedule
 from .sync_recovery import terminal_worker, weather_sync_recovery_sensor
 from .transient_retry import retries_transient_network
@@ -2085,16 +2084,13 @@ _resources = {
 }
 
 
-_BOUNDED_MULTIPROCESS_EXECUTOR = multiprocess_executor.configured({"max_concurrent": 1})
-
-
 @cache
 def _job_resolution_context():
     """프로세스마다 전체 graph와 resource 정의를 한 번만 구성한다."""
     asset_defs = Definitions(
         assets=_ASSETS,
         resources=_resources,
-        executor=_BOUNDED_MULTIPROCESS_EXECUTOR,
+        executor=SINGLE_PROCESS_EXECUTOR,
     )
     return (
         asset_defs.resolve_asset_graph(),
@@ -2102,7 +2098,7 @@ def _job_resolution_context():
     )
 
 
-def _resolve_job(unresolved, *, executor_def=in_process_executor):
+def _resolve_job(unresolved, *, executor_def=SINGLE_PROCESS_EXECUTOR):
     """같은 graph에서 작업을 resolve하며 별도의 module Definitions는 노출하지 않는다."""
     asset_graph, resource_defs = _job_resolution_context()
     return unresolved.resolve(
@@ -2375,7 +2371,11 @@ defs = Definitions(
         *missed_tick_catch_up_schedules,
     ],
     resources=_resources,
-    executor=_BOUNDED_MULTIPROCESS_EXECUTOR,
+    # 이름 붙은 job은 모두 자기 executor를 SINGLE_PROCESS_EXECUTOR로 정한다. 이 기본값은 그 밖의
+    # job — asset graph의 Materialize(``__ASSET_JOB``)와 common ``address_refresh_job`` — 에 쓰인다.
+    # 예전 기본값(multiprocess, max_concurrent 1)은 직렬이면서 step마다 자식 프로세스를 띄웠다
+    # (``runtime`` 설명). 일시 오류 재시도 대기는 op 안에서 하므로 종료 요청을 막지 않는다.
+    executor=SINGLE_PROCESS_EXECUTOR,
     sensors=[
         address_refresh_sensor,
         weather_sync_recovery_sensor,

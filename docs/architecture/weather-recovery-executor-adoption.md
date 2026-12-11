@@ -13,10 +13,16 @@ resource와 기존 `weather_sync_recovery` 앱 DB 정산은 유지한다.
 
 ## 실행기와 프로세스 경계
 
-16개 단일 자산 job은 `in_process_executor`로 실행한다. 같은 run 안에서 별도
-step child를 시작하는 비용을 줄이려는 변경이며 HTTP 요청 병렬도나 run 동시성을
-높이지 않는다. 암묵적 전체 자산 job은 `multiprocess_executor(max_concurrent=1)`을
-사용한다. (2026-11-24: 4개 자산의 `regional_weather_job`은 원천별 단일 자산 job 네 개로
+weather의 모든 job은 `in_process_executor`(`kortravelweather_dagster.runtime.SINGLE_PROCESS_EXECUTOR`)로
+실행한다 — 이름 붙은 job, `Definitions` 기본값을 받는 asset graph Materialize(`__ASSET_JOB`)와 common
+`address_refresh_job`까지(2026-12-11부터. 그 전 기본값은 `multiprocess_executor(max_concurrent=1)`로
+직렬이면서 step마다 자식 프로세스를 띄웠다). 같은 run 안에서 별도 step child를 시작하는 비용을 줄이려는
+변경이며 HTTP 요청 병렬도나 run 동시성을 높이지 않는다. in-process executor는 op 밖의 재시도 대기
+(`RetryPolicy.delay`, `RetryRequested(seconds_to_wait=...)`)를 종료 요청을 보지 않는 `time.sleep`으로
+하므로, 일시 네트워크 오류 재시도(`transient_retry`)는 대기를 op 안에서 끝내고 `seconds_to_wait=0`으로
+재시도를 요청한다. `RetryPolicy` 대기가 있는 op가 생기면 `runtime.executor_for`가 그 job을
+`RETRY_WAIT_EXECUTOR`(multiprocess)로 보내야 하고, `tests/test_runtime.py`가 지금은 그런 op가 없음을
+확인한다. (2026-11-24: 4개 자산의 `regional_weather_job`은 원천별 단일 자산 job 네 개로
 나눴고 다른 단일 자산 job처럼 in-process다 — run worker 하나가 원천 하나의 process 경계다.
 네 job은 `kortravelweather/run_group=regional_weather` 태그를 함께 받고 instance가 이 값을
 `limit: 1`로 묶어, 분리 전 묶음 run처럼 weather run 슬롯을 하나만 쓴다. 그래서 이 분리도 run

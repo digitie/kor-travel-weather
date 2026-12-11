@@ -300,13 +300,18 @@ def _context(retry_number):
     )
 
 
-def test_transient_error_requests_a_delayed_op_retry() -> None:
+def test_transient_error_waits_inside_the_op_then_requests_a_retry(monkeypatch) -> None:
+    from kortravelweather_dagster import transient_retry
     from krex.exceptions import KrexConnectionError
 
+    waits: list[float] = []
+    monkeypatch.setattr(transient_retry, "_sleep", waits.append)
     with pytest.raises(RetryRequested) as raised:
         _decorated(KrexConnectionError("dns"))(_context(0))
     assert raised.value.max_retries == TRANSIENT_RETRY_MAX
-    assert 30 <= raised.value.seconds_to_wait <= 60
+    # 대기는 op 안에서 끝났다 — executor의 재시도 대기(종료 요청을 보지 않는 sleep)는 0이다.
+    assert len(waits) == 1 and 30 <= waits[0] <= 60
+    assert raised.value.seconds_to_wait == 0
     assert isinstance(raised.value.__cause__, KrexConnectionError)
 
 

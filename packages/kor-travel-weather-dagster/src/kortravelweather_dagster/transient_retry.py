@@ -8,6 +8,14 @@ provider 라이브러리는 자기 요청을 몇 초 간격으로 이미 재시�
 여기서는 그 다음 층으로 Dagster op 재시도(``RetryRequested``)를 분 단위 지수 backoff와
 jitter로 요청한다. 대상은 일시 네트워크 오류뿐이다. 인증·쿼터·파싱·차단(WAF) 같은
 결정적 오류는 다시 물어도 같으므로 그대로 실패한다.
+
+**대기는 op 안에서 한다.** weather job은 in-process executor(run 하나 = 프로세스 하나)다. 이
+executor는 ``RetryRequested(seconds_to_wait=...)``의 대기를 op 밖 실행 loop의 ``time.sleep``으로
+하므로, 그동안 run 종료 요청·``dagster/max_runtime`` 취소·배포 drain이 그 대기(최대 10분)가 끝날
+때까지 처리되지 않는다(2026-12-11 transport 적대 리뷰 재현: 종료까지 40초 vs 8초). op 본문은
+Dagster가 interrupt를 바로 올리는 구간(``raise_execution_interrupts``)에서 돌므로, 대기를 op 안에서
+마치고 ``seconds_to_wait=0``으로 재시도를 요청한다. 종료 요청은 대기 중에도 곧바로
+``DagsterExecutionInterruptedError``로 op를 끝낸다.
 """
 
 from __future__ import annotations
@@ -16,6 +24,7 @@ import contextvars
 import functools
 import random
 import socket
+import time
 from collections.abc import Callable
 from typing import Any, TypeVar
 
@@ -30,6 +39,8 @@ TRANSIENT_RETRY_BASE_SECONDS = 60.0
 TRANSIENT_RETRY_CAP_SECONDS = 600.0
 #: 원인 사슬을 따라가는 최대 깊이(순환·과도한 사슬 방지).
 _MAX_CHAIN = 16
+#: 재시도 전 대기. op 안에서 부르므로 run 종료 요청이 대기를 끊는다(모듈 설명). 시험이 바꾼다.
+_sleep: Callable[[float], None] = time.sleep
 
 
 def backoff_seconds(attempt: int, *, rng: Callable[[], float] = random.random) -> float:
@@ -137,9 +148,9 @@ def retries_transient_network(compute: _F) -> _F:
                 f"일시 네트워크 오류({type(exc).__name__})로 {wait:.0f}초 뒤 다시 시도합니다 "
                 f"({attempt + 1}/{TRANSIENT_RETRY_MAX})"
             )
-            raise RetryRequested(
-                max_retries=TRANSIENT_RETRY_MAX, seconds_to_wait=wait
-            ) from exc
+            # executor의 재시도 대기(종료 요청을 보지 않는 sleep) 대신 op 안에서 기다린다.
+            _sleep(wait)
+            raise RetryRequested(max_retries=TRANSIENT_RETRY_MAX, seconds_to_wait=0) from exc
         finally:
             FINAL_TRANSIENT_ATTEMPT.reset(token)
 

@@ -1,3 +1,14 @@
+## 2026-12-11 — weather Dagster 실행기: step 프로세스 실측과 재시도 대기 중 종료
+
+- 운영 읽기 전용 실측(odroid 공용 Dagster, 72시간 weather run 1,358개): 모든 run이 step 하나, 모두 in-process
+  executor("Executing steps in process"), `STEP_WORKER_STARTING` 0건. 14일 동안 `Definitions` 기본 executor를 받는
+  run(`__ASSET_JOB`·`address_refresh_job`)도 0건. transport(#366)가 줄인 step마다의 자식 프로세스는 weather에 없다.
+- 그러나 in-process에서 `RetryRequested(seconds_to_wait=…)` 대기는 종료 요청을 보지 않는다. 지역 원천 네 job의 일시
+  네트워크 오류 재시도(30초~10분 대기, 14일 동안 1회)가 그랬다. 대기를 op 안에서 끝내고 `seconds_to_wait=0`으로
+  요청한다 — 시험에서 SIGINT 뒤 종료가 executor 대기 5초 이상 → op 대기 3초 미만.
+- 변경: `kortravelweather_dagster.runtime`(transport `runtime.py`와 같은 이름: `SINGLE_PROCESS_EXECUTOR`·
+  `RETRY_WAIT_EXECUTOR`·`executor_for`·`single_process_job`), `Definitions` 기본 executor를 in-process로.
+
 ## 2026-12-11 — Dagster run 하나의 프로세스 비용과 code server metrics scrape 적체
 
 - 운영 읽기 전용 실측(odroid, 부하 평균 50~100): weather code server container CPU 약 150%의 대부분은 run worker가 아니라

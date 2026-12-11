@@ -26,8 +26,6 @@ from typing import Any
 from dagster import (
     DefaultScheduleStatus,
     Failure,
-    in_process_executor,
-    job,
     op,
 )
 from kortravelcommon.dagster import RecoveryPolicy, coalescing_schedule
@@ -41,6 +39,7 @@ from kortravelweather.detail_state import DetailDataset
 from kortravelweather.settings import WeatherSettings
 
 from .capacity import capacity_tags
+from .runtime import single_process_job
 
 LOCATION_NAME = "kortravelweather_dagster.definitions"
 CURRENT_JOB_NAME = "weather_detail_state_current_job"
@@ -133,9 +132,8 @@ def _tags(job_name: str, priority: str) -> dict[str, str]:
             **capacity_tags(job_name)}
 
 
-@job(
+@single_process_job(
     name=CURRENT_JOB_NAME,
-    executor_def=in_process_executor,
     tags=_tags(CURRENT_JOB_NAME, CURRENT_PRIORITY),
     description="ADR-107: 위치·관측·세 구간 요약 export를 Valkey 상세 상태 세대로 교체한다.",
 )
@@ -143,9 +141,8 @@ def weather_detail_state_current_job():
     weather_detail_state_current()
 
 
-@job(
+@single_process_job(
     name=FORECAST_JOB_NAME,
-    executor_def=in_process_executor,
     tags=_tags(FORECAST_JOB_NAME, FORECAST_PRIORITY),
     description="ADR-107: 예보 네 style export를 Valkey 상세 상태 세대로 교체한다.",
 )
