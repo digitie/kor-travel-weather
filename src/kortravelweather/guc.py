@@ -84,3 +84,23 @@ def set_local_ddl_lock_timeout(connection: Any) -> None:
     connection.execute(
         text(f"SELECT set_config('lock_timeout', ({_DDL_LOCK_TIMEOUT_MS})::text || 'ms', true)")
     )
+
+
+def set_local_statement_limits(connection: Any, *, statement_cap_ms: int, idle_cap_ms: int) -> None:
+    """이 transaction의 문장·유휴 상한을 연결의 지금 값과 상한 중 더 엄격한 값으로 — 왕복 한 번.
+
+    0은 무제한이라 상한을 쓴다. 예전에는 두 값을 읽고(SELECT) 다시 쓰는(set_config) 두 왕복이었다 —
+    수집 chunk transaction마다 든다.
+    """
+    statement = _MS.format(n="'statement_timeout'")
+    idle = _MS.format(n="'idle_in_transaction_session_timeout'")
+    connection.execute(
+        text(
+            "SELECT set_config('statement_timeout', (CASE WHEN s = 0 THEN :statement_cap "
+            "ELSE least(s, :statement_cap) END)::text || 'ms', true), "
+            "set_config('idle_in_transaction_session_timeout', (CASE WHEN i = 0 THEN :idle_cap "
+            "ELSE least(i, :idle_cap) END)::text || 'ms', true) "
+            f"FROM (SELECT {statement} AS s, {idle} AS i) AS current_limits"
+        ),
+        {"statement_cap": int(statement_cap_ms), "idle_cap": int(idle_cap_ms)},
+    )

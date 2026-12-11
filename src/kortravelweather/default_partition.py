@@ -448,11 +448,10 @@ def purge_report(engine: Engine, *, retention_days: int, log: Log, exact: bool) 
             report.update(rows=rows, expired_rows=expired)
             log(f"exact: {rows:,} rows, {expired:,} before the cutoff")
         log(
-            f"FK impact: {pointers:,} weather_current_values rows point before the cutoff "
-            "and are deleted first (the foreign key is ON DELETE RESTRICT); newer pointers "
-            "are untouched. "
-            "The swap drops that foreign key for the catalog change and re-validates it "
-            "afterwards under SHARE UPDATE EXCLUSIVE."
+            f"pointer impact: {pointers:,} weather_current_values rows point before the cutoff "
+            "and are deleted first, so no pointer is left without its fact; newer pointers "
+            "are untouched. (Before migration 0052 a foreign key enforced this and the swap "
+            "dropped and re-validated it; ADR-109 removed it.)"
         )
         if floor is None:
             log("no validated floor yet: run weather_values_forward_partitions.py first")

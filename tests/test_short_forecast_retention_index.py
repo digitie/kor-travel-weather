@@ -61,7 +61,8 @@ def test_retention_index_plan_migration_and_future_leaf(weather_test_database_ur
             connection.execute(text(
                 "CREATE TEMP TABLE weather_values (value_id text,known_at timestamptz,"
                 "valid_at timestamptz,provider text,dataset_key text,weather_domain text,"
-                "forecast_style text) PARTITION BY RANGE(known_at)"
+                "forecast_style text,location_id text,metric_key text,target_at timestamptz) "
+                "PARTITION BY RANGE(known_at)"
             ))
             connection.execute(text(
                 "CREATE TEMP TABLE retention_leaf PARTITION OF weather_values "

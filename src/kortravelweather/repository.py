@@ -30,10 +30,10 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
-    ForeignKeyConstraint,
     Index,
     Integer,
     Numeric,
+    PrimaryKeyConstraint,
     String,
     Text,
     UniqueConstraint,
@@ -168,6 +168,7 @@ from .retention import (
     SHORT_FORECAST_CANDIDATES_SQL,
     SHORT_FORECAST_DELETE_SQL,
     SHORT_FORECAST_EXISTS_AFTER_SQL,
+    SHORT_FORECAST_POINTER_DELETE_SQL,
     SHORT_FORECAST_PREDICATE,
     STATEMENT_TIMEOUT_MS,
     ShortForecastKey,
@@ -416,7 +417,8 @@ class WeatherValueRow(Base):
         # 읽히지 않으면서 파티션마다 가장 큰 색인이었다.
         Index("ix_weather_values_location_time", "location_id", "valid_at", "observed_at"),
         Index("ix_weather_values_location_target_known", "location_id", "target_at", "known_at"),
-        Index("ix_weather_values_dataset_metric", "dataset_key", "metric_key"),
+        # (dataset_key, metric_key) 색인은 운영 파티션 16개 모두 ``idx_scan`` 0이었고 fact COPY마다
+        # 쓰였다(2026-12-11 odroid). 0052가 지웠다.
         # The marker lookups read in descending revision order.  Declaring the
         # trailing columns as plain ascending names built an index the marker
         # query cannot walk: it had to read every revision for a location and
@@ -577,6 +579,14 @@ _MARKER_FORECAST_PREDICATE = (
 )
 
 
+#: 포인터 표의 fillfactor(%). 포인터 이동이 HOT이 되려면 새 판이 같은 page에 들어가야 한다.
+#: 한 수집 transaction은 같은 위치·같은 수집 묶음의 행(삽입 때 같은 page에 모인다)을 한꺼번에
+#: 옮기고, 같은 transaction이 만든 옛 판은 commit 전까지 정리(prune)할 수 없다. 그래서 page의
+#: 행 전부가 한 번씩 새 판을 쓸 자리가 있어야 한다 — 절반을 비운다. 다음 수집이 그 page에 오면
+#: 앞 판들이 정리되어 자리가 돌아온다. 값을 고른 근거는 0052 migration 문서와 PR의 측정이다.
+CURRENT_VALUES_FILLFACTOR = 50
+
+
 class WeatherCurrentValueRow(Base):
     """Mutable pointer to the newest revision of one logical weather point.
 
@@ -585,11 +595,18 @@ class WeatherCurrentValueRow(Base):
     location has months of observations.  This table contains one pointer per
     logical point and is updated in the same transaction as a fact insert;
     the immutable fact remains the source of truth for the response payload.
+
+    포인터가 옮겨질 때 바뀌는 열은 ``value_id``·``known_at``·``source_record_key`` 셋이다. 이
+    셋은 어떤 색인에도(키·INCLUDE·부분 조건 모두) 넣지 않는다 — 그래야 포인터 이동이 HOT
+    update가 되어 색인에 아무것도 쓰지 않는다(ADR-109).
+    기본키는 논리 지점이고, fact를 가리키는 FK는 두지 않는다(같은 ADR). 정렬의 동률 깨기
+    (``known_at``·``source_record_key``·``value_id``)는 색인 앞부분이 같은 행 묶음(한 위치의 같은
+    대상 시각) 안에서 Incremental Sort가 맡는다.
     """
 
     __tablename__ = "weather_current_values"
     __table_args__ = (
-        UniqueConstraint(
+        PrimaryKeyConstraint(
             "location_id",
             "provider",
             "dataset_key",
@@ -597,22 +614,17 @@ class WeatherCurrentValueRow(Base):
             "forecast_style",
             "metric_key",
             "target_at",
-            name="uq_weather_current_values_logical_point",
+            name="weather_current_values_pkey",
         ),
+        # 시간순 읽기(``timeline``·``forecast_many``)와 위치별 존재 확인.
         Index(
             "ix_weather_current_values_location_target",
             "location_id",
             "target_at",
-            "value_id",
         ),
-        # 야간 포인터 정리(``pointer_purge_sql``)의 keyset 순서. 만료 포인터만 범위로 읽는다.
-        Index(
-            "ix_weather_current_values_known_at_value",
-            "known_at",
-            "value_id",
-        ),
-        # (위치, 형식, 대상 시각) 색인은 운영에서 한 번도 읽히지 않아 0049가 지웠다. 포인터가
-        # 옮겨질 때마다 모든 색인에 새 항목을 쓰므로(HOT 불가) 색인 하나가 수집 쓰기 비용 하나다.
+        # (위치, 형식, 대상 시각) 색인은 운영에서 한 번도 읽히지 않아 0049가 지웠다.
+        # 야간 포인터 정리는 ``known_at`` 색인 없이 heap을 TID 범위로 훑는다(0052,
+        # ``pointer_purge_sql``).
         # Warnings are read on their own budget, and their ``target_at`` is the
         # announcement time -- older than the forecast rows that sit at the top
         # of a location's slice.  Without this index the alert read walks the
@@ -632,14 +644,12 @@ class WeatherCurrentValueRow(Base):
         # index lets the per-location LIMIT stop early instead of ranking the
         # location's whole slice.  Keep it byte-identical to
         # ``_CURRENT_PREFERENCE_EXPRESSION`` or PostgreSQL will not match it.
+        # 대상 시각 뒤의 revision 동률 깨기 열은 넣지 않는다(위 docstring, 0052).
         Index(
             "ix_weather_current_values_location_current",
             text("location_id"),
             text(_CURRENT_PREFERENCE_EXPRESSION),
             text("target_at DESC"),
-            text("known_at DESC NULLS LAST"),
-            text("source_record_key DESC NULLS LAST"),
-            text("value_id DESC"),
         ),
         # 제공처 전용 마커 색인 셋(provider_marker·marker_provider_current/forecast)은 0051이
         # 지웠다(소유자 결정 2026-12-04). 쓰는 곳이 관리 지도 소스 필터뿐이고 운영에서 읽힌 적이
@@ -650,30 +660,21 @@ class WeatherCurrentValueRow(Base):
         Index(
             "ix_weather_current_values_marker_current",
             text("location_id"), text("metric_key"), text("target_at DESC"),
-            text("known_at DESC NULLS LAST"), text("source_record_key DESC NULLS LAST"),
-            text("value_id DESC"), postgresql_where=text(_MARKER_CURRENT_PREDICATE),
+            postgresql_where=text(_MARKER_CURRENT_PREDICATE),
             postgresql_include=["provider", "forecast_style", "weather_domain", "dataset_key"],
         ),
         Index(
             "ix_weather_current_values_marker_forecast",
             text("location_id"), text("metric_key"), text("target_at ASC"),
-            text("known_at DESC NULLS LAST"), text("source_record_key DESC NULLS LAST"),
-            text("value_id DESC"), postgresql_where=text(_MARKER_FORECAST_PREDICATE),
+            postgresql_where=text(_MARKER_FORECAST_PREDICATE),
             postgresql_include=["provider", "forecast_style", "weather_domain", "dataset_key"],
         ),
-        # The fact table is partitioned by ``known_at``, so its primary key is
-        # ``(value_id, known_at)`` and a reference has to name both.  The
-        # projection already carried ``known_at`` for ordering, and 0012's
-        # backfill is what makes it trustworthy enough to key on.
-        ForeignKeyConstraint(
-            ["value_id", "known_at"],
-            ["weather_values.value_id", "weather_values.known_at"],
-            ondelete="RESTRICT",
-            name="weather_current_values_value_fkey",
-        ),
+        # 같은 page 안에 새 판을 쓸 자리를 남긴다(HOT). 한 수집 transaction이 같은 위치의 행을
+        # 한꺼번에 옮기므로, 한 page의 행 전부가 같은 transaction에서 새 판을 쓸 수 있어야
+        # 한다(``CURRENT_VALUES_FILLFACTOR``의 이유).
+        {"postgresql_with": {"fillfactor": CURRENT_VALUES_FILLFACTOR}},
     )
 
-    value_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     location_id: Mapped[str] = mapped_column(
         String(120),
         ForeignKey("weather_locations.location_id", ondelete="RESTRICT"),
@@ -685,6 +686,8 @@ class WeatherCurrentValueRow(Base):
     forecast_style: Mapped[str] = mapped_column(String(40), nullable=False)
     metric_key: Mapped[str] = mapped_column(String(80), nullable=False)
     target_at: Mapped[datetime] = mapped_column(AwareDateTime(), nullable=False)
+    # 아래 셋이 포인터 이동 때 바뀌는 열이다. 색인에 넣지 않는다(HOT, ADR-109).
+    value_id: Mapped[str] = mapped_column(String(64), nullable=False)
     # Denormalised tie-breakers, carried so a bundle read can order a location's
     # slice without joining the fact table first.  Ordering that mixed these two
     # columns with projection columns forced the join ahead of the sort, so a
@@ -692,16 +695,10 @@ class WeatherCurrentValueRow(Base):
     # as reading 200 because both first joined every projected row for that
     # location (measured on production, 4,284 rows per location and 425,263 PK
     # lookups into a 28 GB table for a 100-location bundle).  These are written
-    # from the fact the pointer names and move with it.
-    # Nullable on purpose.  The migration adds these to a live table, and the
-    # previous release keeps writing pointer rows until it is replaced, so rows
-    # created during a deploy carry no sort keys.  ``nullslast`` orders those
-    # last within their group, and the next revision of that logical point
-    # fills them in.  Promoting NOT NULL here would break the outgoing release's
-    # inserts mid-deploy.
+    # from the fact the pointer names and move with it.  0052가 남은 NULL을 fact에서
+    # 채우고 NOT NULL로 올렸다(그 전에는 배포 중 옛 release의 INSERT 때문에 nullable이었다).
     known_at: Mapped[datetime] = mapped_column(AwareDateTime(), nullable=False)
-    source_record_key: Mapped[str | None] = mapped_column(String(255))
-
+    source_record_key: Mapped[str] = mapped_column(String(255), nullable=False)
 
 
 _MARKER_CANDIDATE_LIMIT = 4
@@ -1270,9 +1267,11 @@ class _ResolvedFact:
 #: older revision arriving late never replaces a newer pointer, whatever the
 #: interleaving.  The ordering is ``_ResolvedFact.revision_order`` --
 #: ``known_at``, then ``source_record_key``, then ``value_id`` -- with the
-#: strings compared bytewise (COLLATE "C") as Python compares them.  A legacy
-#: pointer without its denormalised ``source_record_key`` (see the column's
-#: comment) reads it from the fact it names, a pruned primary-key lookup.
+#: strings compared bytewise (COLLATE "C") as Python compares them.  같은 판(또는 옛 판)이
+#: 다시 오면 조건이 거짓이라 행을 쓰지 않는다(값이 같은 재수집은 쓰기 0).
+#: 충돌 판정은 기본키(논리 지점)이고, 바뀌는 세 열은 색인에 없으므로 갱신은 HOT이다(ADR-109).
+#: 0052 전에는 ``source_record_key``가 NULL인 옛 포인터를 위해 fact를 다시 읽는 부속 조회가
+#: 있었다. 0052가 NULL을 채우고 NOT NULL로 올려 그 조회를 지웠다.
 PROJECTION_UPSERT_SQL = """
 INSERT INTO weather_current_values AS cv (
     value_id, location_id, provider, dataset_key, weather_domain,
@@ -1285,7 +1284,7 @@ SELECT * FROM unnest(
     CAST(:metric_keys AS varchar[]), CAST(:target_ats AS timestamptz[]),
     CAST(:known_ats AS timestamptz[]), CAST(:source_record_keys AS varchar[])
 )
-ON CONFLICT ON CONSTRAINT uq_weather_current_values_logical_point DO UPDATE
+ON CONFLICT ON CONSTRAINT weather_current_values_pkey DO UPDATE
 SET value_id = EXCLUDED.value_id,
     known_at = EXCLUDED.known_at,
     source_record_key = EXCLUDED.source_record_key
@@ -1295,11 +1294,7 @@ WHERE (
     EXCLUDED.value_id COLLATE "C"
 ) > (
     cv.known_at,
-    COALESCE(
-        cv.source_record_key,
-        (SELECT wv.source_record_key FROM weather_values wv
-         WHERE wv.value_id = cv.value_id AND wv.known_at = cv.known_at)
-    ) COLLATE "C",
+    cv.source_record_key COLLATE "C",
     cv.value_id COLLATE "C"
 )
 """
@@ -1393,41 +1388,37 @@ def _keyset_purge_sql(
     )
 
 
-def pointer_purge_sql(*, resume: bool) -> str:
-    """만료 일자의 fact를 가리키는 현재값 포인터 한 batch를 지운다.
+#: 포인터 정리 batch 하나가 읽는 heap page 수(8 KiB page, 16 MiB). 포인터 표에는 ``known_at``
+#: 색인이 없다(HOT, ADR-109). fillfactor 50에서 page당 약 15행이라 batch 하나가 약 3만 행을
+#: 읽고, 운영 크기(약 900만 행)는 약 300 batch다. batch 문장 상한(10초)에 순차 읽기 16 MiB가
+#: 넉넉히 든다.
+POINTER_PURGE_BATCH_BLOCKS = 2048
+
+
+def pointer_purge_sql() -> str:
+    """만료 일자의 fact를 가리키는 현재값 포인터를 heap page 범위 하나에서 지운다.
 
     지운 뒤 그 일자 partition을 떼어낼 수 있다. 오래된 known_at이어도 최근 6시간·미래 valid_at의
     단기예보를 가리키는 포인터는 남긴다(그 partition도 보존된다). 수집 CAS가 batch 사이에 포인터를
     더 새 판으로 옮겼으면 DELETE의 known_at 조건을 다시 평가해 지우지 않는다.
 
-    후보는 ``(known_at, value_id)`` 순서로 ``HISTORY_PURGE_BATCH_ROWS``개다(``resume``이면
-    ``(:after_at, :after_key)`` 뒤부터). ``ix_weather_current_values_known_at_value``의 범위 읽기라
-    만료 포인터만 읽는다. 예전 ``value_id`` 순서는 ``known_at`` 색인이 없어 batch마다 표 전체(운영
-    약 700만 행)를 훑었다(2026-11-26~30 odroid batch 평균 6.1초 × 하루 약 690개, 실행 상한 7,200초
-    초과 2회). 결과 한 행은 (후보 수, 마지막 후보 known_at, 마지막 후보 value_id, 지운 수)다.
+    범위는 ``[:low_block, :high_block)`` page의 TID 범위 읽기(TID Range Scan)다. 0052 전에는
+    ``(known_at, value_id)`` 색인 keyset으로 만료 포인터만 읽었지만, 그 색인이 포인터 이동마다
+    새 항목을 쓰게 해(HOT 불가) 수집 쓰기 비용이 훨씬 컸다. heap을 한 번 순서대로 읽는 비용은
+    밤마다 표 크기(운영 약 5 GB)만큼이다. 결과 한 행은 (지운 수, 표의 지금 page 수)다.
     """
-    after = " AND (c.known_at, c.value_id) > (:after_at, :after_key)" if resume else ""
     return (
-        "WITH candidates AS MATERIALIZED ("
-        " SELECT c.known_at AS candidate_at, c.value_id AS candidate_key"
-        " FROM weather_current_values c"
-        f" WHERE c.known_at < :cutoff{after}"
-        f" ORDER BY c.known_at, c.value_id LIMIT {int(HISTORY_PURGE_BATCH_ROWS)}"
-        "), deleted AS ("
-        "DELETE FROM weather_current_values cv WHERE cv.known_at < :cutoff "
+        "WITH deleted AS ("
+        "DELETE FROM weather_current_values cv"
+        " WHERE cv.ctid >= CAST(:low_tid AS tid) AND cv.ctid < CAST(:high_tid AS tid)"
+        " AND cv.known_at < :cutoff "
         "AND NOT EXISTS (SELECT 1 FROM weather_values wv "
         "WHERE wv.value_id = cv.value_id AND wv.known_at = cv.known_at AND "
         + _QUALIFIED_SHORT_FORECAST_PREDICATE
         + " AND wv.valid_at >= :short_cutoff)"
-        " AND cv.value_id = ANY(ARRAY(SELECT candidate_key FROM candidates))"
         " RETURNING 1"
-        "), last_candidate AS ("
-        " SELECT candidate_at, candidate_key FROM candidates"
-        " ORDER BY candidate_at DESC, candidate_key DESC LIMIT 1"
-        ") SELECT (SELECT count(*) FROM candidates),"
-        " (SELECT candidate_at FROM last_candidate),"
-        " (SELECT candidate_key FROM last_candidate),"
-        " (SELECT count(*) FROM deleted)"
+        ") SELECT (SELECT count(*) FROM deleted),"
+        " pg_relation_size('weather_current_values') / current_setting('block_size')::int"
     )
 
 
@@ -3010,24 +3001,10 @@ class WeatherRepository:
         transaction에는 걸지 않는다(writer 경로만).
         """
         self._set_ingest_lock_timeout(session)
-        inherited = guc.settings_ms(
-            session, "statement_timeout", "idle_in_transaction_session_timeout"
-        )
-        statement = min(
-            inherited.get("statement_timeout") or INGEST_STATEMENT_TIMEOUT_MS,
-            INGEST_STATEMENT_TIMEOUT_MS,
-        )
-        idle = min(
-            inherited.get("idle_in_transaction_session_timeout")
-            or INGEST_IDLE_IN_TRANSACTION_TIMEOUT_MS,
-            INGEST_IDLE_IN_TRANSACTION_TIMEOUT_MS,
-        )
-        session.execute(
-            text(
-                "SELECT set_config('statement_timeout', :statement, true), "
-                "set_config('idle_in_transaction_session_timeout', :idle, true)"
-            ),
-            {"statement": f"{int(statement)}ms", "idle": f"{int(idle)}ms"},
+        guc.set_local_statement_limits(
+            session,
+            statement_cap_ms=INGEST_STATEMENT_TIMEOUT_MS,
+            idle_cap_ms=INGEST_IDLE_IN_TRANSACTION_TIMEOUT_MS,
         )
 
     def _retry_lock_race(self, step: Callable[[], _T]) -> _T:
@@ -3524,9 +3501,8 @@ class WeatherRepository:
             if previous is None or fact.revision_order > previous.revision_order:
                 newest_by_key[key] = fact
         winners = list(newest_by_key.values())
-        # partitioned fact FK의 행별 custom plan 재작성을 피하되 검증 자체는 유지한다.
-        previous_plan_mode = session.scalar(text("SHOW plan_cache_mode"))
-        session.execute(text("SET LOCAL plan_cache_mode = 'force_generic_plan'"))
+        # 예전에는 partitioned fact로 가는 FK 검사의 행별 custom plan을 피하려고
+        # ``plan_cache_mode``를 바꿨다. 0052가 그 FK를 지워 필요 없다(ADR-109).
         for offset in range(0, len(winners), PROJECTION_UPSERT_ROWS):
             chunk = winners[offset : offset + PROJECTION_UPSERT_ROWS]
             session.execute(
@@ -3544,11 +3520,6 @@ class WeatherRepository:
                     "source_record_keys": [fact.source_key for fact in chunk],
                 },
             )
-        # 실패는 원래 예외로 TX 소유자에게 전파한다. rollback도 LOCAL 설정을 복원한다.
-        session.execute(
-            text("SELECT set_config('plan_cache_mode', :mode, true)"),
-            {"mode": previous_plan_mode},
-        )
 
     def _current_value_models_many(
         self,
@@ -5460,17 +5431,17 @@ class WeatherRepository:
                 keys = [(row[0], row[1]) for row in rows]
                 report["matched_in_batch"] = len(keys)
                 if keys and not dry_run:
-                    relation = values(
-                        column("value_id", String(64)),
-                        column("known_at", AwareDateTime()),
-                        name="expired_short_keys",
-                    ).data(keys)
-                    pair = [
-                        WeatherCurrentValueRow.value_id == relation.c.value_id,
-                        WeatherCurrentValueRow.known_at == relation.c.known_at,
-                    ]
+                    # 포인터는 기본키(논리 지점)로 찾고, 그 fact를 가리킬 때만 지운다. 포인터 표에는
+                    # ``value_id`` 색인이 없다(ADR-109).
                     report["pointers_deleted"] = int(session.execute(
-                        delete(WeatherCurrentValueRow).where(*pair)
+                        text(SHORT_FORECAST_POINTER_DELETE_SQL),
+                        {
+                            "location_ids": [row[5] for row in rows],
+                            "metric_keys": [row[6] for row in rows],
+                            "target_ats": [row[7] for row in rows],
+                            "value_ids": [row[0] for row in rows],
+                            "known_ats": [row[1] for row in rows],
+                        },
                     ).rowcount or 0)
                     session.execute(text(f"SET LOCAL {PURGE_GUC} = 'on'"))
                     by_partition: dict[int, list[Any]] = {}
@@ -5653,23 +5624,30 @@ class WeatherRepository:
         return report
 
     def _purge_expired_pointers(self, cutoff: datetime) -> tuple[int, bool]:
-        """만료 일자를 가리키는 현재값 포인터를 keyset batch로 지운다(``pointer_purge_sql``).
+        """만료 일자를 가리키는 현재값 포인터를 heap page 범위 batch로 지운다.
+
+        한 batch는 ``pointer_purge_sql``이다.
 
         ``(지운 수, 끝까지 했는지)``를 돌려준다. 보존 기준 시각(최근 6시간)은 실행 동안 고정한다.
+        위치는 다음 batch의 첫 page다. 표 끝(batch마다 다시 읽는 page 수)에 닿으면 끝이다. 정리
+        중에 새로 붙은 page는 새 포인터라 만료 대상이 아니다.
         """
         short_cutoff = short_forecast_cutoff(kst_now())
+        step = POINTER_PURGE_BATCH_BLOCKS
 
-        def batch(
-            session: Session, after: tuple[datetime, str] | None
-        ) -> tuple[int, tuple[datetime, str] | None, int]:
-            params: dict[str, Any] = {"cutoff": cutoff, "short_cutoff": short_cutoff}
-            if after is not None:
-                params["after_at"], params["after_key"] = after
-            matched, last_at, last_key, removed = session.execute(
-                text(pointer_purge_sql(resume=after is not None)), params
+        def batch(session: Session, after: int | None) -> tuple[int, int | None, int]:
+            low = after or 0
+            removed, pages = session.execute(
+                text(pointer_purge_sql()),
+                {
+                    "cutoff": cutoff, "short_cutoff": short_cutoff,
+                    "low_tid": f"({low},0)", "high_tid": f"({low + step},0)",
+                },
             ).one()
-            last = None if last_key is None else (last_at, last_key)
-            return int(matched), last, int(removed)
+            more = low + step < int(pages)
+            # ``_run_history_purge_batches``는 "후보 수 < batch"를 끝으로 본다. 남은 page가 있으면
+            # 가득 찬 batch로, 없으면 빈 batch로 알린다.
+            return (HISTORY_PURGE_BATCH_ROWS if more else 0), low + step, int(removed)
 
         progress = self._run_history_purge_batches("pointers", batch)
         return progress.deleted, progress.complete
@@ -6177,9 +6155,8 @@ class WeatherRepository:
         if not dated and name not in {DEFAULT_PARTITION, DETACHED_DEFAULT}:
             raise ValueError("정본 weather partition 이름이 아닙니다.")
         previous = connection.scalar(text("SHOW statement_timeout"))
-        milliseconds = connection.scalar(text(
-            "SELECT setting::bigint FROM pg_settings WHERE name = 'statement_timeout'"
-        ))
+        # ``pg_settings``는 GUC 전체를 펼친다(``guc`` 모듈 문서). 이름 하나만 읽는다.
+        milliseconds = guc.settings_ms(connection, "statement_timeout").get("statement_timeout")
         if (
             not isinstance(previous, str) or type(milliseconds) is not int or milliseconds < 0
         ):

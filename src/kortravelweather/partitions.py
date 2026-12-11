@@ -409,10 +409,19 @@ def lock_for_partition_ddl(
     for table in referenced_tables(connection):
         lock_table(connection, table, "SHARE ROW EXCLUSIVE", brief=brief)
     lock_table(connection, VALUES_TABLE, "ACCESS EXCLUSIVE", brief=brief)
-    has_projection = connection.execute(
-        text("SELECT to_regclass('weather_current_values') IS NOT NULL")
+    # 포인터 표가 fact를 FK로 참조할 때만 그 표가 partition DDL에 끼어든다(FK trigger 복제·
+    # 제거). 0052가 그 FK를 지웠으므로(ADR-109) 지금 schema에서는 포인터 표를 잠그지 않는다 —
+    # 수집·지도 읽기와 야간 보존이 이 표에서 서로 기다리지 않는다. 0052 전 schema(옛 migration
+    # 시험·되돌린 DB)는 예전처럼 잠근다.
+    has_projection_key = connection.execute(
+        text(
+            "SELECT count(*) > 0 FROM pg_constraint WHERE contype = 'f' "
+            "AND conrelid = to_regclass('weather_current_values') "
+            "AND confrelid = to_regclass(:t)"
+        ),
+        {"t": VALUES_TABLE},
     ).scalar_one()
-    if has_projection:
+    if has_projection_key:
         mode = "ACCESS EXCLUSIVE" if drop_foreign_keys else "SHARE ROW EXCLUSIVE"
         lock_table(connection, "weather_current_values", mode, brief=brief)
 

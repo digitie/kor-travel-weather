@@ -192,7 +192,7 @@ def test_upgrade_refuses_without_the_hash_primary_key(repository) -> None:
         try:
             connection.execute(text(
                 "ALTER TABLE weather_current_values "
-                "DROP CONSTRAINT weather_current_values_value_fkey"
+                "DROP CONSTRAINT IF EXISTS weather_current_values_value_fkey"
             ))
             connection.execute(text(
                 "ALTER TABLE weather_values DROP CONSTRAINT weather_values_pkey"

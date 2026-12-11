@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -360,7 +361,8 @@ _PROJECTION_INDEXES = (
 _PURGE_LOOKUP_INDEXES = (
     "ix_weather_values_source_record_key",
     "ix_weather_sync_run_sources_source_record_key",
-    "ix_weather_current_values_known_at_value",
+    # 포인터 정리의 ``known_at_value`` 색인은 0052가 지웠다(TID 범위 batch, ADR-109).
+    "ix_weather_current_values_location_target",
 )
 
 
@@ -418,8 +420,10 @@ def test_create_all_and_alembic_build_identical_marker_indexes(monkeypatch) -> N
                 f"  alembic   : {from_alembic[name]}"
             )
             # The marker queries read revisions descending; an ascending index
-            # cannot serve that ordering.
-            assert "DESC" in from_alembic[name]
+            # cannot serve that ordering.  포인터 표의 예보 마커는 가까운 대상 시각부터 읽는다
+            # (ASC). 포인터 색인에는 revision 열이 없다(0052, ADR-109).
+            if name != "ix_weather_current_values_marker_forecast":
+                assert "DESC" in from_alembic[name]
 
         for name in _PURGE_LOOKUP_INDEXES:
             assert name in from_create_all, f"{name} missing from create_all schema"
@@ -518,7 +522,9 @@ def test_migration_leaves_a_pre_built_index_alone(monkeypatch) -> None:
         with engine.connect() as connection:
             before = oids(connection)
 
-        command.upgrade(config, "head")
+        # 0052는 포인터 표를 다시 짓는다(HOT 모양, ADR-109) — 그 전 revision까지만 미리 지은
+        # 색인이 살아남는지 본다. 0052 뒤의 모양은 아래에서 확인한다.
+        command.upgrade(config, "0051_provider_pointer_index_drop")
 
         with engine.connect() as connection:
             after = oids(connection)
@@ -545,6 +551,11 @@ def test_migration_leaves_a_pre_built_index_alone(monkeypatch) -> None:
         # And the migration must still have produced every index it owns.
         for name in names:
             assert name in definitions
+        command.upgrade(config, "head")
+        with engine.connect() as connection:
+            rebuilt = _index_definitions(connection, "weather_current_values")
+        for name in _PROJECTION_INDEXES:
+            assert name in rebuilt and "value_id" not in rebuilt[name]
     finally:
         get_settings.cache_clear()
 
@@ -782,10 +793,16 @@ def test_the_bundle_ordering_is_served_by_its_index(monkeypatch) -> None:
         assert "ix_weather_current_values_location_current" in plan, (
             f"the bundle read does not use its index:\n{plan}"
         )
-        assert "Sort" not in plan, (
+        # 색인은 (위치, 선호, 대상 시각)까지다(0052, ADR-109). revision 동률 깨기는 그 앞부분이
+        # 같은 작은 묶음 안의 Incremental Sort가 맡고 LIMIT에서 멈춘다. 앞부분까지 색인 순서여야
+        # 한다 — 일반 Sort(위치 slice 전체 정렬)는 안 된다.
+        assert re.search(r"(^|->\s+)Sort\b", plan, re.M) is None, (
             "PostgreSQL had to sort, so the query's ORDER BY and the index "
             f"expression are not the same expression:\n{plan}"
         )
+        assert "Incremental Sort" in plan and re.search(
+            r"Presorted Key: \(CASE WHEN .*\), weather_current_values\.target_at$", plan, re.M,
+        ), plan
     finally:
         get_settings.cache_clear()
 

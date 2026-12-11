@@ -706,7 +706,7 @@ def test_current_inventory_reader_retains_rotation_and_failed_cursor_stays_stale
         assert restored["meta"]["snapshot_generated_at"] < disabled["meta"]["snapshot_generated_at"]
         with repo.engine.begin() as c:
             # 승인 artifact가 native 이력 보존 기간보다 오래 남은 이전/복구 경계.
-            c.exec_driver_sql("TRUNCATE TABLE weather_values CASCADE")
+            c.exec_driver_sql("TRUNCATE TABLE weather_values, weather_current_values CASCADE")
             c.execute(catalog.delete().where(catalog.c.location_id == deleted.location_id))
         lost, _ = reader.page("current", limit=5000, cursor=None)
         assert len(lost["items"]) == 6 and lost["meta"]["source_status"] == "stale"

@@ -72,15 +72,8 @@ def _seed(url, *, recent=36, old=35):
                 )
             )
     repo.upsert_values(values)
-    # 구 writer가 남긴 nullable projection tie key를 fact source와 구분한다.
-    with repo.engine.begin() as connection:
-        connection.execute(
-            text(
-                "UPDATE weather_current_values SET source_record_key=NULL "
-                "WHERE provider=:provider AND target_at=:now"
-            ),
-            {"provider": "a", "now": NOW},
-        )
+    # 0052 전에는 구 writer가 남긴 NULL 정렬 키를 여기서 흉내 냈다. 지금 포인터의
+    # ``source_record_key``는 NOT NULL이다(ADR-109).
     return repo, values, ids
 
 
@@ -270,7 +263,8 @@ def test_alert_prefix_string_ties_match_python_under_database_locale(weather_tes
         WeatherLocation(location_id="unicode-prefix", name="문자 경계", latitude=37, longitude=127)
     )
     values = []
-    for key in ("Z", "a", "ä", "가", "null-key"):
+    # 0052 전에는 NULL 정렬 키 포인터("null-key")도 섞었다. 지금은 NOT NULL이다(ADR-109).
+    for key in ("Z", "a", "ä", "가"):
         repo.record_source(
             source_record_key=key,
             provider=key,
@@ -296,13 +290,6 @@ def test_alert_prefix_string_ties_match_python_under_database_locale(weather_tes
             )
         )
     repo.upsert_values(values)
-    with repo.engine.begin() as connection:
-        connection.execute(
-            text(
-                "UPDATE weather_current_values SET source_record_key=NULL WHERE provider=:provider"
-            ),
-            {"provider": "null-key"},
-        )
     try:
         actual = repo.marker_values_many(
             ["unicode-prefix"], kinds=["alert"], limit_per_location=3, now=NOW
