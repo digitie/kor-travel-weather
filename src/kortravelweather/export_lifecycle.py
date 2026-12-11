@@ -46,6 +46,8 @@ if TYPE_CHECKING:
 MAX_EXPECTED_CHUNKS = 10000
 MAX_PLAN_REFERENCES = 50000
 MAX_CHUNK_SOURCES = 256
+#: ``ExportLifecycle._attempt_runs`` 상한. 한 run은 위치 수만큼(최대 약 700) attempt를 낸다.
+_ATTEMPT_RUN_CACHE = 4096
 # timeout 뒤 아직 끝나지 않은 조회가 있어도 다음 tick에서 thread를 더 만들지 않는다.
 _TERMINAL_PROBE_SLOTS = threading.BoundedSemaphore(1)
 
@@ -66,6 +68,13 @@ def normalization_input_digest(values: Sequence[WeatherValue]) -> str:
             raise ExportArtifactError("normalization 계획의 point/byte 상한을 넘었습니다.")
         points.append(point)
     return hashlib.sha256(json.dumps(sorted(points), separators=(",", ":")).encode()).hexdigest()
+
+
+def _closure_keys(chunk_keys: Sequence[str]) -> list[str]:
+    keys = sorted(set(chunk_keys))
+    if not keys or len(keys) != len(chunk_keys) or len(keys) > MAX_EXPECTED_CHUNKS:
+        raise ExportArtifactError("완결 source의 예상 chunk가 잘못됐습니다.")
+    return keys
 
 
 def export_lifecycle_tables(metadata: MetaData) -> tuple[Table, Table, Table, Table, Table]:
@@ -224,6 +233,9 @@ class ExportLifecycle:
         #: 이 객체의 transaction 잠금 대기 상한(ms). None이면 원본 ingest와 같은 상한이다.
         #: publisher는 배타 artifact guard를 잡은 채 행 잠금을 오래 기다리지 않도록 줄인다.
         self.lock_timeout_ms: int | None = None
+        #: attempt -> run_id. ``weather_export_attempts.run_id``는 만든 뒤 바뀌지 않는다. 한 번 본
+        #: attempt는 ``_locked``가 run_id를 다시 묻지 않는다(잠근 attempt 행으로 다시 대조한다).
+        self._attempt_runs: dict[str, str] = {}
 
     @contextmanager
     def _transaction(self):
@@ -234,13 +246,23 @@ class ExportLifecycle:
                 session.execute(text(f"SET LOCAL lock_timeout = '{int(self.lock_timeout_ms)}ms'"))
             yield session
 
+    def remember_run(self, identity: ExportAttempt, run_id: str) -> None:
+        """이 객체가 만든(또는 잠가 확인한) attempt의 run_id를 기억한다. 상한을 넘으면 비운다."""
+        if len(self._attempt_runs) >= _ATTEMPT_RUN_CACHE:
+            self._attempt_runs.clear()
+        self._attempt_runs[identity.attempt_id] = run_id
+
     def _locked(self, session: Session, identity: ExportAttempt):
         # 모든 경로는 원본 ingest와 같은 run -> attempt -> 정렬 scope 잠금 순서다.
-        run_id = session.scalar(
-            select(self.attempts.c.run_id).where(
-                self.attempts.c.attempt_id == identity.attempt_id,
+        # run_id를 아는 attempt(이 객체가 만들었거나 이미 잠가 본 것)는 조회를 건너뛴다. 잠근
+        # attempt 행의 run_id가 다르면 아래에서 거절한다(바뀌지 않는 열이라 실제로는 같다).
+        run_id = self._attempt_runs.get(identity.attempt_id)
+        if run_id is None:
+            run_id = session.scalar(
+                select(self.attempts.c.run_id).where(
+                    self.attempts.c.attempt_id == identity.attempt_id,
+                )
             )
-        )
         run_table = self.metadata.tables["weather_sync_runs"]
         run = (
             session.execute(select(run_table).where(run_table.c.run_id == run_id).with_for_update())
@@ -258,10 +280,16 @@ class ExportLifecycle:
             .mappings()
             .one_or_none()
         )
-        if run is None or attempt is None or attempt["owner_id"] != identity.owner_id:
+        if (
+            run is None
+            or attempt is None
+            or attempt["owner_id"] != identity.owner_id
+            or attempt["run_id"] != run["run_id"]
+        ):
             raise ExportArtifactError("export 실행 소유권을 확인할 수 없습니다.")
         if attempt["orchestrator_run_id"] != run["orchestrator_run_id"]:
             raise ExportArtifactError("export 원본 실행 identity가 달라졌습니다.")
+        self.remember_run(identity, run["run_id"])
         return run, attempt
 
     def claim(self, identity: ExportAttempt) -> None:
@@ -281,29 +309,39 @@ class ExportLifecycle:
                 is not None
             ):
                 raise ExportArtifactError("원천 receipt 저장 전에 scope를 예약해야 합니다.")
-            statement = insert(self.owners).values(
-                [
-                    {
-                        "source_scope": key,
-                        "owner_epoch": 1,
-                        "active_attempt_id": identity.attempt_id,
-                    }
-                    for key in sorted(attempt["planned_sources"])
-                ]
-            )
-            statement = statement.on_conflict_do_update(
-                index_elements=["source_scope"],
-                set_={
-                    "owner_epoch": self.owners.c.owner_epoch + 1,
+            self._claim_scopes(session, identity, attempt["planned_sources"])
+
+    def _claim_scopes(
+        self, session: Session, identity: ExportAttempt, planned_sources: Sequence[str],
+    ) -> dict[str, int]:
+        """scope owner epoch를 올리고 attempt에 기록한다. 호출자가 run·attempt를 잠갔다.
+
+        upsert가 owner 행을 이 transaction 끝까지 잠근다(정렬 순서).
+        """
+        statement = insert(self.owners).values(
+            [
+                {
+                    "source_scope": key,
+                    "owner_epoch": 1,
                     "active_attempt_id": identity.attempt_id,
-                },
-            ).returning(self.owners.c.source_scope, self.owners.c.owner_epoch)
-            epochs = dict(session.execute(statement).all())
-            session.execute(
-                update(self.attempts)
-                .where(self.attempts.c.attempt_id == identity.attempt_id)
-                .values(owner_epochs=epochs)
-            )
+                }
+                for key in sorted(planned_sources)
+            ]
+        )
+        statement = statement.on_conflict_do_update(
+            index_elements=["source_scope"],
+            set_={
+                "owner_epoch": self.owners.c.owner_epoch + 1,
+                "active_attempt_id": identity.attempt_id,
+            },
+        ).returning(self.owners.c.source_scope, self.owners.c.owner_epoch)
+        epochs = dict(session.execute(statement).all())
+        session.execute(
+            update(self.attempts)
+            .where(self.attempts.c.attempt_id == identity.attempt_id)
+            .values(owner_epochs=epochs)
+        )
+        return epochs
 
     def expect_chunk(
         self,
@@ -407,52 +445,68 @@ class ExportLifecycle:
     def close_source(
         self, identity: ExportAttempt, source_scope: str, chunk_keys: Sequence[str]
     ) -> None:
-        keys = sorted(set(chunk_keys))
-        if not keys or len(keys) != len(chunk_keys) or len(keys) > MAX_EXPECTED_CHUNKS:
-            raise ExportArtifactError("완결 source의 예상 chunk가 잘못됐습니다.")
+        keys = _closure_keys(chunk_keys)
         with self._transaction() as session:
             run, attempt = self._locked(session, identity)
             _current_owners(session, self.metadata, attempt, [source_scope])
-            if (
-                run["status"] != "running"
-                or attempt["status"] != "preparing"
-                or attempt["plan_closed_at"] is not None
-                or source_scope not in attempt["planned_sources"]
-            ):
-                raise ExportArtifactError("source 계획을 닫을 수 없습니다.")
-            plans = (
-                session.execute(
-                    select(self.expected).where(
-                        self.expected.c.attempt_id == identity.attempt_id,
-                        self.expected.c.chunk_key.in_(keys),
-                    )
-                )
-                .mappings()
-                .all()
-            )
-            if len(plans) != len(keys) or any(
-                source_scope not in row["source_scopes"] for row in plans
-            ):
-                raise ExportArtifactError("선행 예상 chunk 계획이 없습니다.")
-            existing = (
-                session.execute(
-                    select(self.closures).where(
-                        self.closures.c.attempt_id == identity.attempt_id,
-                        self.closures.c.source_scope == source_scope,
-                    )
-                )
-                .mappings()
-                .one_or_none()
-            )
-            if existing is not None:
-                if existing["chunk_keys"] != keys:
-                    raise ExportArtifactError("source 완결 선언을 바꿀 수 없습니다.")
-                return
+            self._close_source_locked(session, identity, run, attempt, source_scope, keys)
+
+    def close_source_and_plan(
+        self, identity: ExportAttempt, source_scope: str, chunk_keys: Sequence[str]
+    ) -> str:
+        """단일 source attempt의 ``close_source``와 ``close_plan``을 한 transaction으로 한다.
+
+        잠금·소유권 확인을 한 번만 한다(모든 claim scope의 owner 확인은 그 source를 포함한다).
+        검사와 기록은 두 단계를 따로 부른 것과 같고, 어느 쪽이 실패해도 둘 다 rollback된다.
+        """
+        keys = _closure_keys(chunk_keys)
+        with self._transaction() as session:
+            run, attempt = self._locked(session, identity)
+            _current_owners(session, self.metadata, attempt)
+            self._close_source_locked(session, identity, run, attempt, source_scope, keys)
+            return self._close_plan_locked(session, identity, run, attempt)
+
+    def _close_source_locked(self, session, identity, run, attempt, source_scope, keys) -> None:
+        if (
+            run["status"] != "running"
+            or attempt["status"] != "preparing"
+            or attempt["plan_closed_at"] is not None
+            or source_scope not in attempt["planned_sources"]
+        ):
+            raise ExportArtifactError("source 계획을 닫을 수 없습니다.")
+        plans = (
             session.execute(
-                self.closures.insert().values(
-                    attempt_id=identity.attempt_id, source_scope=source_scope, chunk_keys=keys
+                select(self.expected).where(
+                    self.expected.c.attempt_id == identity.attempt_id,
+                    self.expected.c.chunk_key.in_(keys),
                 )
             )
+            .mappings()
+            .all()
+        )
+        if len(plans) != len(keys) or any(
+            source_scope not in row["source_scopes"] for row in plans
+        ):
+            raise ExportArtifactError("선행 예상 chunk 계획이 없습니다.")
+        existing = (
+            session.execute(
+                select(self.closures).where(
+                    self.closures.c.attempt_id == identity.attempt_id,
+                    self.closures.c.source_scope == source_scope,
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if existing is not None:
+            if existing["chunk_keys"] != keys:
+                raise ExportArtifactError("source 완결 선언을 바꿀 수 없습니다.")
+            return
+        session.execute(
+            self.closures.insert().values(
+                attempt_id=identity.attempt_id, source_scope=source_scope, chunk_keys=keys
+            )
+        )
 
     def close_plan(self, identity: ExportAttempt) -> str:
         with self._transaction() as session:
@@ -460,93 +514,96 @@ class ExportLifecycle:
             _current_owners(session, self.metadata, attempt)
             if attempt["plan_closed_at"] is not None:
                 return attempt["seal_digest"]
-            if run["status"] != "running" or attempt["status"] != "preparing":
-                raise ExportArtifactError("진행 중인 원천의 완결 계획만 닫을 수 있습니다.")
-            plans = (
-                session.execute(
-                    select(self.expected)
-                    .where(self.expected.c.attempt_id == identity.attempt_id)
-                    .order_by(self.expected.c.chunk_key)
-                )
-                .mappings()
-                .all()
-            )
-            chunks = (
-                session.execute(
-                    select(self.chunks)
-                    .where(self.chunks.c.attempt_id == identity.attempt_id)
-                    .order_by(self.chunks.c.chunk_key)
-                )
-                .mappings()
-                .all()
-            )
-            closures = (
-                session.execute(
-                    select(self.closures).where(self.closures.c.attempt_id == identity.attempt_id)
-                )
-                .mappings()
-                .all()
-            )
-            by_source = {key: [] for key in attempt["planned_sources"]}
-            for row in plans:
-                for source in row["source_scopes"]:
-                    by_source[source].append(row["chunk_key"])
-            admitted = dict.fromkeys(attempt["planned_sources"], 0)
-            for row in chunks:
-                for source, count in (row["source_point_counts"] or {}).items():
-                    if source not in admitted:
-                        raise ExportArtifactError("canonical point source가 계획을 벗어났습니다.")
-                    admitted[source] += count
-            if (
-                not plans
-                or {row["source_scope"]: row["chunk_keys"] for row in closures} != by_source
-                or [row["chunk_key"] for row in plans] != [row["chunk_key"] for row in chunks]
-                or any(count == 0 for count in admitted.values())
-            ):
-                raise ExportArtifactError(
-                    "예상 source·segment의 완결 barrier가 충족되지 않았습니다."
-                )
-            parts = [
-                [
-                    row["chunk_key"],
-                    row["artifact_digest"],
-                    row["byte_count"],
-                    row["point_count"],
-                    row["source_collected_at"].isoformat(),
-                    row["covered_sources"],
-                    row["source_point_counts"],
-                ]
-                for row in chunks
-            ]
-            from .export_heads import seal_head_plan
+            return self._close_plan_locked(session, identity, run, attempt)
 
-            digest = hashlib.sha256(
-                json.dumps(
-                    [
-                        seal_head_plan(session, self.metadata, identity.attempt_id),
-                        attempt["plan_digest"],
-                        attempt["owner_epochs"],
-                        [
-                            [
-                                row["chunk_key"],
-                                row["source_scopes"],
-                                row["input_point_count"],
-                                row["input_digest"],
-                            ]
-                            for row in plans
-                        ],
-                        parts,
-                    ],
-                    sort_keys=True,
-                    separators=(",", ":"),
-                ).encode()
-            ).hexdigest()
+    def _close_plan_locked(self, session, identity, run, attempt) -> str:
+        if run["status"] != "running" or attempt["status"] != "preparing":
+            raise ExportArtifactError("진행 중인 원천의 완결 계획만 닫을 수 있습니다.")
+        plans = (
             session.execute(
-                update(self.attempts)
-                .where(self.attempts.c.attempt_id == identity.attempt_id)
-                .values(plan_closed_at=datetime.now(UTC), seal_digest=digest)
+                select(self.expected)
+                .where(self.expected.c.attempt_id == identity.attempt_id)
+                .order_by(self.expected.c.chunk_key)
             )
-            return digest
+            .mappings()
+            .all()
+        )
+        chunks = (
+            session.execute(
+                select(self.chunks)
+                .where(self.chunks.c.attempt_id == identity.attempt_id)
+                .order_by(self.chunks.c.chunk_key)
+            )
+            .mappings()
+            .all()
+        )
+        closures = (
+            session.execute(
+                select(self.closures).where(self.closures.c.attempt_id == identity.attempt_id)
+            )
+            .mappings()
+            .all()
+        )
+        by_source = {key: [] for key in attempt["planned_sources"]}
+        for row in plans:
+            for source in row["source_scopes"]:
+                by_source[source].append(row["chunk_key"])
+        admitted = dict.fromkeys(attempt["planned_sources"], 0)
+        for row in chunks:
+            for source, count in (row["source_point_counts"] or {}).items():
+                if source not in admitted:
+                    raise ExportArtifactError("canonical point source가 계획을 벗어났습니다.")
+                admitted[source] += count
+        if (
+            not plans
+            or {row["source_scope"]: row["chunk_keys"] for row in closures} != by_source
+            or [row["chunk_key"] for row in plans] != [row["chunk_key"] for row in chunks]
+            or any(count == 0 for count in admitted.values())
+        ):
+            raise ExportArtifactError(
+                "예상 source·segment의 완결 barrier가 충족되지 않았습니다."
+            )
+        parts = [
+            [
+                row["chunk_key"],
+                row["artifact_digest"],
+                row["byte_count"],
+                row["point_count"],
+                row["source_collected_at"].isoformat(),
+                row["covered_sources"],
+                row["source_point_counts"],
+            ]
+            for row in chunks
+        ]
+        from .export_heads import seal_head_plan
+
+        digest = hashlib.sha256(
+            json.dumps(
+                [
+                    seal_head_plan(session, self.metadata, identity.attempt_id),
+                    attempt["plan_digest"],
+                    attempt["owner_epochs"],
+                    [
+                        [
+                            row["chunk_key"],
+                            row["source_scopes"],
+                            row["input_point_count"],
+                            row["input_digest"],
+                        ]
+                        for row in plans
+                    ],
+                    parts,
+                ],
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode()
+        ).hexdigest()
+        session.execute(
+            update(self.attempts)
+            .where(self.attempts.c.attempt_id == identity.attempt_id)
+            .values(plan_closed_at=datetime.now(UTC), seal_digest=digest)
+        )
+        return digest
 
     def reconcile(
         self,
