@@ -38,7 +38,8 @@ def mapping(monkeypatch):
 def test_single_asset_jobs_in_process_and_regional_and_implicit_bounded():
     jobs = definitions._COLLECTION_JOBS
     # 외부 provider 9개 + 분리한 3개의 forecast job(W-EXP-SPLIT-01), 지역 원천 4개 job.
-    assert len(jobs) == 25
+    # 단기예보 행 정리 job은 ADR-110이 걷어냈다.
+    assert len(jobs) == 24
     assert "kma_regional_alert_events_job" in {job.name for job in jobs}
     assert "regional_weather_job" not in {job.name for job in jobs}
     for job in jobs:
