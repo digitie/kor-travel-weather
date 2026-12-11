@@ -21,8 +21,21 @@ weather의 모든 job은 `in_process_executor`(`kortravelweather_dagster.runtime
 (`RetryPolicy.delay`, `RetryRequested(seconds_to_wait=...)`)를 종료 요청을 보지 않는 `time.sleep`으로
 하므로, 일시 네트워크 오류 재시도(`transient_retry`)는 대기를 op 안에서 끝내고 `seconds_to_wait=0`으로
 재시도를 요청한다. `RetryPolicy` 대기가 있는 op가 생기면 `runtime.executor_for`가 그 job을
-`RETRY_WAIT_EXECUTOR`(multiprocess)로 보내야 하고, `tests/test_runtime.py`가 지금은 그런 op가 없음을
-확인한다. (2026-11-24: 4개 자산의 `regional_weather_job`은 원천별 단일 자산 job 네 개로
+`RETRY_WAIT_EXECUTOR`(multiprocess)로 보내야 하고, `tests/test_runtime.py`가 지금은 그런 op도, job
+수준 `op_retry_policy` 대기도, `RetryRequested(seconds_to_wait>0)`를 올리는 코드도 없음을 확인한다.
+(transport는 `RetryPolicy`가 있는 job을 multiprocess로 보내고, weather는 대기를 op 안으로 옮겼다.
+kortravelcommon 이관 때는 둘 다 — executor 선택과 op 안 backoff helper — 제공해야 한다.)
+
+**자산 여러 개를 한 run에 담는 경우의 대가.** 이름 붙은 weather job은 모두 자산 하나·step 하나라 해당이
+없다. asset graph Materialize(`__ASSET_JOB`)로 자산 여러 개를 한 run에 넣거나 common
+`address_refresh_job`처럼 여러 step을 담으면 in-process에서는:
+
+- 한 자산의 재시도 대기(op 안)가 독립된 다른 준비된 step까지 막는다. multiprocess(`max_concurrent=1`)는
+  대기 중인 step을 두고 다른 step을 돌렸다(리뷰 재현: 7.9초 → 12.9초).
+- step마다의 프로세스 격리가 없다. 한 자산의 OOM·segfault가 run worker 전체를 죽여 같은 run의 나머지
+  step을 잃고, 무거운 자산을 차례로 돌리면 RSS가 step 사이에 쌓인다.
+
+긴 수집 여러 개를 한 번에 다시 돌릴 때는 자산마다의 이름 붙은 job으로 따로 띄운다. (2026-11-24: 4개 자산의 `regional_weather_job`은 원천별 단일 자산 job 네 개로
 나눴고 다른 단일 자산 job처럼 in-process다 — run worker 하나가 원천 하나의 process 경계다.
 네 job은 `kortravelweather/run_group=regional_weather` 태그를 함께 받고 instance가 이 값을
 `limit: 1`로 묶어, 분리 전 묶음 run처럼 weather run 슬롯을 하나만 쓴다. 그래서 이 분리도 run

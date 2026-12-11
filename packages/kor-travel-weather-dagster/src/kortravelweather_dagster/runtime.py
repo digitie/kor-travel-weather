@@ -20,6 +20,19 @@ weather 설정·태그 이름을 모른다.
 - ``executor_for(*ops)``: 위 둘 중 하나를 고른다(재시도 대기가 있는 op가 하나라도 있으면
   ``RETRY_WAIT_EXECUTOR``).
 - ``single_process_job``: ``@job``과 같되 executor를 ``SINGLE_PROCESS_EXECUTOR``로 고정한다.
+
+**step 여러 개를 한 run에 담을 때의 대가**(한 프로세스에서 직렬이다):
+
+- 느림을 격리하지 않는다. op 안의 재시도 대기나 느린 step이 독립된 다른 step도 막는다.
+  multiprocess executor는 재시도 대기 중인 step을 두고 다른 준비된 step을 돌린다
+  (weather 리뷰 재현: 7.9초 → 12.9초).
+- 프로세스 장애를 격리하지 않는다. 한 step의 OOM·segfault가 run worker를 죽이면 같은 run의
+  모든 step을 잃는다. 무거운 step을 차례로 돌리면 RSS가 step 사이에 쌓인다.
+
+재시도 대기의 두 방식: transport는 ``RetryPolicy`` 대기가 있는 job을 ``RETRY_WAIT_EXECUTOR``로
+보내고(``executor_for``), weather는 대기를 op 안에서 끝내고 ``seconds_to_wait=0``으로
+재시도한다(``transient_retry``). kortravelcommon 판은 둘 다(executor 선택과 op 안 backoff
+helper) 제공해야 한다.
 """
 
 from __future__ import annotations
@@ -31,6 +44,7 @@ from dagster import (
     ExecutorDefinition,
     JobDefinition,
     OpDefinition,
+    RetryPolicy,
     in_process_executor,
     job,
     multiprocess_executor,
@@ -43,13 +57,22 @@ RETRY_WAIT_EXECUTOR = multiprocess_executor.configured(
 
 
 def _waits_before_retry(node: OpDefinition) -> bool:
-    policy = node.retry_policy
+    return _policy_waits(node.retry_policy)
+
+
+def _policy_waits(policy: RetryPolicy | None) -> bool:
     return policy is not None and policy.max_retries > 0 and bool(policy.delay)
 
 
-def executor_for(*ops: OpDefinition) -> ExecutorDefinition:
-    """op들에 맞는 executor. 재시도 대기가 있는 op가 하나라도 있으면 ``RETRY_WAIT_EXECUTOR``."""
-    if any(_waits_before_retry(node) for node in ops):
+def executor_for(
+    *ops: OpDefinition, op_retry_policy: RetryPolicy | None = None
+) -> ExecutorDefinition:
+    """op들에 맞는 executor.
+
+    재시도 대기가 있는 op가 하나라도 있거나, job 수준 ``op_retry_policy``(모든 op의 기본 재시도)에
+    대기가 있으면 ``RETRY_WAIT_EXECUTOR``다.
+    """
+    if _policy_waits(op_retry_policy) or any(_waits_before_retry(node) for node in ops):
         return RETRY_WAIT_EXECUTOR
     return SINGLE_PROCESS_EXECUTOR
 
@@ -61,6 +84,11 @@ def single_process_job(**job_kwargs: Any) -> Callable[[Callable[..., Any]], JobD
     """
     if "executor_def" in job_kwargs:
         raise TypeError("single_process_job은 executor를 고정한다(executor_def를 넘기지 않는다).")
+    if _policy_waits(job_kwargs.get("op_retry_policy")):
+        raise TypeError(
+            "재시도 대기가 있는 op_retry_policy는 in-process에서 종료 요청을 막는다"
+            "(executor_for로 RETRY_WAIT_EXECUTOR를 고른다)."
+        )
     return job(executor_def=SINGLE_PROCESS_EXECUTOR, **job_kwargs)
 
 

@@ -398,7 +398,8 @@ in-process executor("Executing steps in process")로 돌았다 — `STEP_WORKER_
 `address_refresh_job`)도 0건이었다. 그래서 transport가 겪은 step마다의 자식 프로세스(odroid p50 약
 20초)는 weather에 없고, 기본 executor도 in-process로 맞췄다(`runtime.SINGLE_PROCESS_EXECUTOR`,
 [실행기와 프로세스 경계](weather-recovery-executor-adoption.md)). 같은 이유로 일시 오류 재시도의
-대기는 op 안에서 한다 — executor 대기는 종료 요청을 그 대기(최대 10분)가 끝날 때까지 보지 않았다.
+대기는 op 안에서 한다 — executor 대기는 종료 요청을 그 대기(한 번 30~240초, 세 번 합 최대 420초)가
+끝날 때까지 보지 않았다.
 
 **자주 도는 job을 run 하나로 합치지 않은 이유.** run의 47%가 5분 특보(`kma_regional_alert_events_job`,
 시간당 9.2개, 실제 작업 p50 9초·최대 28초)다. 한 시간짜리 run 안에서 5분마다 도는 구조로 바꾸면 기동이

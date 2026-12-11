@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import os
 import signal
 import subprocess
@@ -41,6 +42,42 @@ def test_no_weather_op_waits_in_a_retry_policy() -> None:
     assert executor_for(*ops) is SINGLE_PROCESS_EXECUTOR
 
 
+def test_no_weather_job_sets_a_waiting_default_retry_policy() -> None:
+    for job in defs.get_repository_def().get_all_jobs():
+        policy = getattr(job, "op_retry_policy", None)
+        assert executor_for(op_retry_policy=policy) is SINGLE_PROCESS_EXECUTOR, job.name
+
+
+def _retry_waits_in_source() -> list[str]:
+    """``RetryRequested(seconds_to_wait=<0 아님>)``·``RetryPolicy(delay=...)``를 쓰는 곳."""
+    roots = [
+        Path(kortravelweather_dagster.__file__).resolve().parent,
+        Path(kortravelweather_dagster.__file__).resolve().parents[4] / "src" / "kortravelweather",
+    ]
+    found = []
+    for root in roots:
+        for path in sorted(root.rglob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+                for keyword in node.keywords:
+                    waits = (
+                        name == "RetryRequested" and keyword.arg == "seconds_to_wait"
+                        and not (isinstance(keyword.value, ast.Constant)
+                                 and keyword.value.value in (0, 0.0, None))
+                    ) or (name == "RetryPolicy" and keyword.arg == "delay")
+                    if waits:
+                        found.append(f"{path.name}:{node.lineno}")
+    return found
+
+
+def test_no_weather_code_asks_the_executor_to_wait_before_a_retry() -> None:
+    """executor의 재시도 대기는 in-process에서 종료 요청을 막는다. 대기는 op 안에서 한다."""
+    assert _retry_waits_in_source() == []
+
+
 def test_executor_for_and_single_process_job() -> None:
     @op
     def plain() -> None:
@@ -64,6 +101,14 @@ def test_executor_for_and_single_process_job() -> None:
     assert probe.executor_def is SINGLE_PROCESS_EXECUTOR
     with pytest.raises(TypeError):
         single_process_job(name="x", executor_def=RETRY_WAIT_EXECUTOR)
+    # job 수준 기본 재시도(op_retry_policy)의 대기도 막는다.
+    waiting = RetryPolicy(max_retries=2, delay=30)
+    assert executor_for(plain, op_retry_policy=waiting) is RETRY_WAIT_EXECUTOR
+    assert executor_for(plain, op_retry_policy=RetryPolicy(max_retries=2)) is (
+        SINGLE_PROCESS_EXECUTOR
+    )
+    with pytest.raises(TypeError):
+        single_process_job(name="y", op_retry_policy=waiting)
 
 
 PROBE = """
