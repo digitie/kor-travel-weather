@@ -1,3 +1,9 @@
+## 2026-12-12 — export 읽기 상위 문장(W4: 일별 요약 건강도 공유·fresh 후보·artifact payload), PR 리뷰 대기
+
+일별 요약 cursor 페이지가 첫 페이지 건강도 판정을 잇고(운영 4표 join 28,743초의 원천), fresh 후보는 run 하나씩 색인 순서로
+`limit`에서 멈추며(0056), artifact payload는 binary 결과·lz4로 읽고 쓴다. 다음 한 작업: draft PR 리뷰 → 배포 + migrate 0056 →
+`pg_stat_statements` 재측정(`W-EXPORT-READ-QUERIES-DEPLOY-20261212`). [상세](journal.md)
+
 ## 2026-12-12 — Dagster 런타임 kortravelcommon 이관(py 0.1.0.dev5), PR 리뷰 대기
 
 `runtime`·`process_role`·`prometheus_multiprocess`·op 안 재시도 대기를 kortravelcommon 모듈로 바꿨다(동작 같음). 핀은

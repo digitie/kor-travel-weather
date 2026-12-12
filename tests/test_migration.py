@@ -110,9 +110,14 @@ def test_alembic_postgresql_schema_has_shared_safety_contract(monkeypatch) -> No
         run_indexes = {item["name"] for item in inspector.get_indexes("weather_sync_runs")}
         assert "ix_weather_sync_runs_heartbeat" not in run_indexes  # 0048이 지웠다.
         assert "ix_weather_sync_runs_success_recent" in run_indexes
-        assert "ix_weather_export_attempts_fresh" in {
-            item["name"] for item in inspector.get_indexes("weather_export_attempts")
+        attempt_indexes = {
+            item["name"]: item for item in inspector.get_indexes("weather_export_attempts")
         }
+        # 0056: fresh 후보 색인은 run 안 attempt_id 순서까지 준다(옛 run_id 색인은 지웠다).
+        assert "ix_weather_export_attempts_fresh" not in attempt_indexes
+        assert attempt_indexes["ix_weather_export_attempts_fresh_keys"]["column_names"] == [
+            "run_id", "attempt_id",
+        ]
         catalog_index = next(
             item
             for item in inspector.get_indexes("weather_locations")
@@ -224,6 +229,11 @@ def test_alembic_postgresql_schema_has_shared_safety_contract(monkeypatch) -> No
             assert "INCLUDE (summary)" in connection.scalar(text(
                 "SELECT indexdef FROM pg_indexes WHERE indexname = 'weather_daily_summaries_pkey'"
             ))
+            # 0056: artifact payload는 lz4로 압축한다(create_schema 경로와 같다).
+            assert connection.scalar(text(
+                "SELECT attcompression FROM pg_attribute WHERE attrelid = "
+                "'weather_export_artifacts'::regclass AND attname = 'payload'"
+            )) == "l"
             assert "orchestrator_run_id" in {
                 column["name"] for column in inspect(engine).get_columns("weather_sync_runs")
             }
