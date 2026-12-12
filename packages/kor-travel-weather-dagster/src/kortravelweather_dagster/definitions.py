@@ -2,6 +2,7 @@
 
 import logging
 import os
+import time
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass
@@ -98,7 +99,12 @@ from .resources import (
     KrforestResource,
     WeatherRepositoryResource,
 )
-from .retention import FORWARD_PARTITION_ALERT_DAYS, run_weather_retention_purge
+from .retention import (
+    FORWARD_PARTITION_ALERT_DAYS,
+    export_attempt_prune_budget,
+    run_export_attempt_prune,
+    run_weather_retention_purge,
+)
 from .schedule_catch_up import CatchUpCron, catch_up_schedule
 from .sync_recovery import terminal_worker, weather_sync_recovery_sensor
 from .transient_retry import retries_transient_network
@@ -1621,6 +1627,8 @@ _UNMARKED_KEY = "partitions_unmarked"
 #: 남겨 다음 실행이 이어 읽고 연기를 센다.
 _SOURCES_RESUME_KEY = "sources_resume_after"
 _SOURCES_DEFERRED_RUNS_KEY = "sources_deferred_runs"
+#: 끝난 export attempt 정리가 멈춘 run 위치(``[iso 시각, run_id]``, 끝까지 걸었으면 null).
+_EXPORT_ATTEMPTS_RESUME_KEY = "export_attempts_resume_after"
 
 
 def _previous_retention_record(context: AssetExecutionContext) -> dict[str, object]:
@@ -1652,9 +1660,10 @@ def _previous_sources_deferred_runs(previous: dict[str, object]) -> int:
 @asset(
     name="weather_retention_purge",
     required_resource_keys={"weather_repository"},
-    description="보존 기간이 지난 fact/source 이력을 매일 정리한다.",
+    description="보존 기간이 지난 fact/source 이력과 끝난 export attempt(7일)를 매일 정리한다.",
 )
 def weather_retention_purge(context: AssetExecutionContext) -> dict[str, object]:
+    started = time.monotonic()
     runtime = WeatherSettings()
     repository = _run_repository(context)
     previous = _previous_retention_record(context)
@@ -1667,22 +1676,41 @@ def weather_retention_purge(context: AssetExecutionContext) -> dict[str, object]
         prior_sources_deferred_runs=_previous_sources_deferred_runs(previous),
     )
     resume = result[_SOURCES_RESUME_KEY]
+    observed = {
+        _UNMARKED_KEY: MetadataValue.json(list(result[_UNMARKED_KEY])),
+        _SOURCES_RESUME_KEY: (
+            MetadataValue.text(str(resume)) if resume else MetadataValue.null()
+        ),
+        _SOURCES_DEFERRED_RUNS_KEY: MetadataValue.int(
+            int(result[_SOURCES_DEFERRED_RUNS_KEY])
+        ),
+        _EXPORT_ATTEMPTS_RESUME_KEY: MetadataValue.json(
+            previous.get(_EXPORT_ATTEMPTS_RESUME_KEY)
+        ),
+    }
     # Recorded before any Failure below: a failed run materializes nothing,
-    # and its lost marks must still reach the next run.
-    context.log_event(
-        AssetObservation(
-            asset_key=context.asset_key,
-            metadata={
-                _UNMARKED_KEY: MetadataValue.json(list(result[_UNMARKED_KEY])),
-                _SOURCES_RESUME_KEY: (
-                    MetadataValue.text(str(resume)) if resume else MetadataValue.null()
-                ),
-                _SOURCES_DEFERRED_RUNS_KEY: MetadataValue.int(
-                    int(result[_SOURCES_DEFERRED_RUNS_KEY])
-                ),
-            },
-        )
+    # and its lost marks must still reach the next run.  Recorded before the
+    # export attempt prune too, so a run cut off in it keeps the fact state.
+    context.log_event(AssetObservation(asset_key=context.asset_key, metadata=observed))
+    # 끝난 export attempt 정리(7일). fact 보존 결과와 독립이며 실패해도 run을 실패시키지 않는다.
+    # 예산은 run 상한(dagster/max_runtime)에서 지금까지 쓴 시간과 여유를 뺀 만큼을 넘지 않는다.
+    result["export_attempts"] = run_export_attempt_prune(
+        repository=repository,
+        budget_seconds=export_attempt_prune_budget(
+            max_runtime_seconds=_job_policy(weather_retention_job.name).max_runtime_seconds,
+            elapsed_seconds=time.monotonic() - started,
+        ),
+        resume_after=previous.get(_EXPORT_ATTEMPTS_RESUME_KEY),
     )
+    if result["export_attempts"].get("error"):
+        context.log.warning(
+            "export attempt prune failed: %s", result["export_attempts"]["error"],
+        )
+    # 다음 실행의 정리 시작 위치. 끝까지 걸었으면 null — 다음 실행은 처음 run부터 다시 걷는다.
+    observed[_EXPORT_ATTEMPTS_RESUME_KEY] = MetadataValue.json(
+        result["export_attempts"].get("resume_after")
+    )
+    context.log_event(AssetObservation(asset_key=context.asset_key, metadata=observed))
     if result["default_floor"] is None:
         # No forward partition could be created: DEFAULT holds rows and has no
         # floor, and proving one is a full scan this job does not run.

@@ -77,6 +77,7 @@ from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.exc import SQLAlchemyError
 
 from .export_artifacts import ExportArtifactError, ExportGuardTimeout
+from .export_snapshot_refs import ReferencedPlanMissing
 
 logger = logging.getLogger(__name__)
 
@@ -388,9 +389,12 @@ def prebuilt_first_page(reader, limit):
         try:
             with reader.heads._transaction() as session:
                 issued = reader._copy_handle(session, frozen)
-        except SQLAlchemyError as exc:
-            # 잠금 대기·세대 삭제 FK 등. 사전 구성을 버리고 기존 freeze가 같은 오류를 분류한다.
+        except (SQLAlchemyError, ReferencedPlanMissing) as exc:
+            # 잠금 대기·세대 삭제 FK·보존 정리가 참조 세대의 plan을 지운 경합 등. 사전 구성을 버리고
+            # 기존 freeze가 새 선택으로 다시 발급한다(503으로 올리지 않는다). 이 판정이 남긴 재사용
+            # 증거(proof RR의 삭제 epoch)는 버린다.
             logger.warning("weather_export_prebuilt_handle_failed reason=%s", type(exc).__name__)
+            reader.reset_reuse_proof()
             reader.prebuilt_outcome = "error"
             return None
         _carry_status(reader, frozen, issued)
@@ -567,7 +571,7 @@ def build_current_profile(
         return reader._freeze()
 
     try:
-        frozen = ensure_snapshot_files(reader.artifacts, issue)
+        frozen = ensure_snapshot_files(reader.artifacts, issue, on_retry=reader.reset_reuse_proof)
     except (ExportSnapshotUnavailable, ExportCapacityExceeded):
         return {**report, "outcome": "not_ready", "seconds": round(clock() - started, 3)}
     proof = reader.__dict__.pop("_prebuild_proof", None)

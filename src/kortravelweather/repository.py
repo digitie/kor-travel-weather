@@ -3246,7 +3246,7 @@ class WeatherRepository:
             attempts.c.attempt_id == capture.attempt.attempt_id,
             attempts.c.owner_id == capture.attempt.owner_id,
             attempts.c.status == "preparing",
-        ).values(status="failed", error_code=code))
+        ).values(status="failed", error_code=code, failed_at=func.now()))
 
     def begin_export_attempt(
         self, *, run_id: str, scope_key: str, planned_sources: Sequence[str],

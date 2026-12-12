@@ -80,6 +80,8 @@ def export_receipt_tables(metadata: MetaData) -> tuple[Table, Table]:
         Column("published_at", DateTime(timezone=True)),
         Column("status", String(16), nullable=False),
         Column("error_code", String(64)),
+        # 퇴역(failed) 시각. 끝난 attempt 보존 정리(7일)가 이 시각부터 센다(migration 0058).
+        Column("failed_at", DateTime(timezone=True)),
         Column("created_at", DateTime(timezone=True), nullable=False),
         # 아직 게시도 퇴역도 하지 않은 attempt(publisher·GC의 후보). 아래 두 partial 색인의
         # predicate는 이 열 하나다. 색인이 status·published_at·plan_closed_at을 직접 가리키면 그

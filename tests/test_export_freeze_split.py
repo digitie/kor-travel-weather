@@ -109,9 +109,14 @@ def test_selection_rr_is_read_only_and_the_issue_tx_writes_only_computed_values(
                 if sql.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))]
     assert issue["isolation"] == "READ COMMITTED"
     assert any("lock_timeout" in sql for sql in issue["sql"])
-    # 발급 TX는 snapshot 표의 재사용 조회와 INSERT만 한다. 선택 입력은 다시 읽지 않는다.
+    # 발급 TX는 snapshot 표의 재사용 조회와 INSERT, 그리고 ref INSERT 뒤 참조 세대의 plan 존재
+    # 확인(끝난 attempt 보존 정리와의 경합, ``insert_snapshot_refs``)만 한다. 선택 입력은 다시
+    # 읽지 않는다.
     reads = [sql for sql in issue["sql"] if sql.lstrip().upper().startswith("SELECT")]
-    assert reads and all("FROM weather_export_snapshots" in sql for sql in reads)
+    assert reads and all(
+        "FROM weather_export_snapshots" in sql or "FROM weather_export_scope_plans AS p" in sql
+        for sql in reads
+    )
     assert not [sql for sql in issue["sql"] if any(table in sql for table in (
         "weather_locations", "reverse_address_entries", "weather_export_heads",
         "weather_export_scope_owners", "weather_export_generation_refs",

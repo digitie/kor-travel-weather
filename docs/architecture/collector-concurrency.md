@@ -68,6 +68,39 @@ point마다 되풀이되는 Python 일은 값을 바꾸지 않는 지름길로 �
 - 원천 payload·source key는 격자 응답마다 한 번 만든다. sync run lease 갱신은 15초에 한 번이다.
 run 전체 CPU는 `benchmarks/kma_short_forecast_cpu/bench.py`(실제 `run_weather_sync` + HTTP mock)로 잰다.
 
+## 끝난 export attempt 보존(7일, ADR-111)
+
+보존 정리 job(`weather_retention_job`, 매일 01:45 KST)의 같은 run에서 fact 정리와 그 resume 상태 observation 뒤에
+끝난 attempt를 지운다(`export_attempt_retention.prune_export_attempts`). 예산은 `min(1800초, run 상한 − 지금까지 −
+600초)`이다 — 이 job의 `dagster/max_runtime`은 7200초(`_job_policy` 기본값, 2026-12-12 운영 run 태그도 7200)이고
+최근 보존 run은 1,834~2,634초 걸렸다. 보존 기간 전에 시작한 run을 시작 순으로 100개씩 고르고, 그 run의 attempt
+중 지울 것을 한 문장으로 판정해(5천 개부터, `FOR UPDATE SKIP LOCKED`) scope plan·승격 pin과 attempt를 지운다.
+예상 chunk·receipt chunk(→ 검증 행)·완결·terminal 증거는 FK cascade다. 문장·잠금 상한(120초·2초)에 걸린 batch는
+반으로 줄여(최소 250) 같은 묶음을 다시 시도한다. batch마다 commit하고 한 실행은 40만 개에서 멈추며, 멈춘 run 위치를
+observation `export_attempts_resume_after`에 남겨 다음 밤이 잇는다(끝까지 걸었으면 다음 밤은 처음부터 다시 걸어
+남겼던 attempt를 다시 판정한다). 지우지 않는 attempt(미결, 7일 안에 끝남 — 퇴역은 `failed_at`부터, 현재 소유, 읽히는
+generation, 남은 artifact의 receipt)는 ADR-111 그대로다. 실패해도 보존 run은 실패하지 않고 metadata
+`export_attempts.error`에 분류만 남는다. 한 run의 attempt·수령 행은 함께 삽입되어 heap에서 이웃이라 run 순서로
+지우면 쪽마다 FPI가 한 번이다.
+
+경합 두 가지:
+
+- snapshot 발급: 정리는 지울 게시 attempt의 generation 행을 `FOR UPDATE SKIP LOCKED`로 잠근 뒤 snapshot ref를 다시
+  본다. 발급은 ref INSERT(FK 검사가 generation을 KEY SHARE로 잠근다) 뒤 참조 세대의 plan이 남았는지 확인하고,
+  없으면 `AtomicPinMissing`으로 되돌려 새 head로 다시 발급한다(`insert_snapshot_refs`).
+- 재사용 페이지: plan 삭제는 완료 페이지 생존 epoch를 올린다. 재사용 검산은 epoch가 바뀌어도 바로 무결성 오류로
+  보지 않고 그 페이지가 쓴 generation·plan을 직접 확인한다(사라졌을 때만 오류). epoch에 묶인 선택 캐시·사전 구성
+  build는 정리 batch가 commit될 때마다 무효가 되어 다시 읽거나 다시 짓는다. 첫 정리(적체를 지우는 4~5밤)는 batch가
+  수십 개라 그 창(01:45 KST 뒤 몇 분~30분) 동안 Map의 :25·:40 읽기가 사전 구성 대신 전체 freeze 경로를 탈 수 있다
+  — 느려질 뿐 결과는 같다. 재시도 발급(`AtomicPinMissing`)은 앞 시도의 재사용 증거를 버리고(`reset_reuse_proof`),
+  사전 구성 handle 복사가 plan 유실 경합에 지면 사전 구성만 버리고 일반 freeze로 넘어간다(503 아님).
+
+로컬(PG 18, 운영 1/4 규모 attempt 43.65만·퇴역 30%·묶음 1.39 GB, artifact 포함): 첫 정리 31.4만 개 38초·WAL
+875 MiB(attempt당 2.9 KB), 하루치 1.74만 개 2.5초·WAL 49 MiB, 지울 것이 없는 실행(run 3,240개 순회) 0.2초.
+batch 하나(약 5천 개)는 0.6초다. 운영(attempt 176만, 지울 대상 약 151만)은 밤마다 최대 40만 개·WAL 약 1.1 GB씩
+약 4~5밤(odroid가 batch를 느리게 돌려 30분 예산에 먼저 닿으면 5밤), 그 뒤로는 하루치(약 4~7만 개, WAL
+110~200 MiB)다. 디스크는 줄지 않고 VACUUM이 돌려준 자리를 새 행이 쓴다(VACUUM FULL은 하지 않는다).
+
 ## 검증과 배포
 
 두 요청의 겹침, 소비자 backpressure, 순서가 뒤집힌 provider 실패, DB 실패 시 회수,

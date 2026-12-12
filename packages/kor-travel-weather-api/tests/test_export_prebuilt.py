@@ -372,9 +372,11 @@ def test_missing_artifacts_fall_back_to_the_regular_path(
     assert _snapshot_count(repository)[0] == before + 1
 
 
-def test_a_failed_handle_copy_falls_back_instead_of_503(repository, tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", ["lock", "plan_missing"])
+def test_a_failed_handle_copy_falls_back_instead_of_503(repository, tmp_path, monkeypatch, failure):
     from sqlalchemy.exc import OperationalError
 
+    from kortravelweather.export_snapshot_refs import ReferencedPlanMissing
     from kortravelweather.export_snapshots import FrozenCurrentExports
 
     snapshots, _ = export_snapshot_tables(Base.metadata)
@@ -387,6 +389,9 @@ def test_a_failed_handle_copy_falls_back_instead_of_503(repository, tmp_path, mo
         ).values(expires_at=datetime.now(UTC) - timedelta(minutes=1)))
 
     def locked(self, session, frozen):
+        if failure == "plan_missing":
+            # 보존 정리가 참조 세대의 plan을 지운 경합(insert_snapshot_refs)
+            raise ReferencedPlanMissing("plan missing")
         raise OperationalError("INSERT", {}, Exception("lock timeout"))
 
     monkeypatch.setattr(FrozenCurrentExports, "_copy_handle", locked)
