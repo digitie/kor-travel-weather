@@ -221,6 +221,10 @@ async def _prefetch_grids(
             await asyncio.gather(*pending, return_exceptions=True)
 
 
+#: 게시 중 sync run lease 갱신 간격(초). lease 상한(``SYNC_RUN_LEASE_MINUTES``)보다 훨씬 짧다.
+HEARTBEAT_INTERVAL_SECONDS = 15.0
+
+
 @dataclass(frozen=True, slots=True)
 class WeatherTarget:
     location: WeatherLocation
@@ -375,27 +379,42 @@ def _json_row(row: Any) -> dict[str, Any]:
     raise TypeError(f"KMA row을 JSON으로 변환할 수 없습니다: {type(row).__name__}")
 
 
+def _response_payload(
+    dataset_key: str,
+    location_id: str,
+    rows: Sequence[Any],
+    response_metadata: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """원천 응답 record의 payload(행 JSON·정리한 metadata). key hash와 저장이 같은 dict를 쓴다."""
+    canonical_metadata = (
+        _metadata_dict(response_metadata)
+        if response_metadata is not None
+        else _response_metadata(rows)
+    )
+    return {
+        "dataset_key": dataset_key,
+        "location_id": location_id,
+        "rows": [_json_row(row) for row in rows],
+        "response_metadata": canonical_metadata,
+    }
+
+
+def _payload_source_key(payload: Mapping[str, Any]) -> str:
+    canonical = json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, default=str, separators=(",", ":")
+    )
+    return "sr_" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:48]
+
+
 def response_source_key(
     dataset_key: str,
     location_id: str,
     rows: Sequence[Any],
     response_metadata: Mapping[str, Any] | None = None,
 ) -> str:
-    canonical_metadata = (
-        _metadata_dict(response_metadata)
-        if response_metadata is not None
-        else _response_metadata(rows)
+    return _payload_source_key(
+        _response_payload(dataset_key, location_id, rows, response_metadata)
     )
-    payload = {
-        "dataset_key": dataset_key,
-        "location_id": location_id,
-        "rows": [_json_row(row) for row in rows],
-        "response_metadata": canonical_metadata,
-    }
-    canonical = json.dumps(
-        payload, ensure_ascii=False, sort_keys=True, default=str, separators=(",", ":")
-    )
-    return "sr_" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:48]
 
 
 def _source_spec(
@@ -404,22 +423,16 @@ def _source_spec(
     rows: Sequence[Any],
     fetched_at: datetime,
     response_metadata: Mapping[str, Any] | None = None,
+    *,
+    payload: dict[str, Any] | None = None,
+    source_record_key: str | None = None,
 ) -> dict[str, Any]:
-    canonical_metadata = (
-        _metadata_dict(response_metadata)
-        if response_metadata is not None
-        else _response_metadata(rows)
-    )
-    payload = {
-        "dataset_key": dataset_key,
-        "location_id": location_id,
-        "rows": [_json_row(row) for row in rows],
-        "response_metadata": canonical_metadata,
-    }
+    """``payload``·``source_record_key``를 이미 만든 호출자(``stage_grid``)는 넘겨 행 JSON 변환과
+    정규 JSON hash를 다시 하지 않는다(단기예보 격자 하나에 약 900행)."""
+    if payload is None:
+        payload = _response_payload(dataset_key, location_id, rows, response_metadata)
     return {
-        "source_record_key": response_source_key(
-            dataset_key, location_id, rows, response_metadata=response_metadata
-        ),
+        "source_record_key": source_record_key or _payload_source_key(payload),
         "provider": KMA_PROVIDER_NAME,
         "dataset_key": dataset_key,
         "source_entity_type": "weather_response",
@@ -711,7 +724,10 @@ async def stage_grid(
         if rows_budget is not None:
             rows_budget -= len(now_items)
         now_metadata = _metadata_dict(getattr(snapshot, "metadata", None))
-        now_key = response_source_key("kma_ultra_short_nowcast", entity_id, now_items, now_metadata)
+        now_payload = _response_payload(
+            "kma_ultra_short_nowcast", entity_id, now_items, now_metadata
+        )
+        now_key = _payload_source_key(now_payload)
         now_values = _bounded_conversion(
             now_items,
             ultra_short_nowcast_to_weather_values,
@@ -726,7 +742,8 @@ async def stage_grid(
         staged.append(
             StagedResponse(
                 _source_spec(
-                    "kma_ultra_short_nowcast", entity_id, now_items, fetched, now_metadata
+                    "kma_ultra_short_nowcast", entity_id, now_items, fetched,
+                    payload=now_payload, source_record_key=now_key,
                 ),
                 now_values,
             )
@@ -746,7 +763,8 @@ async def stage_grid(
         _forecast_grid(ultra_rows, location.nx, location.ny)
         if rows_budget is not None:
             rows_budget -= len(ultra_rows)
-        ultra_key = response_source_key("kma_ultra_short_forecast", entity_id, ultra_rows)
+        ultra_payload = _response_payload("kma_ultra_short_forecast", entity_id, ultra_rows)
+        ultra_key = _payload_source_key(ultra_payload)
         ultra_values = _bounded_conversion(
             ultra_rows,
             ultra_short_forecast_to_weather_values,
@@ -760,7 +778,10 @@ async def stage_grid(
             values_budget -= len(ultra_values)
         staged.append(
             StagedResponse(
-                _source_spec("kma_ultra_short_forecast", entity_id, ultra_rows, fetched),
+                _source_spec(
+                    "kma_ultra_short_forecast", entity_id, ultra_rows, fetched,
+                    payload=ultra_payload, source_record_key=ultra_key,
+                ),
                 ultra_values,
             )
         )
@@ -779,7 +800,8 @@ async def stage_grid(
         _forecast_grid(short_rows, location.nx, location.ny)
         if rows_budget is not None:
             rows_budget -= len(short_rows)
-        short_key = response_source_key("kma_short_forecast", entity_id, short_rows)
+        short_payload = _response_payload("kma_short_forecast", entity_id, short_rows)
+        short_key = _payload_source_key(short_payload)
         short_values = _bounded_conversion(
             short_rows,
             short_forecast_to_weather_values,
@@ -791,7 +813,10 @@ async def stage_grid(
         )
         staged.append(
             StagedResponse(
-                _source_spec("kma_short_forecast", entity_id, short_rows, fetched),
+                _source_spec(
+                    "kma_short_forecast", entity_id, short_rows, fetched,
+                    payload=short_payload, source_record_key=short_key,
+                ),
                 short_values,
             )
         )
@@ -1221,11 +1246,17 @@ async def _stage_and_publish_weather(
         alert_locations_published: set[str] = set()
         alert_skipped_locations: set[str] = set()
         heartbeat = getattr(repository, "heartbeat_sync_run", None)
+        last_heartbeat = [-HEARTBEAT_INTERVAL_SECONDS]
 
         def keep_alive() -> None:
             nonlocal last_progress_log
-            if callable(heartbeat) and heartbeat(run.run_id) is False:
-                raise RuntimeError("sync run lease가 만료되어 publish를 중단했습니다.")
+            # 격자·chunk마다 불리지만 lease(``SYNC_RUN_LEASE_MINUTES``)는 수 시간이다.
+            # 갱신 transaction은 간격마다 한 번만 연다(전에는 단기예보 run 한 번에 약 900번).
+            now = time.monotonic()
+            if callable(heartbeat) and now - last_heartbeat[0] >= HEARTBEAT_INTERVAL_SECONDS:
+                if heartbeat(run.run_id) is False:
+                    raise RuntimeError("sync run lease가 만료되어 publish를 중단했습니다.")
+                last_heartbeat[0] = now
             if time.monotonic() - last_progress_log >= 60:
                 # 고빈도 행별 로그·DB 쓰기 없이 장기 작업의 실제 진행을 관측한다.
                 logger.info("kma_collection_progress run_id=%s counts=%s", run.run_id,

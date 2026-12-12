@@ -19,11 +19,13 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal, TypeVar
 
 from cryptography.fernet import Fernet, InvalidToken
 from kma.exceptions import KmaError
 from kortravelcommon.reverse_address import reverse_address_tables
+from psycopg.types.json import Json as PsycopgJson
 from sqlalchemy import (
     JSON,
     Boolean,
@@ -119,7 +121,16 @@ from .metrics import (
     observe_sync_finished,
     observe_sync_started,
 )
-from .models import PurgeReport, SyncRun, WeatherKind, WeatherLocation, WeatherValue, kst_now
+from .models import (
+    ForecastStyle,
+    PurgeReport,
+    SyncRun,
+    TimelineBucket,
+    WeatherKind,
+    WeatherLocation,
+    WeatherValue,
+    kst_now,
+)
 from .partitions import (
     BRIEF_DDL_LOCK_TIMEOUT_MS,
     DEFAULT_PARTITION,
@@ -1034,8 +1045,25 @@ PROJECTION_UPSERT_ROWS = 1000
 _FACT_INSERT_ROWS = 1000
 
 
+def _copy_weather_fact_row(cursor, statement, parameters, context):
+    """``_copy_weather_facts``의 한 행 판: SQLAlchemy는 행 하나짜리 목록을 executemany가 아닌
+    execute로 보낸다(``do_execute``). ``parameters``가 그 행 tuple이다."""
+    if context.execution_options.get("weather_fact_copy_rows") is not True:
+        return None
+    with cursor.copy(statement) as copy:
+        copy.write_row(parameters)
+    return True
+
+
 def _copy_weather_facts(cursor, _statement, parameters, context):
     """표시한 완전한 fact 배치만 COPY로 보낸다. SQLAlchemy의 오류·계측 경계 안이다."""
+    if context.execution_options.get("weather_fact_copy_rows") is True:
+        # ``_insert_pending_facts_session``이 이미 열 순서 tuple로 만든 행(``exec_driver_sql``):
+        # 문장은 그 COPY 자체이고 SQLAlchemy의 행·열별 bind 처리를 거치지 않았다.
+        with cursor.copy(_statement) as copy:
+            for row in parameters:
+                copy.write_row(row)
+        return True
     if context.execution_options.get("weather_fact_copy") is not True:
         return None
     compiled = context.compiled
@@ -1068,6 +1096,38 @@ def _copy_weather_facts(cursor, _statement, parameters, context):
         for row in parameters:
             copy.write_row(tuple(row[name] for name in columns))
     return True
+
+#: 새 fact COPY의 열 순서·문장과 bind 처리가 있는 열(``_insert_pending_facts_session``).
+_FACT_COPY_COLUMNS: tuple[str, ...] = tuple(WeatherValueRow.__table__.columns.keys())
+_FACT_COPY_COLUMN_SET = frozenset(_FACT_COPY_COLUMNS)
+_FACT_COPY_SQL = (
+    'COPY "weather_values" ('
+    + ",".join('"' + name + '"' for name in _FACT_COPY_COLUMNS)
+    + ") FROM STDIN"
+)
+_FACT_AWARE_COLUMNS = frozenset(
+    column.key for column in WeatherValueRow.__table__.columns
+    if isinstance(column.type, AwareDateTime)
+)
+_FACT_JSON_COLUMNS = frozenset(
+    column.key for column in WeatherValueRow.__table__.columns if isinstance(column.type, JSON)
+)
+
+
+def _fact_copy_row(row: Mapping[str, Any], columns: tuple[str, ...]) -> tuple[Any, ...]:
+    """``_FACT_COPY_SQL`` 열 순서 tuple. 열 형의 bind 처리(aware 시각 확인·JSON)를 같게 한다."""
+    values = []
+    for name in columns:
+        value = row[name]
+        if value is not None:
+            if name in _FACT_AWARE_COLUMNS:
+                if value.tzinfo is None:
+                    raise ValueError("datetime은 timezone-aware여야 합니다.")
+            elif name in _FACT_JSON_COLUMNS:
+                value = PsycopgJson(value)
+        values.append(value)
+    return tuple(values)
+
 
 _T = TypeVar("_T")
 
@@ -1168,6 +1228,56 @@ class SyncRunAlreadyActive(RuntimeError):
             f"{active_run_id or '(concurrent insert)'}"
         )
 
+
+
+def _iso_or_none(value: datetime | None) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+_EXPORT_NUMBER_STEP = Decimal("0.0001")
+
+
+def _export_point_model(row: Any) -> WeatherValue:
+    """저장된(또는 이번 배치가 넣는) fact 행의 export point 모델 — ``_value_model``과 같은 dump.
+
+    행은 저장 전에 ``WeatherValue`` 검증을 지난 값이다. 검증을 다시 돌리지 않고(``model_construct``)
+    검증이 바꾸는 것(``forecast_style``·``timeline_bucket`` Enum, ``value_number``의 NUMERIC(14,4)
+    반올림)만 같게 맞춘다. payload는 export point에 들어가지 않아 싣지 않는다. 단기예보 run 한 번에
+    약 37만 번 불린다(시험이 ``_value_model`` dump와 대조한다).
+    """
+    number = row.value_number
+    return WeatherValue.model_construct(
+        location_id=row.location_id,
+        provider=row.provider,
+        dataset_key=row.dataset_key,
+        weather_domain=row.weather_domain,
+        forecast_style=ForecastStyle(row.forecast_style),
+        timeline_bucket=(
+            TimelineBucket(row.timeline_bucket) if row.timeline_bucket is not None else None
+        ),
+        metric_key=row.metric_key,
+        metric_name=row.metric_name,
+        source_metric_key=row.source_metric_key,
+        source_metric_name=row.source_metric_name,
+        value_number=(
+            Decimal(number).quantize(_EXPORT_NUMBER_STEP, rounding=ROUND_HALF_UP)
+            if number is not None else None
+        ),
+        value_text=row.value_text,
+        unit=row.unit,
+        severity=row.severity,
+        issued_at=row.issued_at,
+        valid_at=row.valid_at,
+        valid_from=row.valid_from,
+        valid_until=row.valid_until,
+        observed_at=row.observed_at,
+        target_at=row.target_at,
+        known_at=row.known_at,
+        normalization_version=row.normalization_version,
+        payload={},
+        collected_at=row.collected_at,
+        source_record_key=row.source_record_key,
+    )
 
 
 def _digest_or_raise(value: str | Exception | None, facts: Sequence[WeatherValue]) -> str:
@@ -1273,13 +1383,9 @@ INSERT INTO weather_current_values AS cv (
     value_id, location_id, provider, dataset_key, weather_domain,
     forecast_style, metric_key, target_at, known_at, source_record_key
 )
-SELECT * FROM unnest(
-    CAST(:value_ids AS varchar[]), CAST(:location_ids AS varchar[]),
-    CAST(:providers AS varchar[]), CAST(:dataset_keys AS varchar[]),
-    CAST(:weather_domains AS varchar[]), CAST(:forecast_styles AS varchar[]),
-    CAST(:metric_keys AS varchar[]), CAST(:target_ats AS timestamptz[]),
-    CAST(:known_ats AS timestamptz[]), CAST(:source_record_keys AS varchar[])
-)
+SELECT r->>0, r->>1, r->>2, r->>3, r->>4, r->>5, r->>6,
+       CAST(r->>7 AS timestamptz), CAST(r->>8 AS timestamptz), r->>9
+FROM json_array_elements(CAST(:rows AS json)) AS r
 ON CONFLICT ON CONSTRAINT weather_current_values_pkey DO UPDATE
 SET value_id = EXCLUDED.value_id,
     known_at = EXCLUDED.known_at,
@@ -1758,6 +1864,7 @@ class WeatherRepository:
         )
 
         event.listen(self.engine, "do_executemany", _copy_weather_facts)
+        event.listen(self.engine, "do_execute", _copy_weather_fact_row)
         # 공개 읽기 묶음(read_scope) 안의 읽기 세션은 그 연결 하나를 함께 쓴다.
         self._session_factory = ReadScopedSessionmaker(self.engine, expire_on_commit=False)
 
@@ -2959,7 +3066,9 @@ class WeatherRepository:
                         row = stored_facts[key]
                         source_points[source_scopes[row.source_record_key]].add(key)
                         # 입력 alias가 아니라 실제 persisted row·canonical 복합 PK를 보존한다.
-                        point = self._value_model(row).model_dump(mode="json", exclude={"payload"})
+                        point = _export_point_model(row).model_dump(
+                            mode="json", exclude={"payload"},
+                        )
                         point["value_id"] = row.value_id
                         if row.value_number is not None:
                             point["value_number"] = canonical_export_number(row.value_number)
@@ -3043,12 +3152,30 @@ class WeatherRepository:
         if not rows:
             return
         session.flush()
+        connection = session.connection()
+        columns = _FACT_COPY_COLUMNS
+        direct = (
+            connection.dialect.name == "postgresql" and connection.dialect.driver == "psycopg"
+            and not connection.get_execution_options().get("schema_translate_map")
+            and all(row.keys() == _FACT_COPY_COLUMN_SET for row in rows)
+        )
         for offset in range(0, len(rows), _FACT_INSERT_ROWS):
+            chunk = rows[offset : offset + _FACT_INSERT_ROWS]
+            if direct:
+                # 열 bind 처리는 aware 시각 확인(``AwareDateTime``)과 JSON 감싸기뿐이다. 행은
+                # ``_insert_value_session``이 정규화한 값이라 둘을 여기서 바로 하고, SQLAlchemy가
+                # executemany 행·열마다 bind processor를 돌리는 비용(1,000행에 약 10 ms)을 없앤다.
+                connection.exec_driver_sql(
+                    _FACT_COPY_SQL,
+                    [_fact_copy_row(row, columns) for row in chunk],
+                    execution_options={"weather_fact_copy_rows": True},
+                )
+                continue
             session.execute(
                 insert(WeatherValueRow.__table__).execution_options(  # type: ignore[arg-type]
                     weather_fact_copy=True,
                 ),
-                rows[offset : offset + _FACT_INSERT_ROWS],
+                chunk,
             )
 
     @staticmethod
@@ -3120,8 +3247,13 @@ class WeatherRepository:
         source_records: list[Mapping[str, Any]] | None = None,
         values: list[WeatherValue] | None = None,
         export_capture: ExportCapture | None = None,
+        input_digest: str | None = None,
     ) -> int:
-        """원천·fact를 원자적으로 저장한다. export는 명시적으로 선택할 때만 기록한다."""
+        """원천·fact를 원자적으로 저장한다. export는 명시적으로 선택할 때만 기록한다.
+
+        ``input_digest``: 호출자가 같은 ``values``로 이미 계산한 ``normalization_input_digest``
+        (예상 chunk 계획에 넘긴 값). capture가 있을 때만 쓰고, 없으면 여기서 계산한다.
+        """
         records = source_records or []
         facts = values or []
         if not records and not facts:
@@ -3135,11 +3267,14 @@ class WeatherRepository:
 
         # 입력 증거 digest는 입력 fact만으로 정해진다(payload·source key 제외).
         # 잠금을 쥔 transaction 밖에서 한 번 계산하고 실패도 capture에 넘긴다.
-        input_digest: str | Exception
-        try:
-            input_digest = normalization_input_digest(facts)
-        except Exception as exc:
-            input_digest = exc
+        digest: str | Exception
+        if input_digest is not None:
+            digest = input_digest
+        else:
+            try:
+                digest = normalization_input_digest(facts)
+            except Exception as exc:
+                digest = exc
 
         def step() -> tuple[int, PreparedExportChunk | None]:
             prepared: list[PreparedExportChunk] = []
@@ -3147,7 +3282,7 @@ class WeatherRepository:
                 self._set_ingest_write_limits(session)
                 loaded = self._ingest_batch_session(
                     session, records, facts, export_capture=export_capture, prepared=prepared,
-                    input_digest=input_digest,
+                    input_digest=digest,
                 )
             return loaded, prepared[0] if prepared else None
 
@@ -3596,20 +3731,20 @@ class WeatherRepository:
         # ``plan_cache_mode``를 바꿨다. 0052가 그 FK를 지워 필요 없다(ADR-109).
         for offset in range(0, len(winners), PROJECTION_UPSERT_ROWS):
             chunk = winners[offset : offset + PROJECTION_UPSERT_ROWS]
+            # 행 묶음은 JSON 문자열 하나로 보낸다. 열마다 배열 10개를 보내면 psycopg가 원소마다
+            # Python dumper를 불러(1,000행에 약 10 ms CPU) JSON 한 번(약 3 ms)보다 비쌌다.
             session.execute(
                 text(PROJECTION_UPSERT_SQL),
-                {
-                    "value_ids": [fact.value_id for fact in chunk],
-                    "location_ids": [fact.value.location_id for fact in chunk],
-                    "providers": [fact.value.provider for fact in chunk],
-                    "dataset_keys": [fact.value.dataset_key for fact in chunk],
-                    "weather_domains": [fact.value.weather_domain for fact in chunk],
-                    "forecast_styles": [fact.value.forecast_style.value for fact in chunk],
-                    "metric_keys": [fact.value.metric_key for fact in chunk],
-                    "target_ats": [fact.target_at for fact in chunk],
-                    "known_ats": [fact.known_at for fact in chunk],
-                    "source_record_keys": [fact.source_key for fact in chunk],
-                },
+                {"rows": json.dumps([
+                    [
+                        fact.value_id, fact.value.location_id, fact.value.provider,
+                        fact.value.dataset_key, fact.value.weather_domain,
+                        fact.value.forecast_style.value, fact.value.metric_key,
+                        _iso_or_none(fact.target_at), _iso_or_none(fact.known_at),
+                        fact.source_key,
+                    ]
+                    for fact in chunk
+                ], ensure_ascii=False, separators=(",", ":"))},
             )
 
     def _current_value_models_many(

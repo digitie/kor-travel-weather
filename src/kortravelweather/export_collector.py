@@ -24,6 +24,7 @@ from sqlalchemy.exc import DBAPIError, OperationalError
 from .export_artifacts import ExportArtifactError
 from .export_database_artifacts import export_artifact_store
 from .export_heads import ExportHeads, ScopeDescriptor
+from .export_lifecycle import normalization_input_digest
 from .export_receipts import ExportAttempt, ExportCapture
 from .models import WeatherValue
 from .partitions import is_lock_conflict
@@ -276,12 +277,15 @@ class KmaNowcastExportCollector:
         values: Sequence[WeatherValue],
     ) -> int:
         capture = None
+        digest = None
         if prepared is not None:
             try:
                 self._retry_lock(lambda: self._bind_source(prepared, record))
+                digest = normalization_input_digest(values)
                 self._retry_lock(
                     lambda: self.heads.lifecycle.expect_chunk(
-                        prepared.identity, "grid", records=[record], values=values
+                        prepared.identity, "grid", records=[record], values=values,
+                        input_digest=digest,
                     )
                 )
                 capture = ExportCapture(
@@ -300,7 +304,7 @@ class KmaNowcastExportCollector:
         loaded = self.repository.ingest_batch(
             source_records=[record],
             values=values,
-            **({"export_capture": capture} if capture else {}),
+            **({"export_capture": capture, "input_digest": digest} if capture else {}),
         )
         if capture is not None:
             try:
@@ -364,13 +368,17 @@ class KmaNowcastExportCollector:
                 return
             heartbeat()
             capture = None
+            digest = None
             key = f"grid-{len(keys):04d}"
             if bound:
                 try:
                     chunk = batch
+                    # 예상 계획과 capture가 같은 목록의 digest를 쓴다 — 한 번만 계산한다.
+                    digest = normalization_input_digest(chunk)
                     self._retry_lock(
                         lambda: self.heads.lifecycle.expect_chunk(
-                            prepared.identity, key, records=[record], values=chunk
+                            prepared.identity, key, records=[record], values=chunk,
+                            input_digest=digest,
                         )
                     )
                     capture = ExportCapture(
@@ -385,7 +393,7 @@ class KmaNowcastExportCollector:
             loaded += self.repository.ingest_batch(
                 source_records=[record],
                 values=batch,
-                **({"export_capture": capture} if capture else {}),
+                **({"export_capture": capture, "input_digest": digest} if capture else {}),
             )
             keys.append(key)
             batch, locations = [], 0

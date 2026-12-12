@@ -13,6 +13,7 @@ from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from enum import Enum
 from functools import lru_cache
 from typing import Any, Literal
 from uuid import uuid4
@@ -61,17 +62,54 @@ _NON_SEMANTIC_POINT_FIELDS = {
 }
 
 
+#: ``json.dumps(..., ensure_ascii=False)``가 문자열에 쓰는 escape 함수(C 구현).
+_encode_text = json.encoder.encode_basestring
+
+
+def _flat_json_text(value: Any) -> str | None:
+    """문자열·None만 담은 평평한 dict(문자열 key)·list·tuple의 ``_digest`` JSON. 그 밖이면 None.
+
+    ``json.dumps(sort_keys=True, separators=(",", ":"), ensure_ascii=False)``와 같은 문자열을 같은
+    escape 함수로 바로 잇는다(key 정렬도 같다). semantic point·logical key가 이 모양이고 단기예보
+    run과 승격 한 번에 수십만 번 불린다 — 범용 encoder의 호출 비용을 없앤다.
+    """
+    if type(value) is dict:
+        parts = []
+        for key, item in sorted(value.items()):
+            if type(key) is not str:
+                return None
+            if item is None:
+                parts.append(_encode_text(key) + ":null")
+            elif type(item) is str:
+                parts.append(_encode_text(key) + ":" + _encode_text(item))
+            else:
+                return None
+        return "{" + ",".join(parts) + "}"
+    if type(value) is list or type(value) is tuple:
+        parts = []
+        for item in value:
+            if item is None:
+                parts.append("null")
+            elif type(item) is str:
+                parts.append(_encode_text(item))
+            else:
+                return None
+        return "[" + ",".join(parts) + "]"
+    return None
+
+
 def _digest(value: Any) -> str:
-    return hashlib.sha256(
-        json.dumps(
+    text = _flat_json_text(value)
+    if text is None:
+        text = json.dumps(
             value,
             ensure_ascii=False,
             sort_keys=True,
             separators=(",", ":"),
             allow_nan=False,
             default=str,
-        ).encode()
-    ).hexdigest()
+        )
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 #: 한 freeze가 같은 descriptor의 namespace를 여러 번 묻는다(2026-11-02 운영 실측: 외부 예보 첫
@@ -169,13 +207,47 @@ def _recall_expected_points(attempt_id: str, normalization_digest: str | None):
         return _expected_points.get((attempt_id, normalization_digest))
 
 
+#: semantic digest에 들어가는 ``WeatherValue`` 필드(선언 순서). 시각 필드는 UTC ISO 문자열이 된다.
+_SEMANTIC_VALUE_FIELDS = tuple(
+    name for name in WeatherValue.model_fields if name not in _NON_SEMANTIC_POINT_FIELDS
+)
+_SEMANTIC_TIME_FIELDS = frozenset(
+    {"issued_at", "valid_at", "valid_from", "valid_until", "observed_at", "target_at"}
+)
+
+
+@lru_cache(maxsize=4096)
+def _utc_isoformat_instant(at: datetime) -> str:
+    """aware 시각 → UTC ISO 문자열. 같은 순간이면 offset이 달라도 같은 key(datetime ``==``·hash)라
+    결과도 같다. 한 원천의 point들은 발표·대상 시각이 되풀이된다. 오류는 기억하지 않는다."""
+    return _utc_isoformat(at)
+
+
 def _semantic_model_point_digest(point: BaseModel) -> str:
-    """정규 WeatherValue만 선제 제외하고 다른 모델은 emitted key 의미를 보존한다."""
+    """정규 WeatherValue만 선제 제외하고 다른 모델은 emitted key 의미를 보존한다.
+
+    ``WeatherValue``는 ``model_dump(mode="json")`` → ``semantic_point_digest``와 **같은 digest**를
+    속성에서 바로 만든다. JSON 직렬화한 시각 문자열을 다시 해석하고 Decimal을 문자열로 돌렸다
+    되읽는 왕복을 하지 않는다(단기예보 run 한 번에 약 74만 번 — bind와 capture 검증). 필드는
+    문자열·None·Enum·Decimal·aware datetime뿐이다(시험이 두 경로의 digest를 대조한다).
+    """
     if type(point) is not WeatherValue:
         return semantic_point_digest(point.model_dump(mode="json"))
-    return semantic_point_digest(point.model_dump(
-        mode="json", exclude=_NON_SEMANTIC_POINT_FIELDS,
-    ))
+    fields = point.__dict__
+    result: dict[str, Any] = {}
+    for name in _SEMANTIC_VALUE_FIELDS:
+        value = fields[name]
+        if value is not None:
+            if name in _SEMANTIC_TIME_FIELDS:
+                value = _utc_isoformat_instant(value)
+            elif name == "value_number":
+                value = canonical_export_number(
+                    value if type(value) is Decimal else Decimal(str(value))
+                )
+            elif isinstance(value, Enum):
+                value = value.value
+        result[name] = value
+    return _digest(result)
 
 
 class ScopeDescriptor(BaseModel):
@@ -442,6 +514,16 @@ def _short_hourly_slots(revision: datetime) -> int:
     return int((end - first).total_seconds() // 3600) + 1
 
 
+@lru_cache(maxsize=4096)
+def _kma_target_utc(date_text: str, time_text: str) -> datetime:
+    """SDK ``parse_kma_datetime``의 UTC 결과(불변). 한 응답의 row마다 같은 대상 시각이 되풀이되어
+    (단기예보 격자 하나에 약 900 row, 서로 다른 값은 수십 개) ``strptime``을 다시 하지 않는다.
+    형식 오류는 기억하지 않고 매번 올린다."""
+    from kma.time_utils import parse_kma_datetime
+
+    return parse_kma_datetime(date_text, time_text).astimezone(UTC)
+
+
 def _forecast_coverage(descriptor, rows, revision):
     """public pagination에 더해 최소 예보 시간대/필수 category를 확인한다.
 
@@ -449,11 +531,9 @@ def _forecast_coverage(descriptor, rows, revision):
     정성형 강수/적설을 1시간 숫자로 재해석하지 않는다. 단기예보는 그 발표 base가
     1시간 간격으로 공개하는 구간 전체가 연속·완결이어야 한다(고정 72시간이 아니다).
     """
-    from kma.time_utils import parse_kma_datetime
-
     groups = {}
     for row in rows:
-        at = parse_kma_datetime(str(row["fcstDate"]), str(row["fcstTime"])).astimezone(UTC)
+        at = _kma_target_utc(str(row["fcstDate"]), str(row["fcstTime"]))
         if at <= revision:
             raise ExportArtifactError("예보 대상 시각이 발표 이후가 아닙니다.")
         groups.setdefault(at, set()).add(str(row["category"]))

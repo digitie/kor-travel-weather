@@ -31,6 +31,7 @@ DB 게시자는 하나이며 기존 source lineage, 고유 키/upsert, 실행 �
    때뿐이다. 잠금 경합·문장 상한·DB 오류로 실패하면 claim하지 않아 살아 있는 이전 소유자가 그대로 남는다.
 2. `bind_kma_response` — 원천 전체(선언 위치 모두)를 정규화해 계획(plan)에 완결 증거를 고정한다.
 3. chunk마다 `expect_chunk` → `ingest_batch(export_capture=…)`(fact·receipt·artifact 한 transaction).
+   chunk 입력 digest(`normalization_input_digest`)는 collector가 한 번 계산해 두 호출에 같이 넘긴다.
    capture 검증은 같은 프로세스에서 bind가 정규화한 semantic point 집합을 다시 쓴다(key가 plan의
    `normalization_digest`라 계획이 확정한 집합일 때만 찾아진다). 없으면 전처럼 다시 정규화한다.
 4. `ExportLifecycle.close_source_and_plan` — source 완결 선언과 계획 닫기(seal)를 **한 transaction**으로.
@@ -40,6 +41,17 @@ attempt 행과 대조한다. 1개 chunk 격자의 게시 transaction은 9개 →
 (2026-12-11 로컬 측정, 300격자·410위치, `benchmarks/results/kma-export-publish-*.json`).
 KMA 정규화의 날짜·시각 해석(`_parse_datetime`)은 같은 문자열이 되풀이되어 결과를 기억한다.
 측정은 `benchmarks/kma_export_publish/bench.py`(실제 collector 순서, 단계별 벽시계·DB 시간·문장 수).
+
+point마다 되풀이되는 Python 일은 값을 바꾸지 않는 지름길로 한다(단기예보 run 한 번에 약 37만 point).
+- semantic point digest: `WeatherValue`는 `model_dump(mode="json")` 왕복 없이 속성에서 같은 dict를 만들고,
+  문자열·None만 담은 평평한 dict·list의 정규 JSON은 같은 escape 함수로 바로 잇는다(`_flat_json_text`).
+  digest bytes는 이전과 같다(`tests/test_export_semantic_serialization.py`가 대조한다).
+- chunk 입력 digest는 프로세스 안 대조용이라 pydantic JSON 대신 필드 값 문자열을 잇는다.
+- capture export point는 저장 행에서 검증 없이(`model_construct`) 만든다(dump는 `_value_model`과 같다).
+- 새 fact `COPY`는 열 순서 tuple을 직접 보낸다(SQLAlchemy executemany의 행·열별 bind 처리를 건너뛴다).
+  포인터 upsert는 열마다 배열 10개 대신 행 묶음 JSON 문자열 하나를 `json_array_elements`로 펼친다.
+- 원천 payload·source key는 격자 응답마다 한 번 만든다. sync run lease 갱신은 15초에 한 번이다.
+run 전체 CPU는 `benchmarks/kma_short_forecast_cpu/bench.py`(실제 `run_weather_sync` + HTTP mock)로 잰다.
 
 ## 검증과 배포
 
