@@ -1,7 +1,6 @@
-## 2026-12-12 — code server heartbeat(H1 2단계), Common #111 대기
+## 2026-12-12 — code server heartbeat(H1 2단계), Common dev7 핀
 
-Common 핀을 #111 head로 올리고 로컬 compose code server를 heartbeat 래퍼 + find 신선도 점검으로 바꿨다. 다음 한 작업: #111 병합·태그
-→ 핀을 병합 커밋으로 재핀 → 병합·이미지 배포 → Manager H1 2단계 PR 배포. [상세](journal.md)
+Common 핀을 py-v0.1.0.dev7(`088fa94`)로 올리고 로컬 compose code server를 heartbeat 래퍼 + find 신선도 점검으로 바꿨다. 다음 한 작업: 병합·이미지 배포 → Manager H1 2단계 PR 배포. [상세](journal.md)
 
 ## 2026-12-12 — 수집 재수집 확인을 원천 색인으로, PR 리뷰 대기
 
