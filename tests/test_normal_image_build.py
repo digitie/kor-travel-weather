@@ -7,6 +7,7 @@ import io
 import json
 import os
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from argparse import Namespace
@@ -645,12 +646,25 @@ class RealVendorTests(unittest.TestCase):
     def test_actual_vendor_sri_and_file_inventory(self):
         files = contract.common_manifest(ROOT)
         self.assertEqual(set(files), contract.COMMON_PACKAGES)
-        # 후보12: vworld-map-web 1.0.4가 dist/src vworldTileRequest 3파일을 더했다(263 -> 266).
-        # ui 0.2.3: 관리자 셸 dist/admin-shell.js·.d.ts 2파일을 더했다(266 -> 268).
-        # UI 0.2.8은 Dagster 수집 파이프라인 진입점 4개 파일을 더한다(268 -> 272).
-        self.assertEqual(sum(len(x) for x in files.values()), 272)
-
-
+        frontend = ROOT / contract.FRONTEND
+        catalog = json.loads((frontend / "common-artifacts.json").read_text())["packages"]
+        for name, inventory in files.items():
+            with self.subTest(package=name), tarfile.open(
+                frontend / "vendor" / catalog[name]["filename"],
+            ) as archive:
+                archive_names = {
+                    member.name.removeprefix("package/")
+                    for member in archive.getmembers()
+                    if member.isfile()
+                }
+                self.assertEqual(set(inventory), archive_names)
+                self.assertIn("package.json", inventory)
+                if name == "@kor-travel/ui":
+                    manifest = archive.extractfile("package/package.json")
+                    self.assertIsNotNone(manifest)
+                    exports = json.load(manifest)["exports"]["./ops"]
+                    for field in ("import", "types"):
+                        self.assertIn(exports[field].removeprefix("./"), inventory)
 
 
 class BuilderCacheSafetyTests(unittest.TestCase):
