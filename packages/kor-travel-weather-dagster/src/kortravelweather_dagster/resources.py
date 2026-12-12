@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
-from typing import Any
+from contextlib import contextmanager
+from importlib.metadata import PackageNotFoundError, version
+from typing import TYPE_CHECKING, Any
 
-from dagster import ConfigurableResource
+from dagster import ConfigurableResource, InitResourceContext
 
+from kortravelweather.ops_calllog import collection_call_log, provider_client
 from kortravelweather.providers import create_configured_provider
 from kortravelweather.repository import WeatherRepository
 from kortravelweather.settings import WeatherSettings
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
 
 
 class KmaClientResource(ConfigurableResource):
@@ -34,8 +40,10 @@ class KmaClientResource(ConfigurableResource):
         key = database_key or configured_key or ""
         if not key:
             raise RuntimeError("KOR_TRAVEL_WEATHER_DATA_GO_KR_SERVICE_KEY가 필요합니다.")
-        return KmaClient(
+        return provider_client(
+            KmaClient, "python-kma-api",
             key,
+            follow_redirects=True,
             timeout=runtime.provider_http_timeout_seconds,
             retries=runtime.provider_retries,
             max_rps=runtime.kma_max_rps,
@@ -62,8 +70,10 @@ class KmaClientResource(ConfigurableResource):
         key = database_key or configured_key or ""
         if not key:
             raise RuntimeError("KOR_TRAVEL_WEATHER_DATA_GO_KR_SERVICE_KEY가 필요합니다.")
-        return DataGoKrClient(
+        return provider_client(
+            DataGoKrClient, "python-kma-api",
             key,
+            follow_redirects=True,
             timeout=runtime.provider_http_timeout_seconds,
             retries=runtime.provider_retries,
             max_rps=runtime.kma_max_rps,
@@ -74,12 +84,27 @@ class KmaClientResource(ConfigurableResource):
 class WeatherRepositoryResource(ConfigurableResource):
     database_url: str = ""
 
-    def create_repository(self) -> WeatherRepository:
-        settings = (
+    @contextmanager
+    def yield_for_execution(
+        self, context: InitResourceContext
+    ) -> Generator[WeatherRepositoryResource, None, None]:
+        settings = self._settings()
+        run = context.run
+        if not settings.ops_telemetry_active or run is None:
+            yield self
+            return
+        with collection_call_log(settings.database_url, run_id=run.run_id):
+            yield self
+
+    def _settings(self) -> WeatherSettings:
+        return (
             WeatherSettings(database_url=self.database_url)
             if self.database_url
             else WeatherSettings()
         )
+
+    def create_repository(self) -> WeatherRepository:
+        settings = self._settings()
         repository = WeatherRepository(
             settings.database_url, export_status_enabled=settings.service_exports_enabled,
         )
@@ -115,7 +140,8 @@ class AirKoreaResource(ConfigurableResource):
         key = database_key or runtime.provider_api_key("python-airkorea-api") or ""
         if not key:
             raise RuntimeError("KOR_TRAVEL_WEATHER_AIRKOREA_API_KEY가 필요합니다.")
-        return AirKoreaClient(
+        return provider_client(
+            AirKoreaClient, "python-airkorea-api",
             service_key=key,
             timeout=runtime.provider_http_timeout_seconds,
             # The shared provider_retries knob is tuned for a per-location
@@ -181,7 +207,15 @@ class KrexResource(ConfigurableResource):
         from krex import KrexClient
 
         runtime = settings or WeatherSettings()
-        return KrexClient(
+        try:
+            user_agent = f"python-krex-api/{version('python-krex-api')}"
+        except PackageNotFoundError:
+            user_agent = "python-krex-api"
+        return provider_client(
+            KrexClient,
+            "python-krex-api",
+            follow_redirects=True,
+            user_agent=user_agent,
             ex_api_key=_provider_key(
                 "python-krex-api", settings=runtime, repository=repository
             ),

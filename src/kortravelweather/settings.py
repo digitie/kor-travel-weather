@@ -523,6 +523,21 @@ class WeatherSettings(BaseSettings):
     cors_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=list, validation_alias="KOR_TRAVEL_WEATHER_CORS_ORIGINS"
     )
+    ops_telemetry_active: bool = Field(
+        default=False, validation_alias="KOR_TRAVEL_WEATHER_OPS_TELEMETRY_ACTIVE"
+    )
+    ops_request_id_peer_cidrs: Annotated[list[str], NoDecode] = Field(
+        default_factory=list, validation_alias="KOR_TRAVEL_WEATHER_OPS_REQUEST_ID_PEER_CIDRS"
+    )
+
+    @field_validator("ops_request_id_peer_cidrs", mode="before")
+    @classmethod
+    def _parse_ops_request_id_peer_cidrs(cls, value: Any) -> Any:
+        from ipaddress import ip_network
+
+        candidates = value.split(",") if isinstance(value, str) else value
+        return [str(ip_network(cidr.strip(), strict=False)) for cidr in candidates if cidr.strip()]
+
     api_base_url: str = Field(
         default="http://127.0.0.1:14101",
         validation_alias="KOR_TRAVEL_WEATHER_API_BASE_URL",

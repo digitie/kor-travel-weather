@@ -78,6 +78,7 @@ def test_public_bodies_match_the_previous_response_model_serialization(repositor
 
 def _without_clock(body: bytes) -> bytes:
     body = re.sub(rb'"generated_at":"[^"]*"', b'"generated_at":""', body)
+    body = re.sub(rb'"request_id":"[^"]*"', b'"request_id":""', body)
     return re.sub(rb'"duration_ms":\d+', b'"duration_ms":0', body)
 
 
@@ -85,10 +86,10 @@ def test_gzip_only_when_accepted_and_large_and_decompresses_to_the_same_body(rep
     _seed(repository)
     client = _client(repository)
     path = "/v1/weather/locations/kma-a/forecast"
-    plain = client.get(path, headers={"accept-encoding": "identity", "x-request-id": "same"})
+    plain = client.get(path, headers={"accept-encoding": "identity"})
     assert len(plain.content) >= public_response.GZIP_MINIMUM_BYTES
     with client.stream(
-        "GET", path, headers={"accept-encoding": "gzip", "x-request-id": "same"},
+        "GET", path, headers={"accept-encoding": "gzip"},
     ) as compressed:
         raw = b"".join(compressed.iter_raw())
         assert compressed.headers["content-encoding"] == "gzip"

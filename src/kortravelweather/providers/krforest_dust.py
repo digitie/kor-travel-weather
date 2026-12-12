@@ -36,6 +36,7 @@ from krforest.exceptions import ForestAuthError
 
 from kortravelweather.metrics import observe_schema_drift
 from kortravelweather.models import KST, ForecastStyle, WeatherLocation, WeatherValue
+from kortravelweather.ops_calllog import provider_client
 from kortravelweather.providers.base import (
     jsonable,
     make_source_record,
@@ -317,7 +318,14 @@ async def _fetch_dust_with_client(
     client_timeout: float | None,
     now: datetime,
 ) -> tuple[dict[str, ForestDustStation], list[ForestDustMeasurement]]:
-    async with ForestClient(
+    async with provider_client(
+        ForestClient,
+        "python-krforest-api",
+        follow_redirects=True,
+        user_agent=(
+            "Mozilla/5.0 (compatible; krforest/0.1; "
+            "+https://github.com/digitie/python-krforest-api)"
+        ),
         api_key=api_key, timeout=client_timeout, schema_drift=DUST_SCHEMA_DRIFT_MODE
     ) as client:
         try:
