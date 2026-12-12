@@ -1,3 +1,7 @@
+## 2026-12-12 — code server heartbeat(H1 2단계), Common dev7 핀
+
+Common 핀을 py-v0.1.0.dev7(`088fa94`)로 올리고 로컬 compose code server를 heartbeat 래퍼 + find 신선도 점검으로 바꿨다. 다음 한 작업: 병합·이미지 배포 → Manager H1 2단계 PR 배포. [상세](journal.md)
+
 ## 2026-12-12 — HTTP healthcheck curl exec(H1 1단계), PR 리뷰 대기
 
 api·web healthcheck을 curl exec로, Python·web 이미지에 curl을 넣었다(판정 같음). 다음 한 작업: PR 병합 → api·web 이미지 재빌드 배포 →

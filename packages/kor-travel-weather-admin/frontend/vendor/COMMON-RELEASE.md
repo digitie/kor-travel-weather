@@ -1,5 +1,9 @@
 # Common 정본 산출물 채택
 
+## 2026-12-12 — 공통 UI 0.2.9·Tokens 0.1.10
+
+채택(package.json·lock·새 tarball)은 main #352("align vendored UI and tokens with Common")가 했다. H1 B PR은 이 기록을 남기고 남아 있던 옛 tarball(ui 0.2.8·tokens 0.1.9)만 지운다 — lock은 바꾸지 않는다. 0.2.9·0.1.10은 patch(pressed toggle, coarse 칩 해제 44px)이고 파일 수는 0.2.8·0.1.9와 같다(100·25). 제작 SHA `6aacddb4c5622a87a7c6be0761166491e2358084`, 카탈로그 머지 SHA `b1367d7d74b01aa0a2748b558ca5ee974f1dc0e5`([Common 0.2.9 카탈로그](https://github.com/digitie/kor-travel-common/blob/b1367d7d74b01aa0a2748b558ca5ee974f1dc0e5/docs/evidence/releases/pressed-toggle-ui-0.2.9-catalog.md)). tarball은 Manager #678과 같은 바이트이고 SHA512 SRI가 common-artifacts.json·lock과 일치한다.
+
 ## 2026-11-28 — 공통 UI 0.2.8·Tokens 0.1.9
 
 공식 산출물의 소스는 `e131a1efb195f618561fd6ca00833007ddc2721b`이고, 정책과 SHA256·SHA512 SRI는 머지된 카탈로그에서 확인한다. [Common 0.2.8 카탈로그](https://github.com/digitie/kor-travel-common/blob/73761c5d0a14e3df409e5b1c86f954eb219dae66/docs/evidence/releases/collection-pipeline-ui-0.2.8-catalog.md)

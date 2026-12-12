@@ -1,3 +1,16 @@
+## 2026-12-12 — Common 핀 py 0.1.0.dev7로 재핀(H1 B)
+
+- kor-travel-common 핀 `cda3c1a`(dev6) → `088fa9450471b5317580f0c23139633115a1728e`(py-v0.1.0.dev7, Common PR115 병합 — PR114 포함). dev7의 `heartbeat check`는 파일 BOOTTIME이 PID 1 시작보다 앞서거나(앞 컨테이너 실행 — `/tmp`가 재시작을 넘어 남고 `init: true` 아래 writer PID가 매번 같다) 지금보다 앞서면(앞 부팅) escalation하지 않는다(H1 적대 리뷰 P1 재시작 고리). policy ref는 dev7 릴리스 기록 병합 커밋. `uv.lock` 재생성.
+
+## 2026-12-12 — code server healthcheck heartbeat(H1 2단계, `claude/h1-common-heartbeat-pin`)
+
+- kor-travel-common 핀을 Common #111 py-v0.1.0.dev6(`cda3c1a`, py 0.1.0.dev6 후보)로 올렸다 — 이미지에 `kortravelcommon.heartbeat`가 들어가야
+  Manager compose가 운영 code server를 `python -m kortravelcommon.heartbeat run --file /tmp/kt-heartbeat --grpc-port 12206 --
+  dagster code-server start ...`로 실행할 수 있다. **#111 병합·태그 뒤 병합 커밋으로 다시 핀한다**(policy ref 포함).
+- 이 저장소 `compose.yaml`의 code server도 같은 방식: 래퍼가 같은 프로세스에서 `dagster api grpc`를 실행하고 30초마다 `DagsterApi`
+  SERVING(옛 `grpc_health --check live`와 같은 판정)을 확인해 성공할 때만 파일을 갱신, healthcheck은
+  `find /tmp/kt-heartbeat -mmin +2 -exec false {} +`. 점검마다 Python+grpc(로컬 x86 81.5 ms CPU)를 띄우지 않는다.
+
 ## 2026-12-12 — HTTP healthcheck을 curl exec로(H1 1단계, `claude/h1-http-probes`)
 
 - 1 MiB 상한은 curl ≥ 8.4이거나 응답에 Content-Length가 있을 때만 걸린다 — Debian bookworm curl 7.88은 chunked 본문에 --max-filesize를 적용하지 않아 그때 상한은 --max-time뿐이다(H1 리뷰).
