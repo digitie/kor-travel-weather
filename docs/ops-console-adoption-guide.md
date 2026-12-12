@@ -6,7 +6,7 @@
   현재 상태·남은 순서·함정만 적는다. 계약을 복사하지 않는다. weather 요약 포인터는
   [integration-map.md](integration-map.md#공용-운영-콘솔-채택-kor-travel-common-ops-console-2026-12-12).
 
-## 1. 현재 상태
+## 1. 인계 시점 상태 (2026-12-12)
 
 | 항목 | 값 |
 |---|---|
@@ -103,7 +103,9 @@ PinVi #873~#875.
 - 로컬은 Docker(WSL): Postgres 18 컨테이너 + `python:3.13` 컨테이너(`--network container:<pg>`), `pip install uv==0.11.21`,
   `UV_PROJECT_ENVIRONMENT=/venv uv sync --locked --extra dev --extra dagster`. 시험 DB는 `KOR_TRAVEL_WEATHER_TEST_DATABASE_URL`.
   (WSL에서 `docker network create`가 address pool 소진으로 실패할 수 있다 — netns 공유로 피한다.)
-- CI python job은 `postgres:16` 서비스 + `alembic upgrade head` 뒤 전체 pytest. 원장 DDL은 PG16에서도 돈다(운영 공용 instance는 PG18).
+- CI Python job은 `postgres:18` 서비스에서 `alembic upgrade head` 뒤 전체 pytest를 실행한다.
+  실제 복원 시험은 같은 서비스의 컨테이너 ID를 `KOR_TRAVEL_WEATHER_TEST_PG_CONTAINER`로 받아
+  별도 임시 DB에 `pg_dump`·`pg_restore`를 실행한다.
 - ruff 줄 길이는 **표시 폭**(한글 2칸) 기준 100. 생성·동결 SQL 파일은 `# ruff: noqa: E501`.
 - 관리자 e2e는 CI가 없다 — 라이브로 돌려야 한다. OpenAPI가 바뀌면 `packages/kor-travel-weather-api/openapi.json` export 확인 단계(CI)가 있다.
 
