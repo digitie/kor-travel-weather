@@ -369,6 +369,33 @@ def test_call_log_and_timeline_read_redacted_records(ops_client, repository):
     )
 
 
+def test_outbound_call_list_filters_and_paginates(ops_client, repository):
+    client, *_ = ops_client
+    with repository.engine.begin() as conn:
+        conn.execute(
+            text("""
+            INSERT INTO ops_console.ops_call_log
+                (call_id,direction,target,method,url,duration_ms,started_at,ended_at)
+            VALUES
+                ('out-1','outbound','fixture-a','GET','https://example.test/path?authkey=hidden',4,
+                 now()-interval '2 seconds',now()),
+                ('out-2','outbound','fixture-a','GET','https://example.test/path',4,
+                 now()-interval '1 second',now()),
+                ('out-3','outbound','fixture-b','GET','https://example.test/path',4,now(),now())
+        """)
+        )
+    params = {"target": "fixture-a", "page_size": 1}
+    first = client.get(f"{PREFIX}/calls", params=params, headers=AUTH)
+    assert first.status_code == 200 and first.json()["data"]["items"][0]["call_id"] == "out-2"
+    second = client.get(
+        f"{PREFIX}/calls",
+        params=params | {"cursor": first.json()["meta"]["page"]["next_cursor"]},
+        headers=AUTH,
+    )
+    assert second.status_code == 200 and second.json()["data"]["items"][0]["call_id"] == "out-1"
+    assert "hidden" not in second.text
+
+
 def test_named_operation_documents_match_native_dagster_schema():
     from graphql import parse, validate
     from kortravelcommon.dagster_webserver import create_schema

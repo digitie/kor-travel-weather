@@ -17,7 +17,7 @@ describe("Weather 공통 AdminShell 연결", () => {
     expect(html).toContain('data-slot="admin-shell-menu-button"');
     expect(html).toContain('data-slot="admin-shell-description" title="활성 2곳 · 승인 위치 조회"');
     expect(html).toContain('aria-current="page"');
-    for (const href of ["/", "/weather", "/locations", "/datasets", "/sync-runs", "/admin/dagster", "/settings/providers", "/api-test"]) {
+    for (const href of ["/", "/weather", "/locations", "/datasets", "/sync-runs", "/admin/ops", "/settings/providers", "/api-test"]) {
       expect(html).toContain(`href="${href}"`);
     }
     expect(html).toContain('id="main-content"');

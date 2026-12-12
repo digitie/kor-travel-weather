@@ -60,6 +60,7 @@ class OpsJobDetail(_Model):
     trigger_counts_30d: dict[str, int]
     signature_counts_30d: dict[str, int]
     recent_runs: list[OpsRunItem]
+    schedules: list[OpsSchedule]
 
 
 class OpsRuns(_Model):
@@ -111,6 +112,8 @@ class OpsSchedule(_Model):
     job_key: str | None = None
     status: str
     default_status: str | None = None
+    code_location: str
+    repository: str
     cron: str | None = None
     timezone: str | None = None
     flags: dict[str, bool]
@@ -189,3 +192,5 @@ class OpsOverview(_Model):
     stalled_runs: int
     stale_datasets: int
     recent_actions: list[OpsAction]
+    active_runs: list[OpsRunItem]
+    stalled_run_items: list[OpsRunItem]

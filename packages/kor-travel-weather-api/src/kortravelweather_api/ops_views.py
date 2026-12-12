@@ -8,7 +8,7 @@ from typing import Any
 from kortravelcommon.ops.redaction import redact_text
 
 from .ops_actions import allowed_action, instigation, instigation_block, tags
-from .ops_dagster import LOCATION
+from .ops_dagster import LOCATION, REPOSITORY
 from .ops_models import OpsCatalogJob, OpsFailureSignature, OpsJobStats, OpsRunItem, OpsSchedule
 from .ops_query import instant, iso
 
@@ -97,6 +97,8 @@ def schedule_items(repo: dict[str, Any]) -> list[OpsSchedule]:
             output.append(
                 OpsSchedule(
                     name=item["name"],
+                    code_location=LOCATION,
+                    repository=REPOSITORY,
                     kind=kind,
                     job_key=job_key(name) if name else None,
                     status=status or "STOPPED",

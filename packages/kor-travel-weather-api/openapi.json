@@ -3890,6 +3890,117 @@
         ]
       }
     },
+    "/v1/ops/calls": {
+      "get": {
+        "summary": "Calls",
+        "operationId": "calls_v1_ops_calls_get",
+        "parameters": [
+          {
+            "name": "target",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Target"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Page Size"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 2048
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsEnvelope_ObservationItems_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requested resource unavailable or not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Operations source unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminToken": []
+          }
+        ]
+      }
+    },
     "/v1/ops/calls/{call_id}": {
       "get": {
         "summary": "Call Detail",
@@ -8694,6 +8805,13 @@
             },
             "type": "array",
             "title": "Recent Runs"
+          },
+          "schedules": {
+            "items": {
+              "$ref": "#/components/schemas/OpsSchedule"
+            },
+            "type": "array",
+            "title": "Schedules"
           }
         },
         "additionalProperties": false,
@@ -8702,7 +8820,8 @@
           "job",
           "trigger_counts_30d",
           "signature_counts_30d",
-          "recent_runs"
+          "recent_runs",
+          "schedules"
         ],
         "title": "OpsJobDetail"
       },
@@ -9050,6 +9169,20 @@
             },
             "type": "array",
             "title": "Recent Actions"
+          },
+          "active_runs": {
+            "items": {
+              "$ref": "#/components/schemas/OpsRunItem"
+            },
+            "type": "array",
+            "title": "Active Runs"
+          },
+          "stalled_run_items": {
+            "items": {
+              "$ref": "#/components/schemas/OpsRunItem"
+            },
+            "type": "array",
+            "title": "Stalled Run Items"
           }
         },
         "additionalProperties": false,
@@ -9059,7 +9192,9 @@
           "running_runs",
           "stalled_runs",
           "stale_datasets",
-          "recent_actions"
+          "recent_actions",
+          "active_runs",
+          "stalled_run_items"
         ],
         "title": "OpsOverview"
       },
@@ -9498,6 +9633,14 @@
             ],
             "title": "Default Status"
           },
+          "code_location": {
+            "type": "string",
+            "title": "Code Location"
+          },
+          "repository": {
+            "type": "string",
+            "title": "Repository"
+          },
           "cron": {
             "anyOf": [
               {
@@ -9564,6 +9707,8 @@
           "name",
           "kind",
           "status",
+          "code_location",
+          "repository",
           "flags",
           "allowed_actions"
         ],

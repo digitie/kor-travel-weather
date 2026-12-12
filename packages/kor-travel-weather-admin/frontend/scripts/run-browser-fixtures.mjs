@@ -49,6 +49,9 @@ const env = {
   WEATHER_ADMIN_TOKEN: randomBytes(32).toString("hex"),
   WEATHER_UI_TRUST_PROXY: "true",
   WEATHER_UI_PUBLIC_ORIGIN: baseURL,
+  WEATHER_OPS_PUBLIC_API_ORIGIN: "http://127.0.0.1:29710",
+  KT_OPS_LIVE_ALLOWED_ORIGINS: baseURL,
+  KT_OPS_LIVE_TICKET_SECRET: randomBytes(32).toString("hex"),
   E2E_BASE_URL: baseURL,
   E2E_TRUST_PROXY: "1",
 };
@@ -91,7 +94,7 @@ try {
   const runner = start([
     "node_modules/@playwright/test/cli.js",
     "test",
-    ...(tileFixture ? ["map-tile-recovery.spec.ts"] : process.argv.length > 2 ? process.argv.slice(2) : ["admin-shell.spec.ts", "admin-shell-ui.spec.ts", "common-unification.spec.ts", "shared-map-ui.spec.ts", "compact-map-ui.spec.ts", "map-workspace-ui.spec.ts", "map-call-budget.spec.ts", "dagster-regional-jobs.spec.ts"]),
+    ...(tileFixture ? ["map-tile-recovery.spec.ts"] : process.argv.length > 2 ? process.argv.slice(2) : ["admin-shell.spec.ts", "admin-shell-ui.spec.ts", "common-unification.spec.ts", "shared-map-ui.spec.ts", "compact-map-ui.spec.ts", "map-workspace-ui.spec.ts", "map-call-budget.spec.ts", "ops-console.spec.ts"]),
     "--workers=1",
   ]);
   const [code] = await once(runner, "exit");

@@ -65,7 +65,8 @@ SELECT * FROM (
   FROM ops_console.ops_log WHERE request_id=:id ORDER BY at DESC LIMIT 100)
  UNION ALL
  (SELECT created_at, 'action', action_id::text, action || ' ' || COALESCE(result,state), NULL::text
-  FROM ops_console.ops_action WHERE request_id=:id OR recovered_request_id=:id
+  FROM ops_console.ops_action
+  WHERE request_id=:id OR recovered_request_id=:id OR resolved_request_id=:id
   ORDER BY created_at DESC LIMIT 100)
  UNION ALL
  (SELECT coalesce(started_at,ended_at,recorded_at), 'run_event', run_id,
@@ -164,6 +165,30 @@ def install_observations(
             """,
                 "requests",
                 {},
+                size=page_size,
+                cursor=cursor,
+            )
+        return query.response({"items": [_safe_row(row) for row in data]})
+
+    @router.get("/calls", response_model=OpsEnvelope[ObservationItems])
+    async def calls(
+        request: Request,
+        target: Annotated[str | None, Query(max_length=200)] = None,
+        page_size: Limit = 50,
+        cursor: Cursor = None,
+    ) -> dict[str, Any]:
+        query = query_for(request)
+        async with query.snapshot(engine) as conn:
+            data = await _page_rows(
+                query,
+                conn,
+                f"""
+                SELECT started_at AS at,call_id AS ref,{CALL_FIELDS}
+                FROM ops_console.ops_call_log
+                WHERE direction='outbound' AND (CAST(:target AS text) IS NULL OR target=:target)
+                """,
+                "outbound-calls",
+                {"target": target},
                 size=page_size,
                 cursor=cursor,
             )

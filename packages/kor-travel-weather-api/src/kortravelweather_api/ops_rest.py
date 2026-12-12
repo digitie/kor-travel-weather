@@ -268,6 +268,8 @@ def install_catalog(router: APIRouter, ops: WeatherOpsRest) -> None:
             OpsOverview(
                 open_signatures=failure_count,
                 running_runs=len(active),
+                active_runs=[run_item(row) for row in active[:10]],
+                stalled_run_items=[run_item(row) for row in active if stalled(row)][:10],
                 stalled_runs=sum(stalled(item) for item in active),
                 stale_datasets=sum(entry.state in {"stale", "failing"} for entry in freshness),
                 recent_actions=[
@@ -330,8 +332,9 @@ def install_catalog(router: APIRouter, ops: WeatherOpsRest) -> None:
         job = next((entry for entry in _visible_jobs(repo) if entry["name"] == name), None)
         if job is None:
             raise OpsHttpError(404, "JOB_NOT_FOUND", "Job not found")
+        schedules = schedule_items(repo)
         async with ops.engine.connect() as conn:
-            payload = (await _jobs(conn, [job], schedule_items(repo)))[0]
+            payload = (await _jobs(conn, [job], schedules))[0]
             aggregates = await rows(
                 conn,
                 """
@@ -354,6 +357,11 @@ def install_catalog(router: APIRouter, ops: WeatherOpsRest) -> None:
                 trigger_counts_30d=trigger,
                 signature_counts_30d=signatures,
                 recent_runs=list(reversed(payload.last_runs)),
+                schedules=[
+                    item
+                    for item in schedules
+                    if item.kind == "schedule" and item.job_key == payload.job_key
+                ],
             )
         )
 

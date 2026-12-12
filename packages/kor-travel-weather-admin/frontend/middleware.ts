@@ -78,6 +78,8 @@ export async function middleware(request: NextRequest) {
     await forgetRotatedSession(request);
     return NextResponse.next();
   }
+  // 운영 BFF는 읽기·쓰기·ticket 모두 route에서 세션을 확인한다.
+  if (pathname.startsWith("/api/ops/")) return NextResponse.next();
   if (process.env.NODE_ENV !== "production") return NextResponse.next();
   const username = adminUsername();
   const password = process.env.WEATHER_UI_PASSWORD ?? "";
