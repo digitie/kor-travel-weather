@@ -1045,39 +1045,16 @@ PROJECTION_UPSERT_ROWS = 1000
 _FACT_INSERT_ROWS = 1000
 
 
-def _copy_weather_fact_row(cursor, statement, parameters, context):
-    """``_copy_weather_facts``의 한 행 판: SQLAlchemy는 행 하나짜리 목록을 executemany가 아닌
-    execute로 보낸다(``do_execute``). ``parameters``가 그 행 tuple이다."""
-    if context.execution_options.get("weather_fact_copy_rows") is not True:
-        return None
-    with cursor.copy(statement) as copy:
-        copy.write_row(parameters)
-    return True
-
-
-def _copy_weather_facts(cursor, _statement, parameters, context):
-    """표시한 완전한 fact 배치만 COPY로 보낸다. SQLAlchemy의 오류·계측 경계 안이다."""
-    if context.execution_options.get("weather_fact_copy_rows") is True:
-        # ``_insert_pending_facts_session``이 이미 열 순서 tuple로 만든 행(``exec_driver_sql``):
-        # 문장은 그 COPY 자체이고 SQLAlchemy의 행·열별 bind 처리를 거치지 않았다.
-        with cursor.copy(_statement) as copy:
-            for row in parameters:
-                copy.write_row(row)
-        return True
-    if context.execution_options.get("weather_fact_copy") is not True:
-        return None
+def _fact_copy_target(cursor, context) -> str | None:
+    """표시한 fact INSERT를 대신할 ``COPY`` 문장. 그럴 수 없는 문맥이면 None."""
     compiled = context.compiled
     table = WeatherValueRow.__table__
     if (
         context.dialect.name != "postgresql" or context.dialect.driver != "psycopg"
         or compiled is None or not compiled.isinsert or compiled.statement.table is not table
-        or compiled.returning or not parameters or len(parameters) > _FACT_INSERT_ROWS
+        or compiled.returning
     ):
         return None
-    columns = tuple(table.columns.keys())
-    expected = set(columns)
-    if any(not isinstance(row, Mapping) or row.keys() != expected for row in parameters):
-        return None  # default/부분 INSERT는 기존 dialect가 처리한다.
     if cursor.connection.pgconn.pipeline_status:
         return None  # 명시 pipeline 안에서는 기존 executemany를 유지한다.
     translation = context.execution_options.get("schema_translate_map") or {}
@@ -1088,8 +1065,43 @@ def _copy_weather_facts(cursor, _statement, parameters, context):
     target = quote.quote(table.name)
     if schema is not None:
         target = quote.quote_schema(schema) + "." + target
-    names = ",".join(quote.quote(name) for name in columns)
-    statement = "COPY " + target + " (" + names + ") FROM STDIN"
+    names = ",".join(quote.quote(name) for name in _FACT_COPY_COLUMNS)
+    return "COPY " + target + " (" + names + ") FROM STDIN"
+
+
+def _copy_weather_fact_rows(cursor, _statement, _parameters, context):
+    """``_insert_pending_facts_session``이 열 순서 tuple로 미리 만든 행을 COPY한다.
+
+    행은 execution option ``weather_fact_copy_rows``로 온다. SQLAlchemy는 첫 행 하나만 bind 처리한
+    단건 INSERT 문맥으로 부르므로(``do_execute``) 오류 변환·disconnect·문장 hook은 기존 경계
+    그대로이고, 행·열별 bind 처리 비용만 없다.
+    """
+    rows = context.execution_options.get("weather_fact_copy_rows")
+    if rows is None:
+        return None
+    statement = _fact_copy_target(cursor, context)
+    if statement is None:
+        # 첫 행만 INSERT되는 일이 없게 멈춘다. 호출자가 COPY 가능한 문맥에서만 표시한다.
+        raise RuntimeError("weather fact COPY 행 묶음을 보낼 수 없는 문맥입니다.")
+    with cursor.copy(statement) as copy:
+        for row in rows:
+            copy.write_row(row)
+    return True
+
+
+def _copy_weather_facts(cursor, _statement, parameters, context):
+    """표시한 완전한 fact 배치만 COPY로 보낸다. SQLAlchemy의 오류·계측 경계 안이다."""
+    if context.execution_options.get("weather_fact_copy") is not True:
+        return None
+    if not parameters or len(parameters) > _FACT_INSERT_ROWS:
+        return None
+    columns = tuple(WeatherValueRow.__table__.columns.keys())
+    expected = set(columns)
+    if any(not isinstance(row, Mapping) or row.keys() != expected for row in parameters):
+        return None  # default/부분 INSERT는 기존 dialect가 처리한다.
+    statement = _fact_copy_target(cursor, context)
+    if statement is None:
+        return None
     # parameters는 SQLAlchemy가 timezone·JSON 등의 bind processor를 적용한 결과다.
     # commit/rollback/예외 변환·disconnect 처리는 호출한 Engine/Session에 남긴다.
     with cursor.copy(statement) as copy:
@@ -1100,11 +1112,6 @@ def _copy_weather_facts(cursor, _statement, parameters, context):
 #: 새 fact COPY의 열 순서·문장과 bind 처리가 있는 열(``_insert_pending_facts_session``).
 _FACT_COPY_COLUMNS: tuple[str, ...] = tuple(WeatherValueRow.__table__.columns.keys())
 _FACT_COPY_COLUMN_SET = frozenset(_FACT_COPY_COLUMNS)
-_FACT_COPY_SQL = (
-    'COPY "weather_values" ('
-    + ",".join('"' + name + '"' for name in _FACT_COPY_COLUMNS)
-    + ") FROM STDIN"
-)
 _FACT_AWARE_COLUMNS = frozenset(
     column.key for column in WeatherValueRow.__table__.columns
     if isinstance(column.type, AwareDateTime)
@@ -1114,15 +1121,19 @@ _FACT_JSON_COLUMNS = frozenset(
 )
 
 
-def _fact_copy_row(row: Mapping[str, Any], columns: tuple[str, ...]) -> tuple[Any, ...]:
-    """``_FACT_COPY_SQL`` 열 순서 tuple. 열 형의 bind 처리(aware 시각 확인·JSON)를 같게 한다."""
+def _fact_copy_row(row: Mapping[str, Any], columns: tuple[str, ...]) -> tuple[Any, ...] | None:
+    """COPY 열 순서 tuple. 열 형의 bind 처리(aware 시각 확인·JSON 감싸기)를 같게 한다.
+
+    naive 시각이면 None — 호출자가 그 묶음을 기존 경로로 보내 SQLAlchemy가 같은 오류
+    (``StatementError``)를 내게 한다.
+    """
     values = []
     for name in columns:
         value = row[name]
         if value is not None:
             if name in _FACT_AWARE_COLUMNS:
                 if value.tzinfo is None:
-                    raise ValueError("datetime은 timezone-aware여야 합니다.")
+                    return None
             elif name in _FACT_JSON_COLUMNS:
                 value = PsycopgJson(value)
         values.append(value)
@@ -1864,7 +1875,7 @@ class WeatherRepository:
         )
 
         event.listen(self.engine, "do_executemany", _copy_weather_facts)
-        event.listen(self.engine, "do_execute", _copy_weather_fact_row)
+        event.listen(self.engine, "do_execute", _copy_weather_fact_rows)
         # 공개 읽기 묶음(read_scope) 안의 읽기 세션은 그 연결 하나를 함께 쓴다.
         self._session_factory = ReadScopedSessionmaker(self.engine, expire_on_commit=False)
 
@@ -3153,7 +3164,6 @@ class WeatherRepository:
             return
         session.flush()
         connection = session.connection()
-        columns = _FACT_COPY_COLUMNS
         direct = (
             connection.dialect.name == "postgresql" and connection.dialect.driver == "psycopg"
             and not connection.get_execution_options().get("schema_translate_map")
@@ -3161,14 +3171,20 @@ class WeatherRepository:
         )
         for offset in range(0, len(rows), _FACT_INSERT_ROWS):
             chunk = rows[offset : offset + _FACT_INSERT_ROWS]
-            if direct:
-                # 열 bind 처리는 aware 시각 확인(``AwareDateTime``)과 JSON 감싸기뿐이다. 행은
-                # ``_insert_value_session``이 정규화한 값이라 둘을 여기서 바로 하고, SQLAlchemy가
-                # executemany 행·열마다 bind processor를 돌리는 비용(1,000행에 약 10 ms)을 없앤다.
-                connection.exec_driver_sql(
-                    _FACT_COPY_SQL,
-                    [_fact_copy_row(row, columns) for row in chunk],
-                    execution_options={"weather_fact_copy_rows": True},
+            copy_rows = (
+                [_fact_copy_row(row, _FACT_COPY_COLUMNS) for row in chunk]
+                if direct and len(chunk) > 1 else None
+            )
+            if copy_rows is not None and None not in copy_rows:
+                # 열 bind 처리는 aware 시각 확인(``AwareDateTime``)과 JSON 감싸기뿐이라 위에서 바로
+                # 했다. SQLAlchemy에는 첫 행 하나로 단건 INSERT 문맥(오류 변환·hook)만 만들게 하고
+                # COPY는 ``_copy_weather_fact_rows``가 이 tuple로 보낸다 — executemany가 행·열마다
+                # bind processor를 돌리던 비용(1,000행에 약 10 ms)이 없다.
+                session.execute(
+                    insert(WeatherValueRow.__table__).execution_options(  # type: ignore[arg-type]
+                        weather_fact_copy=True, weather_fact_copy_rows=copy_rows,
+                    ),
+                    chunk[0],
                 )
                 continue
             session.execute(
