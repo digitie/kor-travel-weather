@@ -1252,6 +1252,10 @@ async def _stage_and_publish_weather(
             nonlocal last_progress_log
             # 격자·chunk마다 불리지만 lease(``SYNC_RUN_LEASE_MINUTES``)는 수 시간이다.
             # 갱신 transaction은 간격마다 한 번만 연다(전에는 단기예보 run 한 번에 약 900번).
+            # 그래서 취소·회수로 run이 끝난 것을 여기서는 최대 간격만큼 늦게 본다. 게시 자체는 늦지
+            # 않는다: ``WeatherRepository._ingest_batch_session``이 batch마다 run 행을 FOR UPDATE로
+            # 잠그고 ``running``이 아니면 거절하며, export 쪽은 ``ExportLifecycle._locked``로 잠근
+            # run 행의 상태를 ``expect_chunk``·close 경로가 다시 본다.
             now = time.monotonic()
             if callable(heartbeat) and now - last_heartbeat[0] >= HEARTBEAT_INTERVAL_SECONDS:
                 if heartbeat(run.run_id) is False:

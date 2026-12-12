@@ -87,7 +87,10 @@ def test_export_point_of_stored_row_matches_validated_model_dump(number, bucket)
 
 
 
-TRICKY = ["", "plain", "기온 ℃", 'quote " back \ slash', "ctrl \n\t\x00\x1f", "emoji 🌧", "  "]
+TRICKY = [
+    "", "plain", "기온 ℃", 'quote " back \\ slash', "ctrl \n\t\x00\x1f", "emoji 🌧",
+    "\u2028\u2029",
+]
 
 
 @pytest.mark.parametrize("value", [
@@ -118,8 +121,8 @@ def test_flat_digest_text_declines_other_shapes(value):
     assert export_heads._flat_json_text(value) is None
 
 
-@pytest.mark.parametrize("location_id", ["cpu-loc", 'q"uote\loc', "위치\n탭\t", "emoji🌧"])
-@pytest.mark.parametrize("revision", [None, "sr_cpu", "키 "])
+@pytest.mark.parametrize("location_id", ["cpu-loc", 'q"uote\\loc', "위치\n탭\t", "emoji🌧"])
+@pytest.mark.parametrize("revision", [None, "sr_cpu", "키\u2028"])
 def test_identity_key_bytes_match_the_json_encoder(location_id, revision):
     import hashlib
     import json
@@ -157,3 +160,39 @@ def test_redact_prefilter_keeps_the_regex_result(text):
     assert redact_secrets({"nested": [text], "appid": text}) == {
         "nested": [re.sub(_LEGACY_SECRET, r"\1\2[REDACTED]", text)], "appid": "[REDACTED]",
     }
+
+
+def test_semantic_utc_text_keeps_dst_fold_apart():
+    """같은 tzinfo의 fold=0/1은 ``==``·hash가 같지만 다른 순간이다(기억 key에 offset을 둔다)."""
+    from zoneinfo import ZoneInfo
+
+    from kortravelweather import export_heads
+
+    zone = ZoneInfo("America/New_York")
+    first = datetime(2026, 11, 1, 1, 30, tzinfo=zone)  # fold=0: EDT(-4)
+    second = first.replace(fold=1)  # EST(-5)
+    assert first == second and hash(first) == hash(second)
+    texts = [export_heads._utc_isoformat_instant(at) for at in (first, second, first, second)]
+    assert texts == [
+        "2026-11-01T05:30:00+00:00", "2026-11-01T06:30:00+00:00",
+        "2026-11-01T05:30:00+00:00", "2026-11-01T06:30:00+00:00",
+    ]
+    value = _short_values()[0]
+    early = value.model_copy(update={"target_at": first, "valid_at": first})
+    late = value.model_copy(update={"target_at": second, "valid_at": second})
+    for item in (early, late):
+        legacy = export_heads.semantic_point_digest(item.model_dump(mode="json"))
+        assert export_heads._semantic_model_point_digest(item) == legacy
+    assert export_heads._semantic_model_point_digest(early) != (
+        export_heads._semantic_model_point_digest(late)
+    )
+
+
+def test_fact_copy_row_keeps_none_payload_as_json_null():
+    from kortravelweather.repository import _FACT_COPY_COLUMNS, _fact_copy_row
+
+    row = dict.fromkeys(_FACT_COPY_COLUMNS)
+    row.update(known_at=AT, collected_at=AT)
+    copied = dict(zip(_FACT_COPY_COLUMNS, _fact_copy_row(row, _FACT_COPY_COLUMNS), strict=True))
+    assert copied["payload"] is not None and copied["payload"].obj is None
+    assert _fact_copy_row({**row, "known_at": datetime(2026, 12, 12)}, _FACT_COPY_COLUMNS) is None

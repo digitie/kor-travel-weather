@@ -226,10 +226,18 @@ _SEMANTIC_SORTED_PREFIXES = tuple(
 
 
 @lru_cache(maxsize=4096)
-def _utc_isoformat_instant(at: datetime) -> str:
-    """aware 시각 → UTC ISO 문자열. 같은 순간이면 offset이 달라도 같은 key(datetime ``==``·hash)라
-    결과도 같다. 한 원천의 point들은 발표·대상 시각이 되풀이된다. 오류는 기억하지 않는다."""
+def _utc_isoformat_cached(at: datetime, offset: timedelta | None) -> str:
     return _utc_isoformat(at)
+
+
+def _utc_isoformat_instant(at: datetime) -> str:
+    """aware 시각 → UTC ISO 문자열. 한 원천의 point들은 발표·대상 시각이 되풀이되어 결과를 기억한다.
+
+    key에 ``utcoffset()``을 함께 둔다. 같은 tzinfo의 두 시각은 ``==``·hash가 벽시계로 비교되고
+    ``fold``를 무시하므로(DST가 끝나는 한 시간의 fold=0/1), 시각만 key로 쓰면 다른 순간이 같은
+    결과를 받는다. offset이 같으면 벽시계가 같은 두 시각은 같은 순간이다. 오류는 기억하지 않는다.
+    """
+    return _utc_isoformat_cached(at, at.utcoffset())
 
 
 def _semantic_model_point_digest(point: BaseModel) -> str:

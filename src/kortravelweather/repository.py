@@ -1125,17 +1125,17 @@ def _fact_copy_row(row: Mapping[str, Any], columns: tuple[str, ...]) -> tuple[An
     """COPY 열 순서 tuple. 열 형의 bind 처리(aware 시각 확인·JSON 감싸기)를 같게 한다.
 
     naive 시각이면 None — 호출자가 그 묶음을 기존 경로로 보내 SQLAlchemy가 같은 오류
-    (``StatementError``)를 내게 한다.
+    (``StatementError``)를 내게 한다. JSON 열은 None도 SQLAlchemy ``JSON``(``none_as_null``
+    꺼짐)처럼
+    JSON ``null``로 감싼다(SQL NULL이 아니다 — 열이 NOT NULL이다).
     """
     values = []
     for name in columns:
         value = row[name]
-        if value is not None:
-            if name in _FACT_AWARE_COLUMNS:
-                if value.tzinfo is None:
-                    return None
-            elif name in _FACT_JSON_COLUMNS:
-                value = PsycopgJson(value)
+        if name in _FACT_JSON_COLUMNS:
+            value = PsycopgJson(value)
+        elif value is not None and name in _FACT_AWARE_COLUMNS and value.tzinfo is None:
+            return None
         values.append(value)
     return tuple(values)
 
@@ -3180,11 +3180,14 @@ class WeatherRepository:
                 # 했다. SQLAlchemy에는 첫 행 하나로 단건 INSERT 문맥(오류 변환·hook)만 만들게 하고
                 # COPY는 ``_copy_weather_fact_rows``가 이 tuple로 보낸다 — executemany가 행·열마다
                 # bind processor를 돌리던 비용(1,000행에 약 10 ms)이 없다.
+                # 행 묶음은 실행마다의 option으로 넘긴다. 문장 객체에 실으면 compiled cache가 그
+                # 문장(과 첫 묶음 1,000행)을 cache 수명 동안 붙잡는다.
                 session.execute(
                     insert(WeatherValueRow.__table__).execution_options(  # type: ignore[arg-type]
-                        weather_fact_copy=True, weather_fact_copy_rows=copy_rows,
+                        weather_fact_copy=True,
                     ),
                     chunk[0],
+                    execution_options={"weather_fact_copy_rows": copy_rows},
                 )
                 continue
             session.execute(

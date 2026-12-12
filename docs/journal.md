@@ -32,6 +32,12 @@
   - 포인터 upsert는 배열 10개 대신 JSON 문자열 하나(`json_array_elements`). 로컬 1,000행: 클라이언트 CPU 9.8 → 2.8 ms,
     문장 14.7 → 6.5 ms.
   - `WeatherValue.identity_key`도 같은 정규 JSON 지름길(값은 기본키라 bytes 같음, 시험).
+  - 운영에서 오는 입력(KST·UTC·분 단위 offset)에서는 semantic digest가 이전과 bytes 같다(리뷰 차분 fuzz). 초 단위
+    UTC offset을 가진 시각만 다르다: 이전 경로는 pydantic JSON이 offset의 초를 버린 문자열을 다시 해석해 다른 순간이
+    됐고, 새 경로는 시각 객체에서 바로 UTC로 바꿔 실제 순간을 쓴다 — 새 값이 맞다(운영 데이터에는 없다).
+  - 리뷰 반영: UTC 문자열 기억 key에 `utcoffset()`을 더했다(같은 tzinfo의 DST fold=0/1은 `==`·hash가 같아 다른
+    순간이 같은 결과를 받았다). COPY 행 묶음은 문장이 아니라 실행마다의 option으로 넘긴다(문장에 실으면 compiled
+    cache가 첫 묶음 1,000행을 붙잡았다). None payload는 이전처럼 JSON `null`로 감싼다(열은 NOT NULL).
   - 원천 payload·source key를 격자 응답마다 한 번만 만든다(전에는 행 JSON 변환 3번·hash 2번).
   - sync run lease 갱신은 15초에 한 번(전에는 격자·chunk마다 transaction 하나, run 한 번에 약 900번).
   - 외부 provider `redact_secrets`: key·token·password·secret 힌트와 `=`/`:`가 없는 문자열은 정규식을 건너뛴다(결과 같음,
@@ -39,7 +45,7 @@
 - 운영 기대(거친 어림): KMA 격자 run worker CPU −25~30%(로컬 명령어 −29.6%, 운영 표본에서 손댄 함수가 worker busy의
   약 45%). KMA 격자 run이 worker run-초의 약 절반이라 code server 컨테이너 CPU로는 약 −10~15%(1코어의 116~126% →
   약 100~110%). 호스트가 4코어 포화(busy 95%)라 같은 CPU 일이 줄면 단기예보 publish 벽시계도 줄 것이다 —
-  배포 뒤 publish_ms(2,647초 기준)·cAdvisor로 확인한다.
+  배포 뒤 2026-12-12 이후 run(이 PR 전 단기예보 run 약 3,300초)과 cAdvisor로 비교한다.
 - 남은 큰 몫(후속): python-kma-api `_forecast_item`(운영 단기예보 worker busy 11%, 그중 행마다 `strptime` 두 번이 약
   4~5% — 라이브러리에서 고친다, ADR-004), bind의 원천 재정규화(증명 계약), `WeatherValue` 생성 검증, artifact point JSON.
   capture 검증의 semantic digest를 bind 값 tuple 비교로 바꾸면 worker busy 약 4%를 더 줄일 수 있으나 증명 경로라 두었다.

@@ -1,9 +1,11 @@
 ## 2026-12-12 — weather code server Python CPU(W8), PR 리뷰 대기
 
 - `W-CODE-SERVER-CPU-DEPLOY-20261212`: code server 이미지 배포만(migration 없음). 배포 뒤 확인: 다음
-  `kma_short_forecast_job`·`kma_ultra_short_forecast_job`의 publish_ms·fetch_ms(기준 단기예보 publish 2,647초·fetch
-  1,086초), cAdvisor의 weather code server CPU(기준 1코어의 116~126%), `pg_stat_statements`의 포인터 upsert
-  (`INSERT INTO weather_current_values … json_array_elements`) 평균이 옛 `unnest` 문장보다 늘지 않는지.
+  `kma_short_forecast_job`·`kma_ultra_short_forecast_job`의 publish_ms·fetch_ms, cAdvisor의 weather code server CPU
+  (기준 1코어의 116~126%), 포인터 upsert(`INSERT INTO weather_current_values … json_array_elements`) 평균이 옛
+  `unnest` 문장보다 늘지 않는지. 기준 run은 **2026-12-12 이후** 것만 쓴다 — 이 PR 전에 이미 단기예보 run이 약
+  3,300초로 줄었다(그 전 publish 2,647초·fetch 1,086초는 비교 기준이 아니다). `pg_stat_statements`는 weather DB가
+  아니라 공용 인스턴스의 `kor_travel_geo` DB, `x_extension` schema에 있다(`dbid`로 weather DB 문장을 거른다).
 - `W-KMA-SDK-DATETIME-CACHE-20261212`(후속, python-kma-api): SDK `_forecast_item`이 행마다 `parse_kma_datetime`
   (`strptime`)을 두 번 부른다. 운영 초단기예보 run 표본에서 SDK 해석이 busy의 약 8%, 그중 `strptime` 약 4%다.
   weather에서 다시 구현하지 않고(ADR-004) 라이브러리에서 결과를 기억하게 고친 뒤 핀을 올린다.
