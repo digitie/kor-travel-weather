@@ -22,7 +22,8 @@ attempt 하나의 update는 claim(``owner_epochs``) → 예상 chunk(``plan_refe
   36%였다).
 
 배포: 한 transaction이다. 생성 열 추가가 ``weather_export_attempts``를 다시 쓴다(ACCESS EXCLUSIVE —
-표 크기만큼 걸린다. 운영 약 1.1 GB heap·175만 행, 로컬 PG 18 같은 행 수 11.5초·WAL 1.0 GB). 그동안 attempt를
+표 크기만큼 걸린다. 운영 약 1.1 GB heap·175만 행, 로컬 PG 18 같은 행 수 11.5초·WAL 1.0 GB).
+그동안 attempt를
 읽고 쓰는 collector·publisher·export 읽기가 기다리므로 instigator를 멈춘 창에서 돌린다. 잠금을
 10초 안에 못 잡으면 실패하고 다시 migrate한다(아무것도 바뀌지 않는다). 옛 코드는 지운
 ``plan_reference_count``를 읽으므로 앱과 함께 배포한다.
