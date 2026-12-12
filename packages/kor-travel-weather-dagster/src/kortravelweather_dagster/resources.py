@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING, Any
 
@@ -97,6 +98,7 @@ def _current_step_key() -> str | None:
 class WeatherRepositoryResource(ConfigurableResource):
     database_url: str = ""
 
+    @contextmanager
     def yield_for_execution(
         self, context: InitResourceContext
     ) -> Generator[WeatherRepositoryResource, None, None]:

@@ -50,7 +50,7 @@ def _diagnostics(detail: RunDetail | None) -> tuple[dict[str, Any], str | None, 
     run_failure = detail.run_failure or {} if detail else {}
     error = step.get("error") or run_failure.get("error") or {}
     # Keep stack frames only in memory and never persist exception messages.
-    stack = []
+    stack: list[str] = []
     sqlstate = ""
     cause = error
     while isinstance(cause, dict) and cause:

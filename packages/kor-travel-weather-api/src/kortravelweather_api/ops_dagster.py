@@ -86,6 +86,8 @@ class WeatherDagsterGraphQL:
         if operation == "KtOpsRunsUpdatedSince":
             args["filter"] = {**args["filter"], "tags": [_REPOSITORY_TAG]}
         else:
+            if not isinstance(run_id, str) or not run_id:
+                raise ValueError("Dagster runId가 필요합니다.")
             args["filter"] = {"runIds": [run_id], "tags": [_REPOSITORY_TAG]}
         try:
             response = await bounded_request(
@@ -115,6 +117,7 @@ class WeatherDagsterGraphQL:
                 for run in result.get("results") or []
             ]
             return data
+        assert isinstance(run_id, str)
         if len(runs) != 1 or runs[0].get("runId") != run_id:
             # Discard unowned logs before Common can emit them. A deleted open run should
             # not prevent unrelated runs from progressing in the same polling cycle.
