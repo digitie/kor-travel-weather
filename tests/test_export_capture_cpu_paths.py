@@ -135,3 +135,25 @@ def test_identity_key_bytes_match_the_json_encoder(location_id, revision):
     if revision is None:
         value = value.model_copy(update={"source_record_key": None})
     assert value.identity_key(revision) == expected
+
+
+_LEGACY_SECRET = (
+    r"(?i)(api[_-]?key|access[_-]?key|service[_-]?key|auth[_-]?key|access[_-]?token|token|password"
+    r"|secret|key)(=|:)([^&\s,;]+)"
+)
+
+
+@pytest.mark.parametrize("text", [
+    "", "2026-12-12 03:00:00", "clear sky", "https://x.test/a?appid=1&apiKey=SEKRET&q=1",
+    "token:abc def", "PASSWORD=hunter2;x", "ſecret=long-s", "Key=kelvin", "apı_key=dotless",
+    "Bearer abc", "key", "monkey=banana", "nokey here", "access-token: t1, other",
+])
+def test_redact_prefilter_keeps_the_regex_result(text):
+    import re
+
+    from kortravelweather.providers.base import redact_secrets
+
+    assert redact_secrets(text) == re.sub(_LEGACY_SECRET, r"\1\2[REDACTED]", text)
+    assert redact_secrets({"nested": [text], "appid": text}) == {
+        "nested": [re.sub(_LEGACY_SECRET, r"\1\2[REDACTED]", text)], "appid": "[REDACTED]",
+    }
