@@ -14,6 +14,8 @@ from kortravelcommon.ops.live import LIVE_SUBPROTOCOL
 from kortravelcommon.ops.ticket import issue_ticket
 from kortravelweather_api import ops_live
 from kortravelweather_api.app import create_app
+from kortravelweather_api.ops_actions import ACTION_SPECS
+from kortravelweather_api.ops_rest import CAPABILITIES
 from pydantic import SecretStr, ValidationError
 from sqlalchemy import text
 from starlette.testclient import WebSocketDenialResponse
@@ -118,7 +120,8 @@ def test_disabled_live_and_token_required_even_in_development(
         assert forbidden.json()["request_id"] == forbidden.headers["x-request-id"]
         enabled = client.get(f"{OPS}/capabilities", headers=AUTH)
         assert enabled.json()["data"] == {
-            "ops_contract": 1, "capabilities": [], "topics": [], "actions": [],
+            "ops_contract": 1, "capabilities": list(CAPABILITIES), "topics": [],
+            "actions": list(ACTION_SPECS),
         }
         assert client.get(f"{OPS}/live/events", headers=AUTH).json()["code"] == "NOT_FOUND"
         with pytest.raises(WebSocketDenialResponse) as denied, _connect(client, _ticket()):
@@ -149,15 +152,19 @@ def test_origin_ticket_binding_and_nonce_across_replicas(live_settings, reposito
             (ticket, OTHER_ORIGIN, 4401),
             (_ticket(audience="geo-ops-live"), ORIGIN, 4401),
             (_ticket(timestamp=int(time.time()) - 90), ORIGIN, 4408),
-            (_ticket(scopes=("ops:read",)), ORIGIN, 4403),
+            (_ticket(scopes=()), ORIGIN, 4403),
         ):
             with _connect(client, bad_ticket, origin) as ws:
                 with pytest.raises(WebSocketDisconnect) as closed:
                     ws.receive_json()
                 assert closed.value.code == code
+        with _connect(client, _ticket(scopes=("ops:read",))) as ws:
+            assert ws.receive_json()["topics_allowed"] == ["action", "failure.signature"]
         with _connect(client, ticket) as ws:
             assert ws.accepted_subprotocol == LIVE_SUBPROTOCOL
-            assert ws.receive_json()["topics_allowed"] == ["log.tail"]
+            assert ws.receive_json()["topics_allowed"] == [
+                "action", "failure.signature", "log.tail",
+            ]
         with _connect(replica, ticket) as ws:
             with pytest.raises(WebSocketDisconnect) as replay:
                 ws.receive_json()
@@ -179,7 +186,8 @@ def test_telemetry_commit_stream_reconnect_then_poll(live_settings, repository: 
     with TestClient(create_app(settings, repository)) as client:
         capabilities = client.get(f"{OPS}/capabilities", headers=AUTH)
         assert capabilities.json()["data"] == {
-            "ops_contract": 1, "capabilities": ["live"], "topics": ["log.tail"], "actions": [],
+            "ops_contract": 1, "capabilities": [*CAPABILITIES, "live"],
+            "topics": ["failure.signature", "action", "log.tail"], "actions": list(ACTION_SPECS),
         }
         assert capabilities.headers["cache-control"] == "no-store"
         assert client.post(f"{OPS}/live/ticket", headers=AUTH).status_code == 404

@@ -15,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse, Response
 from kortravelcommon.ops.context import bind_call_context
+from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.concurrency import run_in_threadpool
@@ -47,8 +48,10 @@ from kortravelweather.sync_freshness import scheduled_datasets
 from . import __version__
 from .auth import SERVICE_READ_TOKEN_HEADER
 from .db_errors import driver_error_name, is_connection_loss, sqlstate
+from .ops_actions import ACTION_SPECS
 from .ops_bridge import ops_bridge_lifespan
 from .ops_live import OPS_PREFIX, OpsHttpError, install_ops_live, ops_problem
+from .ops_rest import CAPABILITIES, install_ops_rest
 from .ops_telemetry import WeatherApiOps
 from .prewarm import ApiPrewarm, PrewarmState, ReadinessOut, RequestActivity, stop_prewarm
 from .read_limits import (
@@ -247,6 +250,7 @@ def create_app(
             async with (
                 ops.lifespan(),
                 live.lifespan(),
+                rest.lifespan(),
                 ops_bridge_lifespan(runtime_settings, enabled=bridge_enabled),
             ):
                 yield
@@ -306,7 +310,9 @@ def create_app(
     )
 
     ops.install(api)
-    live = install_ops_live(api, runtime_settings)
+    live = install_ops_live(
+        api, runtime_settings, rest_capabilities=CAPABILITIES, actions=tuple(ACTION_SPECS),
+    )
 
     @api.exception_handler(Exception)
     async def unexpected_error(request: Request, exc: Exception) -> JSONResponse:
@@ -319,12 +325,18 @@ def create_app(
         response.headers["x-request-id"] = rid
         return response
 
+    @api.exception_handler(DagsterUnavailable)
+    async def dagster_unavailable(request: Request, _exc: DagsterUnavailable) -> JSONResponse:
+        return ops_problem(
+            request, OpsHttpError(503, "DAGSTER_UNAVAILABLE", "Dagster unavailable"),
+        )
+
     @api.exception_handler(PublicReadTimeout)
     @api.exception_handler(PublicReadBusy)
     @api.exception_handler(SQLAlchemyError)
     async def public_read_error(request: Request, exc: Exception) -> JSONResponse:
-        if request.url.path == f"{OPS_PREFIX}/live/events" and isinstance(exc, SQLAlchemyError):
-            logger.warning("weather ops polling unavailable type=%s", type(exc).__name__)
+        if request.url.path.startswith(f"{OPS_PREFIX}/") and isinstance(exc, SQLAlchemyError):
+            logger.warning("weather ops database unavailable type=%s", type(exc).__name__)
             return ops_problem(request, OpsHttpError(503, "UNAVAILABLE", "Service Unavailable"))
         if not request.url.path.startswith("/v1/weather/"):
             raise exc
@@ -370,6 +382,12 @@ def create_app(
 
     @api.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        if request.url.path.startswith(f"{OPS_PREFIX}/"):
+            action = request.url.path.startswith(f"{OPS_PREFIX}/actions")
+            return ops_problem(request, OpsHttpError(
+                422, "VALIDATION_ERROR", "Request validation failed",
+                result="rejected" if action else None,
+            ))
         return _problem(
             request,
             422,
@@ -512,6 +530,7 @@ def create_app(
     api.include_router(service_export_router)
     api.include_router(service_weather_router)
     api.include_router(alert_event_router)
+    rest = install_ops_rest(api, runtime_settings)
 
     def custom_openapi() -> dict[str, object]:
         if api.openapi_schema:
@@ -563,6 +582,14 @@ def create_app(
                 if path.startswith(f"{OPS_PREFIX}/"):
                     operation["security"] = [{"AdminToken": []}]
                     descriptions = {"403": "Admin authentication required"}
+                    if path != f"{OPS_PREFIX}/capabilities":
+                        descriptions |= {
+                            "404": "Requested resource unavailable or not found",
+                            "422": "Invalid request",
+                            "503": "Operations source unavailable",
+                        }
+                    if path.startswith(f"{OPS_PREFIX}/actions"):
+                        descriptions["409"] = "Action blocked or idempotency conflict"
                     if path == f"{OPS_PREFIX}/live/events":
                         descriptions |= {
                             "404": "Live transport is disabled",

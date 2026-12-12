@@ -1849,8 +1849,10 @@ class WeatherRepository:
     def __init__(
         self, database_url: str, *, export_status_enabled: bool = False,
         application_name: str | None = None,
+        ops_sync_events: bool = False,
     ) -> None:
         self.orchestrator_run_id: str | None = None
+        self._ops_sync_events = ops_sync_events
         self.export_status_enabled = export_status_enabled
         if not database_url.startswith(("postgresql://", "postgresql+psycopg://")):
             raise ValueError("WeatherRepository는 PostgreSQL DSN만 지원합니다.")
@@ -6634,6 +6636,22 @@ class WeatherRepository:
                 raise KeyError(run_id)
             if transitioned:
                 self._project_export_terminal(session, row)
+                if self._ops_sync_events:
+                    # Fact batches committed separately. Publish only the terminal sync transition.
+                    from .ops_console import SYNC_CONSOLE_TOPIC
+
+                    session.execute(
+                        text("""SELECT ops_console.emit_event(
+                            :topic, :run_id, 'sync.finished', CAST(:payload AS jsonb), :dedupe
+                        )"""),
+                        {"topic": SYNC_CONSOLE_TOPIC, "run_id": run_id,
+                         "dedupe": f"weather:sync.finished:{run_id}",
+                         "payload": json.dumps({
+                             "sync_run_id": run_id, "run_id": row.orchestrator_run_id,
+                             "provider": row.provider, "dataset_key": row.dataset_key,
+                             "status": row.status, "values_loaded": row.values_loaded,
+                         })},
+                    )
             # Conditional UPDATE is the ownership/CAS boundary. If another
             # worker reconciled this run first, return its terminal row intact.
             finished = self._sync_model(row)

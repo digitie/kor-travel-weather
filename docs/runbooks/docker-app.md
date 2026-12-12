@@ -147,3 +147,25 @@ immutable facts를 삭제하거나 부분 publish하지 않는다. MVP는 durabl
 - 브리지·경보를 중단하려면 먼저 API와 code-server의 해당 옵션을 끄고 재생성한다. 새 표까지
   제거해야 한다면 `alembic downgrade 0059_ops_console_ledger`를 실행한다. 이 downgrade는
   0060의 run 요약·실패·전달 기록을 삭제한다.
+
+## 운영 콘솔 REST와 동작 (PR⑤)
+
+- PR①~④ 및 `0060_ops_console_bridge` 적용 후 API와 Dagster code-server/worker 이미지를
+  함께 갱신한다. 새 migration은 없다. Common Python은 `0.1.0.dev8`을 유지한다.
+- 기존 서버 측 관리자 token(`KOR_TRAVEL_WEATHER_ADMIN_TOKEN`)과 내부
+  `KOR_TRAVEL_WEATHER_OPS_DAGSTER_ORIGIN`을 사용한다. Run 제출은 기존 native
+  `launchIdempotentRun`을 제공하는 Dagster webserver가 필요하다. 새 REST cursor와 요청 지문은
+  관리자 token에서 각각 파생하므로 token을 교체하기 전 진행 중인 동작을 정리한다.
+- 서버 측 token으로 `GET /v1/ops/capabilities`, `/v1/ops/dagster/catalog`,
+  `/v1/ops/datasets`를 확인한다. 카탈로그는 Weather 코드 위치·저장소만 포함한다. 조회 원천이
+  응답하지 않으면 envelope의 `meta.sources`를 확인한다. Freshness는 반영 행 수가 있는
+  완료 기록을 근거로 삼고 부분 수집과 건너뜀을 표시한다.
+- 상태 변경은 `POST /v1/ops/actions`에 UUID `Idempotency-Key`를 보낸다. 같은 사용자 동작은
+  같은 키를 재사용한다. `unknown`은 상태 조회 후 recover로 확인한다. Dagster에서 결과를
+  확인할 수 없는 취소·스케줄/센서 동작은 자동으로 재전송하지 않는다. 확인 사유는 감사에
+  가려서 저장한다.
+- 수집 건별 종료 topic `x.weather.sync`는 기존 브리지 옵션을 켠 code-server/worker에서
+  사용한다. 상태 transition마다 한 건이며 fact COPY·partition·보존 경로에는 연결하지 않는다.
+  WS에서 받으려면 API의 브리지와 실시간 채널도 켜야 한다.
+- 기존 Next Dagster 경로에서 공용 REST로 전환하는 작업은 PR⑥에서 한다. 이 단계의 확인은
+  격리 환경에서 수행한다. 되돌릴 때는 이전 API와 code-server/worker 이미지로 재생성한다.
