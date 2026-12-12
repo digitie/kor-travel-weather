@@ -1905,6 +1905,11 @@ class WeatherRepository:
                 start=today - timedelta(days=SCHEMA_PARTITION_PAST_DAYS),
                 end=today + timedelta(days=SCHEMA_PARTITION_FUTURE_DAYS),
             )
+        # 공용 운영 콘솔 원장·저장 표(alembic 0059와 같은 현재 DDL). import는 여기서 — 이 모듈을
+        # 읽는 모든 프로세스가 DDL 상수를 들고 다닐 이유가 없다.
+        from .ops_console import ensure_ops_console_schema
+
+        ensure_ops_console_schema(self.engine)
 
     def _location_model(self, row: WeatherLocationRow) -> WeatherLocation:
         return WeatherLocation(
