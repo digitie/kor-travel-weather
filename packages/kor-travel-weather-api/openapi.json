@@ -2713,10 +2713,1949 @@
           }
         }
       }
+    },
+    "/v1/ops/overview": {
+      "get": {
+        "summary": "Overview",
+        "operationId": "overview_v1_ops_overview_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_OpsOverview_"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requested resource unavailable or not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Operations source unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminToken": []
+          }
+        ]
+      }
+    },
+    "/v1/ops/dagster/catalog": {
+      "get": {
+        "summary": "Catalog",
+        "operationId": "catalog_v1_ops_dagster_catalog_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_OpsCatalog_"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requested resource unavailable or not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Operations source unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminToken": []
+          }
+        ]
+      }
+    },
+    "/v1/ops/dagster/jobs/{job_key}": {
+      "get": {
+        "summary": "Job Detail",
+        "operationId": "job_detail_v1_ops_dagster_jobs__job_key__get",
+        "parameters": [
+          {
+            "name": "job_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_OpsJobDetail_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requested resource unavailable or not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Operations source unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminToken": []
+          }
+        ]
+      }
+    },
+    "/v1/ops/dagster/schedules": {
+      "get": {
+        "summary": "Schedules",
+        "operationId": "schedules_v1_ops_dagster_schedules_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_OpsSchedules_"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requested resource unavailable or not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Operations source unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminToken": []
+          }
+        ]
+      }
+    },
+    "/v1/ops/datasets": {
+      "get": {
+        "summary": "Dataset List",
+        "operationId": "dataset_list_v1_ops_datasets_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_OpsDatasets_"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requested resource unavailable or not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Operations source unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminToken": []
+          }
+        ]
+      }
+    },
+    "/v1/ops/dagster/runs": {
+      "get": {
+        "summary": "Runs",
+        "operationId": "runs_v1_ops_dagster_runs_get",
+        "parameters": [
+          {
+            "name": "job_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Job Key"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "signature",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Signature"
+            }
+          },
+          {
+            "name": "started_from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Started From"
+            }
+          },
+          {
+            "name": "started_to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Started To"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Page Size"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 2048
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_OpsRuns_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requested resource unavailable or not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Operations source unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminToken": []
+          }
+        ]
+      }
+    },
+    "/v1/ops/dagster/runs/{run_id}": {
+      "get": {
+        "summary": "Detail",
+        "operationId": "detail_v1_ops_dagster_runs__run_id__get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_OpsRunDetail_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requested resource unavailable or not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Operations source unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminToken": []
+          }
+        ]
+      }
+    },
+    "/v1/ops/dagster/runs/{run_id}/events": {
+      "get": {
+        "summary": "Events",
+        "operationId": "events_v1_ops_dagster_runs__run_id__events_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Page Size"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 2048
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "step_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 256
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Step Key"
+            }
+          },
+          {
+            "name": "min_level",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "DEBUG",
+                    "INFO",
+                    "WARNING",
+                    "ERROR",
+                    "CRITICAL"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Min Level"
+            }
+          },
+          {
+            "name": "errors_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Errors Only"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_OpsRunEvents_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requested resource unavailable or not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Operations source unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminToken": []
+          }
+        ]
+      }
+    },
+    "/v1/ops/dagster/runs/{run_id}/stall": {
+      "get": {
+        "summary": "Stall",
+        "operationId": "stall_v1_ops_dagster_runs__run_id__stall_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Stall V1 Ops Dagster Runs  Run Id  Stall Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requested resource unavailable or not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Operations source unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminToken": []
+          }
+        ]
+      }
+    },
+    "/v1/ops/failures": {
+      "get": {
+        "summary": "Failures",
+        "operationId": "failures_v1_ops_failures_get",
+        "parameters": [
+          {
+            "name": "include_canceled",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Include Canceled"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Page Size"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "open",
+                    "acked",
+                    "muted",
+                    "resolved"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 2048
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_OpsFailures_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requested resource unavailable or not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Operations source unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminToken": []
+          }
+        ]
+      }
+    },
+    "/v1/ops/failures/{signature}": {
+      "get": {
+        "summary": "Failure Detail",
+        "operationId": "failure_detail_v1_ops_failures__signature__get",
+        "parameters": [
+          {
+            "name": "signature",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Signature"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_OpsFailureDetail_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requested resource unavailable or not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Operations source unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminToken": []
+          }
+        ]
+      }
+    },
+    "/v1/ops/calls/outbound": {
+      "get": {
+        "summary": "Outbound",
+        "operationId": "outbound_v1_ops_calls_outbound_get",
+        "parameters": [
+          {
+            "name": "hours",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 168,
+              "minimum": 1,
+              "default": 24,
+              "title": "Hours"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_ObservationItems_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requested resource unavailable or not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Operations source unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminToken": []
+          }
+        ]
+      }
+    },
+    "/v1/ops/calls/inbound": {
+      "get": {
+        "summary": "Inbound",
+        "operationId": "inbound_v1_ops_calls_inbound_get",
+        "parameters": [
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Page Size"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 2048
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_ObservationItems_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requested resource unavailable or not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Operations source unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminToken": []
+          }
+        ]
+      }
+    },
+    "/v1/ops/calls/{call_id}": {
+      "get": {
+        "summary": "Call Detail",
+        "operationId": "call_detail_v1_ops_calls__call_id__get",
+        "parameters": [
+          {
+            "name": "call_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Call Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_dict_str__Any__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requested resource unavailable or not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Operations source unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminToken": []
+          }
+        ]
+      }
+    },
+    "/v1/ops/dependencies": {
+      "get": {
+        "summary": "Dependencies",
+        "operationId": "dependencies_v1_ops_dependencies_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_ObservationItems_"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requested resource unavailable or not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Operations source unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminToken": []
+          }
+        ]
+      }
+    },
+    "/v1/ops/logs": {
+      "get": {
+        "summary": "Logs",
+        "operationId": "logs_v1_ops_logs_get",
+        "parameters": [
+          {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "system",
+                "run",
+                "audit",
+                "request"
+              ],
+              "type": "string",
+              "default": "system",
+              "title": "Source"
+            }
+          },
+          {
+            "name": "min_level",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "DEBUG",
+                    "INFO",
+                    "WARNING",
+                    "ERROR",
+                    "CRITICAL"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Min Level"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "name": "run_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Page Size"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 2048
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_ObservationItems_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requested resource unavailable or not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Operations source unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminToken": []
+          }
+        ]
+      }
+    },
+    "/v1/ops/timeline/{request_id}": {
+      "get": {
+        "summary": "Timeline",
+        "operationId": "timeline_v1_ops_timeline__request_id__get",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_ObservationItems_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requested resource unavailable or not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Operations source unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminToken": []
+          }
+        ]
+      }
+    },
+    "/v1/ops/actions": {
+      "post": {
+        "summary": "Post Action",
+        "operationId": "post_action_v1_ops_actions_post",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WeatherActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_ActionOutcome_"
+                }
+              }
+            }
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_ActionOutcome_"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requested resource unavailable or not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Operations source unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Action blocked or idempotency conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminToken": []
+          }
+        ]
+      }
+    },
+    "/v1/ops/actions/{action_id}": {
+      "get": {
+        "summary": "Get Action",
+        "operationId": "get_action_v1_ops_actions__action_id__get",
+        "parameters": [
+          {
+            "name": "action_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Action Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_ActionOutcome_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requested resource unavailable or not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Operations source unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Action blocked or idempotency conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminToken": []
+          }
+        ]
+      }
+    },
+    "/v1/ops/actions/{action_id}/recover": {
+      "post": {
+        "summary": "Recover Action",
+        "operationId": "recover_action_v1_ops_actions__action_id__recover_post",
+        "parameters": [
+          {
+            "name": "action_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Action Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RecoveryConfirmation"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Confirmation"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_ActionOutcome_"
+                }
+              }
+            }
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_ActionOutcome_"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requested resource unavailable or not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Operations source unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Action blocked or idempotency conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminToken": []
+          }
+        ]
+      }
     }
   },
   "components": {
     "schemas": {
+      "ActionOutcome": {
+        "properties": {
+          "action_id": {
+            "type": "string",
+            "title": "Action Id"
+          },
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "target": {
+            "$ref": "#/components/schemas/ActionTarget"
+          },
+          "result": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "unchanged",
+              "blocked",
+              "unknown",
+              "rejected"
+            ],
+            "title": "Result"
+          },
+          "effect": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effect"
+          },
+          "reason_code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason Code"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action_id",
+          "action",
+          "target",
+          "result"
+        ],
+        "title": "ActionOutcome",
+        "description": "동작 응답 `data`. problem+json(409·422·403)은 `OpsProblem`의 `result`·`action_id`."
+      },
+      "ActionTarget": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "id"
+        ],
+        "title": "ActionTarget"
+      },
       "AddressRefreshSummary": {
         "properties": {
           "total": {
@@ -2928,6 +4867,66 @@
           "events"
         ],
         "title": "AlertEventsOut"
+      },
+      "AllowedAction": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "tier": {
+            "type": "integer",
+            "enum": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "title": "Tier"
+          },
+          "disabled_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disabled Reason"
+          },
+          "confirm_phrase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirm Phrase"
+          },
+          "label_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label Key"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action",
+          "tier"
+        ],
+        "title": "AllowedAction",
+        "description": "서버가 판정한 가능한 동작. `disabled_reason`이 있으면 보이되 비활성."
       },
       "BundleMeta": {
         "properties": {
@@ -4362,6 +6361,23 @@
         ],
         "title": "DetailStatusResponse"
       },
+      "Envelope_ActionOutcome_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ActionOutcome"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/OpsMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[ActionOutcome]"
+      },
       "Envelope_AddressRefreshSummary_": {
         "properties": {
           "data": {
@@ -4447,6 +6463,193 @@
         ],
         "title": "Envelope[LocationOut]"
       },
+      "Envelope_ObservationItems_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ObservationItems"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/OpsMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[ObservationItems]"
+      },
+      "Envelope_OpsCatalog_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/OpsCatalog"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/OpsMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[OpsCatalog]"
+      },
+      "Envelope_OpsDatasets_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/OpsDatasets"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/OpsMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[OpsDatasets]"
+      },
+      "Envelope_OpsFailureDetail_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/OpsFailureDetail"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/OpsMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[OpsFailureDetail]"
+      },
+      "Envelope_OpsFailures_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/OpsFailures"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/OpsMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[OpsFailures]"
+      },
+      "Envelope_OpsJobDetail_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/OpsJobDetail"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/OpsMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[OpsJobDetail]"
+      },
+      "Envelope_OpsOverview_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/OpsOverview"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/OpsMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[OpsOverview]"
+      },
+      "Envelope_OpsRunDetail_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/OpsRunDetail"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/OpsMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[OpsRunDetail]"
+      },
+      "Envelope_OpsRunEvents_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/OpsRunEvents"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/OpsMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[OpsRunEvents]"
+      },
+      "Envelope_OpsRuns_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/OpsRuns"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/OpsMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[OpsRuns]"
+      },
+      "Envelope_OpsSchedules_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/OpsSchedules"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/OpsMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[OpsSchedules]"
+      },
       "Envelope_ProviderCredentialOut_": {
         "properties": {
           "data": {
@@ -4497,6 +6700,25 @@
           "meta"
         ],
         "title": "Envelope[ResolvedWeatherOut]"
+      },
+      "Envelope_dict_str__Any__": {
+        "properties": {
+          "data": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Data"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/OpsMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[dict[str, Any]]"
       },
       "Envelope_list_LocationOut__": {
         "properties": {
@@ -6079,6 +8301,647 @@
         ],
         "title": "NearbyOut"
       },
+      "ObservationItems": {
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "ObservationItems"
+      },
+      "OpsAction": {
+        "properties": {
+          "action_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action Id",
+            "description": "자기 동작일 때만(남의 키는 숨김)"
+          },
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "target_kind": {
+            "type": "string",
+            "title": "Target Kind"
+          },
+          "target_id": {
+            "type": "string",
+            "title": "Target Id"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          },
+          "actor": {
+            "type": "string",
+            "title": "Actor"
+          },
+          "at": {
+            "type": "string",
+            "title": "At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action",
+          "target_kind",
+          "target_id",
+          "result",
+          "actor",
+          "at"
+        ],
+        "title": "OpsAction"
+      },
+      "OpsCatalog": {
+        "properties": {
+          "locations": {
+            "items": {
+              "$ref": "#/components/schemas/OpsCatalogLocation"
+            },
+            "type": "array",
+            "title": "Locations"
+          },
+          "dagster_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dagster Url"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "locations"
+        ],
+        "title": "OpsCatalog"
+      },
+      "OpsCatalogJob": {
+        "properties": {
+          "job_key": {
+            "type": "string",
+            "title": "Job Key"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "last_runs": {
+            "items": {
+              "$ref": "#/components/schemas/OpsRunItem"
+            },
+            "type": "array",
+            "title": "Last Runs"
+          },
+          "stats_7d": {
+            "$ref": "#/components/schemas/OpsJobStats"
+          },
+          "next_run_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Run At"
+          },
+          "schedule_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Schedule Names"
+          },
+          "open_signatures": {
+            "type": "integer",
+            "title": "Open Signatures"
+          },
+          "allowed_actions": {
+            "items": {
+              "$ref": "#/components/schemas/AllowedAction"
+            },
+            "type": "array",
+            "title": "Allowed Actions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "job_key",
+          "name",
+          "last_runs",
+          "stats_7d",
+          "schedule_names",
+          "open_signatures"
+        ],
+        "title": "OpsCatalogJob"
+      },
+      "OpsCatalogLocation": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "load_status": {
+            "type": "string",
+            "title": "Load Status"
+          },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/OpsCatalogJob"
+            },
+            "type": "array",
+            "title": "Jobs"
+          },
+          "schedule_count": {
+            "type": "integer",
+            "title": "Schedule Count"
+          },
+          "sensor_count": {
+            "type": "integer",
+            "title": "Sensor Count"
+          },
+          "asset_count": {
+            "type": "integer",
+            "title": "Asset Count"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "load_status",
+          "jobs",
+          "schedule_count",
+          "sensor_count",
+          "asset_count"
+        ],
+        "title": "OpsCatalogLocation"
+      },
+      "OpsDataset": {
+        "properties": {
+          "dataset_key": {
+            "type": "string",
+            "title": "Dataset Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "fresh",
+              "due",
+              "stale",
+              "failing",
+              "unknown"
+            ],
+            "title": "State"
+          },
+          "flags": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "type": "object",
+            "title": "Flags"
+          },
+          "policy": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Policy"
+          },
+          "actual": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Actual"
+          },
+          "consecutive_failures": {
+            "type": "integer",
+            "title": "Consecutive Failures",
+            "default": 0
+          },
+          "allowed_actions": {
+            "items": {
+              "$ref": "#/components/schemas/AllowedAction"
+            },
+            "type": "array",
+            "title": "Allowed Actions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "dataset_key",
+          "label",
+          "state",
+          "flags",
+          "policy",
+          "actual"
+        ],
+        "title": "OpsDataset"
+      },
+      "OpsDatasets": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OpsDataset"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "OpsDatasets"
+      },
+      "OpsFailureDetail": {
+        "properties": {
+          "signature": {
+            "$ref": "#/components/schemas/OpsFailureSignature"
+          },
+          "occurrences": {
+            "items": {
+              "$ref": "#/components/schemas/OpsFailureOccurrence"
+            },
+            "type": "array",
+            "title": "Occurrences"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "signature",
+          "occurrences"
+        ],
+        "title": "OpsFailureDetail"
+      },
+      "OpsFailureOccurrence": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "job_key": {
+            "type": "string",
+            "title": "Job Key"
+          },
+          "at": {
+            "type": "string",
+            "title": "At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "job_key",
+          "at"
+        ],
+        "title": "OpsFailureOccurrence"
+      },
+      "OpsFailureSignature": {
+        "properties": {
+          "signature": {
+            "type": "string",
+            "title": "Signature"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "acked",
+              "muted",
+              "resolved"
+            ],
+            "title": "State"
+          },
+          "job_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Job Keys"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "step_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step Key"
+          },
+          "error_class": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Class"
+          },
+          "sqlstate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sqlstate"
+          },
+          "first_seen_at": {
+            "type": "string",
+            "title": "First Seen At"
+          },
+          "last_seen_at": {
+            "type": "string",
+            "title": "Last Seen At"
+          },
+          "count_24h": {
+            "type": "integer",
+            "title": "Count 24H"
+          },
+          "count_total": {
+            "type": "integer",
+            "title": "Count Total"
+          },
+          "last_run_id": {
+            "type": "string",
+            "title": "Last Run Id"
+          },
+          "sample_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Message"
+          },
+          "ack": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ack"
+          },
+          "mute_until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mute Until"
+          },
+          "delivery": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivery"
+          },
+          "allowed_actions": {
+            "items": {
+              "$ref": "#/components/schemas/AllowedAction"
+            },
+            "type": "array",
+            "title": "Allowed Actions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "signature",
+          "state",
+          "job_keys",
+          "first_seen_at",
+          "last_seen_at",
+          "count_24h",
+          "count_total",
+          "last_run_id",
+          "allowed_actions"
+        ],
+        "title": "OpsFailureSignature"
+      },
+      "OpsFailures": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OpsFailureSignature"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "OpsFailures"
+      },
+      "OpsJobDetail": {
+        "properties": {
+          "job": {
+            "$ref": "#/components/schemas/OpsCatalogJob"
+          },
+          "trigger_counts_30d": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Trigger Counts 30D"
+          },
+          "signature_counts_30d": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Signature Counts 30D"
+          },
+          "recent_runs": {
+            "items": {
+              "$ref": "#/components/schemas/OpsRunItem"
+            },
+            "type": "array",
+            "title": "Recent Runs"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "job",
+          "trigger_counts_30d",
+          "signature_counts_30d",
+          "recent_runs"
+        ],
+        "title": "OpsJobDetail"
+      },
+      "OpsJobStats": {
+        "properties": {
+          "runs": {
+            "type": "integer",
+            "title": "Runs"
+          },
+          "success_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Success Rate"
+          },
+          "avg_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Ms"
+          },
+          "p95_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P95 Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "runs"
+        ],
+        "title": "OpsJobStats"
+      },
+      "OpsLogLine": {
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "level": {
+            "type": "string",
+            "title": "Level"
+          },
+          "step_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step Key"
+          },
+          "event_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event Type"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "level",
+          "message"
+        ],
+        "title": "OpsLogLine"
+      },
       "OpsMeta": {
         "properties": {
           "request_id": {
@@ -6157,6 +9020,43 @@
         ],
         "title": "OpsMeta",
         "description": "S1 `meta` + 운영 확장(`generated_at`·`live_cursor`·`ledger_id`·`sources`, 모두 additive).\n\n`live_cursor`는 같은 원장의 `ledger_id`와 짝으로 보관한다(§5.3 — 원장 복원·재생성 감지)."
+      },
+      "OpsOverview": {
+        "properties": {
+          "open_signatures": {
+            "type": "integer",
+            "title": "Open Signatures"
+          },
+          "running_runs": {
+            "type": "integer",
+            "title": "Running Runs"
+          },
+          "stalled_runs": {
+            "type": "integer",
+            "title": "Stalled Runs"
+          },
+          "stale_datasets": {
+            "type": "integer",
+            "title": "Stale Datasets"
+          },
+          "recent_actions": {
+            "items": {
+              "$ref": "#/components/schemas/OpsAction"
+            },
+            "type": "array",
+            "title": "Recent Actions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "open_signatures",
+          "running_runs",
+          "stalled_runs",
+          "stale_datasets",
+          "recent_actions"
+        ],
+        "title": "OpsOverview"
       },
       "OpsProblem": {
         "properties": {
@@ -6240,6 +9140,435 @@
         ],
         "title": "OpsProblem",
         "description": "M3 problem+json + 운영 확장 멤버 `result`·`action_id`(§4.9)."
+      },
+      "OpsRunDetail": {
+        "properties": {
+          "run": {
+            "$ref": "#/components/schemas/OpsRunItem"
+          },
+          "tags": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Tags"
+          },
+          "parent_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Run Id"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/OpsStep"
+            },
+            "type": "array",
+            "title": "Steps"
+          },
+          "signature": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Signature"
+          },
+          "failure_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Reason"
+          },
+          "failure_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Message",
+            "description": "가린 대표 message(ops:logs scope일 때만)"
+          },
+          "same_signature_count_30d": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Same Signature Count 30D"
+          },
+          "allowed_actions": {
+            "items": {
+              "$ref": "#/components/schemas/AllowedAction"
+            },
+            "type": "array",
+            "title": "Allowed Actions"
+          },
+          "weather_sync_runs": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Weather Sync Runs"
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure"
+          },
+          "dagster_run_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dagster Run Url"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run",
+          "tags",
+          "steps",
+          "allowed_actions"
+        ],
+        "title": "OpsRunDetail"
+      },
+      "OpsRunEvents": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OpsLogLine"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "step_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Step Counts",
+            "description": "이 쪽의 step별 줄 수(step 묶음 표시용)"
+          },
+          "error_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Error Counts",
+            "description": "이 쪽의 step별 ERROR 이상 줄 수"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "step_counts",
+          "error_counts"
+        ],
+        "title": "OpsRunEvents"
+      },
+      "OpsRunItem": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "job_key": {
+            "type": "string",
+            "title": "Job Key"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "trigger_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trigger Kind"
+          },
+          "trigger_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trigger Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "job_key",
+          "status"
+        ],
+        "title": "OpsRunItem"
+      },
+      "OpsRuns": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OpsRunItem"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "OpsRuns"
+      },
+      "OpsSchedule": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "schedule",
+              "sensor"
+            ],
+            "title": "Kind"
+          },
+          "job_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Key"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "default_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Status"
+          },
+          "cron": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cron"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timezone"
+          },
+          "flags": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "type": "object",
+            "title": "Flags"
+          },
+          "last_tick": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Tick"
+          },
+          "next_tick_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Tick At"
+          },
+          "allowed_actions": {
+            "items": {
+              "$ref": "#/components/schemas/AllowedAction"
+            },
+            "type": "array",
+            "title": "Allowed Actions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "status",
+          "flags",
+          "allowed_actions"
+        ],
+        "title": "OpsSchedule"
+      },
+      "OpsSchedules": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OpsSchedule"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "OpsSchedules"
+      },
+      "OpsStep": {
+        "properties": {
+          "step_key": {
+            "type": "string",
+            "title": "Step Key"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "attempts": {
+            "type": "integer",
+            "title": "Attempts",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "step_key",
+          "status"
+        ],
+        "title": "OpsStep"
       },
       "Problem": {
         "additionalProperties": false,
@@ -6608,6 +9937,37 @@
           "planned"
         ],
         "title": "ReadinessStepOut"
+      },
+      "RecoveryConfirmation": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "confirm_text": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirm Text"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "RecoveryConfirmation"
       },
       "RegionLocationOut": {
         "properties": {
@@ -7166,6 +10526,58 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "WeatherActionRequest": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "target": {
+            "$ref": "#/components/schemas/ActionTarget"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "confirm_text": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirm Text"
+          },
+          "params": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Params"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action",
+          "target"
+        ],
+        "title": "WeatherActionRequest"
       },
       "WeatherKind": {
         "type": "string",

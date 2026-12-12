@@ -1,0 +1,241 @@
+"""Bounded PostgreSQL snapshots, signed pagination and Weather freshness."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from time import monotonic
+from typing import TYPE_CHECKING, Any, Literal
+
+from kortravelcommon.ops.cursor import CursorCodec, CursorTampered, query_fingerprint
+from kortravelcommon.ops.events import read_live_cursor, read_watermark
+from kortravelcommon.ops.models import OpsMeta, PageMeta, SourceStatus, to_kst_iso
+from kortravelcommon.ops.redaction import redact_url
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from kortravelweather.ops_telemetry import LEDGER
+from kortravelweather.sync_freshness import scheduled_datasets
+
+from .ops_live import OpsHttpError
+from .ops_models import OpsDataset
+from .response import request_id
+
+if TYPE_CHECKING:
+    from fastapi import Request
+    from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+
+    from kortravelweather.settings import WeatherSettings
+
+
+def ops_read_engine(database_url: str) -> AsyncEngine:
+    from sqlalchemy.engine import make_url
+
+    return create_async_engine(
+        make_url(database_url).set(drivername="postgresql+psycopg"),
+        pool_size=3,
+        max_overflow=2,
+        pool_timeout=2,
+        pool_pre_ping=True,
+        hide_parameters=True,
+        connect_args={
+            "connect_timeout": 3,
+            "application_name": "weather-ops-rest",
+            "options": "-c statement_timeout=4500 -c lock_timeout=1000",
+        },
+    )
+
+
+async def rows(
+    conn: AsyncConnection, sql: str, params: Mapping[str, Any] | None = None
+) -> list[dict[str, Any]]:
+    return [dict(row) for row in (await conn.execute(text(sql), params)).mappings()]
+
+
+def instant(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value
+    try:
+        return datetime.fromtimestamp(float(value), UTC)
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
+
+
+def iso(value: Any) -> str | None:
+    parsed = instant(value)
+    return to_kst_iso(parsed) if parsed else None
+
+
+def source(name: str, reason: str | None = None) -> SourceStatus:
+    return SourceStatus(
+        name=name,
+        status="unavailable" if reason else "ok",
+        reason=reason,
+        checked_at=datetime.now(UTC),
+    )
+
+
+class ReadQuery:
+    def __init__(self, request: Request, codec: CursorCodec) -> None:
+        self.codec = codec
+        self.started = monotonic()
+        self.meta = OpsMeta(
+            request_id=request_id(request),
+            duration_ms=0,
+            generated_at=datetime.now(UTC),
+            sources=[],
+        )
+
+    @asynccontextmanager
+    async def snapshot(self, engine: AsyncEngine) -> AsyncIterator[AsyncConnection]:
+        async with engine.connect() as conn:
+            conn = await conn.execution_options(
+                isolation_level="REPEATABLE READ", postgresql_readonly=True
+            )
+            async with conn.begin():
+                _, self.meta.ledger_id = await read_watermark(conn, LEDGER.schema)
+                self.meta.live_cursor = await read_live_cursor(conn, LEDGER.schema)
+                self.add_source("postgres")
+                yield conn
+
+    def add_source(self, name: str, reason: str | None = None) -> None:
+        self.meta.sources = [*(self.meta.sources or ()), source(name, reason)]
+
+    def decode(self, kind: str, filters: Mapping[str, Any], cursor: str | None) -> Any:
+        if cursor is None:
+            return None
+        try:
+            return self.codec.decode(
+                cursor, kind=kind, fingerprint=query_fingerprint(kind, filters)
+            )
+        except CursorTampered as exc:
+            raise OpsHttpError(422, "CURSOR_TAMPERED", "Invalid cursor") from exc
+
+    def page(self, kind: str, filters: Mapping[str, Any], size: int, key: Any) -> None:
+        cursor = (
+            None
+            if key is None
+            else self.codec.encode(
+                kind=kind,
+                fingerprint=query_fingerprint(kind, filters),
+                key=key,
+            )
+        )
+        self.meta.page = PageMeta(page_size=size, next_cursor=cursor)
+
+    def response(self, data: Any) -> dict[str, Any]:
+        self.meta.duration_ms = int((monotonic() - self.started) * 1000)
+        return {"data": data, "meta": self.meta}
+
+
+DATASETS = """
+SELECT key.dataset, attempt.status, attempt.started_at, attempt.finished_at, attempt.values_loaded,
+       updated.finished_at AS updated_at, complete.finished_at AS complete_at,
+       skip.skipped_at, skip.reason, failures.consecutive
+FROM unnest(CAST(:providers AS text[]), CAST(:entries AS text[])) key(provider,dataset)
+LEFT JOIN LATERAL (
+  SELECT status, started_at, finished_at, values_loaded
+  FROM weather_sync_runs
+  WHERE provider=key.provider AND dataset_key=key.dataset
+  ORDER BY started_at DESC, run_id DESC LIMIT 1
+) attempt ON true
+LEFT JOIN LATERAL (
+  SELECT finished_at FROM weather_sync_runs
+  WHERE provider=key.provider AND dataset_key=key.dataset
+    AND status IN ('success','partial') AND finished_at IS NOT NULL AND values_loaded > 0
+    AND started_at > now() - interval '14 days'
+  ORDER BY finished_at DESC LIMIT 1
+) updated ON true
+LEFT JOIN LATERAL (
+  SELECT finished_at FROM weather_sync_runs
+  WHERE provider=key.provider AND dataset_key=key.dataset
+    AND status='success' AND finished_at IS NOT NULL AND values_loaded > 0
+  ORDER BY finished_at DESC LIMIT 1
+) complete ON true
+LEFT JOIN LATERAL (
+  SELECT count(*) AS consecutive FROM (
+    SELECT status, count(*) FILTER (WHERE status NOT IN ('failed','abandoned','canceled'))
+      OVER (ORDER BY started_at DESC,run_id DESC) AS interruptions
+    FROM (
+      SELECT status,started_at,run_id FROM weather_sync_runs
+      WHERE provider=key.provider AND dataset_key=key.dataset AND status<>'running'
+      ORDER BY started_at DESC,run_id DESC LIMIT 25
+    ) recent
+  ) numbered WHERE interruptions=0
+) failures ON true
+LEFT JOIN weather_sync_skips skip ON skip.provider=key.provider AND skip.dataset_key=key.dataset
+"""
+
+
+async def datasets(conn: AsyncConnection, settings: WeatherSettings) -> list[OpsDataset]:
+    now = datetime.now(UTC)
+    entries = scheduled_datasets(settings.enabled_providers)
+    evidence = {
+        row["dataset"]: row
+        for row in await rows(
+            conn,
+            DATASETS,
+            {
+                "providers": [entry.provider for entry in entries],
+                "entries": [entry.dataset for entry in entries],
+            },
+        )
+    }
+    values = []
+    for entry in entries:
+        current = evidence[entry.dataset]
+        skipped = current["skipped_at"] and (
+            current["started_at"] is None or current["skipped_at"] > current["started_at"]
+        )
+        complete = current["complete_at"]
+        age = (now - complete).total_seconds() if complete else None
+        interval = entry.interval_seconds
+        sla = entry.stall_threshold_seconds
+        status = current["status"]
+        failed = status in {"failed", "abandoned", "canceled"}
+        updated = current["updated_at"]
+        partial = status == "partial" or bool(updated and (complete is None or updated > complete))
+        state: Literal["fresh", "due", "stale", "failing", "unknown"]
+        if skipped:
+            state = "stale" if age is not None and age >= sla else "unknown"
+        elif failed and (age is None or age >= sla):
+            state = "failing"
+        elif age is None:
+            state = "unknown"
+        elif age >= sla:
+            state = "stale"
+        elif age >= interval or partial or failed:
+            state = "due"
+        else:
+            state = "fresh"
+        values.append(
+            OpsDataset(
+                dataset_key=entry.dataset,
+                label=entry.dataset,
+                consecutive_failures=current["consecutive"],
+                state=state,
+                flags={"partial": partial, "skipped": bool(skipped)},
+                policy={"expected_interval_ms": interval * 1000, "sla_ms": sla * 1000},
+                actual={
+                    "last_success_at": iso(complete),
+                    "last_update_at": iso(
+                        max(
+                            (value for value in (complete, current["updated_at"]) if value),
+                            default=None,
+                        )
+                    ),
+                    "last_attempt_at": iso(current["started_at"]),
+                    "latest_status": status,
+                    "skip_reason": current["reason"] if skipped else None,
+                },
+            )
+        )
+    return values
+
+
+def safe_call_url(value: str) -> str:
+    # Retain the provider and operation path, while omitting all recorded query values.
+    return redact_url(value).split("?", 1)[0].split("#", 1)[0]

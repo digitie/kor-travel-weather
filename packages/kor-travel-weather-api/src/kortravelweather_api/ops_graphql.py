@@ -1,0 +1,211 @@
+"""Named operations for the Weather console on the shared Dagster instance."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+import httpx
+from kortravelcommon.http import bounded_request
+from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
+
+from .ops_dagster import LOCATION, REPOSITORY, _weather_run
+
+SELECTOR = {"repositoryLocationName": LOCATION, "repositoryName": REPOSITORY}
+REPOSITORY_TAG = {"key": ".dagster/repository", "value": f"{REPOSITORY}@{LOCATION}"}
+RUN_FIELDS = """
+runId jobName status startTime endTime updateTime parentRunId
+repositoryOrigin { repositoryLocationName repositoryName }
+tags { key value }
+"""
+RUN_FRAGMENT = "fragment KtWeatherRunFields on Run {" + RUN_FIELDS + "}"
+ACTIVE = ("NOT_STARTED", "QUEUED", "STARTING", "STARTED", "CANCELING")
+TERMINAL = ("SUCCESS", "FAILURE", "CANCELED")
+OPERATIONS = {
+    "KtOpsWeatherCatalog": """
+query KtOpsWeatherCatalog($selector: RepositorySelector!, $location: String!) {
+  workspaceLocationEntryOrError(name: $location) {
+    __typename ... on WorkspaceLocationEntry { name loadStatus }
+  }
+  repositoryOrError(repositorySelector: $selector) {
+    __typename
+    ... on Repository {
+      name
+      location { name }
+      pipelines { name isJob hasLaunchExecutionPermission }
+      assetNodes { id }
+      schedules {
+        name pipelineName cronSchedule executionTimezone defaultStatus
+        scheduleState {
+          id status hasStartPermission hasStopPermission
+          ticks(limit: 1) { status timestamp runIds }
+        }
+        futureTicks(limit: 1) { results { timestamp } }
+      }
+      sensors {
+        name defaultStatus targets { pipelineName }
+        sensorState {
+          id status hasStartPermission hasStopPermission
+          ticks(limit: 1) { status timestamp runIds }
+          nextTick { timestamp }
+        }
+      }
+    }
+  }
+}
+""",
+    "KtOpsWeatherRuns": """
+query KtOpsWeatherRuns($filter: RunsFilter!, $cursor: String, $limit: Int!) {
+  runsOrError(filter: $filter, cursor: $cursor, limit: $limit) {
+    __typename ... on Runs { results { ...KtWeatherRunFields } }
+  }
+}
+"""
+    + RUN_FRAGMENT,
+    "KtOpsWeatherRun": """
+query KtOpsWeatherRun($runId: ID!) {
+  runOrError(runId: $runId) {
+    __typename
+    ... on Run {
+      ...KtWeatherRunFields
+      canTerminate hasTerminatePermission hasReExecutePermission
+      mode solidSelection stepKeysToExecute assetSelectionCount assetCheckSelectionCount
+      stepStats { stepKey status startTime endTime attempts { startTime } }
+    }
+  }
+}
+"""
+    + RUN_FRAGMENT,
+    "KtOpsWeatherRunLogs": """
+query KtOpsWeatherRunLogs($runId: ID!, $cursor: String, $limit: Int!) {
+  logsForRun(runId: $runId, afterCursor: $cursor, limit: $limit) {
+    __typename
+    ... on EventConnection {
+      cursor hasMore
+      events { ... on MessageEvent { timestamp level eventType stepKey message } }
+    }
+  }
+}
+""",
+    "KtOpsWeatherReplayConfig": """
+query KtOpsWeatherReplayConfig($runId: ID!) {
+  runOrError(runId: $runId) {
+    __typename ... on Run { ...KtWeatherRunFields runConfig }
+  }
+}
+"""
+    + RUN_FRAGMENT,
+    "KtOpsWeatherFullPlan": """
+query KtOpsWeatherFullPlan($selector: PipelineSelector!, $config: RunConfigData) {
+  executionPlanOrError(pipeline: $selector, mode: "default", runConfigData: $config) {
+    __typename ... on ExecutionPlan { steps { key } }
+  }
+}
+""",
+    "KtOpsWeatherLaunch": """
+mutation KtOpsWeatherLaunch($requestId: String!, $params: ExecutionParams!) {
+  result: launchIdempotentRun(requestId: $requestId, executionParams: $params) {
+    __typename ... on IdempotentLaunchRunSuccess { replayed run { runId status } }
+  }
+}
+""",
+    "KtOpsWeatherTerminate": """
+mutation KtOpsWeatherTerminate($id: String!, $policy: TerminateRunPolicy!) {
+  result: terminateRun(runId: $id, terminatePolicy: $policy) {
+    __typename ... on TerminateRunSuccess { run { runId } }
+  }
+}
+""",
+    "KtOpsWeatherStartSchedule": """
+mutation KtOpsWeatherStartSchedule($selector: ScheduleSelector!) {
+  result: startSchedule(scheduleSelector: $selector) { __typename }
+}
+""",
+    "KtOpsWeatherStopSchedule": """
+mutation KtOpsWeatherStopSchedule($id: String!) {
+  result: stopRunningSchedule(id: $id) { __typename }
+}
+""",
+    "KtOpsWeatherStartSensor": """
+mutation KtOpsWeatherStartSensor($selector: SensorSelector!) {
+  result: startSensor(sensorSelector: $selector) { __typename }
+}
+""",
+    "KtOpsWeatherStopSensor": """
+mutation KtOpsWeatherStopSensor($id: String!) {
+  result: stopSensor(id: $id) { __typename }
+}
+""",
+}
+
+
+class OpsDagster:
+    def __init__(self, client: httpx.AsyncClient, origin: str | None) -> None:
+        self.client = client
+        self.url = origin + "/graphql" if origin else None
+
+    async def execute(self, operation: str, variables: Mapping[str, Any]) -> dict[str, Any]:
+        if self.url is None:
+            raise DagsterUnavailable("DAGSTER_NOT_CONFIGURED")
+        query = OPERATIONS[operation]
+        try:
+            response = await bounded_request(
+                self.client,
+                "POST",
+                self.url,
+                json={"operationName": operation, "query": query, "variables": variables},
+                max_response_bytes=4 * 1024 * 1024,
+                total_timeout_seconds=8,
+            )
+            response.raise_for_status()
+            payload = response.json()
+        except (httpx.HTTPError, TimeoutError, ValueError) as exc:
+            raise DagsterUnavailable("DAGSTER_UNAVAILABLE") from exc
+        data = (
+            payload.get("data") if isinstance(payload, dict) and not payload.get("errors") else None
+        )
+        if not isinstance(data, dict):
+            raise DagsterUnavailable("DAGSTER_UNAVAILABLE")
+        return data
+
+    async def catalog(self) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        data = await self.execute(
+            "KtOpsWeatherCatalog", {"selector": SELECTOR, "location": LOCATION}
+        )
+        entry = data.get("workspaceLocationEntryOrError") or {}
+        repo = data.get("repositoryOrError") or {}
+        if repo.get("__typename") != "Repository":
+            return entry, None
+        if repo.get("name") != REPOSITORY or (repo.get("location") or {}).get("name") != LOCATION:
+            raise DagsterUnavailable("DAGSTER_REPOSITORY_MISMATCH")
+        return entry, repo
+
+    async def runs(
+        self, *, filters: Mapping[str, Any], limit: int, after: str | None = None
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        data = await self.execute(
+            "KtOpsWeatherRuns",
+            {
+                "filter": {**filters, "tags": [REPOSITORY_TAG, *filters.get("tags", [])]},
+                "cursor": after,
+                "limit": limit,
+            },
+        )
+        result = data.get("runsOrError") or {}
+        rows = result.get("results")
+        if result.get("__typename") != "Runs" or not isinstance(rows, list):
+            raise DagsterUnavailable("DAGSTER_RUNS_UNAVAILABLE")
+        # The upstream cursor tracks the raw page, including filtered foreign rows.
+        cursor = str(rows[-1]["runId"]) if len(rows) == limit and rows[-1].get("runId") else None
+        return [row for row in rows if _weather_run(row)], cursor
+
+    async def run(self, run_id: str, *, config: bool = False) -> dict[str, Any] | None:
+        operation = "KtOpsWeatherReplayConfig" if config else "KtOpsWeatherRun"
+        data = await self.execute(operation, {"runId": run_id})
+        row = data.get("runOrError") or {}
+        kind = row.get("__typename")
+        if kind == "RunNotFoundError":
+            return None
+        if kind != "Run":
+            raise DagsterUnavailable("DAGSTER_RUN_UNAVAILABLE")
+        return row if row.get("runId") == run_id and _weather_run(row) else None
