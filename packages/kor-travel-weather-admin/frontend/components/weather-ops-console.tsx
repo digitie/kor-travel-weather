@@ -4,11 +4,11 @@ import {
   createOpsActionStateStore, DagsterCatalog, DatasetFreshness, FailureInbox, FailureSignatureDetail,
   JobDetail, OpsLiveBadge, OpsOverview, OpsScreenFallback, OpsStatusProvider, opsStatusRegistry, RunDetail, ScheduleBoard,
   type FailureInboxFilters, type OpsActionHandlers, type OpsCapabilities,
-  type OpsLiveSubscription, type OpsStallEstimate, type OpsStatusRegistry,
+  type OpsLiveResume, type OpsLiveSubscription, type OpsStallEstimate, type OpsStatusRegistry,
 } from "@kor-travel/ui/ops";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { AddressRefresh } from "@/components/address-refresh";
 import { AdminShell } from "@/components/admin-shell";
@@ -75,15 +75,29 @@ function useLiveSnapshot<T>(path: string, live: WeatherLive, watches: Watch[]) {
   const subs = watches.map((watch) => ({
     ...watch, name: watch.topic, since: meta?.live_cursor, ledgerId: meta?.ledger_id,
   }));
+  const pending = useRef(new Map<string, { path: string; resume: OpsLiveResume }>());
+  const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (refreshTimer.current !== null) clearTimeout(refreshTimer.current);
+  }, []);
+  useEffect(() => {
+    if (!meta?.live_cursor) return;
+    for (const [name, recovery] of pending.current) {
+      if (recovery.path === path) recovery.resume(meta.live_cursor, meta.ledger_id);
+      pending.current.delete(name);
+    }
+  }, [meta, path, query.dataUpdatedAt]);
   const state = useWeatherLive(live, subs, () => {
-    void client.invalidateQueries({ queryKey: ["weather-ops"], predicate: (entry) => entry.queryKey[1] !== "capabilities" },
-      { cancelRefetch: false });
-  }, (_name, reason, resume) => {
-    if (reason.startsWith("error:")) return;
-    void query.refetch({ cancelRefetch: false }).then((snapshot) => {
-      const next = snapshot.isSuccess ? snapshot.data.meta : null;
-      if (next?.live_cursor) resume(next.live_cursor, next.ledger_id);
-    });
+    if (refreshTimer.current !== null) return;
+    refreshTimer.current = setTimeout(() => {
+      refreshTimer.current = null;
+      void client.invalidateQueries({ queryKey: ["weather-ops"], predicate: (entry) => entry.queryKey[1] !== "capabilities" },
+        { cancelRefetch: false });
+    }, 1000);
+  }, (name, reason, resume) => {
+    if (reason.startsWith("error:") && reason !== "error:UNAVAILABLE") return;
+    pending.current.set(name, { path, resume });
+    void query.refetch({ cancelRefetch: false });
   });
   return { query, state };
 }

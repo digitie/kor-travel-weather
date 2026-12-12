@@ -22,7 +22,7 @@ export async function readOps<T>(path: string, signal?: AbortSignal): Promise<Op
 
 const RESULTS = new Set(["accepted", "unchanged", "blocked", "unknown", "rejected"]);
 
-async function action(path: string, init: RequestInit): Promise<OpsActionRunResponse> {
+async function action(path: string, init?: RequestInit): Promise<OpsActionRunResponse> {
   const response = await fetch("/api/ops/" + path, { ...init, cache: "no-store" });
   if (response.ok) return actionResult(response);
   if ([400, 401, 403, 404, 409, 413, 415, 422].includes(response.status)) {

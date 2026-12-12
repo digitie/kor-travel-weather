@@ -803,7 +803,7 @@ def test_the_api_service_enables_the_startup_warmup() -> None:
     assert api["healthcheck"]["test"][-1] == "http://127.0.0.1:14101/health"
 
 
-def test_standalone_api_live_transport_options_are_api_only(
+def test_live_transport_is_configured_for_the_api_and_ticket_issuer(
     compose_files: dict[str, dict],
 ) -> None:
     services = compose_files["compose.yaml"]["services"]
@@ -818,8 +818,14 @@ def test_standalone_api_live_transport_options_are_api_only(
     }.items():
         assert command[command.index(option) + 1] == value
 
+    web = services["web"]
     settings = {"KT_OPS_APP", "KT_OPS_LIVE_ALLOWED_ORIGINS", "KT_OPS_LIVE_TICKET_SECRET"}
-    assert settings <= _environment_names(api)
+    assert all(api["environment"][key] == web["environment"][key] for key in settings)
+    public_origin = "WEATHER_OPS_PUBLIC_API_ORIGIN"
+    assert public_origin in _environment_names(web)
+    assert not (settings | {public_origin}) & set(web["build"]["args"])
     for name, service in services.items():
-        if name != "api":
+        if name not in {"api", "web"}:
             assert not settings & _environment_names(service), name
+        if name != "web":
+            assert public_origin not in _environment_names(service), name
