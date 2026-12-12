@@ -6,6 +6,130 @@
     "version": "0.1.0.dev0"
   },
   "paths": {
+    "/v1/ops/live/events": {
+      "get": {
+        "summary": "Ops Live Events",
+        "operationId": "ops_live_events_v1_ops_live_events_get",
+        "parameters": [
+          {
+            "name": "subs",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Subs"
+            }
+          },
+          {
+            "name": "max_events",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "500",
+              "title": "Max Events"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_LivePollData_"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid subscription request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Live transport is disabled",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Live ledger unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminToken": []
+          }
+        ]
+      }
+    },
+    "/v1/ops/capabilities": {
+      "get": {
+        "summary": "Capabilities",
+        "operationId": "capabilities_v1_ops_capabilities_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_Capabilities_"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminToken": []
+          }
+        ]
+      }
+    },
     "/health": {
       "get": {
         "tags": [
@@ -2825,6 +2949,45 @@
         "title": "BundleMeta",
         "description": "Per-location row caps a multi-location bundle actually applied.\n\nA whole-response row budget is shared across the returned locations, so a\nwide request returns fewer rows per location than a narrow one.  Publish\nthe effective caps instead of truncating silently: a client that needs the\nfull depth for one location can follow up on the per-location endpoints."
       },
+      "Capabilities": {
+        "properties": {
+          "ops_contract": {
+            "type": "integer",
+            "const": 1,
+            "title": "Ops Contract",
+            "default": 1
+          },
+          "capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Capabilities"
+          },
+          "topics": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Topics"
+          },
+          "actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Actions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "capabilities",
+          "topics",
+          "actions"
+        ],
+        "title": "Capabilities"
+      },
       "CoordinateRequestOut": {
         "properties": {
           "latitude": {
@@ -4233,6 +4396,40 @@
         ],
         "title": "Envelope[AlertEventsOut]"
       },
+      "Envelope_Capabilities_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/Capabilities"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/OpsMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[Capabilities]"
+      },
+      "Envelope_LivePollData_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/LivePollData"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/OpsMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[LivePollData]"
+      },
       "Envelope_LocationOut_": {
         "properties": {
           "data": {
@@ -5201,6 +5398,148 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "LiveEvent": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "event",
+            "title": "Type",
+            "default": "event"
+          },
+          "sub_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sub Ids"
+          },
+          "topic": {
+            "type": "string",
+            "title": "Topic"
+          },
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "seq": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]{0,18})$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seq"
+          },
+          "ts": {
+            "type": "string",
+            "title": "Ts"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "v": {
+            "type": "integer",
+            "title": "V",
+            "default": 1
+          },
+          "data": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Data"
+          },
+          "data_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data Ref"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sub_ids",
+          "topic",
+          "key",
+          "seq",
+          "ts",
+          "kind",
+          "data"
+        ],
+        "title": "LiveEvent",
+        "description": "이벤트 envelope. 휘발 topic은 `seq`가 null."
+      },
+      "LivePollData": {
+        "properties": {
+          "ledger_id": {
+            "type": "string",
+            "title": "Ledger Id"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/LiveEvent"
+            },
+            "type": "array",
+            "title": "Events"
+          },
+          "resets": {
+            "items": {
+              "$ref": "#/components/schemas/LiveResetItem"
+            },
+            "type": "array",
+            "title": "Resets"
+          },
+          "delivered_through": {
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,18})$"
+            },
+            "type": "object",
+            "title": "Delivered Through"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ledger_id",
+          "events",
+          "resets",
+          "delivered_through"
+        ],
+        "title": "LivePollData",
+        "description": "`GET {ops}/live/events` 응답 `data`(§5.10)."
+      },
+      "LiveResetItem": {
+        "properties": {
+          "sub_id": {
+            "type": "string",
+            "title": "Sub Id"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "window_exceeded",
+              "backpressure"
+            ],
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sub_id",
+          "reason"
+        ],
+        "title": "LiveResetItem"
+      },
       "LocationCreate": {
         "properties": {
           "location_id": {
@@ -5573,7 +5912,7 @@
           "page": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/PageMeta"
+                "$ref": "#/components/schemas/kortravelweather_api__response__PageMeta"
               },
               {
                 "type": "null"
@@ -5740,40 +6079,167 @@
         ],
         "title": "NearbyOut"
       },
-      "PageMeta": {
+      "OpsMeta": {
         "properties": {
-          "limit": {
-            "type": "integer",
-            "title": "Limit"
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
           },
-          "offset": {
+          "duration_ms": {
             "type": "integer",
-            "title": "Offset",
-            "default": 0
+            "minimum": 0.0,
+            "title": "Duration Ms"
           },
-          "returned": {
-            "type": "integer",
-            "title": "Returned"
-          },
-          "total": {
+          "generated_at": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Total"
+            "title": "Generated At"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/kortravelcommon__ops__models__PageMeta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "live_cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]{0,18})$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Live Cursor"
+          },
+          "ledger_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ledger Id"
+          },
+          "sources": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SourceStatus"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sources"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "limit",
-          "returned"
+          "request_id",
+          "duration_ms"
         ],
-        "title": "PageMeta"
+        "title": "OpsMeta",
+        "description": "S1 `meta` + 운영 확장(`generated_at`·`live_cursor`·`ledger_id`·`sources`, 모두 additive).\n\n`live_cursor`는 같은 원장의 `ledger_id`와 짝으로 보관한다(§5.3 — 원장 복원·재생성 감지)."
+      },
+      "OpsProblem": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "title": "Type",
+            "default": "about:blank"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "status": {
+            "type": "integer",
+            "title": "Status"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "code": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+            "title": "Code"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/ProblemFieldError"
+            },
+            "type": "array",
+            "title": "Errors"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "accepted",
+                  "unchanged",
+                  "blocked",
+                  "unknown",
+                  "rejected"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          },
+          "action_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action Id"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "title",
+          "status",
+          "code",
+          "request_id"
+        ],
+        "title": "OpsProblem",
+        "description": "M3 problem+json + 운영 확장 멤버 `result`·`action_id`(§4.9)."
       },
       "Problem": {
         "additionalProperties": false,
@@ -5821,6 +6287,25 @@
         ],
         "title": "Problem",
         "type": "object"
+      },
+      "ProblemFieldError": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "field",
+          "message"
+        ],
+        "title": "ProblemFieldError"
       },
       "ProviderCredentialOut": {
         "properties": {
@@ -6504,6 +6989,48 @@
         ],
         "title": "SourceRecordSummary"
       },
+      "SourceStatus": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "stale",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "checked_at": {
+            "type": "string",
+            "title": "Checked At"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "status",
+          "checked_at"
+        ],
+        "title": "SourceStatus",
+        "description": "응답에 섞인 원천 하나의 상태(§2.1-3). `reason`은 분류 코드뿐, 예외 원문 없음."
+      },
       "SyncRun": {
         "properties": {
           "run_id": {
@@ -6929,6 +7456,115 @@
           "source_record_key"
         ],
         "title": "WeatherValueOut"
+      },
+      "kortravelcommon__ops__models__PageMeta": {
+        "properties": {
+          "page_size": {
+            "type": "integer",
+            "maximum": 200.0,
+            "minimum": 1.0,
+            "title": "Page Size"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "page_size"
+        ],
+        "title": "PageMeta"
+      },
+      "kortravelweather_api__response__PageMeta": {
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset",
+            "default": 0
+          },
+          "returned": {
+            "type": "integer",
+            "title": "Returned"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "limit",
+          "returned"
+        ],
+        "title": "PageMeta"
+      },
+      "PageMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "returned": {
+            "title": "Returned",
+            "type": "integer"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Total"
+          }
+        },
+        "required": [
+          "limit",
+          "returned"
+        ],
+        "title": "PageMeta",
+        "type": "object"
       },
       "WeatherMarkerAlertOut": {
         "additionalProperties": false,
