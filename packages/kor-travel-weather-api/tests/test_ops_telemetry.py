@@ -15,7 +15,13 @@ from psycopg.errors import UniqueViolation
 from sqlalchemy import text
 from sqlalchemy.exc import StatementError
 
-from kortravelweather.ops_calllog import _LoggedAsyncClient, bind_sink, provider_http_client
+from kortravelweather import ops_calllog
+from kortravelweather.ops_calllog import (
+    WeatherCallSink,
+    _LoggedAsyncClient,
+    bind_sink,
+    provider_http_client,
+)
 from kortravelweather.repository import WeatherRepository
 from kortravelweather.settings import WeatherSettings
 
@@ -182,3 +188,21 @@ def test_system_log_omits_driver_diagnostics(mode: str) -> None:
     assert "Database operation failed" in output["message"]
     assert "private value" not in str(output)
     assert "INSERT" not in output["message"]
+
+
+@pytest.mark.asyncio
+async def test_failed_call_writer_counts_drops_without_breaking_collection(monkeypatch) -> None:
+    async def unavailable(_: list[dict[str, Any]]) -> None:
+        raise RuntimeError("store unavailable")
+
+    drops = []
+
+    def observe(process: str, count: int) -> None:
+        drops.append((process, count))
+
+    monkeypatch.setattr(ops_calllog, "note_ops_call_records_dropped", observe)
+    sink = WeatherCallSink(unavailable, process="dagster")
+    sink.submit({"call_id": "test"})
+    await sink.flush()
+    await sink.flush()
+    assert drops == [("dagster", 1)]

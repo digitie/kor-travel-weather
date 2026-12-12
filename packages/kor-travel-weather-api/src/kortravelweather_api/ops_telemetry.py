@@ -19,7 +19,7 @@ from kortravelcommon.ops.store import call_log_writer
 from psycopg import Error as PsycopgError
 from sqlalchemy.exc import StatementError
 
-from kortravelweather.ops_calllog import bind_sink
+from kortravelweather.ops_calllog import WeatherCallSink, bind_sink
 from kortravelweather.ops_telemetry import LEDGER, telemetry_engine
 
 if TYPE_CHECKING:
@@ -109,7 +109,7 @@ class WeatherApiOps:
             else None
         )
         self._calls = (
-            QueueCallSink(call_log_writer(self._engine, LEDGER))
+            WeatherCallSink(call_log_writer(self._engine, LEDGER), process="api")
             if self._engine is not None
             else None
         )

@@ -8,7 +8,7 @@ import contextvars
 import time
 from collections.abc import AsyncIterator, Iterator
 from concurrent.futures import Future
-from threading import Thread
+from threading import Lock, Thread
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import httpx
@@ -16,10 +16,11 @@ from kortravelcommon.ops.calllog import CallSink, QueueCallSink, build_call_reco
 from kortravelcommon.ops.context import bind_call_context
 from kortravelcommon.ops.store import call_log_writer
 
+from kortravelweather.metrics import note_ops_call_records_dropped
 from kortravelweather.ops_telemetry import LEDGER, telemetry_engine
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
 _sink: contextvars.ContextVar[CallSink | None] = contextvars.ContextVar(
     "weather_ops_call_sink", default=None
@@ -36,11 +37,45 @@ def bind_sink(sink: CallSink) -> Iterator[None]:
         _sink.reset(previous)
 
 
+class WeatherCallSink(QueueCallSink):
+    """Export drops from queue pressure and failed writes using fixed process labels."""
+
+    def __init__(
+        self,
+        writer: Callable[[list[dict[str, Any]]], Awaitable[None]],
+        *,
+        process: str,
+    ) -> None:
+        super().__init__(writer)
+        self.process = process
+        self._reported_drops = 0
+        self._count_lock = Lock()
+
+    def _report_drops(self) -> None:
+        if self.dropped == self._reported_drops:
+            return
+        with self._count_lock:
+            total = self.dropped
+            if total > self._reported_drops:
+                note_ops_call_records_dropped(self.process, total - self._reported_drops)
+                self._reported_drops = total
+
+    def submit(self, record: dict[str, Any]) -> None:
+        super().submit(record)
+        self._report_drops()
+
+    async def flush(self) -> None:
+        try:
+            await super().flush()
+        finally:
+            self._report_drops()
+
+
 @contextlib.contextmanager
 def collection_call_log(database_url: str, *, run_id: str | None) -> Iterator[None]:
     """Drain a small queue on one loop, even when a collector uses several short loops."""
     engine = telemetry_engine(database_url)
-    sink = QueueCallSink(call_log_writer(engine, LEDGER))
+    sink = WeatherCallSink(call_log_writer(engine, LEDGER), process="dagster")
     finished: Future[None] = Future()
 
     async def run() -> None:
