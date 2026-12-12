@@ -183,8 +183,6 @@ services:
       - kortravelweather_api.app:app
       - --host
       - 0.0.0.0
-      - --port
-      - "14101"
       - --ws
       - websockets
       - --ws-ping-interval
@@ -195,6 +193,8 @@ services:
       - "16384"
       - --ws-per-message-deflate
       - "false"
+      - --port
+      - "14101"
     working_dir: /app
     healthcheck:
       # 점검마다 Python을 띄우지 않는다(H1) — 이미지의 curl을 셸 없이 부른다. strict 2xx(`--max-redirs 0`이면
