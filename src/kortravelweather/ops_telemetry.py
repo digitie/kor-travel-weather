@@ -45,7 +45,7 @@ def telemetry_engine(database_url: str) -> AsyncEngine:
 
 
 async def purge_operational_telemetry(
-    database_url: str, *, budget_seconds: float
+    database_url: str, *, budget_seconds: float, include_bridge: bool = False
 ) -> dict[str, int]:
     """Maintain telemetry outside Weather's fact-retention transaction."""
     import time
@@ -59,11 +59,19 @@ async def purge_operational_telemetry(
     expires = time.monotonic() + budget_seconds
     outcome: dict[str, int] = {}
     try:
-        for table, field, days in (
+        retention = [
             ("ops_log", "at", 14),
             ("ops_request_log", "at", 7),
             ("ops_call_log", "started_at", 30),
-        ):
+        ]
+        if include_bridge:
+            retention.extend((
+                ("ops_run_summary", "ended_at", 90),
+                ("ops_failure_occurrence", "at", 90),
+                ("ops_alert_delivery", "created_at", 90),
+                ("ops_failure_signature", "last_seen_at", 180),
+            ))
+        for table, field, days in retention:
             budget = expires - time.monotonic()
             if budget <= 0:
                 return outcome

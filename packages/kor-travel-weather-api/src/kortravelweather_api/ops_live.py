@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 
 OPS_PREFIX = "/v1/ops"
 ADMIN_OPS_SCOPES = frozenset({"ops:read", "ops:logs"})
-_LIVE_TOPICS = tuple(topic for topic in DEFAULT_TOPICS if topic.name == "log.tail")
+_BRIDGE_TOPICS = {"dagster.run", "dagster.step", "failure.signature"}
 _LEDGER_WATCH_SECONDS = 5.0
 _LOGGER = logging.getLogger(__name__)
 
@@ -159,7 +159,11 @@ def install_ops_live(app: FastAPI, settings: WeatherSettings) -> WeatherLiveHub:
         audience=f"{settings.ops_app}-ops-live",
         ticket_keys=key,
         allowed_origins=origins,
-        topics=_LIVE_TOPICS,
+        topics=tuple(
+            topic for topic in DEFAULT_TOPICS
+            if topic.name == "log.tail"
+            or (settings.ops_bridge_enabled and topic.name in _BRIDGE_TOPICS)
+        ),
         limits=LiveLimits(replay_concurrency=2),
     )
 

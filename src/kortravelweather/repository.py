@@ -1846,7 +1846,10 @@ class WeatherRepository:
             ]
             return {"ready": True, "calculated_at": state["calculated_at"], "items": items}
 
-    def __init__(self, database_url: str, *, export_status_enabled: bool = False) -> None:
+    def __init__(
+        self, database_url: str, *, export_status_enabled: bool = False,
+        application_name: str | None = None,
+    ) -> None:
         self.orchestrator_run_id: str | None = None
         self.export_status_enabled = export_status_enabled
         if not database_url.startswith(("postgresql://", "postgresql+psycopg://")):
@@ -1871,6 +1874,7 @@ class WeatherRepository:
             connect_args={
                 "connect_timeout": 10,
                 **guc.startup_options(normalized_url, guc.APP_STARTUP_OPTIONS),
+                **({"application_name": application_name} if application_name else {}),
             },
         )
 

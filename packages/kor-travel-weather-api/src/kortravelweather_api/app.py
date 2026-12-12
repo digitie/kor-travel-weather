@@ -47,6 +47,7 @@ from kortravelweather.sync_freshness import scheduled_datasets
 from . import __version__
 from .auth import SERVICE_READ_TOKEN_HEADER
 from .db_errors import driver_error_name, is_connection_loss, sqlstate
+from .ops_bridge import ops_bridge_lifespan
 from .ops_live import OPS_PREFIX, OpsHttpError, install_ops_live, ops_problem
 from .ops_telemetry import WeatherApiOps
 from .prewarm import ApiPrewarm, PrewarmState, ReadinessOut, RequestActivity, stop_prewarm
@@ -224,6 +225,12 @@ def create_app(
         ),
     )
 
+    bridge_enabled = runtime_settings.ops_bridge_enabled and isinstance(
+        runtime_repository, WeatherRepository
+    )
+    if bridge_enabled and not runtime_settings.ops_dagster_origin:
+        raise ValueError("KOR_TRAVEL_WEATHER_OPS_DAGSTER_ORIGIN is required for the bridge")
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # 포트 열기를 막지 않는다. warmup은 별도 task로 돌고 /ready가 그 상태를 보인다.
@@ -237,7 +244,11 @@ def create_app(
                 auth_limiter=app.state.auth_limiter,
             ).start()
         try:
-            async with ops.lifespan(), live.lifespan():
+            async with (
+                ops.lifespan(),
+                live.lifespan(),
+                ops_bridge_lifespan(runtime_settings, enabled=bridge_enabled),
+            ):
                 yield
         finally:
             if task is not None:
