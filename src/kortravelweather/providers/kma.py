@@ -163,17 +163,24 @@ class KmaForecastRow:
         if isinstance(source, Mapping):
             raw = source
 
-        is_mapping = isinstance(raw, Mapping)
+        if isinstance(raw, Mapping):
+            # 응답 행 dict(SDK ``raw``·저장 payload rows): 없는 key와 None을 같은 결측으로 본다.
+            get = raw.get
 
-        def read(*names: str) -> Any:
-            for name in names:
-                if is_mapping and name in raw and raw[name] is not None:
-                    return raw[name]
-                if not is_mapping and hasattr(raw, name):
-                    value = getattr(raw, name)
+            def read(*names: str) -> Any:
+                for name in names:
+                    value = get(name)
                     if value is not None:
                         return value
-            raise ValueError(f"KMA forecast row 필수 필드 누락: {names[0]}")
+                raise ValueError(f"KMA forecast row 필수 필드 누락: {names[0]}")
+        else:
+            def read(*names: str) -> Any:
+                for name in names:
+                    if hasattr(raw, name):
+                        value = getattr(raw, name)
+                        if value is not None:
+                            return value
+                raise ValueError(f"KMA forecast row 필수 필드 누락: {names[0]}")
 
         return cls(
             base_date=str(read("base_date", "baseDate")),
@@ -202,17 +209,24 @@ class KmaNowcastRow:
         if isinstance(source, Mapping):
             raw = source
 
-        is_mapping = isinstance(raw, Mapping)
+        if isinstance(raw, Mapping):
+            # 응답 행 dict(SDK ``raw``·저장 payload rows): 없는 key와 None을 같은 결측으로 본다.
+            get = raw.get
 
-        def read(*names: str) -> Any:
-            for name in names:
-                if is_mapping and name in raw and raw[name] is not None:
-                    return raw[name]
-                if not is_mapping and hasattr(raw, name):
-                    value = getattr(raw, name)
+            def read(*names: str) -> Any:
+                for name in names:
+                    value = get(name)
                     if value is not None:
                         return value
-            raise ValueError(f"KMA nowcast row 필수 필드 누락: {names[0]}")
+                raise ValueError(f"KMA nowcast row 필수 필드 누락: {names[0]}")
+        else:
+            def read(*names: str) -> Any:
+                for name in names:
+                    if hasattr(raw, name):
+                        value = getattr(raw, name)
+                        if value is not None:
+                            return value
+                raise ValueError(f"KMA nowcast row 필수 필드 누락: {names[0]}")
 
         return cls(
             base_date=str(read("base_date", "baseDate")),

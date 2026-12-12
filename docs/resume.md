@@ -2,6 +2,13 @@
 
 Common 핀을 py-v0.1.0.dev7(`088fa94`)로 올리고 로컬 compose code server를 heartbeat 래퍼 + find 신선도 점검으로 바꿨다. 다음 한 작업: 병합·이미지 배포 → Manager H1 2단계 PR 배포. [상세](journal.md)
 
+## 2026-12-12 — weather code server Python CPU(W8: 단기예보 게시의 point별 digest·직렬화·bind 처리), PR 리뷰 대기
+
+운영 py-spy(호스트, 읽기 전용) 표본에서 KMA 격자 run worker CPU의 약 3/4이 export 게시(`ingest_fanout`)였고 그 안의
+semantic digest·chunk 입력 digest(두 번)·export point 재검증·COPY bind 처리·포인터 배열 dumper가 컸다. 값은 그대로 두고
+계산만 줄였다(로컬 run 전체 명령어 수 −29.6%, 프로세스 CPU −28%, publish −20%). 다음 한 작업: draft PR 리뷰 → code server 배포 →
+단기예보 publish_ms·code server CPU 재측정(`W-CODE-SERVER-CPU-DEPLOY-20261212`). [상세](journal.md)
+
 ## 2026-12-12 — export attempt bookkeeping(W7): attempt update 5 → 3, 계획 닫기·봉인 HOT, PR 리뷰 대기
 
 새 attempt가 claim epoch를 INSERT에 담고 예상 chunk 카운터 열을 지워 attempt당 update가 3번이 된다. 두 미결 색인의

@@ -17,6 +17,9 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+#: ``json.dumps(..., ensure_ascii=False)``가 문자열에 쓰는 escape 함수(C 구현).
+_encode_json_text = json.encoder.encode_basestring
+
 KST = timezone(timedelta(hours=9))
 
 
@@ -231,20 +234,25 @@ class WeatherValue(BaseModel):
             canonical_target_text = canonical_target.astimezone(UTC).isoformat()
         else:
             canonical_target_text = None
-        encoded = json.dumps(
-            [
-                self.location_id,
-                self.provider,
-                self.dataset_key,
-                self.weather_domain,
-                self.forecast_style.value,
-                self.metric_key,
-                canonical_target_text,
-                revision_key,
-            ],
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
+        parts = [
+            self.location_id,
+            self.provider,
+            self.dataset_key,
+            self.weather_domain,
+            self.forecast_style.value,
+            self.metric_key,
+            canonical_target_text,
+            revision_key,
+        ]
+        if all(part is None or type(part) is str for part in parts):
+            # ``json.dumps(parts, ensure_ascii=False, separators=(",", ":"))``와 같은 문자열을 같은
+            # escape 함수로 바로 잇는다(fact마다 불려 범용 encoder 호출 비용이 컸다). 값이 저장
+            # 기본키라 bytes가 같아야 한다 — 시험이 대조한다.
+            encoded = "[" + ",".join(
+                "null" if part is None else _encode_json_text(part) for part in parts
+            ) + "]"
+        else:
+            encoded = json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
         return "wv_" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:32]
 
 
