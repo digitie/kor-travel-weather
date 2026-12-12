@@ -43,7 +43,6 @@ weather 값:
 
 from __future__ import annotations
 
-import logging
 from typing import TYPE_CHECKING
 
 from sqlalchemy import text
@@ -66,8 +65,6 @@ __all__ = [
     "reset_ops_console_after_restore",
 ]
 
-_LOGGER = logging.getLogger(__name__)
-
 OPS_CONSOLE_SCHEMA = "ops_console"
 #: 'KW' + 0x00B0 — geo(``0x4B47_00B0``)와 같은 규칙으로 고른 앱 네임스페이스 int4.
 OPS_CONSOLE_NAMESPACE = 0x4B57_00B0
@@ -78,9 +75,10 @@ OPS_CONSOLE_LOCK_TIMEOUT = "30s"
 OPS_CONSOLE_RUNTIME_ROLES: tuple[str, ...] = ()
 OPS_CONSOLE_MAINTENANCE_ROLES: tuple[str, ...] = ()
 
-_SCHEMA_LOCK_SQL = text("SELECT pg_advisory_xact_lock(:ns, :key)")
+_LOCK_SQL = text("SELECT pg_advisory_xact_lock(:ns, :key)")
 _LOCK_ARGS = {"ns": OPS_CONSOLE_NAMESPACE, "key": OPS_CONSOLE_SCHEMA_KEY}
 _LEDGER_EXISTS_SQL = text(f"SELECT to_regclass('{OPS_CONSOLE_SCHEMA}.ops_event') IS NOT NULL")
+_ALEMBIC_EXISTS_SQL = text("SELECT to_regclass('public.alembic_version') IS NOT NULL")
 
 
 def ensure_ops_console_schema(engine: Engine) -> bool:
@@ -88,12 +86,12 @@ def ensure_ops_console_schema(engine: Engine) -> bool:
 
     common DDL은 ``IF NOT EXISTS``가 아니므로 ``ops_console.ops_event``의 존재로 판정하고 한
     transaction에서 전부 적용한다(부분 적용 상태를 남기지 않는다). 두 프로세스가 동시에 불러도
-    한쪽만
-    만들도록 판정 전에 transaction advisory 잠금을 잡는다.
+    한쪽만 만들도록 판정 전에 transaction advisory 잠금을 잡는다.
+    Alembic으로 관리되는 DB의 DDL은 migration에서 적용한다.
     """
     with engine.begin() as conn:
-        conn.execute(_SCHEMA_LOCK_SQL, _LOCK_ARGS)
-        if conn.scalar(_LEDGER_EXISTS_SQL):
+        conn.execute(_LOCK_SQL, _LOCK_ARGS)
+        if conn.scalar(_LEDGER_EXISTS_SQL) or conn.scalar(_ALEMBIC_EXISTS_SQL):
             return False
         conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {OPS_CONSOLE_SCHEMA}"))
         for statement in OPS_CONSOLE_UPGRADE_SQL:
@@ -116,8 +114,9 @@ def reset_ops_console_after_restore(engine: Engine) -> bool:
     - singleton 행(``ops_event_watermark``·``ops_bridge_state``)을 다시 심는다 — partial restore가
       그 표
       데이터를 건너뛰었을 수 있다. watermark가 없으면 ``purged_through``는 남은 원장의 최대 seq다.
+    - 백업에 sequence 상태가 빠졌으면 남은 최대 seq와 삭제 경계보다 앞으로 옮긴다.
     - role-neutral 복원이 버린 ``REVOKE … FROM PUBLIC``(과 runtime 역할이 생기면 그 grant)을 다시
-      건다. 한 문장이 실패해도(옛 revision 백업에 없는 객체) 나머지는 건다.
+      건다. 복원한 DB를 제공하기 전에 앱 소유 역할로 실행한다.
 
     weather에는 저장소 안 복원 경로가 없다 — 공용 instance 백업·복원은 Manager가 맡는다. 복원
     runbook이
@@ -125,9 +124,17 @@ def reset_ops_console_after_restore(engine: Engine) -> bool:
     """
     schema = OPS_CONSOLE_SCHEMA
     with engine.begin() as conn:
-        conn.execute(_SCHEMA_LOCK_SQL, _LOCK_ARGS)
+        conn.execute(
+            text("SELECT set_config('lock_timeout', :timeout, true)"),
+            {"timeout": OPS_CONSOLE_LOCK_TIMEOUT},
+        )
+        conn.execute(_LOCK_SQL, _LOCK_ARGS)
         if not conn.scalar(_LEDGER_EXISTS_SQL):
             return False
+        conn.execute(
+            _LOCK_SQL,
+            {"ns": OPS_CONSOLE_NAMESPACE, "key": OPS_CONSOLE_LEDGER_KEY},
+        )
         conn.execute(
             text(
                 f"INSERT INTO {schema}.ops_event_watermark (id, purged_through, ledger_id) "
@@ -141,10 +148,36 @@ def reset_ops_console_after_restore(engine: Engine) -> bool:
                 "ON CONFLICT (id) DO NOTHING"
             )
         )
+        sequence = f"{schema}.ops_event_seq"
+        floor = conn.execute(text(
+            f"SELECT GREATEST(purged_through, (SELECT max(seq) FROM {schema}.ops_event)) "
+            f"FROM {schema}.ops_event_watermark WHERE id = 1"
+        )).scalar_one()
+        last_value, is_called = conn.execute(
+            text(f"SELECT last_value, is_called FROM {sequence}")
+        ).one()
+        if last_value + int(is_called) <= floor:
+            # RESTART is transactional and the ledger lock serializes it with event commits.
+            conn.execute(text(f"ALTER SEQUENCE {sequence} RESTART WITH {int(floor) + 1}"))
         for statement in _ACL_SQL:
-            try:
-                with conn.begin_nested():
-                    conn.execute(text(statement))
-            except Exception:
-                _LOGGER.warning("ops console ACL re-apply skipped: %s", statement, exc_info=True)
+            conn.execute(text(statement))
+        # PostgreSQL can issue only a warning when the caller cannot revoke an ACL.
+        public_access = conn.scalar(
+            text(
+                "SELECT EXISTS ("
+                "SELECT 1 FROM pg_catalog.pg_proc p "
+                "JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace "
+                "WHERE n.nspname = :schema AND p.prosecdef "
+                "AND pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE')"
+                ") OR EXISTS ("
+                "SELECT 1 FROM pg_catalog.pg_class c "
+                "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                "CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) acl "
+                "WHERE n.nspname = :schema AND c.relkind IN ('r', 'S') AND acl.grantee = 0"
+                ")"
+            ),
+            {"schema": schema},
+        )
+        if public_access:
+            raise RuntimeError("ops_console PUBLIC ACL 복구 실패: migration 소유 역할로 실행")
     return True

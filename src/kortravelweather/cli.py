@@ -53,11 +53,9 @@ def _init_db() -> int:
 
 def _ops_console_reset() -> int:
     """DB 복원 뒤 운영 콘솔 원장 ``ledger_id``를 새로 뽑고 singleton·ACL을 다시 건다."""
-    from sqlalchemy import create_engine
-
     from .ops_console import reset_ops_console_after_restore
 
-    engine = create_engine(get_settings().database_url)
+    engine = repository_from_settings().engine
     try:
         reset = reset_ops_console_after_restore(engine)
     finally:

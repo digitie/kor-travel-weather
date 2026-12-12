@@ -96,10 +96,18 @@ _SOURCE_DIRS = (
 )
 _GENERATED = {ROOT / "src/kortravelweather/ops_console_sql.py",
               ROOT / "src/kortravelweather/ops_console.py"}
-# 원장 표에 직접 쓰는 문장(INSERT·UPDATE·DELETE·TRUNCATE). 앱은 emit_event만 부른다.
+# SQL 원문에서 확인하는 방어선이다. 운영 DB 역할 분리는 별도로 필요하다.
+_LEDGER_TABLE = (
+    r'(?:(?:"ops_console"|ops_console)\s*\.\s*)?'
+    r'"?ops_event(?:_pending|_txmark|_watermark)?"?(?![\w])'
+)
 _DIRECT_LEDGER_WRITE = re.compile(
-    r"(INSERT\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE(\s+TABLE)?)\s+"
-    r"(ops_console\.)?ops_event(_pending|_txmark|_watermark)?\b",
+    rf"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(?:ONLY\s+)?{_LEDGER_TABLE}"
+    rf"|\bTRUNCATE(?:\s+TABLE)?\s+(?:[^;]*?,\s*)?(?:ONLY\s+)?{_LEDGER_TABLE}",
+    re.IGNORECASE,
+)
+_SET_LEDGER_CONSTRAINTS = re.compile(
+    r"\bSET\s+CONSTRAINTS\s+(?:ALL\b|[^;]*?\bops_event_txmark_apply\b)",
     re.IGNORECASE,
 )
 
@@ -111,11 +119,10 @@ def _app_sources() -> list[Path]:
     return files
 
 
-def test_app_code_never_sets_all_constraints_immediate() -> None:
+def test_app_code_never_changes_ledger_constraint_timing() -> None:
     # 원장 trigger가 transaction 중간에 원장 잠금을 잡게 된다(설계 §5.7 금지 ①).
     offenders = [str(p.relative_to(ROOT)) for p in _app_sources()
-                 if re.search(r"SET\s+CONSTRAINTS\s+ALL", p.read_text(encoding="utf-8"),
-                              re.IGNORECASE)]
+                 if _SET_LEDGER_CONSTRAINTS.search(p.read_text(encoding="utf-8"))]
     assert offenders == []
 
 
@@ -124,3 +131,15 @@ def test_app_code_never_writes_the_ledger_tables_directly() -> None:
     offenders = [str(p.relative_to(ROOT)) for p in _app_sources()
                  if _DIRECT_LEDGER_WRITE.search(p.read_text(encoding="utf-8"))]
     assert offenders == []
+
+
+def test_guard_detects_named_constraints_and_truncate_targets() -> None:
+    assert _SET_LEDGER_CONSTRAINTS.search(
+        "SET CONSTRAINTS ops_console.ops_event_txmark_apply IMMEDIATE"
+    )
+    assert _SET_LEDGER_CONSTRAINTS.search(
+        'SET CONSTRAINTS other, "ops_console"."ops_event_txmark_apply" IMMEDIATE'
+    )
+    assert _DIRECT_LEDGER_WRITE.search('TRUNCATE TABLE other, ONLY "ops_console"."ops_event"')
+    assert _DIRECT_LEDGER_WRITE.search("TRUNCATE ops_console.ops_event_watermark")
+    assert not _DIRECT_LEDGER_WRITE.search("TRUNCATE ops_console.ops_event_backup")

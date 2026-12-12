@@ -32,6 +32,7 @@ import sys
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -53,7 +54,10 @@ pg_url = url.replace("postgresql+psycopg://", "postgresql://")
 EMIT = f"SELECT {OPS_CONSOLE_SCHEMA}.emit_event(%s, %s, %s, %s::jsonb, NULL, NULL)"
 
 repo = WeatherRepository(url)
-LOCATIONS = [f"ops-bench-{i}" for i in range(writers)]
+RUN_ID = uuid.uuid4().hex[:8]
+LOCATIONS = [f"ops-bench-{RUN_ID}-{i}" for i in range(writers)]
+issued_steps = [0] * writers
+batch_hours = (batch + 11) // 12
 for i, location_id in enumerate(LOCATIONS):
     repo.upsert_location(WeatherLocation(location_id=location_id, name=location_id, latitude=37,
                                          longitude=127, nx=60 + i, ny=127))
@@ -72,11 +76,10 @@ def pct(values, q):
 def writer(index, stop, emit, out):
     location_id = LOCATIONS[index]
     base = datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=index * 400)
-    issued_step = 0
     with psycopg.connect(pg_url) as conn:
         while not stop.is_set():
-            issued = base + timedelta(minutes=issued_step)
-            issued_step += 1
+            issued = base + timedelta(hours=issued_steps[index] * batch_hours)
+            issued_steps[index] += 1
             values = [
                 WeatherValue(location_id=location_id, provider="p", dataset_key="d", weather_domain="forecast",
                              forecast_style=ForecastStyle.SHORT, metric_key=f"M{i % 12}", issued_at=issued,
@@ -85,7 +88,9 @@ def writer(index, stop, emit, out):
                 for i in range(batch)
             ]
             started = time.perf_counter()
-            repo.upsert_values(values)
+            inserted = repo.upsert_values(values)
+            if inserted != len(values):
+                raise RuntimeError(f"writer {index}: inserted {inserted}/{len(values)} facts")
             if emit:
                 # batch를 끝낸 뒤 run/batch 상태를 기록하는 짧은 transaction이 이벤트 1건을 낸다 —
                 # weather
@@ -93,7 +98,7 @@ def writer(index, stop, emit, out):
                 with conn.transaction():
                     conn.execute(EMIT, ("x.weather.bench", location_id, "batch.committed",
                                         json.dumps({"rows": batch})))
-            out.append((time.perf_counter() - started) * 1000)
+            out.append(((time.perf_counter() - started) * 1000, inserted))
 
 
 def side_emitter(stop, out):
@@ -117,18 +122,22 @@ def sample_waits(stop, out):
 def phase(name, *, emit=False, side=0):
     stop = threading.Event()
     batch_ms, side_ms, waits = [], [], []
-    threads = [threading.Thread(target=writer, args=(i, stop, emit, batch_ms)) for i in range(writers)]
-    threads += [threading.Thread(target=side_emitter, args=(stop, side_ms)) for _ in range(side)]
-    threads.append(threading.Thread(target=sample_waits, args=(stop, waits)))
-    for thread in threads:
-        thread.start()
-    time.sleep(seconds)
-    stop.set()
-    for thread in threads:
-        thread.join()
+    with ThreadPoolExecutor(max_workers=writers + side + 1) as pool:
+        started = time.perf_counter()
+        futures = [pool.submit(writer, i, stop, emit, batch_ms) for i in range(writers)]
+        futures += [pool.submit(side_emitter, stop, side_ms) for _ in range(side)]
+        futures.append(pool.submit(sample_waits, stop, waits))
+        time.sleep(seconds)
+        stop.set()
+        for future in futures:
+            future.result()
+        elapsed = time.perf_counter() - started
+    latencies = [duration for duration, _ in batch_ms]
+    inserted_rows = sum(inserted for _, inserted in batch_ms)
     print(json.dumps({
-        "phase": name, "batches": len(batch_ms), "rows_per_s": round(len(batch_ms) * batch / seconds),
-        "batch_ms_p50": pct(batch_ms, 0.5), "batch_ms_p99": pct(batch_ms, 0.99),
+        "phase": name, "batches": len(batch_ms), "inserted_rows": inserted_rows,
+        "elapsed_seconds": round(elapsed, 3), "rows_per_s": round(inserted_rows / elapsed),
+        "batch_ms_p50": pct(latencies, 0.5), "batch_ms_p99": pct(latencies, 0.99),
         "side_commits": len(side_ms), "side_ms_p50": pct(side_ms, 0.5), "side_ms_p99": pct(side_ms, 0.99),
         "ledger_waiters_max": max(waits or [0]), "ledger_waiters_mean": round(statistics.fmean(waits or [0]), 3),
     }), flush=True)
@@ -163,4 +172,4 @@ finally:
     with psycopg.connect(pg_url) as conn:
         conn.execute(f"DELETE FROM {OPS_CONSOLE_SCHEMA}.ops_event WHERE topic = 'x.weather.bench'")
         conn.execute("DROP TABLE IF EXISTS ops_bench_ctl")
-    print(json.dumps({"run_id": uuid.uuid4().hex[:8], "seconds": seconds, "writers": writers, "batch": batch}))
+    print(json.dumps({"run_id": RUN_ID, "seconds": seconds, "writers": writers, "batch": batch}))

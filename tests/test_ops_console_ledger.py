@@ -16,7 +16,7 @@ import asyncio
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -42,10 +42,21 @@ _EMIT_SIGNATURE = f"{S}.emit_event(text, text, text, jsonb, text, text)"
 
 
 @pytest.fixture
-def schema_ready(weather_test_database_url: str) -> str:
-    # CI는 alembic head(0059)로, 로컬 fresh DB는 create_schema로 원장을 만든다 — 어느 쪽이든 있다.
-    WeatherRepository(weather_test_database_url).create_schema()
-    return weather_test_database_url
+def schema_ready(weather_test_database_url: str) -> Iterator[str]:
+    # CI는 alembic head(0059)로, 로컬 fresh DB는 create_schema로 원장을 만든다.
+    repository = WeatherRepository(weather_test_database_url)
+    try:
+        repository.create_schema()
+        try:
+            yield weather_test_database_url
+        finally:
+            with repository.engine.begin() as conn:
+                conn.execute(text(
+                    f"TRUNCATE {S}.ops_event, {S}.ops_event_pending, "
+                    f"{S}.ops_event_txmark, {S}.ops_action"
+                ))
+    finally:
+        repository.engine.dispose()
 
 
 @pytest.fixture
@@ -155,8 +166,13 @@ def test_reset_after_restore_rotates_ledger_reseeds_and_revokes(schema_ready: st
     try:
         with sync.connect() as conn:
             before = conn.scalar(text(f"SELECT ledger_id FROM {S}.ops_event_watermark"))
-        # partial restore가 singleton 데이터를 건너뛰고 role-neutral 복원이 REVOKE를 버린 상태.
+        # 백업에 원장 데이터는 있지만 singleton·sequence와 REVOKE가 빠졌다.
         with sync.begin() as conn:
+            conn.execute(text(
+                f"SELECT {S}.emit_event('x.weather.test', 'restore', 'before', '{{}}'::jsonb)"
+            ))
+        with sync.begin() as conn:
+            conn.execute(text(f"ALTER SEQUENCE {S}.ops_event_seq RESTART WITH 1"))
             conn.execute(text(f"DELETE FROM {S}.ops_event_watermark"))
             conn.execute(text(f"DELETE FROM {S}.ops_bridge_state"))
             conn.execute(text(f"GRANT EXECUTE ON FUNCTION {_EMIT_SIGNATURE} TO PUBLIC"))
@@ -176,6 +192,15 @@ def test_reset_after_restore_rotates_ledger_reseeds_and_revokes(schema_ready: st
             assert row[1] == row[2]  # 남은 원장의 최대 seq부터 — 옛 번호를 다시 내주지 않는다
             assert bridge == 1
             assert public_exec is False
+            with sync.begin() as conn:
+                conn.execute(text(
+                    f"SELECT {S}.emit_event('x.weather.test', 'restore', 'after', '{{}}'::jsonb)"
+                ))
+            with sync.connect() as conn:
+                repaired = conn.execute(text(
+                    f"SELECT seq FROM {S}.ops_event WHERE key = 'restore' AND kind = 'after'"
+                )).scalar_one()
+            assert repaired > row[2]
         finally:
             with sync.begin() as conn:
                 conn.execute(text(
@@ -250,3 +275,39 @@ async def test_non_emitting_hot_path_never_waits_on_the_ledger_lock(
         await asyncio.wait_for(emitter, timeout=10)
         sync.dispose()
     assert len(await _events(engine, key)) == 1
+
+
+def test_reset_advances_sequence_past_a_restored_purge_watermark(schema_ready: str) -> None:
+    sync = create_engine(schema_ready)
+    try:
+        with sync.begin() as conn:
+            original = conn.execute(text(
+                f"SELECT purged_through FROM {S}.ops_event_watermark WHERE id = 1"
+            )).scalar_one()
+            floor = conn.execute(text(
+                f"UPDATE {S}.ops_event_watermark SET purged_through = "
+                f"GREATEST(purged_through, (SELECT last_value FROM {S}.ops_event_seq)) + 10 "
+                "WHERE id = 1 RETURNING purged_through"
+            )).scalar_one()
+        try:
+            assert reset_ops_console_after_restore(sync)
+            with sync.begin() as conn:
+                conn.execute(text(
+                    f"SELECT {S}.emit_event('x.weather.test', 'purge-floor', "
+                    "'after', '{}'::jsonb)"
+                ))
+            with sync.connect() as conn:
+                seq = conn.execute(text(
+                    f"SELECT seq FROM {S}.ops_event WHERE key = 'purge-floor'"
+                )).scalar_one()
+            assert seq > floor
+        finally:
+            with sync.begin() as conn:
+                conn.execute(
+                    text(
+                        f"UPDATE {S}.ops_event_watermark SET purged_through = :floor WHERE id = 1"
+                    ),
+                    {"floor": original},
+                )
+    finally:
+        sync.dispose()

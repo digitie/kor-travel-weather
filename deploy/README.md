@@ -104,3 +104,35 @@ Dagster 도메인도 같은 gateway Basic Auth로 보호하며, web의 `/admin/d
 기존 볼륨을 복구한 경우에는 `docker compose -f compose.yaml run --rm migrate`를
 실행해 상태를 확인한다. `db` 볼륨은 `weather-postgres`에 유지되며,
 삭제/초기화는 운영 백업 확인 후에만 수행한다.
+
+## PostgreSQL 논리 백업 복구와 운영 콘솔 원장
+
+공용 PostgreSQL의 복원 대상 준비·소유권 매핑은
+[Manager 공용 PostgreSQL 복원 절차](https://github.com/digitie/kor-travel-docker-manager/blob/main/docs/shared-postgres-onboarding.md#7-cutover-절차)를
+따른다. Manager 소유의 모니터링 스키마를 별도로 복원하는 경우에는
+[Manager 운영 콘솔 선행 작업 §3.5](https://github.com/digitie/kor-travel-docker-manager/blob/main/docs/ops-console-prerequisites.md#35-백업복원과의-관계)를
+따른다.
+
+1. API와 Dagster 쓰기를 멈춘 상태에서 **새 빈 DB**에 PostgreSQL 18 클라이언트의
+   `pg_restore --exit-on-error --no-owner --no-privileges`를 사용한다. Weather 객체는
+   migration 소유 역할(`kor_travel_weather_app`)로 복원한다. 앱의
+   `KOR_TRAVEL_WEATHER_DATABASE_URL`이 새 DB와 해당 역할을 가리키는지 확인한다.
+2. 새 DB에서 `alembic upgrade head`를 실행한다. 0059 이전 백업이면 여기서 원장이 생기고,
+   0059 이후 백업이면 복원된 원장의 `ledger_id`를 기록한다. 소스 체크아웃에서 실행할 때에는
+   uv **0.11.21**로 `uv run --locked alembic upgrade head`를 실행한다.
+3. 같은 소유 역할과 DSN으로 `ktwctl ops-console-reset`을 실행한다. 소스 체크아웃에서는
+   uv **0.11.21**로 `uv run --locked ktwctl ops-console-reset`을 실행한다.
+   종료 코드가 0이며 JSON의 `ops_console_reset`이 `true`인지 확인한다.
+4. SQL로 새 `ledger_id`가 한 행에 있고 기존 값이 있었다면 달라졌는지 확인한다.
+   `public_can_emit`이 `false`인지 확인한 뒤 새 DB로 연결을 전환하고 쓰기를 재개한다.
+
+```sql
+SELECT ledger_id FROM ops_console.ops_event_watermark WHERE id = 1;
+SELECT has_function_privilege(
+    'public', 'ops_console.emit_event(text,text,text,jsonb,text,text)', 'EXECUTE'
+) AS public_can_emit;
+```
+
+Weather의 앱 역할은 `ops_console`의 소유자이므로 원장과 감사 테이블을 직접 변경할 권한이
+있다. 복구 명령은 PUBLIC 권한을 제거하며, 앱 코드의 SQL guard는 실수로 원장을 우회하는
+문장을 검사한다. 앱 런타임을 별도 DB 역할로 제한하려면 Manager가 역할을 준비해야 한다.

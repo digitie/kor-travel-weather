@@ -77,7 +77,15 @@ def test_alembic_postgresql_schema_has_shared_safety_contract(monkeypatch) -> No
                         "value_number": 1 if suffix == "old" else 2,
                     },
                 )
+        command.upgrade(config, "0058_export_attempt_failed_at")
+        repository = WeatherRepository(database_url)
+        try:
+            repository.create_schema()  # ktwctl init-db와 개발 API startup이 쓰는 경로.
+            assert not inspect(engine).has_schema("ops_console")
+        finally:
+            repository.engine.dispose()
         command.upgrade(config, "head")
+        assert inspect(engine).has_table("ops_event", schema="ops_console")
         # 재실행 시 이미 기록된 head는 no-op이다. CONCURRENTLY DDL과
         # revision 기록 사이 중단의 수동 정산은 migration 가이드를 따른다.
         command.upgrade(config, "head")
