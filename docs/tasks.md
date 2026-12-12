@@ -1,3 +1,9 @@
+## 2026-12-12 — 공용 운영 콘솔(common ops console) 채택
+
+- [ ] **OPS-CONSOLE-ADOPT-20261212 / P2 / 다른 에이전트(나중)** — common P0·Map/PinVi P1 뒤. common `docs/architecture/ops-console.md` §13.1 앱 채택 체크리스트 15항(common py `ops` extra 핀, 원장·로그 표 migration과 runtime `emit_event` EXECUTE만·CI `SET CONSTRAINTS ALL` grep, `{ops}`·capabilities, ticket·`Origin` 허용 목록, API origin WS 직결, 명명 operation 레지스트리, `emit_event` 생산 지점, Dagster tag·`application_name`, `calllog.instrument`, `RequestIdMiddleware`·`OpsLogHandler`, Manager `ops_monitor` 함수(외부 선행), 공용 Telegram 비밀, `purge_older_than`, 공용 화면, 라이브 e2e)을 끝낸다. weather 고유: Next
+  `/api/dagster/{graphql,console}` 프록시 삭제(transport와 중복된 dagster-console), stdout 감사 → `ops_action`, polling → 원장 WS, Valkey는 fan-out에
+  쓰지 않는다. 요약 [integration-map.md](integration-map.md#공용-운영-콘솔-채택-kor-travel-common-ops-console-2026-12-12).
+
 ## 2026-12-12 — export 읽기 상위 문장(일별 요약 건강도·fresh 후보·artifact payload, W4), PR 리뷰 대기
 
 - `W-EXPORT-READ-QUERIES-DEPLOY-20261212`: 이미지 배포 + one-shot migrate 0056(fresh 후보 색인 `CONCURRENTLY` 교체 +
@@ -27,8 +33,9 @@
   막지 않고, 옛 색인 DROP만 짧은 ACCESS EXCLUSIVE다. 호스트 load가 수백인 동안은 하지 않는다(weather #342 배포 뒤).
   배포 뒤 `weather_short_forecast_retention_job` schedule이 사라졌는지, `pg_stat_statements`의 `retained_short_first_keys`
   평균(6.3초 기준)·요약 reader 평균(143 ms 기준)·`COPY weather_values` 평균(333 ms 기준)을 다시 잰다.
-- `W-EXISTING-FACTS-JOIN-20261211`(조사): 수집의 재수집 확인(`_existing_facts_session`, `VALUES` pair join + known_at
-  범위)이 운영 16만 번 × 평균 222~309 ms = 약 42,000초로 상위다. 계획(파티션 수·join 방식)부터 본다.
+- `W-EXISTING-FACTS-JOIN-20261211`(PR 리뷰 대기): 재수집 확인을 `(원천, known_at)` 쌍의 원천 색인 조회로 바꿨다(원인: 무작위 hash
+  기본키 leaf 디스크 읽기, 계획은 이미 bounded). 배포 뒤 `pg_stat_statements`에서 `WITH fact_source_rows AS MATERIALIZED …`
+  평균(운영 EXPLAIN 10~59 ms 기대)과 옛 `JOIN (VALUES … requested_fact_keys` 문장이 더 늘지 않는지 확인한다.
 - `W-MARKER-LOOKUP-INDEX-20261211`(결정 필요): fact `ix_weather_values_marker_lookup`(파티션마다 약 300 MB)은
   `kinds` 없는 마커 fallback(운영 24일 35번)만 읽는다. 그 경로를 포인터 표로 옮기면 지울 수 있다.
 

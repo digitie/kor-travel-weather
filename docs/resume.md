@@ -3,6 +3,13 @@
 Common 핀을 #111 head로 올리고 로컬 compose code server를 heartbeat 래퍼 + find 신선도 점검으로 바꿨다. 다음 한 작업: #111 병합·태그
 → 핀을 병합 커밋으로 재핀 → 병합·이미지 배포 → Manager H1 2단계 PR 배포. [상세](journal.md)
 
+## 2026-12-12 — 수집 재수집 확인을 원천 색인으로, PR 리뷰 대기
+
+재수집 확인(운영 18만 번 × 222~309 ms = 약 44,600초)이 무작위 hash 기본키의 leaf를 키마다 디스크에서 읽던 것을
+`(원천, known_at)` 쌍마다 원천 색인 한 번으로 바꾼다(schema 변경 없음). 로컬 키 200개 묶음 p50 148~169 → 33~34 ms, 운영
+EXPLAIN 98~372 → 10~59 ms. 다음 한 작업: draft PR 리뷰 → 배포(이미지 교체만) → `pg_stat_statements`에서 `WITH fact_source_rows`
+평균·호출 수 확인. [상세](journal.md)
+
 ## 2026-12-12 — export 읽기 상위 문장(W4: 일별 요약 건강도 공유·fresh 후보·artifact payload), PR 리뷰 대기
 
 일별 요약 cursor 페이지가 첫 페이지 건강도 판정을 잇고(운영 4표 join 28,743초의 원천), fresh 후보는 run 하나씩 색인 순서로
@@ -319,6 +326,7 @@ old r1 앱 소스 QA는 새 image profile 결과가 아니며 build/apply는 실
 public 자산/worker는 기존 빌드 산출물을 그대로 보존한다. host chmod·root ENV·backend UID·UI/라이브러리 변경0이다.
 이는 소스 후보이며 실제 새 이미지의 uid/config/cache/worker/start·로그인fixture·SSR/health QA는 미실행이다.
 기존 native QA를 새 image profile 수용으로 소급하지 않는다. 실제 Common guard ref/새 이미지 QA/원2리뷰 뒤 최종 merged source에서 한 번 배포한다.
+
 ## 2026-11-13 — Node/npm 선택과 빈 테스트 성공 예외 제거 후보
 
 - actual main faca2cee에서 agent/build-rules-weather-20261113을 만들고 기존 C11 branch를 보존했다.
