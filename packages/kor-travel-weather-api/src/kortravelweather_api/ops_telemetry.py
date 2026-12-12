@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections.abc import Mapping
 from contextlib import asynccontextmanager, nullcontext, suppress
 from ipaddress import ip_address, ip_network
 from secrets import token_bytes
@@ -15,6 +16,7 @@ from kortravelcommon.ops.log_handler import OpsLogHandler, ops_log_writer
 from kortravelcommon.ops.request_id import RequestIdMiddleware
 from kortravelcommon.ops.request_log import RequestLogMiddleware, request_log_writer
 from kortravelcommon.ops.store import call_log_writer
+from psycopg import Error as PsycopgError
 from sqlalchemy.exc import StatementError
 
 from kortravelweather.ops_calllog import bind_sink
@@ -29,7 +31,29 @@ if TYPE_CHECKING:
 
     from kortravelweather.settings import WeatherSettings
 
-_SQL_CONTEXT = re.compile(r"\[(?:SQL|parameters):", re.IGNORECASE)
+_SQL_CONTEXT = re.compile(
+    r"\[(?:SQL|parameters):|^\s*(?:DETAIL|HINT|CONTEXT|STATEMENT|QUERY):",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _database_error(record: logging.LogRecord) -> BaseException | None:
+    args = record.args.values() if isinstance(record.args, Mapping) else record.args or ()
+    candidates = [arg for arg in args if isinstance(arg, BaseException)]
+    if record.exc_info and record.exc_info[1] is not None:
+        candidates.append(record.exc_info[1])
+    seen: set[int] = set()
+    while candidates:
+        candidate = candidates.pop()
+        if id(candidate) in seen:
+            continue
+        seen.add(id(candidate))
+        if isinstance(candidate, (StatementError, PsycopgError)):
+            return candidate
+        candidates.extend(
+            cause for cause in (candidate.__cause__, candidate.__context__) if cause is not None
+        )
+    return None
 
 
 def trusted_request_id_peers(cidrs: list[str]) -> Callable[[Scope], bool]:
@@ -50,27 +74,19 @@ def trusted_request_id_peers(cidrs: list[str]) -> Callable[[Scope], bool]:
 
 class WeatherOpsLogHandler(OpsLogHandler):
     def build_record(self, record: logging.LogRecord) -> dict[str, Any]:
-        error = record.exc_info[1] if record.exc_info else None
-        args = record.args.values() if isinstance(record.args, dict) else record.args or ()
-        if not isinstance(error, StatementError):
-            error = next((arg for arg in args if isinstance(arg, StatementError)), error)
-        if isinstance(error, StatementError):
+        error = _database_error(record)
+        if error is not None or _SQL_CONTEXT.search(record.getMessage()):
+            safe = type(error).__name__ if error is not None else "SQL diagnostic"
             record = logging.makeLogRecord(
                 {
                     **record.__dict__,
-                    "msg": "Database statement failed (%s)",
-                    "args": (type(error).__name__,),
+                    "msg": "Database operation failed (%s)",
+                    "args": (safe,),
                     "exc_info": None,
                     "exc_text": None,
+                    "ops_detail": {},
                 }
             )
-        else:
-            message = record.getMessage()
-            marker = _SQL_CONTEXT.search(message)
-            if marker:
-                record = logging.makeLogRecord(
-                    {**record.__dict__, "msg": message[: marker.start()], "args": ()},
-                )
         return super().build_record(record)
 
 
