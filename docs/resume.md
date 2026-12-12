@@ -1,3 +1,8 @@
+## 2026-12-12 — HTTP healthcheck curl exec(H1 1단계), PR 리뷰 대기
+
+api·web healthcheck을 curl exec로, Python·web 이미지에 curl을 넣었다(판정 같음). 다음 한 작업: PR 병합 → api·web 이미지 재빌드 배포 →
+Manager H1 PR(weather api probe를 curl로) 배포. 순서가 바뀌면 curl 없는 옛 이미지에서 unhealthy. [상세](journal.md)
+
 ## 2026-12-12 — weather code server Python CPU(W8: 단기예보 게시의 point별 digest·직렬화·bind 처리), PR 리뷰 대기
 
 운영 py-spy(호스트, 읽기 전용) 표본에서 KMA 격자 run worker CPU의 약 3/4이 export 게시(`ingest_fanout`)였고 그 안의
