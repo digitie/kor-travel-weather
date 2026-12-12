@@ -5,7 +5,14 @@ from __future__ import annotations
 from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING, Any
 
-from dagster import ConfigurableResource, InitResourceContext
+from dagster import (
+    ConfigurableResource,
+    DagsterInvariantViolationError,
+    InitResourceContext,
+    OpExecutionContext,
+)
+from kortravelcommon.ops.context import bind_call_context, run_id_var
+from kortravelcommon.ops.request_id import is_valid_request_id
 
 from kortravelweather.ops_calllog import collection_call_log, provider_client
 from kortravelweather.providers import create_configured_provider
@@ -80,6 +87,13 @@ class KmaClientResource(ConfigurableResource):
         )
 
 
+def _current_step_key() -> str | None:
+    try:
+        return OpExecutionContext.get().get_step_execution_context().step.key
+    except DagsterInvariantViolationError:
+        return None
+
+
 class WeatherRepositoryResource(ConfigurableResource):
     database_url: str = ""
 
@@ -88,11 +102,20 @@ class WeatherRepositoryResource(ConfigurableResource):
     ) -> Generator[WeatherRepositoryResource, None, None]:
         settings = self._settings()
         run = context.dagster_run
-        if not settings.ops_telemetry_active or run is None:
+        if run is None:
             yield self
             return
-        with collection_call_log(settings.database_url, run_id=run.run_id):
-            yield self
+        tagged_request = run.tags.get("kortravel/request_id")
+        request_id = tagged_request if is_valid_request_id(tagged_request) else None
+        if settings.ops_telemetry_active:
+            with collection_call_log(
+                settings.database_url, run_id=run.run_id, request_id=request_id,
+                resolve_step=_current_step_key,
+            ):
+                yield self
+        else:
+            with bind_call_context(run_id=run.run_id, request_id=request_id):
+                yield self
 
     def _settings(self) -> WeatherSettings:
         return (
@@ -103,9 +126,12 @@ class WeatherRepositoryResource(ConfigurableResource):
 
     def create_repository(self) -> WeatherRepository:
         settings = self._settings()
+        run_id = run_id_var.get()
         repository = WeatherRepository(
             settings.database_url, export_status_enabled=settings.service_exports_enabled,
+            application_name=f"dagster-run:{run_id[:8]}" if run_id else None,
         )
+        repository.orchestrator_run_id = run_id
         if not settings.is_production:
             try:
                 repository.create_schema()

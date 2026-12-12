@@ -5,6 +5,7 @@
 # three were split out of one `dagster dev` process in the first place).
 x-dagster-environment: &dagster-environment
   DAGSTER_HOME: /opt/dagster/home
+  KOR_TRAVEL_WEATHER_OPS_BRIDGE_ENABLED: ${KOR_TRAVEL_WEATHER_OPS_BRIDGE_ENABLED:-false}
   KOR_TRAVEL_WEATHER_ENV: production
   KOR_TRAVEL_WEATHER_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-weather}@db:5432/${POSTGRES_DB:-weather}
   # A separate database, not a schema in ${POSTGRES_DB} -- see
@@ -160,6 +161,11 @@ services:
       # 진행 상태는 GET /ready가 보인다. 코드 기본값도 production에서 켜짐이지만 명시해 둔다.
       # 끄려면 .env에 false를 둔다.
       KOR_TRAVEL_WEATHER_API_PREWARM_ENABLED: ${KOR_TRAVEL_WEATHER_API_PREWARM_ENABLED:-true}
+      KOR_TRAVEL_WEATHER_OPS_BRIDGE_ENABLED: ${KOR_TRAVEL_WEATHER_OPS_BRIDGE_ENABLED:-false}
+      KOR_TRAVEL_WEATHER_OPS_DAGSTER_ORIGIN: ${KOR_TRAVEL_WEATHER_OPS_DAGSTER_ORIGIN:-http://dagster-webserver:14102}
+      KOR_TRAVEL_WEATHER_OPS_TELEGRAM_ENABLED: ${KOR_TRAVEL_WEATHER_OPS_TELEGRAM_ENABLED:-false}
+      KT_OPS_TELEGRAM_BOT_TOKEN: ${KT_OPS_TELEGRAM_BOT_TOKEN:-}
+      KT_OPS_TELEGRAM_CHAT_ID: ${KT_OPS_TELEGRAM_CHAT_ID:-}
       KT_OPS_APP: ${KT_OPS_APP:-weather}
       KT_OPS_LIVE_ALLOWED_ORIGINS: ${KT_OPS_LIVE_ALLOWED_ORIGINS:-}
       KT_OPS_LIVE_TICKET_SECRET: ${KT_OPS_LIVE_TICKET_SECRET:-}

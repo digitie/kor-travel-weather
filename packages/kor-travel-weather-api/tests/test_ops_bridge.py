@@ -1,0 +1,245 @@
+"""명명 GraphQL, PostgreSQL fencing과 offline 경보 전달을 검증한다."""
+
+from __future__ import annotations
+
+import json
+import time
+from uuid import uuid4
+
+import httpx
+import pytest
+from dagster_graphql.schema import create_schema
+from graphql import parse, validate
+from kortravelcommon.ops.dagster_bridge import DagsterBridge
+from kortravelweather_api.ops_bridge import TelegramDelivery
+from kortravelweather_api.ops_dagster import LOCATION, OPERATIONS, REPOSITORY, WeatherDagsterGraphQL
+from kortravelweather_api.ops_failures import RunRecorder
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.pool import NullPool
+
+from kortravelweather.ops_telemetry import LEDGER, telemetry_engine
+
+
+def test_named_operations_match_installed_dagster() -> None:
+    schema = create_schema().graphql_schema
+    for name, query in OPERATIONS.items():
+        document = parse(query)
+        assert document.definitions[0].name.value == name
+        assert validate(schema, document) == []
+
+
+@pytest.mark.asyncio
+async def test_bridge_leader_records_only_weather_and_retries_telegram(
+    weather_test_database_url: str,
+) -> None:
+    suffix = uuid4().hex
+    now = time.time()
+    failure_id, success_id, foreign_id = (f"{kind}-{suffix}" for kind in ("fail", "ok", "foreign"))
+    origin = {"repositoryLocationName": LOCATION, "repositoryName": REPOSITORY}
+    failure = {
+        "runId": failure_id,
+        "jobName": f"fixture_{suffix}",
+        "status": "FAILURE",
+        "updateTime": now - 1,
+        "startTime": now - 11,
+        "endTime": now - 1,
+        "repositoryOrigin": origin,
+        "tags": [{"key": "dagster/schedule_name", "value": "fixture_schedule"}],
+    }
+    success = {
+        **failure,
+        "runId": success_id,
+        "status": "SUCCESS",
+        "updateTime": now,
+        "endTime": now,
+    }
+    foreign = {
+        **failure,
+        "runId": foreign_id,
+        "repositoryOrigin": {**origin, "repositoryName": "another-repository"},
+    }
+    offered = [foreign, failure]
+    errors = [
+        {
+            "__typename": "ExecutionStepFailureEvent",
+            "eventType": "STEP_FAILURE",
+            "stepKey": "collect[3]",
+            "timestamp": str(int((now - 1) * 1000)),
+            "error": {"className": "ValueError", "stack": [], "message": "must-never-be-persisted"},
+        }
+    ]
+    sent: list[dict[str, str]] = []
+
+    def dagster(request: httpx.Request) -> httpx.Response:
+        data = json.loads(request.content)
+        operation = data["operationName"]
+        assert data["query"] == OPERATIONS[operation]
+        variables = data["variables"]
+        assert variables["filter"]["tags"] == [
+            {"key": ".dagster/repository", "value": f"{REPOSITORY}@{LOCATION}"}
+        ]
+        if operation == "KtOpsRunsUpdatedSince":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "runsOrError": {"__typename": "Runs", "results": offered},
+                    }
+                },
+            )
+        run_id = variables["runId"]
+        assert variables["filter"]["runIds"] == [run_id]
+        assert run_id != foreign_id
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "runsOrError": {
+                        "__typename": "Runs",
+                        "results": [failure if run_id == failure_id else success],
+                    },
+                    "logsForRun": {
+                        "__typename": "EventConnection",
+                        "cursor": "offline-cursor",
+                        "hasMore": False,
+                        "events": errors if run_id == failure_id else [],
+                    },
+                }
+            },
+        )
+
+    def telegram(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "api.telegram.org"
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"ok": len(sent) > 1})
+
+    engine = telemetry_engine(weather_test_database_url)
+    leader_engine = create_async_engine(engine.url, poolclass=NullPool)
+    state = text("""
+        UPDATE ops_console.ops_bridge_state SET runs_updated_after = NULL, leader = NULL
+        WHERE id = 1
+    """)
+    clear = text("""
+        TRUNCATE ops_console.ops_bridge_run, ops_console.ops_run_summary,
+            ops_console.ops_failure_signature, ops_console.ops_failure_occurrence,
+            ops_console.ops_alert_delivery
+    """)
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(clear)
+            await connection.execute(state)
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(dagster)) as client,
+            httpx.AsyncClient(transport=httpx.MockTransport(telegram)) as telegram_client,
+        ):
+            graphql = WeatherDagsterGraphQL(client, "http://fixture.test/graphql")
+            with pytest.raises(ValueError, match="operation"):
+                await graphql.execute("arbitrary", {})
+            recorder = RunRecorder(graphql, telegram_enabled=True)
+            bridge = DagsterBridge(
+                engine=engine,
+                leader_engine=leader_engine,
+                cfg=LEDGER,
+                graphql=graphql,
+                code_locations=(LOCATION,),
+                on_run_finished=recorder,
+            )
+            follower = DagsterBridge(
+                engine=engine,
+                leader_engine=leader_engine,
+                cfg=LEDGER,
+                graphql=graphql,
+                code_locations=(LOCATION,),
+                on_run_finished=recorder,
+            )
+            try:
+                stats = await bridge.poll_once()
+                assert stats and stats.finished == 1 and stats.step_events == 1
+                assert await follower.poll_once() is None
+                assert await bridge.poll_once() is not None
+                async with engine.connect() as conn:
+                    summary = (
+                        await conn.execute(
+                            text("""
+                        SELECT run_id, trigger_kind, signature, duration_ms
+                        FROM ops_console.ops_run_summary
+                    """)
+                        )
+                    ).one()
+                    assert (summary.run_id, summary.trigger_kind, summary.duration_ms) == (
+                        failure_id,
+                        "schedule",
+                        10_000,
+                    )
+                    assert (
+                        await conn.scalar(
+                            text("SELECT count_total FROM ops_console.ops_failure_signature")
+                        )
+                        == 1
+                    )
+                    assert "must-never-be-persisted" not in str(
+                        (
+                            await conn.execute(
+                                text(
+                                    "SELECT components, sample_message "
+                                    "FROM ops_console.ops_failure_signature"
+                                )
+                            )
+                        ).one()
+                    )
+                    assert (
+                        await conn.scalar(text("SELECT status FROM ops_console.ops_alert_delivery"))
+                        == "pending"
+                    )
+
+                delivery = TelegramDelivery(telegram_client, "fake-token", "fake-chat", "weather")
+                await delivery.send_due(engine, epoch=stats.epoch - 1)
+                assert not sent
+                await delivery.send_due(engine, epoch=stats.epoch)
+                await delivery.send_due(engine, epoch=stats.epoch)
+                assert len(sent) == 1 and "fixture_" in sent[0]["text"]
+                async with engine.begin() as conn:
+                    assert (
+                        await conn.execute(
+                            text("SELECT status, attempts FROM ops_console.ops_alert_delivery")
+                        )
+                    ).one() == ("failed", 1)
+                    await conn.execute(
+                        text("UPDATE ops_console.ops_alert_delivery SET next_attempt_at = now()")
+                    )
+                await delivery.send_due(engine, epoch=stats.epoch)
+
+                offered[:] = [success, failure]
+                assert await bridge.poll_once() is not None
+                async with engine.connect() as conn:
+                    assert (
+                        await conn.execute(
+                            text("SELECT status, attempts FROM ops_console.ops_alert_delivery")
+                        )
+                    ).one() == ("sent", 2)
+                    assert (
+                        await conn.scalar(
+                            text("SELECT state FROM ops_console.ops_failure_signature")
+                        )
+                        == "resolved"
+                    )
+                await bridge.step_down()
+                assert await follower.ensure_leader()
+                assert follower.epoch is not None and follower.epoch > stats.epoch
+            finally:
+                await bridge.step_down()
+                await follower.step_down()
+    finally:
+        async with engine.begin() as connection:
+            await connection.execute(clear)
+            await connection.execute(state)
+            await connection.execute(
+                text("""
+                DELETE FROM ops_console.ops_event
+                WHERE key = ANY(:keys) OR data->>'run_id' = ANY(:runs)
+            """),
+                {"keys": [failure_id, success_id], "runs": [failure_id, success_id]},
+            )
+        await leader_engine.dispose()
+        await engine.dispose()

@@ -556,6 +556,27 @@ class WeatherSettings(BaseSettings):
         default=None, validation_alias="KT_OPS_LIVE_TICKET_SECRET"
     )
 
+    ops_bridge_enabled: bool = Field(
+        default=False, validation_alias="KOR_TRAVEL_WEATHER_OPS_BRIDGE_ENABLED"
+    )
+    ops_dagster_origin: str | None = Field(
+        default=None, validation_alias="KOR_TRAVEL_WEATHER_OPS_DAGSTER_ORIGIN"
+    )
+    ops_telegram_enabled: bool = Field(
+        default=False, validation_alias="KOR_TRAVEL_WEATHER_OPS_TELEGRAM_ENABLED"
+    )
+    ops_telegram_bot_token: SecretStr | None = Field(
+        default=None, validation_alias="KT_OPS_TELEGRAM_BOT_TOKEN"
+    )
+    ops_telegram_chat_id: str | None = Field(
+        default=None, validation_alias="KT_OPS_TELEGRAM_CHAT_ID"
+    )
+
+    @field_validator("ops_dagster_origin", mode="before")
+    @classmethod
+    def _parse_ops_dagster_origin(cls, value: str | None) -> str | None:
+        return _ops_origin(value.strip()) if value and value.strip() else None
+
     @field_validator("ops_live_allowed_origins", mode="before")
     @classmethod
     def _parse_ops_live_origins(cls, value: str | list[str] | tuple[str, ...]) -> tuple[str, ...]:
