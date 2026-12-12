@@ -18,8 +18,9 @@ TOAST 값마다 압축 방식이 기록되어 두 방식이 섞여도 그대로 
 않는다). 빌드는 시작 전에 열린 transaction을 기다리고 그 대기가 ``lock_timeout``을 받으므로
 300초까지 둔다(0048과 같다). 새 색인이 먼저 생기고 옛 색인을 지우므로 그 사이에도 fresh 조회는
 색인을 쓴다. 중간에 끊긴 빌드가 남긴 INVALID 새 색인은 지우고 다시 짓는다(멱등).
-``SET COMPRESSION``은 catalog만 바꾸지만 표 ACCESS EXCLUSIVE를 잠깐 잡는다 — lock 대기 5초를
-넘으면 이 revision만 실패하고 다시 migrate한다. 모두 autocommit이라 압축만 바뀌고 색인 빌드가 끊겨도
+``SET COMPRESSION``은 catalog만 바꾸지만 표 ACCESS EXCLUSIVE를 잡는다 — 그 대기(최대 5초) 동안
+artifact 읽기·쓰기가 뒤에 줄 서므로 조용한 창에서 돌린다. 5초를 넘으면 이 revision만 실패하고 다시
+migrate한다. 모두 autocommit이라 압축만 바뀌고 색인 빌드가 끊겨도
 다시 돌리면 이어진다(멱등).
 
 downgrade는 옛 색인을 다시 짓고 새 색인을 지우며 압축을 pglz로 되돌린다(행은 다시 쓰지 않는다).

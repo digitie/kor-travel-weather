@@ -119,7 +119,8 @@ def test_an_interrupted_concurrent_build_is_dropped_and_rebuilt(repository) -> N
     assert rebuilt[NEW][1] is True and rebuilt[NEW][0] != invalid[NEW][0]
 
 
-def _seed_run(repository: WeatherRepository, *, current: int, superseded: int) -> str:
+def _seed_run(repository: WeatherRepository, *, current: int, superseded: int,
+              finished_offset: int = 1) -> str:
     """성공 run 하나에 현재 소유 후보 ``current``개와 대체된 시도 ``superseded``개."""
     heads = _publisher_heads(repository)
     lifecycle = heads.lifecycle
@@ -148,7 +149,7 @@ def _seed_run(repository: WeatherRepository, *, current: int, superseded: int) -
         connection.execute(text(
             "INSERT INTO weather_sync_runs(run_id, provider, dataset_key, status, started_at, "
             "finished_at) VALUES (:run_id, 'kma', 'fresh-keys', 'success', :at, :at)"
-        ), {"run_id": run_id, "at": started + timedelta(minutes=1)})
+        ), {"run_id": run_id, "at": started + timedelta(minutes=finished_offset)})
         connection.execute(lifecycle.attempts.insert(), attempts)
         connection.execute(heads.plans.insert(), plans)
         connection.execute(lifecycle.owners.insert(), owners)
@@ -254,3 +255,47 @@ def test_artifact_payload_is_lz4_and_binary_reads_verify_the_same_bytes(reposito
     with repository.engine.connect() as connection:
         raw = connection.exec_driver_sql("SELECT 1").cursor
         assert raw.pgresult.fformat(0) == 0
+
+
+def test_publish_fresh_walks_runs_newest_first_and_advances_after_a_full_page(
+    repository, tmp_path, monkeypatch,
+):
+    """실제 ``publish_fresh_exports`` 순회: 최신 run의 후보가 정확히 한 페이지(``limit``)이면 같은
+    run을 한 번 더 조회해 빈 결과를 보고 다음 run으로 넘어가고, 덜 찬 페이지는 바로 넘어간다.
+    run 안은 attempt_id 내림차순이고 대체된 시도는 빠진다(승격은 대신 기록만 한다)."""
+    from kortravelweather import export_collector
+
+    newer = _seed_run(repository, current=8, superseded=3, finished_offset=5)
+    older = _seed_run(repository, current=5, superseded=2, finished_offset=2)
+    with repository.engine.connect() as connection:
+        def owned(run_id):
+            return sorted(connection.scalars(text(
+                "SELECT a.attempt_id FROM weather_export_attempts a JOIN "
+                "weather_export_scope_owners o ON o.active_attempt_id = a.attempt_id "
+                "WHERE a.run_id = :run"
+            ), {"run": run_id}), reverse=True)
+
+        expected_newer, expected_older = owned(newer), owned(older)
+    pages, statements = [], []
+
+    def drain(heads, artifacts, rows, **kwargs):
+        pages.append([row.attempt_id for row in rows])
+        return len(rows), rows[-1]
+
+    def capture(_conn, _cursor, sql, *_rest):
+        if "weather_export_scope_plans.attempt_id AS plan_id" in sql:
+            statements.append(sql)
+
+    monkeypatch.setattr(export_collector, "_drain", drain)
+    monkeypatch.setattr(export_collector, "_prefetch", lambda *args, **kwargs: None)
+    event.listen(repository.engine, "before_cursor_execute", capture)
+    try:
+        progress = export_collector.publish_fresh_exports(
+            repository, tmp_path, budget_seconds=30, limit=8, max_candidates=100,
+        )
+    finally:
+        event.remove(repository.engine, "before_cursor_execute", capture)
+    # 최신 run: 꽉 찬 페이지 8개 → 같은 run 빈 조회 → 더 오래된 run: 덜 찬 페이지 5개(빈 조회 없음).
+    assert pages == [expected_newer, expected_older]
+    assert len(statements) == 3
+    assert progress.processed == 13 and not progress.has_more
