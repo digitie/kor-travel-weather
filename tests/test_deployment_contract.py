@@ -801,3 +801,25 @@ def test_the_api_service_enables_the_startup_warmup() -> None:
     )
     # /health는 그대로 생존 확인만 한다. warmup 중(/ready 503)이라고 컨테이너를 내리지 않는다.
     assert api["healthcheck"]["test"][-1] == "http://127.0.0.1:14101/health"
+
+
+def test_standalone_api_live_transport_options_are_api_only(
+    compose_files: dict[str, dict],
+) -> None:
+    services = compose_files["compose.yaml"]["services"]
+    api = services["api"]
+    command = api["command"]
+    for option, value in {
+        "--ws": "websockets",
+        "--ws-ping-interval": "20",
+        "--ws-ping-timeout": "20",
+        "--ws-max-size": "16384",
+        "--ws-per-message-deflate": "false",
+    }.items():
+        assert command[command.index(option) + 1] == value
+
+    settings = {"KT_OPS_APP", "KT_OPS_LIVE_ALLOWED_ORIGINS", "KT_OPS_LIVE_TICKET_SECRET"}
+    assert settings <= _environment_names(api)
+    for name, service in services.items():
+        if name != "api":
+            assert not settings & _environment_names(service), name

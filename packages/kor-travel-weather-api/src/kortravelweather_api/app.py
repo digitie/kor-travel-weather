@@ -47,6 +47,7 @@ from kortravelweather.sync_freshness import scheduled_datasets
 from . import __version__
 from .auth import SERVICE_READ_TOKEN_HEADER
 from .db_errors import driver_error_name, is_connection_loss, sqlstate
+from .ops_live import OPS_PREFIX, OpsHttpError, install_ops_live, ops_problem
 from .ops_telemetry import WeatherApiOps
 from .prewarm import ApiPrewarm, PrewarmState, ReadinessOut, RequestActivity, stop_prewarm
 from .read_limits import (
@@ -236,7 +237,7 @@ def create_app(
                 auth_limiter=app.state.auth_limiter,
             ).start()
         try:
-            async with ops.lifespan():
+            async with ops.lifespan(), live.lifespan():
                 yield
         finally:
             if task is not None:
@@ -294,6 +295,7 @@ def create_app(
     )
 
     ops.install(api)
+    live = install_ops_live(api, runtime_settings)
 
     @api.exception_handler(Exception)
     async def unexpected_error(request: Request, exc: Exception) -> JSONResponse:
@@ -310,6 +312,9 @@ def create_app(
     @api.exception_handler(PublicReadBusy)
     @api.exception_handler(SQLAlchemyError)
     async def public_read_error(request: Request, exc: Exception) -> JSONResponse:
+        if request.url.path == f"{OPS_PREFIX}/live/events" and isinstance(exc, SQLAlchemyError):
+            logger.warning("weather ops polling unavailable type=%s", type(exc).__name__)
+            return ops_problem(request, OpsHttpError(503, "UNAVAILABLE", "Service Unavailable"))
         if not request.url.path.startswith("/v1/weather/"):
             raise exc
         if isinstance(exc, PublicReadBusy):
@@ -544,6 +549,23 @@ def create_app(
                 if not isinstance(operation, dict):
                     continue
                 responses = operation.setdefault("responses", {})
+                if path.startswith(f"{OPS_PREFIX}/"):
+                    operation["security"] = [{"AdminToken": []}]
+                    descriptions = {"403": "Admin authentication required"}
+                    if path == f"{OPS_PREFIX}/live/events":
+                        descriptions |= {
+                            "404": "Live transport is disabled",
+                            "422": "Invalid subscription request",
+                            "503": "Live ledger unavailable",
+                        }
+                    for code, description in descriptions.items():
+                        responses[code] = {
+                            "description": description,
+                            "content": {"application/problem+json": {
+                                "schema": {"$ref": "#/components/schemas/OpsProblem"},
+                            }},
+                        }
+                    continue
                 responses["422"] = problem_response("Request validation failed")
                 detail_read = path.startswith("/v1/service/weather/")
                 if detail_read:

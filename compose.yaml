@@ -163,13 +163,32 @@ services:
       # 진행 상태는 GET /ready가 보인다. 코드 기본값도 production에서 켜짐이지만 명시해 둔다.
       # 끄려면 .env에 false를 둔다.
       KOR_TRAVEL_WEATHER_API_PREWARM_ENABLED: ${KOR_TRAVEL_WEATHER_API_PREWARM_ENABLED:-true}
+      KT_OPS_APP: ${KT_OPS_APP:-weather}
+      KT_OPS_LIVE_ALLOWED_ORIGINS: ${KT_OPS_LIVE_ALLOWED_ORIGINS:-}
+      KT_OPS_LIVE_TICKET_SECRET: ${KT_OPS_LIVE_TICKET_SECRET:-}
     volumes:
       - type: volume
         source: weather-export-artifacts
         target: /var/lib/kor-travel-weather
     ports:
       - "127.0.0.1:14101:14101"
-    command: ["uvicorn", "kortravelweather_api.app:app", "--host", "0.0.0.0", "--port", "14101"]
+    command:
+      - uvicorn
+      - kortravelweather_api.app:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "14101"
+      - --ws
+      - websockets
+      - --ws-ping-interval
+      - "20"
+      - --ws-ping-timeout
+      - "20"
+      - --ws-max-size
+      - "16384"
+      - --ws-per-message-deflate
+      - "false"
     working_dir: /app
     healthcheck:
       # 점검마다 Python을 띄우지 않는다(H1) — 이미지의 curl을 셸 없이 부른다. strict 2xx(`--max-redirs 0`이면
