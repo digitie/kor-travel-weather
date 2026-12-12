@@ -319,4 +319,22 @@ def test_export_attempt_prune_failure_does_not_fail_the_retention_run() -> None:
             raise RuntimeError("database unavailable")
 
     result = run_export_attempt_prune(repository=Broken(), budget_seconds=1)
-    assert set(result) == {"error"} and result["error"]
+    assert set(result) == {"error", "resume_after"} and result["error"]
+    assert result["resume_after"] is None
+
+
+def test_export_attempt_prune_budget_stays_inside_the_run_bound() -> None:
+    from kortravelweather_dagster.retention import (
+        export_attempt_prune_budget,
+        run_export_attempt_prune,
+    )
+
+    assert export_attempt_prune_budget(max_runtime_seconds=7200, elapsed_seconds=2600) == 1800
+    assert export_attempt_prune_budget(max_runtime_seconds=7200, elapsed_seconds=5900) == 700
+    assert export_attempt_prune_budget(max_runtime_seconds=7200, elapsed_seconds=7000) == 0
+    skipped = run_export_attempt_prune(repository=None, budget_seconds=0, resume_after=["x", "y"])
+    assert skipped == {"skipped": "no_runtime_left", "resume_after": ["x", "y"]}
+
+
+def test_the_retention_job_bound_is_the_documented_two_hours() -> None:
+    assert definitions._job_policy("weather_retention_job").max_runtime_seconds == 7200

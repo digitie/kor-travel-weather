@@ -32,10 +32,12 @@
   DB의 `octet_length`·`sha256` CHECK(내용 증명)를 바꿔야 해 하지 않았다.
 ## 2026-12-12 — 끝난 export attempt 보존 7일(ADR-111, W8), PR 리뷰 대기
 
-- `W-EXPORT-ATTEMPT-RETENTION-DEPLOY-20261212`: 앱 배포만(schema 변경 없음). 첫 밤부터 보존 run metadata
-  `export_attempts`의 `deleted`(밤마다 최대 40만)·`complete`·`error`를 본다. 운영 첫 정리 대상 약 126만 → 약 4밤,
-  밤마다 WAL 약 1 GB. 그 뒤 `pg_stat_user_tables`의 attempt `n_live_tup`가 7일치(약 30~50만)에서 멈추는지, 표 파일
-  크기가 더 커지지 않는지(줄지는 않는다) 확인한다.
+- `W-EXPORT-ATTEMPT-RETENTION-DEPLOY-20261212`: 앱 배포 + migrate 0058(`failed_at` nullable 열 추가 — catalog만, 잠금
+  10초 상한). 첫 밤부터 보존 run metadata `export_attempts`의 `deleted`(밤마다 최대 40만)·`complete`·`timeouts`·
+  `batch_size`·`error`와 observation `export_attempts_resume_after`를 본다. 첫 정리 대상 약 151만 → 약 4~5밤, 밤마다
+  WAL 약 1.1 GB. run 전체가 7200초 상한 안에 끝나는지(정리 예산은 남은 시간에서 600초를 뺀다), 그 시간대 export
+  503(재사용 페이지)이 없는지, 사전 구성 build가 다음 tick에 다시 지어지는지 확인한다. 그 뒤 attempt `n_live_tup`가
+  7일치(약 30~50만)에서 멈추는지, 표 파일 크기가 더 커지지 않는지(줄지는 않는다) 본다.
 
 ## 2026-12-12 — 공용 운영 콘솔(common ops console) 채택
 

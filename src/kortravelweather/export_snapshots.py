@@ -57,7 +57,7 @@ from .export_conditional import ExportNotModified, content_etag, matches_etag
 from .export_database_artifacts import MAX_ARTIFACT_READ_BATCH, MAX_ARTIFACT_READ_BATCH_LIMIT
 from .export_heads import ExportHeads, ScopeDescriptor, _digest
 from .export_read_window import ArtifactReadWindow, current_candidates
-from .export_snapshot_refs import insert_snapshot_refs
+from .export_snapshot_refs import ReferencedPlanMissing, insert_snapshot_refs
 from .read_performance import measured_stage
 
 MAX_SNAPSHOT_LOCATIONS = 5000
@@ -540,17 +540,19 @@ class FrozenCurrentExports:
                     raise PageReuseExpired()
                 if row["manifest_digest"] != self.reuse_snapshot[1]:
                     raise ExportArtifactError("고정 export manifest의 무결성이 바뀌었습니다.")
+                verify_refs = True
                 if self.reuse_liveness is not None:
                     from .export_page_liveness import capture_liveness
 
                     live = capture_liveness(connection, self.heads.metadata)
-                    if live[:2] != self.reuse_liveness[:2]:
-                        raise ExportArtifactError(
-                            "검증 뒤 공개 세대 또는 불변 plan의 삭제가 발생했습니다."
-                        )
                     if live[2] != self.reuse_liveness[2]:
                         raise PageReuseExpired()
-                else:
+                    # plan·generation 삭제 epoch가 그대로면 이 페이지가 쓴 행도 그대로다. epoch가
+                    # 바뀌었으면(끝난 attempt 보존 정리가 밤마다 다른 attempt의 plan을 지운다) 전역
+                    # 변경만으로 유실이라 단정하지 않고, 이 페이지가 쓴 generation·plan을 아래에서
+                    # 직접 확인한다. 실제로 사라졌을 때만 무결성 오류다.
+                    verify_refs = live[:2] != self.reuse_liveness[:2]
+                if verify_refs:
                     if self.reuse_namespaces and set(connection.scalars(select(
                         self.heads.heads.c.namespace,
                     ).where(any_of(
@@ -977,6 +979,10 @@ class FrozenCurrentExports:
                 # 선택 RR 뒤에 참조 세대가 지워졌다(GC와 겹친 드문 경합). READ COMMITTED의 FK
                 # 검사는 이를 23503으로 알린다. 발급 TX를 되돌리고 ensure_snapshot_files가 새
                 # head로 다시 고정한다(3회 뒤에는 일시 경합 503).
+                raise AtomicPinMissing() from exc
+            except ReferencedPlanMissing as exc:
+                # 선택 RR 뒤에 끝난 attempt 보존 정리가 참조 세대의 plan을 지웠다. 위와 같이
+                # 발급 TX를 되돌리고 새 head로 다시 고정한다.
                 raise AtomicPinMissing() from exc
             if self.immutable_reads:
                 with self.artifacts.guard(shared=True):

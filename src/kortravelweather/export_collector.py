@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from kortravelcommon.deadline import call_with_deadline
-from sqlalchemy import and_, literal_column, select, text, tuple_, update
+from sqlalchemy import and_, func, literal_column, select, text, tuple_, update
 from sqlalchemy.exc import DBAPIError, OperationalError
 
 from .export_artifacts import ExportArtifactError
@@ -176,7 +176,7 @@ class KmaNowcastExportCollector:
                         attempts.c.owner_id == identity.owner_id,
                         attempts.c.status == "preparing",
                     )
-                    .values(status="failed", error_code=error_code)
+                    .values(status="failed", error_code=error_code, failed_at=func.now())
                 )
         except Exception as record_exc:
             logger.warning(
@@ -533,7 +533,7 @@ def _retire(session, heads, attempt_ids, code, *, owner_id=None):
     )
     if owner_id is not None:
         statement = statement.where(attempts.c.owner_id == owner_id)
-    session.execute(statement.values(status="failed", error_code=code))
+    session.execute(statement.values(status="failed", error_code=code, failed_at=func.now()))
     session.execute(heads.pins.delete().where(heads.pins.c.attempt_id.in_(attempt_ids)))
 
 

@@ -62,25 +62,37 @@
 ## 2026-12-12 — 끝난 export attempt 보존 7일(ADR-111, W8)
 
 - 소유자 결정(2026-12-12): 끝난 export attempt는 7일 보존. 운영 attempt 176만 행(퇴역 52.5만, 미결 1,147), 수령 행
-  묶음 약 5.2 GiB가 지우는 경로 없이 쌓였다(#355 조사).
-- 변경: `export_attempt_retention.prune_export_attempts`를 보존 정리 job(`weather_retention_purge`) 안에서 fact 정리 뒤
-  돌린다. 퇴역·게시 attempt 중 끝난 지 7일이 지났고 현재 소유·현재 head·승인 inventory·남은 snapshot·일별
-  checkpoint 미독·남은 artifact의 receipt 어디에도 걸리지 않는 것만, run 시작 순으로 batch(2만)마다 commit하며
-  지운다(실행당 40만, 예산 30분). scope plan·pin은 직접, 나머지 수령 행은 FK cascade. generation은 남는다.
-  실패해도 보존 run을 실패시키지 않는다(metadata `export_attempts`).
+  묶음 약 5.2 GiB가 지우는 경로 없이 쌓였다(#355 조사). 지울 대상은 약 151만이다.
+- 변경: `export_attempt_retention.prune_export_attempts`를 보존 정리 job(`weather_retention_purge`) 안에서 fact 정리와
+  그 resume observation 뒤에 돌린다. 퇴역·게시 attempt 중 끝난 지 7일이 지났고(퇴역은 새 `failed_at`, 0058) 현재
+  소유·현재 head·승인 inventory·남은 snapshot·일별 checkpoint 미독·남은 artifact의 receipt 어디에도 걸리지 않는
+  것만, run 시작 순으로 batch(5천, 상한 오류면 반씩)마다 commit하며 지운다(실행당 40만, 예산 `min(1800, 7200 − 경과
+  − 600)`초, 멈춘 위치는 observation으로 다음 밤에 잇는다). scope plan·pin은 직접, 나머지 수령 행은 FK cascade.
+  generation은 남는다. 실패해도 보존 run을 실패시키지 않는다(metadata `export_attempts`).
 - 지키는 대상의 근거: 일별 집계(`export_daily_store`)·승인 inventory 검산(`export_inventory_selection`)·snapshot
   재사용 검산(`export_snapshots`)이 generation의 scope plan을 attempt id로 읽고, scope 상태 조회가
   `scope_owners.active_attempt_id`의 attempt를 읽으며, head·cohort 대조가 head generation의 attempt를 읽는다.
-- 로컬(PG 18, 운영 1/4 규모 attempt 43.65만·묶음 1.24 GB, `benchmarks/export_attempt_retention/`):
+- 적대 리뷰 반영(2명, 데이터 유실 없음):
+  - P1 재사용 페이지 503: batch마다 plan DELETE가 페이지 생존 epoch를 올려 재사용 페이지가 "불변 plan의 삭제"
+    무결성 오류(503)를 냈다. 이제 epoch가 바뀌면 그 페이지가 쓴 generation·plan을 직접 확인하고, 사라졌을 때만
+    오류다(`validate_reusable_page`). 무관한 attempt 정리 뒤 캐시 페이지가 재사용되는 시험을 더했다.
+  - P1 실행 시간: 정리는 fact 정리 observation 뒤에 돌고, 예산은 run 상한 안이다. 이 job의 `dagster/max_runtime`은
+    7200초다(코드 `_job_policy` 기본값, 운영 최근 5 run 태그 모두 7200, 걸린 시간 1,834~2,634초). 16시간(57,600초)은
+    외부 provider job과 instance 기본값이다.
+  - P1 batch 크기: 2만 → 5천, 문장·잠금 상한(57014·55P03)이면 반씩(최소 250) 줄여 같은 묶음을 다시 시도한다.
+  - P2: 퇴역 시각 `failed_at`(퇴역 UPDATE 셋이 채운다, 0058 전 퇴역은 생성 시각), snapshot 발급 경합(정리는 generation
+    `FOR UPDATE SKIP LOCKED` 뒤 ref 재확인, 발급은 ref INSERT 뒤 plan 존재 확인 → `AtomicPinMissing`), 멈춘 위치에서
+    잇기, 측정 자료 0058·artifact 반영, 대상 수 151만.
+- 로컬(PG 18, 운영 1/4 규모 attempt 43.65만·퇴역 30%·묶음 1.39 GB·artifact 포함, `benchmarks/export_attempt_retention/`):
 
   | 실행 | 지운 attempt | 시간 | WAL | FPI |
   |---|---|---|---|---|
-  | 첫 정리 | 314,211 | 19.0초 | 778 MiB(2.6 KB/attempt) | 85,923 |
-  | 지울 것 없음(run 3,240개 순회) | 0 | 0.1초 | 0 | 0 |
-  | 하루치 | 17,460 | 1.1초 | 43 MiB | 19,900 |
+  | 첫 정리 | 313,869 | 38.2초(batch 65개, 각 약 0.6초) | 875 MiB(2.9 KB/attempt) | 109,164 |
+  | 지울 것 없음(run 3,240개 순회) | 0 | 0.2초 | 0 | 0 |
+  | 하루치 | 17,443 | 2.5초 | 49 MiB | 22,469 |
 
-  운영 추정: 지울 대상 약 126만 → 밤마다 40만 개·WAL 약 1 GB(odroid 몇 분)씩 약 4밤, 그 뒤 하루치 약 4~7만 개·
-  WAL 100~180 MiB. 디스크는 줄지 않는다(VACUUM이 돌려준 자리를 새 행이 쓴다, VACUUM FULL 없음).
+  운영 추정: 대상 약 151만 → 밤마다 최대 40만 개·WAL 약 1.1 GB씩 약 4~5밤, 그 뒤 하루치 약 4~7만 개·WAL
+  110~200 MiB. 디스크는 줄지 않는다(VACUUM이 돌려준 자리를 새 행이 쓴다, VACUUM FULL 없음).
 
 ## 2026-12-12 — 공용 운영 콘솔(common ops console) 채택 포인터·OPS-CONSOLE-ADOPT-20261212 등록(문서만)
 

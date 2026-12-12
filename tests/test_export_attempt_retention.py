@@ -237,3 +237,158 @@ def test_guards() -> None:
         prune_export_attempts(object(), retention=timedelta(hours=1))
     with pytest.raises(ValueError):
         prune_export_attempts(object(), now=datetime(2026, 12, 12))
+
+
+def test_failed_attempts_count_seven_days_from_retirement(repository) -> None:
+    """7일 넘게 미결이던 attempt가 방금 퇴역했으면 퇴역 시각부터 센다(``failed_at``)."""
+    with repository.engine.begin() as connection:
+        run = _run(connection, OLD)
+        retired_now = _attempt(connection, run, at=OLD, status="failed", published=False)
+        connection.execute(text(
+            "UPDATE weather_export_attempts SET failed_at = :at WHERE attempt_id = :id"
+        ), {"at": RECENT, "id": retired_now})
+        retired_long_ago = _attempt(connection, run, at=OLD, status="failed", published=False)
+        connection.execute(text(
+            "UPDATE weather_export_attempts SET failed_at = :at WHERE attempt_id = :id"
+        ), {"at": OLD, "id": retired_long_ago})
+    assert prune_export_attempts(repository, now=NOW)["deleted"] == 1
+    with repository.engine.connect() as connection:
+        assert _remaining(connection, retired_now)["weather_export_attempts"] == 1
+        assert _remaining(connection, retired_long_ago)["weather_export_attempts"] == 0
+
+
+def test_retiring_records_the_failure_time(repository) -> None:
+    from kortravelweather.export_collector import _publisher_heads, _retire
+
+    with repository.engine.begin() as connection:
+        run = _run(connection, OLD)
+        attempt_id = _attempt(connection, run, at=OLD, published=False)
+    heads = _publisher_heads(repository)
+    with heads._transaction() as session:
+        _retire(session, heads, [attempt_id], "SUPERSEDED")
+    with repository.engine.connect() as connection:
+        status, failed_at = connection.execute(text(
+            "SELECT status, failed_at FROM weather_export_attempts WHERE attempt_id = :id"
+        ), {"id": attempt_id}).one()
+    assert status == "failed" and failed_at is not None
+
+
+def test_a_statement_timeout_halves_the_batch_and_continues(repository, monkeypatch) -> None:
+    from sqlalchemy.exc import OperationalError
+
+    from kortravelweather import export_attempt_retention as retention
+
+    with repository.engine.begin() as connection:
+        run = _run(connection, OLD)
+        for _ in range(3):
+            _attempt(connection, run, at=OLD, status="failed", published=False)
+    real, calls = retention._batch, []
+
+    class Timeout(Exception):
+        sqlstate = "57014"
+
+    def flaky(session, runs, cutoff, limit):
+        calls.append(limit)
+        if len(calls) == 1:
+            raise OperationalError("DELETE", {}, Timeout())
+        return real(session, runs, cutoff, limit)
+
+    monkeypatch.setattr(retention, "_batch", flaky)
+    report = prune_export_attempts(repository, now=NOW, batch_size=1000)
+    assert report["deleted"] == 3 and report["timeouts"] == 1
+    assert calls[:2] == [1000, 500] and report["batch_size"] == 500
+
+
+def test_a_capped_run_resumes_from_where_it_stopped(repository) -> None:
+    from kortravelweather.export_attempt_retention import parse_resume
+
+    with repository.engine.begin() as connection:
+        for day in range(3):
+            run = _run(connection, OLD - timedelta(days=day))
+            for _ in range(2):
+                _attempt(connection, run, at=OLD, status="failed", published=False)
+    first = prune_export_attempts(repository, now=NOW, max_attempts=3, run_page=1)
+    assert first["deleted"] == 3 and not first["complete"] and first["resume_after"]
+    rest = prune_export_attempts(
+        repository, now=NOW, run_page=1, after=parse_resume(first["resume_after"]),
+    )
+    assert rest["deleted"] == 3 and rest["complete"] and rest["resume_after"] is None
+    assert parse_resume(["not a time", "run"]) is None and parse_resume(None) is None
+
+
+def test_an_in_flight_snapshot_reference_keeps_the_attempt(repository) -> None:
+    """발급 중(미commit)인 snapshot이 ref를 넣은 generation은 잠겨 있어 건너뛴다."""
+    from kortravelweather.export_snapshot_refs import insert_snapshot_refs
+    from kortravelweather.export_snapshots import export_snapshot_tables
+    from kortravelweather.repository import Base
+
+    with repository.engine.begin() as connection:
+        _checkpoint(connection, NOW)
+        run = _run(connection, OLD)
+        published = _attempt(connection, run, at=OLD)
+        generation = _generation(connection, published, at=OLD)
+    snapshots, refs = export_snapshot_tables(Base.metadata)
+    issuing = repository.engine.connect()
+    transaction = issuing.begin()
+    try:
+        issuing.execute(text(
+            "INSERT INTO weather_export_snapshots (snapshot_id, manifest_digest, manifest, "
+            "data_revision_at, created_at, expires_at) VALUES ('s-in-flight', repeat('e', 64), "
+            "'{}', now(), now(), now() + interval '15 minutes')"
+        ))
+        insert_snapshot_refs(issuing, refs, "s-in-flight", [generation])
+        report = prune_export_attempts(repository, now=NOW)
+        assert report["deleted"] == 0 and report["kept_in_flight"] == 1
+        transaction.commit()
+    finally:
+        issuing.close()
+    # 발급이 commit된 뒤에는 ref가 attempt를 지킨다.
+    assert prune_export_attempts(repository, now=NOW)["deleted"] == 0
+
+
+def test_an_issue_after_the_prune_locked_the_generation_is_rolled_back(repository) -> None:
+    """정리가 generation을 먼저 잠그고 plan을 지우면, 기다리던 발급은 plan 유실로 되돌린다."""
+    import threading
+
+    from kortravelweather.export_snapshot_refs import ReferencedPlanMissing, insert_snapshot_refs
+    from kortravelweather.export_snapshots import export_snapshot_tables
+    from kortravelweather.repository import Base
+
+    with repository.engine.begin() as connection:
+        run = _run(connection, OLD)
+        published = _attempt(connection, run, at=OLD)
+        generation = _generation(connection, published, at=OLD)
+    _, refs = export_snapshot_tables(Base.metadata)
+    outcome: list[BaseException | None] = []
+
+    def issue():
+        with repository.engine.connect() as connection:
+            try:
+                with connection.begin():
+                    connection.execute(text(
+                        "INSERT INTO weather_export_snapshots (snapshot_id, manifest_digest, "
+                        "manifest, data_revision_at, created_at, expires_at) VALUES ('s-late', "
+                        "repeat('f', 64), '{}', now(), now(), now() + interval '15 minutes')"
+                    ))
+                    insert_snapshot_refs(connection, refs, "s-late", [generation])
+                outcome.append(None)
+            except ReferencedPlanMissing as exc:
+                outcome.append(exc)
+
+    with repository.engine.connect() as pruning, pruning.begin():
+        pruning.execute(text(
+            "SELECT 1 FROM weather_export_generations WHERE generation_id = :g FOR UPDATE"
+        ), {"g": generation})
+        worker = threading.Thread(target=issue)
+        worker.start()
+        worker.join(timeout=1.0)
+        assert worker.is_alive()  # FK 검사가 정리의 잠금을 기다린다.
+        pruning.execute(text(
+            "DELETE FROM weather_export_scope_plans WHERE attempt_id = :id"
+        ), {"id": published})
+    worker.join(timeout=10)
+    assert len(outcome) == 1 and isinstance(outcome[0], ReferencedPlanMissing)
+    with repository.engine.connect() as connection:
+        assert connection.scalar(text(
+            "SELECT count(*) FROM weather_export_snapshots WHERE snapshot_id = 's-late'"
+        )) == 0

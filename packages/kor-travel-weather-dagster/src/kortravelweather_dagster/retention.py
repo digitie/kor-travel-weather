@@ -142,22 +142,37 @@ def run_weather_retention_purge(
     }
 
 
-#: 끝난 export attempt 정리의 실행당 예산(초). fact 보존 정리 뒤에 같은 run에서 돈다.
+#: 끝난 export attempt 정리의 실행당 예산 상한(초). fact 보존 정리 뒤 같은 run에서 돈다.
 EXPORT_ATTEMPT_PRUNE_BUDGET_SECONDS = 1800.0
+#: run 상한(``dagster/max_runtime``)까지 남겨 둘 여유(초) — 마지막 batch(문장 상한 120초)와
+#: observation·metadata 기록.
+EXPORT_ATTEMPT_PRUNE_MARGIN_SECONDS = 600.0
 
 
-def run_export_attempt_prune(*, repository: Any, budget_seconds: float = (
-    EXPORT_ATTEMPT_PRUNE_BUDGET_SECONDS
-)) -> dict[str, Any]:
+def export_attempt_prune_budget(*, max_runtime_seconds: float, elapsed_seconds: float) -> float:
+    """``min(상한, max_runtime − 지금까지 − 여유)``. 남은 시간이 없으면 0(정리하지 않는다)."""
+    return max(0.0, min(
+        EXPORT_ATTEMPT_PRUNE_BUDGET_SECONDS,
+        max_runtime_seconds - elapsed_seconds - EXPORT_ATTEMPT_PRUNE_MARGIN_SECONDS,
+    ))
+
+
+def run_export_attempt_prune(
+    *, repository: Any, budget_seconds: float, resume_after: Any = None,
+) -> dict[str, Any]:
     """끝난 export attempt를 보존 기간(7일) 뒤 지운다(``export_attempt_retention``).
 
     fact 보존 정리와 서로 기대지 않는다. 실패해도 보존 run을 실패시키지 않고 분류만 남긴다 —
-    다음 밤이 처음 run부터 다시 걷고, 이미 지운 batch는 commit돼 있다.
+    이미 지운 batch는 commit돼 있고 다음 밤이 ``resume_after``(없으면 처음 run)부터 잇는다.
     """
-    from kortravelweather.export_attempt_retention import prune_export_attempts
+    from kortravelweather.export_attempt_retention import parse_resume, prune_export_attempts
     from kortravelweather.export_collector import failure_reason
 
+    if budget_seconds <= 0:
+        return {"skipped": "no_runtime_left", "resume_after": resume_after}
     try:
-        return prune_export_attempts(repository, budget_seconds=budget_seconds)
+        return prune_export_attempts(
+            repository, budget_seconds=budget_seconds, after=parse_resume(resume_after),
+        )
     except Exception as exc:  # noqa: BLE001 - 분류만 남기고 fact 보존 결과를 지킨다.
-        return {"error": failure_reason(exc)}
+        return {"error": failure_reason(exc), "resume_after": resume_after}

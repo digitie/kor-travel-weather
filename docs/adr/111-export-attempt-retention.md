@@ -13,7 +13,7 @@ inventory·snapshot 검산, scope 상태 조회).
 
 ## 결정
 
-퇴역했거나 게시된 attempt는 끝난 지 7일이 지나면 수령 행과 함께 지운다. 공개 성공 증거인 generation은
+퇴역했거나 게시된 attempt는 끝난 지(게시 시각, 퇴역 시각) 7일이 지나면 수령 행과 함께 지운다. 공개 성공 증거인 generation은
 지우지 않는다(attempt FK가 없다). 다음 attempt는 기간과 관계없이 남긴다: 미결(준비·봉인 미게시),
 scope의 현재 소유 attempt, generation이 현재 head·승인 inventory·남은 snapshot handle에 쓰이거나 일별
 요약 checkpoint가 아직 읽지 않은 attempt, receipt가 가리키는 artifact가 아직 남은 attempt. 정리는 매일
