@@ -401,7 +401,7 @@ class FrozenForecastExports(FrozenCurrentExports):
                 finally:
                     self._capture_forecast_health = capture
 
-            frozen = ensure_snapshot_files(self.artifacts, issue)
+            frozen = ensure_snapshot_files(self.artifacts, issue, on_retry=self.reset_reuse_proof)
             fresh_health = self._fresh_forecast_health
             frozen = self._renew_reused(frozen)
             state = {
@@ -472,7 +472,9 @@ class FrozenForecastExports(FrozenCurrentExports):
                 return fresh._previous_forecasts()
 
         with read_stage("metadata"):
-            frozen = ensure_snapshot_files(fresh.artifacts, issue)
+            frozen = ensure_snapshot_files(
+                fresh.artifacts, issue, on_retry=fresh.reset_reuse_proof,
+            )
             if (frozen["snapshot_id"], frozen["manifest_digest"]) != cached.reuse_snapshot:
                 raise PageReuseExpired()
             now = datetime.now(UTC)

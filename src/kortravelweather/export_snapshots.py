@@ -224,7 +224,7 @@ def _freshness(heads, now):
     }
 
 
-def ensure_snapshot_files(artifacts, issue):
+def ensure_snapshot_files(artifacts, issue, on_retry=None):
     """새로 발급(또는 재사용)한 snapshot의 파일이 모두 남아 있는지 공유 guard 안에서 확인한다.
 
     reader는 freeze transaction 동안 guard를 쥐지 않는다. freeze가 commit하기 전에 head가 바뀌고
@@ -238,7 +238,12 @@ def ensure_snapshot_files(artifacts, issue):
         try:
             frozen = issue()
         except AtomicPinMissing:
-            continue  # pin 직전 GC가 이전 generation 파일을 지웠다. 새 head로 다시 발급한다.
+            # pin 직전 GC가 이전 generation 파일을 지웠거나 보존 정리가 참조 세대의 plan을 지웠다.
+            # 새 head로 다시 발급한다. 앞 시도의 선택이 남긴 재사용 증거(이전 세대·삭제 epoch)는
+            # 버린다(``on_retry``) — 남기면 새 페이지의 재사용 검산이 지운 이전 세대를 찾는다.
+            if on_retry is not None:
+                on_retry()
+            continue
         checkpoint("freeze")
         # API freeze는 전체 파일의 존재/크기를 GC guard 안에서 검사하고 ref와 함께
         # commit한다. 같은 발급의 DB pin이 이미 파일을 지키므로 다시 stat하지 않는다.
@@ -414,6 +419,16 @@ class FrozenCurrentExports:
         self.selection_deadline = min(self.selection_deadline or deadline, deadline)
         self.reuse_generations.update(scope.generation_id for scope in result.scopes)
         return result
+
+    def reset_reuse_proof(self):
+        """발급을 다시 시도하기 전에 앞 시도의 재사용 증거를 버린다.
+
+        재시도는 새 선택 RR로 새 head를 본다. 앞 선택이 넣은 세대·namespace·artifact와 그때의 삭제
+        epoch를 남기면, 새 페이지의 재사용 검산이 (보존 정리가 plan을 지운) 이전 세대를 찾아 60초
+        동안 거짓 무결성 오류를 낸다. epoch는 다음 선택 RR이 다시 잡는다.
+        """
+        self.reuse_generations, self.reuse_namespaces, self.reuse_artifacts = set(), set(), set()
+        self.reuse_liveness = None
 
     def reusable_page_size(self):
         return (len(self.reuse_generations) * 96 + len(self.reuse_artifacts) * 128
@@ -1459,7 +1474,9 @@ class FrozenCurrentExports:
                 if ready is not None:
                     frozen, prebuilt_status = ready
             if frozen is None:
-                frozen = ensure_snapshot_files(self.artifacts, issue)
+                frozen = ensure_snapshot_files(
+                    self.artifacts, issue, on_retry=self.reset_reuse_proof,
+                )
                 frozen = self._renew_reused(frozen)
             self._current_seed_eligible = (
                 resource == "current" and not frozen.get("_source_unconfirmed", False)

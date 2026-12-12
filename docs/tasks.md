@@ -49,7 +49,8 @@
   10초 상한). 첫 밤부터 보존 run metadata `export_attempts`의 `deleted`(밤마다 최대 40만)·`complete`·`timeouts`·
   `batch_size`·`error`와 observation `export_attempts_resume_after`를 본다. 첫 정리 대상 약 151만 → 약 4~5밤, 밤마다
   WAL 약 1.1 GB. run 전체가 7200초 상한 안에 끝나는지(정리 예산은 남은 시간에서 600초를 뺀다), 그 시간대 export
-  503(재사용 페이지)이 없는지, 사전 구성 build가 다음 tick에 다시 지어지는지 확인한다. 그 뒤 attempt `n_live_tup`가
+  503(재사용 페이지)이 없는지, 사전 구성 build가 다음 tick에 다시 지어지는지 확인한다. 첫 정리 밤에는 batch마다
+  선택 캐시·사전 구성이 무효가 되어 Map :25·:40 읽기가 전체 freeze 경로로 느려질 수 있다(정상, 결과는 같다). 그 뒤 attempt `n_live_tup`가
   7일치(약 30~50만)에서 멈추는지, 표 파일 크기가 더 커지지 않는지(줄지는 않는다) 본다.
 
 ## 2026-12-12 — 공용 운영 콘솔(common ops console) 채택

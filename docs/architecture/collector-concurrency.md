@@ -90,7 +90,10 @@ generation, 남은 artifact의 receipt)는 ADR-111 그대로다. 실패해도 �
   없으면 `AtomicPinMissing`으로 되돌려 새 head로 다시 발급한다(`insert_snapshot_refs`).
 - 재사용 페이지: plan 삭제는 완료 페이지 생존 epoch를 올린다. 재사용 검산은 epoch가 바뀌어도 바로 무결성 오류로
   보지 않고 그 페이지가 쓴 generation·plan을 직접 확인한다(사라졌을 때만 오류). epoch에 묶인 선택 캐시·사전 구성
-  build는 정리 직후 한 번 다시 읽거나 다시 짓는다.
+  build는 정리 batch가 commit될 때마다 무효가 되어 다시 읽거나 다시 짓는다. 첫 정리(적체를 지우는 4~5밤)는 batch가
+  수십 개라 그 창(01:45 KST 뒤 몇 분~30분) 동안 Map의 :25·:40 읽기가 사전 구성 대신 전체 freeze 경로를 탈 수 있다
+  — 느려질 뿐 결과는 같다. 재시도 발급(`AtomicPinMissing`)은 앞 시도의 재사용 증거를 버리고(`reset_reuse_proof`),
+  사전 구성 handle 복사가 plan 유실 경합에 지면 사전 구성만 버리고 일반 freeze로 넘어간다(503 아님).
 
 로컬(PG 18, 운영 1/4 규모 attempt 43.65만·퇴역 30%·묶음 1.39 GB, artifact 포함): 첫 정리 31.4만 개 38초·WAL
 875 MiB(attempt당 2.9 KB), 하루치 1.74만 개 2.5초·WAL 49 MiB, 지울 것이 없는 실행(run 3,240개 순회) 0.2초.
