@@ -1,3 +1,36 @@
+## 2026-12-12 — export attempt bookkeeping(W7), PR 리뷰 대기
+
+- `W-EXPORT-ATTEMPT-HOT-DEPLOY-20261212`: 이미지 배포와 **같은 창**에서 one-shot migrate 0057. 운영 attempt 176만 행
+  (failed 52.5만, 미결 1,147)을 다시 쓰고 기본키·`run_id`·미결 색인 둘을 새로 짓는다 — odroid에서 heap 읽기 약 12초 +
+  en_US.utf8 기본키 정렬 약 40초 + 색인 빌드로 **ACCESS EXCLUSIVE 1.5~3분**(로컬 11.5초는 참고값만). 순서:
+  1. 실행 중인 run을 먼저 비운다(2026-12-12 확인: 05:16부터 `running`인 단기예보 run `bd76…`, 계획이 안 닫힌 attempt 140개).
+     run이 끝나거나 실패 처리될 때까지 migrate하지 않는다.
+  2. instigator를 멈추고 API(`kor-travel-weather-api-latest`)와 Dagster code server를 멈춘다. Manager `ensure weather`는
+     `docker compose up -d …`(kor-travel-docker-manager `backend/src/kor_travel_docker_manager/services/compose_service.py` `ensure_target`, 4874행, main `7d6917ff`)로 migrate one-shot을 먼저 끝낸 뒤 의존
+     서비스를 새로 띄우므로, **옛 API·code server는 migrate 동안 계속 돈다** — API export 조회(`lock_timeout` 2초)가 그동안
+     실패하고 옛 collector는 지운 `plan_reference_count`를 읽는다. 그래서 먼저 손으로 멈춘다.
+  3. Manager migrate 단계에는 시간 상한이 없다: compose 호출이 `subprocess.run`에 timeout 없이 돈다(`compose_service.py`
+     4366행), `kor-travel-weather-migrate`는 `restart: "no"` one-shot이고 API·Dagster가
+     `service_completed_successfully`로 기다린다(`docker-compose.yml` 2507행). 4분 넘게 걸려도 끊기지 않으니 migrate
+     컨테이너를 죽이지 않는다(죽이면 transaction이 rollback되고 처음부터 다시 돈다). 잠금 10초를 못 잡으면 이 revision만 실패한다.
+  4. 배포 뒤 다시 잰다(기준 2026-12-12 1.4시간 창): attempt update/attempt(5 → 3 기대), `n_tup_hot_upd` 비율(9% → 계획
+     닫기·봉인 몫. 로컬 67%였지만 운영은 동시 쓰기로 page 여유가 줄어 더 낮을 것 — 리뷰 부하 재현 49%),
+     `n_tup_newpage_upd`, scope plan HOT(36%), 누적 attempt UPDATE WAL(12.3 GB/25일) 증가 속도, sweep 문장 평균(운영
+     159.9 ms × 34,133번), fresh run 창 평균(운영 370.8 ms × 33,105번).
+- `W-EXPORT-ATTEMPT-RETENTION-20261212`(후속, 소유자 결정): attempt와 수령 표 묶음(attempt 175만·scope plan 170만·
+  chunk 167만·expected 167만·closure 161만·evidence 114만·validated 115만 행, 합 약 5.2 GiB)은 지우는 경로가 없다.
+  게시 generation은 attempt FK가 없어 정리할 수 있게 설계됐다(W-MAP-07의 F6 잔여와 같은 일). 표가 커질수록 non-HOT
+  update·삽입의 기본키 leaf FPI가 커진다.
+- `W-EXPORT-PUBLISH-HOT-20261212`(후속 메모): 남은 non-HOT은 게시·퇴역 한 번이다(기본키 leaf FPI). 이것까지 없애려면
+  미결 집합을 attempt 행의 색인 predicate가 아니라 작은 별도 표(삽입·삭제)로 옮겨야 하고, sweep·fresh·GC·퇴역 조회가
+  모두 그 표를 따라야 한다. 0057 배포 뒤 운영 WAL로 이득을 다시 본 다음 정한다.
+- `W-FACT-FK-CHECKS-20261212`(후속 메모): 1.4시간 창 FK 검사 약 91만 회(75.6초)는 `weather_values`의 위치·원천 FK와
+  `weather_current_values` 위치 FK다. ingest는 이미 위치 행을 KEY SHARE로 잠근다. 지우는 것은 fact 무결성 결정이라 이번
+  범위가 아니다(ADR-109가 포인터 → fact FK를 지운 것과 같은 판단이 필요하다).
+- `W-EXPORT-ARTIFACT-DELETE-WAL-20261212`(조사 결과, 보류): artifact DELETE WAL은 행마다 압축 TOAST 쪽의 FPI라 GC
+  순서로 더 줄지 않는다. 오래된 artifact의 절반이 아직 참조 중이라 시간 partition drop도 이득이 없다. client 압축(zstd)은
+  DB의 `octet_length`·`sha256` CHECK(내용 증명)를 바꿔야 해 하지 않았다.
+
 ## 2026-12-12 — 공용 운영 콘솔(common ops console) 채택
 
 - [ ] **OPS-CONSOLE-ADOPT-20261212 / P2 / 다른 에이전트(나중)** — common P0·Map/PinVi P1 뒤. common `docs/architecture/ops-console.md` §13.1 앱 채택 체크리스트 15항(common py `ops` extra 핀, 원장·로그 표 migration과 runtime `emit_event` EXECUTE만·CI `SET CONSTRAINTS ALL` grep, `{ops}`·capabilities, ticket·`Origin` 허용 목록, API origin WS 직결, 명명 operation 레지스트리, `emit_event` 생산 지점, Dagster tag·`application_name`, `calllog.instrument`, `RequestIdMiddleware`·`OpsLogHandler`, Manager `ops_monitor` 함수(외부 선행), 공용 Telegram 비밀, `purge_older_than`, 공용 화면, 라이브 e2e)을 끝낸다. weather 고유: Next

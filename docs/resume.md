@@ -2,6 +2,13 @@
 
 Common 핀을 py-v0.1.0.dev7(`088fa94`)로 올리고 로컬 compose code server를 heartbeat 래퍼 + find 신선도 점검으로 바꿨다. 다음 한 작업: 병합·이미지 배포 → Manager H1 2단계 PR 배포. [상세](journal.md)
 
+## 2026-12-12 — export attempt bookkeeping(W7): attempt update 5 → 3, 계획 닫기·봉인 HOT, PR 리뷰 대기
+
+새 attempt가 claim epoch를 INSERT에 담고 예상 chunk 카운터 열을 지워 attempt당 update가 3번이 된다. 두 미결 색인의
+predicate를 생성 열 `pending` 하나로 바꿔 계획 닫기·봉인이 HOT이 된다(0057, fillfactor 80). "attempt FK 검사 959k"는
+PG 18 queryid 병합(실제 8,987회), artifact DELETE WAL은 GC 적체 창이었다. 다음 한 작업: draft PR 리뷰 → instigator를 멈춘 창에서
+앱과 함께 migrate 0057 → `pg_stat_user_tables` HOT 비율·`pg_stat_statements` attempt UPDATE WAL 재측정. [상세](journal.md)
+
 ## 2026-12-12 — 수집 재수집 확인을 원천 색인으로, PR 리뷰 대기
 
 재수집 확인(운영 18만 번 × 222~309 ms = 약 44,600초)이 무작위 hash 기본키의 leaf를 키마다 디스크에서 읽던 것을

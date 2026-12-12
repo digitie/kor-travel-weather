@@ -12,8 +12,10 @@ from uuid import uuid4
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     CheckConstraint,
     Column,
+    Computed,
     DateTime,
     ForeignKey,
     Index,
@@ -50,6 +52,12 @@ def source_scope_key(provider: str, dataset: str, entity_type: str, entity_id: s
     return hashlib.sha256(data).hexdigest()
 
 
+#: ``weather_export_attempts.pending``의 생성식. 게시(published_at)와 퇴역(failed)만 값을 바꾼다.
+PENDING_EXPRESSION = "status IN ('preparing', 'sealed') AND published_at IS NULL"
+#: attempt 표의 fillfactor(%). 계획 닫기·봉인 update가 같은 page에 새 판을 쓸 자리(HOT)를 남긴다.
+ATTEMPTS_FILLFACTOR = 80
+
+
 def export_receipt_tables(metadata: MetaData) -> tuple[Table, Table]:
     if "weather_export_attempts" in metadata.tables:
         return metadata.tables["weather_export_attempts"], metadata.tables["weather_export_chunks"]
@@ -66,7 +74,6 @@ def export_receipt_tables(metadata: MetaData) -> tuple[Table, Table]:
         Column("planned_sources", JSON, nullable=False),
         Column("plan_digest", String(64), nullable=False),
         Column("owner_epochs", JSON),
-        Column("plan_reference_count", Integer, nullable=False, default=0, server_default="0"),
         Column("plan_closed_at", DateTime(timezone=True)),
         Column("seal_digest", String(64)),
         Column("sealed_at", DateTime(timezone=True)),
@@ -74,6 +81,13 @@ def export_receipt_tables(metadata: MetaData) -> tuple[Table, Table]:
         Column("status", String(16), nullable=False),
         Column("error_code", String(64)),
         Column("created_at", DateTime(timezone=True), nullable=False),
+        # 아직 게시도 퇴역도 하지 않은 attempt(publisher·GC의 후보). 아래 두 partial 색인의
+        # predicate는 이 열 하나다. 색인이 status·published_at·plan_closed_at을 직접 가리키면 그
+        # 열을 바꾸는 update(계획 닫기·봉인)가 하나도 HOT이 되지 못한다. 이 열은 게시·퇴역 때만
+        # 값이 바뀌므로 계획 닫기·봉인은 HOT이 될 수 있다(migration 0057).
+        Column(
+            "pending", Boolean, Computed(PENDING_EXPRESSION, persisted=True), nullable=False,
+        ),
         CheckConstraint("execution_mode IN ('native','dagster')", name="ck_weather_export_mode"),
         CheckConstraint(
             "status IN ('preparing','sealed','failed')", name="ck_weather_export_status"
@@ -82,21 +96,19 @@ def export_receipt_tables(metadata: MetaData) -> tuple[Table, Table]:
             "execution_mode != 'dagster' OR orchestrator_run_id IS NOT NULL",
             name="ck_weather_export_dagster_id",
         ),
+        postgresql_with={"fillfactor": ATTEMPTS_FILLFACTOR},
+    )
+    # 미결 attempt(운영 약 400행, 전체 175만 행)만 담는 두 partial 색인. sweep·GC는 attempt_id로,
+    # fresh 후보 조회는 run 하나를 attempt_id 내림차순으로 걸어 ``limit``개에서 멈춘다(정렬 없음,
+    # migration 0056). fresh의 ``status = 'preparing'``·``plan_closed_at IS NOT NULL``은 미결 행
+    # 안에서 heap으로 거른다(migration 0057).
+    Index(
+        "ix_weather_export_attempts_pending_ids", attempts.c.attempt_id,
+        postgresql_where=attempts.c.pending,
     )
     Index(
-        "ix_weather_export_attempts_pending", attempts.c.attempt_id,
-        postgresql_where=(attempts.c.status.in_(["preparing", "sealed"])
-                          & attempts.c.published_at.is_(None)),
-    )
-    # export fresh 조회의 후보(계획이 닫힌 미게시 preparing)만 run별로(migration 0048). 위 pending
-    # 색인은 status·published_at 독립 가정으로 수십만 행으로 추정되어 heap을 훑었다.
-    # ``attempt_id``는 fresh 후보 조회가 run 하나를 attempt_id 내림차순으로 걸어 ``limit``개에서
-    # 멈추게 한다(정렬 없음, migration 0056).
-    Index(
-        "ix_weather_export_attempts_fresh_keys", attempts.c.run_id, attempts.c.attempt_id,
-        postgresql_where=((attempts.c.status == "preparing")
-                          & attempts.c.published_at.is_(None)
-                          & attempts.c.plan_closed_at.is_not(None)),
+        "ix_weather_export_attempts_pending_runs", attempts.c.run_id, attempts.c.attempt_id,
+        postgresql_where=attempts.c.pending,
     )
     chunks = Table(
         "weather_export_chunks",
@@ -135,7 +147,15 @@ def create_export_attempt(
     planned_sources: Sequence[str],
     execution_mode: Literal["native", "dagster"],
     orchestrator_run_id: str | None,
+    claim: bool = False,
 ) -> ExportAttempt:
+    """run을 잠그고 attempt를 만든다.
+
+    ``claim``이면 같은 transaction에서 계획 scope의 owner epoch를 먼저 올리고 그 epoch를
+    attempt 행에 담아 넣는다(``ExportLifecycle.claim``과 같은 기록). 만든 뒤 ``owner_epochs``를
+    따로 UPDATE하지 않는다. owner 행은 attempt를 FK로 가리키지 않으므로 순서는 자유롭고, 새
+    attempt는 commit 전까지 남에게 보이지 않아 run → owner 잠금 순서만 남는다.
+    """
     if (
         not scope_key
         or len(scope_key) > 240
@@ -164,6 +184,11 @@ def create_export_attempt(
     attempts, _ = export_receipt_tables(metadata)
     attempt = ExportAttempt(str(uuid4()), str(uuid4()))
     digest = hashlib.sha256(json.dumps(planned, separators=(",", ":")).encode()).hexdigest()
+    owner_epochs = None
+    if claim:
+        from .export_lifecycle import claim_owner_rows
+
+        owner_epochs = claim_owner_rows(session, metadata, attempt.attempt_id, planned)
     session.execute(
         attempts.insert().values(
             attempt_id=attempt.attempt_id,
@@ -174,6 +199,7 @@ def create_export_attempt(
             orchestrator_run_id=recorded_id,
             planned_sources=planned,
             plan_digest=digest,
+            owner_epochs=owner_epochs,
             status="preparing",
             created_at=datetime.now(UTC),
         )

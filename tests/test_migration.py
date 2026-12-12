@@ -89,9 +89,11 @@ def test_alembic_postgresql_schema_has_shared_safety_contract(monkeypatch) -> No
         assert "published_at" in {
             column["name"] for column in inspector.get_columns("weather_export_attempts")
         }
-        assert "ix_weather_export_attempts_pending" in {
-            item["name"] for item in inspector.get_indexes("weather_export_attempts")
+        attempt_columns = {
+            column["name"] for column in inspector.get_columns("weather_export_attempts")
         }
+        # 0057: 미결 생성 열이 두 partial 색인의 predicate이고, 예상 chunk 카운터 열은 없다.
+        assert "pending" in attempt_columns and "plan_reference_count" not in attempt_columns
         receipt_index = next(
             item for item in inspector.get_indexes("weather_export_chunks")
             if item["name"] == "ix_weather_export_chunks_artifact_digest"
@@ -114,10 +116,23 @@ def test_alembic_postgresql_schema_has_shared_safety_contract(monkeypatch) -> No
             item["name"]: item for item in inspector.get_indexes("weather_export_attempts")
         }
         # 0056: fresh 후보 색인은 run 안 attempt_id 순서까지 준다(옛 run_id 색인은 지웠다).
-        assert "ix_weather_export_attempts_fresh" not in attempt_indexes
-        assert attempt_indexes["ix_weather_export_attempts_fresh_keys"]["column_names"] == [
+        # 0057: 두 미결 색인의 predicate는 ``pending`` 하나다(옛 pending·fresh_keys는 지웠다).
+        assert not {
+            "ix_weather_export_attempts_fresh",
+            "ix_weather_export_attempts_fresh_keys",
+            "ix_weather_export_attempts_pending",
+        } & set(attempt_indexes)
+        assert attempt_indexes["ix_weather_export_attempts_pending_runs"]["column_names"] == [
             "run_id", "attempt_id",
         ]
+        assert attempt_indexes["ix_weather_export_attempts_pending_ids"]["column_names"] == [
+            "attempt_id",
+        ]
+        assert {
+            attempt_indexes[name]["dialect_options"]["postgresql_where"]
+            for name in ("ix_weather_export_attempts_pending_runs",
+                         "ix_weather_export_attempts_pending_ids")
+        } == {"pending"}
         catalog_index = next(
             item
             for item in inspector.get_indexes("weather_locations")
