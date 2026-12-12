@@ -107,6 +107,8 @@ Dagster 도메인도 같은 gateway Basic Auth로 보호하며, web의 `/admin/d
 
 ## PostgreSQL 논리 백업 복구와 운영 콘솔 원장
 
+Manager는 실제 복원을 각 앱에 위임한다
+([Manager 백업·복원 정책](https://github.com/digitie/kor-travel-docker-manager/blob/2679386/docs/docker-management.md#L1930-L1933)).
 공용 PostgreSQL의 복원 대상 준비·소유권 매핑은
 [Manager 공용 PostgreSQL 복원 절차](https://github.com/digitie/kor-travel-docker-manager/blob/main/docs/shared-postgres-onboarding.md#7-cutover-절차)를
 따른다. Manager 소유의 모니터링 스키마를 별도로 복원하는 경우에는

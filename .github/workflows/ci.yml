@@ -114,6 +114,8 @@ jobs:
             uv run --locked python packages/kor-travel-weather-api/scripts/export_openapi.py
           git diff --exit-code -- packages/kor-travel-weather-api/openapi.json
       - name: Test
+        env:
+          KOR_TRAVEL_WEATHER_TEST_PG_CONTAINER: ${{ job.services.postgres.id }}
         run: TMPDIR=/tmp uv run --locked --extra dev --extra dagster pytest -q
 
   frontend:
