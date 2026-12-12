@@ -1,0 +1,106 @@
+{
+ "label": "before",
+ "mode": "lookup",
+ "runs": [
+  {
+   "p200": {
+    "facts_per_call": 200,
+    "found_ratio": 1.0,
+    "p50_ms": 168.63,
+    "p95_ms": 294.98,
+    "mean_ms": 181.22,
+    "db_exec_ms_per_call": 156.26,
+    "shared_hit_per_call": 522,
+    "shared_read_per_call": 268,
+    "rows_per_call": 200,
+    "statements_per_call": 1.0
+   },
+   "loc960": {
+    "facts_per_call": 960,
+    "found_ratio": 1.0,
+    "p50_ms": 571.23,
+    "p95_ms": 753.55,
+    "mean_ms": 552.51,
+    "db_exec_ms_per_call": 454.25,
+    "shared_hit_per_call": 2849,
+    "shared_read_per_call": 846,
+    "rows_per_call": 960,
+    "statements_per_call": 1.0
+   },
+   "multi1000": {
+    "facts_per_call": 1000,
+    "found_ratio": 1.0,
+    "p50_ms": 603.99,
+    "p95_ms": 827.85,
+    "mean_ms": 606.53,
+    "db_exec_ms_per_call": 401.28,
+    "shared_hit_per_call": 2884,
+    "shared_read_per_call": 1116,
+    "rows_per_call": 1000,
+    "statements_per_call": 1.0
+   },
+   "fan50": {
+    "facts_per_call": 50,
+    "found_ratio": 1.0,
+    "p50_ms": 27.93,
+    "p95_ms": 43.33,
+    "mean_ms": 28.09,
+    "db_exec_ms_per_call": 19.68,
+    "shared_hit_per_call": 122,
+    "shared_read_per_call": 77,
+    "rows_per_call": 50,
+    "statements_per_call": 1.0
+   }
+  },
+  {
+   "p200": {
+    "facts_per_call": 200,
+    "found_ratio": 1.0,
+    "p50_ms": 147.93,
+    "p95_ms": 268.78,
+    "mean_ms": 157.72,
+    "db_exec_ms_per_call": 139.15,
+    "shared_hit_per_call": 522,
+    "shared_read_per_call": 268,
+    "rows_per_call": 200,
+    "statements_per_call": 1.0
+   },
+   "loc960": {
+    "facts_per_call": 960,
+    "found_ratio": 1.0,
+    "p50_ms": 573.29,
+    "p95_ms": 893.27,
+    "mean_ms": 603.24,
+    "db_exec_ms_per_call": 527.89,
+    "shared_hit_per_call": 2849,
+    "shared_read_per_call": 846,
+    "rows_per_call": 960,
+    "statements_per_call": 1.0
+   },
+   "multi1000": {
+    "facts_per_call": 1000,
+    "found_ratio": 1.0,
+    "p50_ms": 608.05,
+    "p95_ms": 944.68,
+    "mean_ms": 638.65,
+    "db_exec_ms_per_call": 438.48,
+    "shared_hit_per_call": 2884,
+    "shared_read_per_call": 1116,
+    "rows_per_call": 1000,
+    "statements_per_call": 1.0
+   },
+   "fan50": {
+    "facts_per_call": 50,
+    "found_ratio": 1.0,
+    "p50_ms": 32.15,
+    "p95_ms": 78.72,
+    "mean_ms": 36.68,
+    "db_exec_ms_per_call": 28.24,
+    "shared_hit_per_call": 122,
+    "shared_read_per_call": 77,
+    "rows_per_call": 50,
+    "statements_per_call": 1.0
+   }
+  }
+ ]
+}

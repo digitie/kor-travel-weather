@@ -58,7 +58,7 @@ def fact_probes(repo):
 
     def capture(connection, cursor, statement, parameters, context, executemany):
         normalized = " ".join(statement.lower().split())
-        if normalized.startswith("select ") and "from weather_values" in normalized:
+        if normalized.startswith(("select ", "with ")) and "from weather_values" in normalized:
             queries.append(statement)
 
     event.listen(repo.engine, "before_cursor_execute", capture)
@@ -89,6 +89,7 @@ def test_new_source_1001_facts_skip_queries_but_replay_is_still_checked(reposito
     assert fresh == []
     with fact_probes(repository) as replay:
         assert repository.ingest_batch(source_records=[record], values=values) == 0
+    # 재수집 확인은 (원천, known_at) 쌍 단위, 요청 id는 문장마다 1,000개 이하: 1,001개 = 문장 둘.
     assert len(replay) == 2
     assert counts(repository) == (1001, 1, 1001)
 

@@ -20,7 +20,12 @@ AGENTS.md는 "동일 identity를 재수집해도 결과가 하나만 남도록 u
 
 - fact 표의 중복 방지는 **기본키 하나**가 맡는다. identity 열 unique 제약은 두지 않는다(migration 0050).
 - 이것은 AGENTS.md 규칙의 예외가 아니라 그 규칙을 지키는 방식이다. unique key는 hash 기본키이고, "upsert"는
-  쓰기 전에 기본키로 기존 fact를 찾아 같은 fact면 건너뛰는 append-only 재수집 판정(`_existing_facts_session`)이다.
+  쓰기 전에 기존 fact를 찾아 같은 fact면 건너뛰는 append-only 재수집 판정(`_existing_facts_session`)이다.
+  - 2026-12-12 보충: 그 조회는 기본키가 아니라 `(source_record_key, known_at)` 쌍으로 원천 색인을 읽고 요청한
+    `(value_id, known_at)`만 남긴다. 아래 불변식 1이 있어 결과가 기본키 조회와 같다 — `value_id`가 원천 키를
+    hash에 넣으므로 `(value_id, known_at)` 행은 늘 그 원천 키를 열에 갖는다. 조회가 행을 놓쳐도 중복은
+    생기지 않는다(기본키가 삽입을 거부해 배치가 실패할 뿐이다). 무작위 hash 기본키의 fact별 leaf 읽기가
+    운영 상위 문장이었다(약 44,600초, `docs/journal.md` 2026-12-12).
 - 이 동치는 아래 세 불변식에 기대며, 셋 중 하나를 깨는 변경은 identity unique를 되살리거나 같은 보장을 다시
   증명해야 한다.
   1. **hash 입력 = 저장 열.** fact를 쓰는 길은 `_resolve_fact_session` → 삽입 하나뿐이고, 그 길은 hash에 넣은
