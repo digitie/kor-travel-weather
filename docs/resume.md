@@ -1,3 +1,13 @@
+## 2026-12-12 — 단기예보 승인 만료 288곳(W9): 격자 하나의 실패가 run 전체 공개를 버림, PR 리뷰 대기
+
+KMA 격자 하나의 빈 응답(주로 (59,125))이 run을 native partial로 만들어 publisher가 정상 격자 약 300개의 attempt까지
+퇴역시켰다(7일 50 run 중 10개). 격자·값 건너뜀은 native success + 메모·Dagster partial로 바꾸고, 단기예보 slot 경계를
+발표 시각으로 옮겨 보충 tick이 다음 구간을 겹치지 않게 했다. 다음 한 작업: draft PR 리뷰 → code server 배포(migration
+없음) → 12시간 뒤 단기예보 승인 만료 위치 수(`source_collected_at < now() − 24h`) 재확인(`W-KMA-GRID-PARTIAL-DEPLOY-20261212`).
+[상세](journal.md)
+인계(Codex): draft PR #359(head는 이 커밋의 부모 `f39cccc0`에 인계 문서를 더한 것). 로컬 전체 pytest는 중단했다 — CI `python` 결과를 본다.
+PR 본문 "Codex 인계 가이드"에 확인 SQL·기준 수치·다음 단계가 있다.
+
 ## 2026-12-12 — code server heartbeat(H1 2단계), Common dev7 핀
 
 Common 핀을 py-v0.1.0.dev7(`088fa94`)로 올리고 로컬 compose code server를 heartbeat 래퍼 + find 신선도 점검으로 바꿨다. 다음 한 작업: 병합·이미지 배포 → Manager H1 2단계 PR 배포. [상세](journal.md)

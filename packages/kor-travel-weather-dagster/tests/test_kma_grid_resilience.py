@@ -38,7 +38,11 @@ def test_one_grid_failure_keeps_later_healthy_grids_and_exact_counts(kind, code,
         base_datasets=frozenset({kma_weather.KMA_ULTRA_SHORT_NOWCAST}),
     )
     assert calls == list(range(50, 56))  # 실패 격자의 추가 앱 재시도는 없다.
-    assert result["status"] == repository.runs[-1].status == "partial"
+    # 부분 완료는 결과에서만 partial이다. native run은 success여야 정상 격자의 export가
+    # 승격된다(partial native는 run의 attempt 전부를 CONFIRMED_TERMINAL로 퇴역시켰다).
+    assert result["status"] == "partial"
+    assert result["native_status"] == repository.runs[-1].status == "success"
+    assert repository.runs[-1].error == f'KMA_GRID_DEFERRED {{"{code}":1}}'
     assert result["values_loaded"] == len(repository.values) == 10
     assert result["planned_grids"] == 6
     assert result["completed_grids"] == result["grids_fetched"] == 5
@@ -119,6 +123,7 @@ def test_schema_drift_on_one_grid_is_isolated_and_counted():
         base_datasets=frozenset({kma_weather.KMA_ULTRA_SHORT_NOWCAST}),
     )
     assert result["status"] == "partial"
+    assert repository.runs[-1].status == "success"
     assert result["grid_failure_counts"] == {"PROVIDER_SCHEMA_DRIFT": 1}
     assert result["deferred_grid_ids"] == ["grid:52:127"]
 

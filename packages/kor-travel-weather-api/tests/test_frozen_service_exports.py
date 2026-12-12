@@ -243,7 +243,10 @@ def _client(repository, tmp_path, *, providers=None, enabled=True):
     return TestClient(create_app(settings, repository))
 
 
-def _collect_forecast(repository, root, *, targets=None, wait=None, run_scope=None):
+def _collect_forecast(
+    repository, root, *, targets=None, wait=None, run_scope=None, no_data_nx=None,
+    expect="success", publish=True,
+):
     from kma.time_utils import parse_kma_datetime
     from kortravelweather_dagster.kma_weather import KMA_ULTRA_SHORT_FORECAST
 
@@ -251,6 +254,12 @@ def _collect_forecast(repository, root, *, targets=None, wait=None, run_scope=No
         if wait:
             wait()
         q = request.url.params
+        if no_data_nx is not None and int(q["nx"]) == no_data_nx:
+            # 운영 격자 (59,125)처럼 정상 envelope의 NO_DATA(03) 빈 응답을 재현한다.
+            return httpx.Response(200, json={"response": {
+                "header": {"resultCode": "03", "resultMsg": "NODATA_ERROR"},
+                "body": {"pageNo": 1, "numOfRows": 1000, "totalCount": 0},
+            }})
         base = parse_kma_datetime(q["base_date"], q["base_time"])
         rows = []
         for hour in range(1, 7):
@@ -320,9 +329,60 @@ def _collect_forecast(repository, root, *, targets=None, wait=None, run_scope=No
             else None
         ),
     )
-    assert result["status"] == "success"
-    publish_pending_exports(repository, root)
+    assert result["status"] == expect
+    if publish:
+        publish_pending_exports(repository, root)
     return targets
+
+
+@pytest.mark.parametrize("publisher", ["sweep", "fresh"])
+def test_one_empty_grid_keeps_the_runs_other_grids_publishable(repository, tmp_path, publisher):
+    """격자 하나의 빈 응답이 같은 run의 정상 격자 export를 퇴역시키지 않는다.
+
+    2026-12-05~12 odroid 단기예보 50 run 중 10개가 격자 하나의 조회 실패로 native partial이 되어
+    publisher가 정상 격자 약 300개의 attempt까지 CONFIRMED_TERMINAL로 버렸다. native는 success,
+    결과만 partial이고, 빈 격자의 attempt만 NOT_INGESTED로 거절된다.
+    """
+    from kortravelweather.export_collector import publish_fresh_exports, retire_settled_attempts
+
+    targets = [
+        WeatherTarget(WeatherLocation(
+            location_id=key, name=key, latitude=37.5, longitude=127, nx=nx, ny=127,
+        ))
+        for key, nx in [("a", 60), ("b", 60), ("c", 61), ("d", 62)]
+    ]
+    _collect_forecast(
+        repository, tmp_path, targets=targets, no_data_nx=62, expect="partial", publish=False,
+    )
+    with repository.engine.connect() as c:
+        run = c.execute(text(
+            "SELECT status, error FROM weather_sync_runs "
+            "WHERE dataset_key = 'kma_ultra_short_forecast'"
+        )).one()
+    assert run.status == "success"
+    assert run.error == 'KMA_GRID_DEFERRED {"PROVIDER_NO_DATA":1}'
+    if publisher == "fresh":
+        progress = publish_fresh_exports(repository, tmp_path, budget_seconds=30)
+    else:
+        progress = publish_pending_exports(repository, tmp_path)
+    assert progress.results == {"PUBLISHED": 2}
+    assert retire_settled_attempts(repository) == {"SUPERSEDED": 0, "CONFIRMED_TERMINAL": 0}
+    with repository.engine.connect() as c:
+        outcomes = c.execute(text(
+            "SELECT p.descriptor->>'entity_id' AS grid, a.status, a.error_code, "
+            "a.published_at IS NOT NULL AS published "
+            "FROM weather_export_attempts a JOIN weather_export_scope_plans p USING (attempt_id) "
+            "ORDER BY 1"
+        )).all()
+        approved = c.scalars(text(
+            "SELECT location_id FROM weather_export_approved_locations ORDER BY 1"
+        )).all()
+    assert [tuple(row) for row in outcomes] == [
+        ("grid:60:127", "sealed", None, True),
+        ("grid:61:127", "sealed", None, True),
+        ("grid:62:127", "failed", "NOT_INGESTED", False),
+    ]
+    assert approved == ["a", "b", "c"]
 
 
 def test_forecast_groups_auth_gzip_cursor_and_empty_publication_delta(repository, tmp_path):
