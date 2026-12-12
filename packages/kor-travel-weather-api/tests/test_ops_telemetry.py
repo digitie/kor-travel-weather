@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from kortravelweather_api.app import create_app
 from kortravelweather_api.ops_telemetry import WeatherOpsLogHandler
+from sqlalchemy import text
 from sqlalchemy.exc import StatementError
 
 from kortravelweather.ops_calllog import _LoggedAsyncClient, bind_sink, provider_http_client
@@ -102,6 +103,48 @@ async def test_async_body_is_logged_at_eof() -> None:
         assert sink.rows == []
         assert await response.aread() == b"forecast"
     assert [(r["status"], r["bytes_in"]) for r in sink.rows] == [(200, 8)]
+
+
+def test_active_sinks_persist_correlated_error_and_provider_call(
+    repository: WeatherRepository, weather_test_database_url: str
+) -> None:
+    settings = WeatherSettings(
+        environment="development",
+        database_url=weather_test_database_url,
+        ops_telemetry_active=True,
+    )
+    app = create_app(settings, repository)
+
+    @app.get("/test-active-sinks")
+    def fail() -> None:
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, json={"ok": True}))
+        with provider_http_client("weather-test", transport=transport) as upstream:
+            upstream.get("https://example.test/forecast?serviceKey=discarded")
+        raise RuntimeError("internal data")
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.get("/test-active-sinks")
+    assert response.status_code == 500
+    parameters = {"rid": response.headers["x-request-id"]}
+    with repository.engine.connect() as connection:
+        request = connection.execute(
+            text(
+                "SELECT status, error_code FROM ops_console.ops_request_log WHERE request_id=:rid"
+            ),
+            parameters,
+        ).one()
+        call = connection.execute(
+            text("SELECT status, url FROM ops_console.ops_call_log WHERE request_id=:rid"),
+            parameters,
+        ).one()
+        logged = connection.execute(
+            text("SELECT message FROM ops_console.ops_log WHERE request_id=:rid"),
+            parameters,
+        ).scalar_one()
+    assert tuple(request) == (500, "INTERNAL_ERROR")
+    assert tuple(call) == (200, "https://example.test/forecast")
+    assert parameters["rid"] in logged
+    assert "internal data" not in logged
 
 
 def test_system_log_omits_statement_and_bind_values() -> None:
