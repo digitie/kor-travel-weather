@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING, Any
 
@@ -83,11 +84,12 @@ class KmaClientResource(ConfigurableResource):
 class WeatherRepositoryResource(ConfigurableResource):
     database_url: str = ""
 
+    @contextmanager
     def yield_for_execution(
         self, context: InitResourceContext
     ) -> Generator[WeatherRepositoryResource, None, None]:
         settings = self._settings()
-        run = context.dagster_run
+        run = context.run
         if not settings.ops_telemetry_active or run is None:
             yield self
             return
