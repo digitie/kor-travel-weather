@@ -48,7 +48,8 @@ point마다 되풀이되는 Python 일은 값을 바꾸지 않는 지름길로 �
   digest bytes는 이전과 같다(`tests/test_export_semantic_serialization.py`가 대조한다).
 - chunk 입력 digest는 프로세스 안 대조용이라 pydantic JSON 대신 필드 값 문자열을 잇는다.
 - capture export point는 저장 행에서 검증 없이(`model_construct`) 만든다(dump는 `_value_model`과 같다).
-- 새 fact `COPY`는 열 순서 tuple을 직접 보낸다(SQLAlchemy executemany의 행·열별 bind 처리를 건너뛴다).
+- 새 fact `COPY`는 미리 만든 열 순서 tuple 묶음을 단건 INSERT 문맥(첫 행만 bind 처리)의 `do_execute` hook으로
+  보낸다(executemany의 행·열별 bind 처리를 건너뛰고, 오류 변환·문장 hook은 그대로).
   포인터 upsert는 열마다 배열 10개 대신 행 묶음 JSON 문자열 하나를 `json_array_elements`로 펼친다.
 - 원천 payload·source key는 격자 응답마다 한 번 만든다. sync run lease 갱신은 15초에 한 번이다.
 run 전체 CPU는 `benchmarks/kma_short_forecast_cpu/bench.py`(실제 `run_weather_sync` + HTTP mock)로 잰다.

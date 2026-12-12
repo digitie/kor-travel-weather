@@ -1,3 +1,10 @@
+## 2026-12-12 — weather code server Python CPU(W8: 단기예보 게시의 point별 digest·직렬화·bind 처리), PR 리뷰 대기
+
+운영 py-spy(호스트, 읽기 전용) 표본에서 KMA 격자 run worker CPU의 약 3/4이 export 게시(`ingest_fanout`)였고 그 안의
+semantic digest·chunk 입력 digest(두 번)·export point 재검증·COPY bind 처리·포인터 배열 dumper가 컸다. 값은 그대로 두고
+계산만 줄였다(로컬 run 전체 명령어 수 −29.6%, 프로세스 CPU −28%, publish −20%). 다음 한 작업: draft PR 리뷰 → code server 배포 →
+단기예보 publish_ms·code server CPU 재측정(`W-CODE-SERVER-CPU-DEPLOY-20261212`). [상세](journal.md)
+
 ## 2026-12-12 — 수집 재수집 확인을 원천 색인으로, PR 리뷰 대기
 
 재수집 확인(운영 18만 번 × 222~309 ms = 약 44,600초)이 무작위 hash 기본키의 leaf를 키마다 디스크에서 읽던 것을
