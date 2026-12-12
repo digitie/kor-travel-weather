@@ -1,0 +1,104 @@
+"""Regression coverage for the Operations Console boundaries installed by the Weather API."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+from uuid import UUID, uuid4
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from kortravelweather_api.app import create_app
+from kortravelweather_api.ops_telemetry import WeatherOpsLogHandler
+from sqlalchemy.exc import StatementError
+
+from kortravelweather.ops_calllog import bind_sink, provider_http_client
+from kortravelweather.repository import WeatherRepository
+from kortravelweather.settings import WeatherSettings
+
+
+class _BrokenBody(httpx.SyncByteStream):
+    def __iter__(self):
+        yield b"first"
+        raise httpx.ReadTimeout("private upstream detail")
+
+
+class _Capture:
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+
+    def submit(self, record: dict[str, Any]) -> None:
+        self.rows.append(record)
+
+
+def test_untrusted_request_id_does_not_enter_error_response(repository: WeatherRepository) -> None:
+    api = create_app(WeatherSettings(environment="development"), repository)
+
+    @api.get("/test-error")
+    async def fail() -> None:
+        raise RuntimeError("internal data")
+
+    with TestClient(api, raise_server_exceptions=False) as client:
+        forged = str(uuid4())
+        response = client.get("/test-error", headers={"x-request-id": forged})
+    rid = response.headers["x-request-id"]
+    assert response.status_code == 500
+    assert UUID(rid).version == 4 and rid != forged
+    assert response.json()["request_id"] == rid
+    assert "internal data" not in response.text
+
+
+def test_configured_peer_can_pass_valid_id(repository: WeatherRepository) -> None:
+    settings = WeatherSettings(
+        environment="development", ops_request_id_peer_cidrs=["192.0.2.0/24"]
+    )
+    api = create_app(settings, repository)
+    with TestClient(api, client=("192.0.2.3", 1234)) as client:
+        incoming = str(uuid4())
+        assert (
+            client.get("/health", headers={"x-request-id": incoming}).headers["x-request-id"]
+            == incoming
+        )
+        invalid = client.get("/health", headers={"x-request-id": "arbitrary"})
+        assert UUID(invalid.headers["x-request-id"]).version == 4
+
+
+def test_streamed_response_failure_is_recorded_once_without_secret() -> None:
+    sink = _Capture()
+    transport = httpx.MockTransport(
+        lambda _: httpx.Response(200, stream=_BrokenBody()),
+    )
+    with (
+        bind_sink(sink),
+        provider_http_client("weather-test", transport=transport) as client,
+        client.stream("GET", "https://example.test/forecast?serviceKey=secret") as response,
+    ):
+        assert sink.rows == []
+        chunks = iter(response.iter_bytes())
+        assert next(chunks) == b"first"
+        with pytest.raises(httpx.ReadTimeout):
+            next(chunks)
+    assert len(sink.rows) == 1
+    row = sink.rows[0]
+    assert row["status"] is None and row["result_code"] == "body_read_failed"
+    assert row["bytes_in"] == 5
+    assert row["url"] == "https://example.test/forecast"
+    assert "secret" not in str(row) and "private upstream detail" not in str(row)
+
+
+def test_system_log_omits_statement_and_bind_values() -> None:
+    handler = WeatherOpsLogHandler()
+    cause = StatementError("DB failure", "SELECT :token", {"token": "secret"}, RuntimeError())
+    record = logging.LogRecord(
+        "weather.test",
+        logging.ERROR,
+        "test",
+        1,
+        "failed %s",
+        (cause,),
+        (StatementError, cause, None),
+    )
+    output = handler.build_record(record)
+    assert "StatementError" in output["message"]
+    assert "SELECT" not in output["message"] and "secret" not in output["message"]

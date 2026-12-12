@@ -22,6 +22,7 @@ from typing import Any
 from krforest import ForestClient, MountainWeather
 
 from kortravelweather.models import KST, ForecastStyle, WeatherLocation, WeatherValue
+from kortravelweather.ops_calllog import provider_client
 from kortravelweather.providers.base import (
     jsonable,
     make_source_record,
@@ -197,7 +198,14 @@ async def _fetch_mountain_weather(
     # client, it is not a deadline on this coroutine, and calling it ``timeout``
     # makes ruff's ASYNC109 read it as one.
     # KOR_TRAVEL_WEATHER_SCHEMA_DRIFT_MODE(비상 끄개)를 라이브러리 형식 검사에도 적용한다.
-    async with ForestClient(
+    async with provider_client(
+        ForestClient,
+        "python-krforest-api",
+        follow_redirects=True,
+        user_agent=(
+            "Mozilla/5.0 (compatible; krforest/0.1; "
+            "+https://github.com/digitie/python-krforest-api)"
+        ),
         api_key=api_key, timeout=client_timeout, schema_drift=schema_drift_mode()
     ) as client:
         mark = now.replace(second=0, microsecond=0)

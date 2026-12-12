@@ -1694,7 +1694,9 @@ def test_unavailable_export_logs_only_sanitized_cause(repository, tmp_path, monk
         unsupported = mixed.get("/v1/service/exports/current", headers=HEADERS)
     assert failed.status_code == unsupported.status_code == 503
     assert failed.json()["code"] == unsupported.json()["code"] == "EXPORT_NOT_READY"
-    assert "resource=current reason=SQLAlchemyError request_id=trace-503" in caplog.text
+    rid = failed.headers["x-request-id"]
+    assert rid != "trace-503"
+    assert f"resource=current reason=SQLAlchemyError request_id={rid}" in caplog.text
     assert "resource=current reason=source_selection" in caplog.text
     assert (
         "weather_service_export_failure_site resource=current site=test_reader.py:fail:"

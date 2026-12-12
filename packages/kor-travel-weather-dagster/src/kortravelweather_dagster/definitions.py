@@ -30,6 +30,7 @@ from kortravelcommon.scheduling import staggered_cron
 
 from kortravelweather.metrics import start_metrics_server
 from kortravelweather.models import kst_now
+from kortravelweather.ops_telemetry import purge_operational_telemetry
 from kortravelweather.providers import (
     PROVIDER_CATALOG,
     ProviderError,
@@ -1711,6 +1712,18 @@ def weather_retention_purge(context: AssetExecutionContext) -> dict[str, object]
         result["export_attempts"].get("resume_after")
     )
     context.log_event(AssetObservation(asset_key=context.asset_key, metadata=observed))
+    if runtime.ops_telemetry_active:
+        remaining = _job_policy(weather_retention_job.name).max_runtime_seconds
+        budget = min(30.0, remaining - (time.monotonic() - started) - 600.0)
+        if budget > 0:
+            import asyncio
+
+            try:
+                result["operational_telemetry"] = asyncio.run(
+                    purge_operational_telemetry(runtime.database_url, budget_seconds=budget)
+                )
+            except Exception as error:
+                context.log.warning("operational telemetry purge failed: %s", type(error).__name__)
     if result["default_floor"] is None:
         # No forward partition could be created: DEFAULT holds rows and has no
         # floor, and proving one is a full scan this job does not run.
