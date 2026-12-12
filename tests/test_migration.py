@@ -26,6 +26,7 @@ def test_alembic_postgresql_schema_has_shared_safety_contract(monkeypatch) -> No
     try:
         engine = WeatherRepository(database_url).engine
         with engine.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
             connection.exec_driver_sql("DROP SCHEMA public CASCADE")
             connection.exec_driver_sql("CREATE SCHEMA public")
         config = Config("alembic.ini")
@@ -426,6 +427,7 @@ def test_create_all_and_alembic_build_identical_marker_indexes(monkeypatch) -> N
 
         # 1) schema built by the ORM metadata
         with engine.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
             connection.exec_driver_sql("DROP SCHEMA public CASCADE")
             connection.exec_driver_sql("CREATE SCHEMA public")
         repository.create_schema()
@@ -436,6 +438,7 @@ def test_create_all_and_alembic_build_identical_marker_indexes(monkeypatch) -> N
 
         # 2) schema built by the migration chain
         with engine.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
             connection.exec_driver_sql("DROP SCHEMA public CASCADE")
             connection.exec_driver_sql("CREATE SCHEMA public")
         command.upgrade(Config("alembic.ini"), "head")
@@ -485,6 +488,7 @@ def test_migration_leaves_a_pre_built_index_alone(monkeypatch) -> None:
     try:
         engine = WeatherRepository(database_url).engine
         with engine.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
             connection.exec_driver_sql("DROP SCHEMA public CASCADE")
             connection.exec_driver_sql("CREATE SCHEMA public")
         config = Config("alembic.ini")
@@ -621,6 +625,7 @@ def test_the_backfill_pass_reports_exactly_what_it_repaired(monkeypatch) -> None
     try:
         engine = WeatherRepository(database_url).engine
         with engine.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
             connection.exec_driver_sql("DROP SCHEMA public CASCADE")
             connection.exec_driver_sql("CREATE SCHEMA public")
         config = Config("alembic.ini")
@@ -735,6 +740,7 @@ def test_the_bundle_ordering_is_served_by_its_index(monkeypatch) -> None:
     try:
         repository = WeatherRepository(database_url)
         with repository.engine.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
             connection.exec_driver_sql("DROP SCHEMA public CASCADE")
             connection.exec_driver_sql("CREATE SCHEMA public")
         repository.create_schema()
@@ -864,6 +870,7 @@ def test_backfill_corrects_sort_keys_left_stale_by_the_outgoing_release(
     try:
         engine = WeatherRepository(database_url).engine
         with engine.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
             connection.exec_driver_sql("DROP SCHEMA public CASCADE")
             connection.exec_driver_sql("CREATE SCHEMA public")
         config = Config("alembic.ini")
@@ -968,6 +975,7 @@ def test_migration_rebuilds_an_index_left_invalid_by_a_failed_build(
     try:
         engine = WeatherRepository(database_url).engine
         with engine.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
             connection.exec_driver_sql("DROP SCHEMA public CASCADE")
             connection.exec_driver_sql("CREATE SCHEMA public")
         config = Config("alembic.ini")
@@ -1004,6 +1012,7 @@ def test_marker_kind_indexes_recover_retry_and_downgrade(monkeypatch):
     repo = WeatherRepository(TEST_DATABASE_URL)
     try:
         with repo.engine.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
             connection.exec_driver_sql("DROP SCHEMA public CASCADE")
             connection.exec_driver_sql("CREATE SCHEMA public")
         config = Config("alembic.ini")
@@ -1097,6 +1106,7 @@ def test_daily_precip_coverage_migration_nulls_only_partial_totals(monkeypatch):
     repo = WeatherRepository(TEST_DATABASE_URL)
     try:
         with repo.engine.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
             connection.exec_driver_sql("DROP SCHEMA public CASCADE")
             connection.exec_driver_sql("CREATE SCHEMA public")
         config = Config("alembic.ini")
@@ -1159,6 +1169,7 @@ def test_daily_precip_coverage_migration_commits_each_day(monkeypatch):
     repo = WeatherRepository(TEST_DATABASE_URL)
     try:
         with repo.engine.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
             connection.exec_driver_sql("DROP SCHEMA public CASCADE")
             connection.exec_driver_sql("CREATE SCHEMA public")
         config = Config("alembic.ini")
@@ -1217,6 +1228,7 @@ def test_provider_marker_migration_recovers_an_invalid_concurrent_build(monkeypa
 
     def reset():
         with repo.engine.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
             connection.exec_driver_sql("DROP SCHEMA public CASCADE")
             connection.exec_driver_sql("CREATE SCHEMA public")
 
@@ -1270,6 +1282,7 @@ def test_0052_moves_only_pointers_with_a_fact_and_0053_drops_the_fact_index(monk
     try:
         engine = WeatherRepository(database_url).engine
         with engine.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
             connection.exec_driver_sql("DROP SCHEMA public CASCADE")
             connection.exec_driver_sql("CREATE SCHEMA public")
         config = Config("alembic.ini")

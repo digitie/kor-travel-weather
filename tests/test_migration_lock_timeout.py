@@ -98,6 +98,7 @@ def test_alembic_env_opens_its_connection_with_the_default(
     reset = create_engine(TEST_DATABASE_URL)
     try:
         with reset.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
             connection.exec_driver_sql("DROP SCHEMA public CASCADE")
             connection.exec_driver_sql("CREATE SCHEMA public")
     finally:

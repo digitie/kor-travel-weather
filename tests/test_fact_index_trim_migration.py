@@ -57,6 +57,7 @@ def at_0053(monkeypatch):
     get_settings.cache_clear()
     engine = create_engine(TEST_DATABASE_URL)
     with engine.begin() as connection:
+        connection.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
         connection.exec_driver_sql("DROP SCHEMA public CASCADE")
         connection.exec_driver_sql("CREATE SCHEMA public")
     config = Config("alembic.ini")

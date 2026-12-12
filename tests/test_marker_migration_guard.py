@@ -59,6 +59,7 @@ def migration_database(weather_test_database_url, monkeypatch):
     get_settings.cache_clear()
     repo = WeatherRepository(weather_test_database_url)
     with repo.engine.begin() as connection:
+        connection.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
         connection.exec_driver_sql("DROP SCHEMA public CASCADE")
         connection.exec_driver_sql("CREATE SCHEMA public")
     # 이 fixture는0034 인덱스만 검증한다. 이후 table migration을 가짜0033 stamp와 섞지 않는다.
