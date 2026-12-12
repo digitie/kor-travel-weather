@@ -1,3 +1,12 @@
+## 2026-12-12 — 공용 운영 콘솔(common ops console) 채택 포인터·OPS-CONSOLE-ADOPT-20261212 등록(문서만)
+
+- kor-travel-common이 운영 콘솔 설계를 accepted로 머지했다(common PR #112 — `docs/architecture/ops-console.md`, ADR-022, ADR-023).
+  `integration-map.md`에 weather 관점 요약 절을 더했다: 채택 화면, 대체될 Next `/api/dagster/{graphql,console}`(transport와 중복된
+  dagster-console)·stdout 감사·polling, `{ops}` 계약, WS API origin 직결 + `Origin` 허용 목록 + 30초 1회용 ticket, 같은 transaction
+  원장·commit 순서 seq·두 번 미루는 deferred trigger, Dagster 브리지 leader, Prometheus 지표(odroid → n150 질의 경로는 Manager 선행),
+  공용 Telegram 운영 그룹, 가림·보존. 계약은 링크만 건다.
+- `tasks.md`에 **OPS-CONSOLE-ADOPT-20261212**(P2 — 나중, 다른 에이전트)를 열었다. Map·PinVi가 P1이다.
+
 ## 2026-12-12 — 수집 재수집 확인을 원천 색인으로(`W-EXISTING-FACTS-JOIN-20261211`)
 
 - 운영 읽기 전용 실측(odroid, `pg_stat_statements` 11-17~): 재수집 확인(`_existing_facts_session`)의 `VALUES` pair join

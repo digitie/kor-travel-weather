@@ -114,3 +114,31 @@ proposed, 미구현)의 범위에서 다룰 일이다). 두 ADR 번호는 2026-1
   (`kma_weather.py:515-545`) — 행정구역 명칭 개편이 provider 문자열에 반영되면 매칭이
   어긋날 수 있다. 기존 하드닝 항목 "지역별 발령기관 매핑"([ADR-101](adr/101-kma-alert-dataset.md))과
   같은 축이다.
+
+## 공용 운영 콘솔 채택 (kor-travel-common ops console, 2026-12-12)
+
+> 정본은 kor-travel-common이다 — 설계 [`docs/architecture/ops-console.md`](https://github.com/digitie/kor-travel-common/blob/main/docs/architecture/ops-console.md)(accepted 2026-12-12, common PR #112),
+> 결정 [ADR-022](https://github.com/digitie/kor-travel-common/blob/main/docs/adr/022-ops-live-websocket-protocol-and-fanout.md)(WS 실시간 채널·이벤트 원장·fan-out)·
+> [ADR-023](https://github.com/digitie/kor-travel-common/blob/main/docs/adr/023-ops-telemetry-commonization-reopens-adr-020.md)(요청 ID·로그·호출 로그 공통화, common ADR-020 일부 대체).
+> 이 절은 weather에 무엇을 뜻하는지만 요약하고 계약을 복사하지 않는다. 채택 작업은 `docs/tasks.md`의 **OPS-CONSOLE-ADOPT-20261212**.
+
+- **단계**: common P0(공용 프리미티브)가 먼저, Map·PinVi가 P1(진행 중), **weather는 P2 — 나중, 다른 에이전트**. 호스트 지표는 P3(Manager 외부 선행).
+- **채택 화면**: 운영 개요·Dagster 카탈로그·job 상세·실행 상세·실패 알림·스케줄·센서·데이터셋 신선도·자원·실시간 지표·API 호출·로그
+  (공용 관리자 셸 "운영" 묶음). weather 고유 화면은 확장 칸 `/ops/x/<section>`에 남는다.
+- **대체되는 weather 자산**: Next `/api/dagster/graphql`(이름 붙은 작업만)과 `/api/dagster/console`(`catalog`·`detail`·`requestStatus`·`action`,
+  transport와 **중복 구현된** dagster-console)은 공용 명명 operation 레지스트리(common `ops.dagster_bridge`)와 `{ops}/dagster/*`·`POST {ops}/actions`로
+  바뀌고 Next 프록시는 지운다. 결과 5종·상태 확인·파생 제출 키·run tag 방식은 공용 계약이 그대로 받아들인 선례다. 실행 상세 5초·나머지 30~60초
+  polling은 원장 WS로 바뀐다. weather Valkey는 상세 상태 캐시로 남고 **fan-out에 쓰지 않는다**(설계 Q9).
+- **백엔드 계약**: `{ops}` = `/v1/ops`(앱 API). 공용 접미사·envelope·서명 keyset cursor, 쓰기는 `POST {ops}/actions` 하나(`Idempotency-Key`,
+  결과 `accepted·unchanged·blocked·unknown·rejected`, 서버가 `allowed_actions`·확인 단계 판정, 감사는 stdout이 아니라 `ops_action` 표).
+- **WS `{ops}/live`**: 브라우저가 weather **API origin에 직접** 붙는다(Next BFF 중계 없음 — Next route handler는 WS upgrade를 못 한다). 서버 `Origin`
+  허용 목록(관리자 화면 origin만) + 30초 1회용 ticket(`kt1.…`, `Sec-WebSocket-Protocol`로 전달, 서버는 `kt-ops-live.v1`만 되돌림, 세션이 BFF에 있으므로
+  BFF `POST /api/ops/live-ticket`이 발급), lease 15분 뒤 `since` 재개. 채택 PR이 `{ops}/live`를 노출할 API origin과 앞단 proxy(upgrade 허용·idle timeout ≥ 60초)를 확인한다.
+- **이벤트 원장**: weather DB에 `ops_event`(transactional outbox). 도메인 쓰기와 같은 transaction에서 `emit_event`, commit 순서 `seq`(원장 advisory
+  잠금 + `CACHE 1` sequence), 두 번 미루는 deferred trigger로 원장 잠금이 transaction의 마지막 잠금이다. runtime 역할은 `emit_event` EXECUTE만, 보존 24시간.
+- **Dagster 브리지**: API 프로세스 중 leader 하나(pooler를 거치지 않는 전용 세션 advisory lock + epoch fencing)가 공용 Dagster webserver를 weather code
+  location으로 한정해 2~5초 적응형 polling하고 run·step·schedule·sensor 변화를 원장에 낸다. 
+- **지표**: 호스트·컨테이너는 Prometheus — weather는 odroid라 Manager가 마련할 n150 Prometheus 질의 경로가 선행이다(기존 weather 자체 metrics scrape는 별개). DB 활동은 Manager가 앱 DB에 만든 `ops_monitor` `SECURITY DEFINER` 함수(앱 역할에 `pg_read_all_stats` 없음).
+- **경보**: 다섯 앱 공용 Telegram 운영 bot·그룹 하나(메시지에 앱 이름, 비밀은 Manager 주입).
+- **가림·보존**: 가림 규칙 정본은 common `kortravelcommon/ops/redaction.json`(앱은 더할 수만 있다), 저장 전·외부 전송 전·응답 직렬화 전 적용,
+  원장에 자유 텍스트 없음. 보존: 원장 24시간·`ops_log` 14일·요청 로그 7일·호출 로그 30일·`ops_action` 400일.
