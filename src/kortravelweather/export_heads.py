@@ -47,7 +47,12 @@ from .export_artifacts import (
 )
 from .export_lifecycle import ExportLifecycle, _current_owners
 from .export_page_liveness import register_page_liveness
-from .export_receipts import ExportAttempt, create_export_attempt, source_scope_key
+from .export_receipts import (
+    ATTEMPTS_FILLFACTOR,
+    ExportAttempt,
+    create_export_attempt,
+    source_scope_key,
+)
 from .models import KST, WeatherValue
 
 NOWCAST_REQUIRED_CATEGORIES = frozenset({"T1H", "RN1", "UUU", "VVV", "REH", "PTY", "VEC", "WSD"})
@@ -354,6 +359,9 @@ def export_head_tables(metadata: MetaData) -> tuple[Table, Table, Table, Table, 
         Column("expected_point_count", Integer),
         Column("normalization_digest", String(64)),
         Column("normalization_evidence", JSON),
+        # 선언(INSERT) 뒤 응답 bind가 한 번 UPDATE한다(색인 열 없음). 새 판이 같은 page에 들어갈
+        # 자리를 남긴다(HOT, migration 0057).
+        postgresql_with={"fillfactor": ATTEMPTS_FILLFACTOR},
     )
     generations = Table(
         names[1],
@@ -734,8 +742,8 @@ class ExportHeads:
                 planned_sources=[descriptor.source_scope],
                 execution_mode=execution_mode,
                 orchestrator_run_id=self.repository.orchestrator_run_id,
+                claim=True,
             )
-            self.lifecycle._claim_scopes(session, identity, [descriptor.source_scope])
             self._insert_plan(session, identity, descriptor)
         self.lifecycle.remember_run(identity, run_id)
         return identity

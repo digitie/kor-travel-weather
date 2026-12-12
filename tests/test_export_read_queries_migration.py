@@ -33,6 +33,8 @@ from kortravelweather.repository import WeatherRepository
 
 NEW = "ix_weather_export_attempts_fresh_keys"
 OLD = "ix_weather_export_attempts_fresh"
+#: 0057이 NEW를 대신한 미결 attempt ``(run_id, attempt_id)`` 색인(현재 모델).
+CURRENT = "ix_weather_export_attempts_pending_runs"
 
 
 def _migration() -> Any:
@@ -56,7 +58,9 @@ def repository(weather_test_database_url):
         ))
     yield repository
     with repository.engine.begin() as connection:
+        # 0057 뒤 현재 모델에는 OLD도 NEW도 없다(미결 색인으로 바뀌었다). 다음 시험에 남기지 않는다.
         connection.execute(text(f"DROP INDEX IF EXISTS {OLD}"))
+        connection.execute(text(f"DROP INDEX IF EXISTS {NEW}"))
         connection.execute(text(
             "ALTER TABLE weather_export_artifacts ALTER COLUMN payload SET COMPRESSION lz4"
         ))
@@ -215,7 +219,7 @@ def test_fresh_candidates_walk_one_run_in_attempt_order_and_stop_at_the_limit(re
     def nodes(node):
         return [node] + [child for item in node.get("Plans", []) for child in nodes(item)]
 
-    walked = [node for node in nodes(plan) if node.get("Index Name") == NEW]
+    walked = [node for node in nodes(plan) if node.get("Index Name") == CURRENT]
     # 색인 순서로 걸어 정렬하지 않고, limit을 채우면 멈춘다(run의 100행을 다 판정하지 않는다).
     assert walked and walked[0]["Scan Direction"] == "Backward", walked
     assert not [node for node in nodes(plan) if node["Node Type"] == "Sort"

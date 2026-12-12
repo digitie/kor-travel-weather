@@ -194,6 +194,27 @@ def export_lifecycle_tables(metadata: MetaData) -> tuple[Table, Table, Table, Ta
     return owners, expected, closures, validated, evidence
 
 
+def claim_owner_rows(
+    session: Session, metadata: MetaData, attempt_id: str, planned_sources: Sequence[str],
+) -> dict[str, int]:
+    """계획 scope의 owner epoch를 올리고 ``attempt_id``를 active로 둔다. scope -> 새 epoch.
+
+    upsert가 owner 행을 이 transaction 끝까지 잠근다(정렬 순서).
+    """
+    owners, *_ = export_lifecycle_tables(metadata)
+    statement = insert(owners).values(
+        [
+            {"source_scope": key, "owner_epoch": 1, "active_attempt_id": attempt_id}
+            for key in sorted(planned_sources)
+        ]
+    )
+    statement = statement.on_conflict_do_update(
+        index_elements=["source_scope"],
+        set_={"owner_epoch": owners.c.owner_epoch + 1, "active_attempt_id": attempt_id},
+    ).returning(owners.c.source_scope, owners.c.owner_epoch)
+    return dict(session.execute(statement).all())
+
+
 def _current_owners(
     session: Session,
     metadata: MetaData,
@@ -355,26 +376,12 @@ class ExportLifecycle:
     ) -> dict[str, int]:
         """scope owner epoch를 올리고 attempt에 기록한다. 호출자가 run·attempt를 잠갔다.
 
-        upsert가 owner 행을 이 transaction 끝까지 잠근다(정렬 순서).
+        이미 있는 attempt의 claim이다. 새 attempt는 ``create_export_attempt(claim=True)``가
+        epoch를 행에 담아 넣으므로 이 UPDATE를 하지 않는다.
         """
-        statement = insert(self.owners).values(
-            [
-                {
-                    "source_scope": key,
-                    "owner_epoch": 1,
-                    "active_attempt_id": identity.attempt_id,
-                }
-                for key in sorted(planned_sources)
-            ]
+        epochs = claim_owner_rows(
+            session, self.metadata, identity.attempt_id, planned_sources,
         )
-        statement = statement.on_conflict_do_update(
-            index_elements=["source_scope"],
-            set_={
-                "owner_epoch": self.owners.c.owner_epoch + 1,
-                "active_attempt_id": identity.attempt_id,
-            },
-        ).returning(self.owners.c.source_scope, self.owners.c.owner_epoch)
-        epochs = dict(session.execute(statement).all())
         session.execute(
             update(self.attempts)
             .where(self.attempts.c.attempt_id == identity.attempt_id)
@@ -453,16 +460,18 @@ class ExportLifecycle:
                 if any(existing[key] != value for key, value in plan.items()):
                     raise ExportArtifactError("예상 chunk 계획을 바꿀 수 없습니다.")
                 return
-            count = session.scalar(
-                select(func.count())
-                .select_from(self.expected)
-                .where(
+            # 계획 참조 수(예상 chunk마다 source scope 수의 합)는 attempt 행에 세어 두지 않고
+            # 이미 있는 예상 행에서 같은 조회로 센다. 예상 chunk마다 attempt를 UPDATE하던
+            # 카운터는 그 행의 non-HOT 새 판만 늘렸다(migration 0057).
+            scope_count = func.json_array_length(self.expected.c.source_scopes)
+            count, references = session.execute(
+                select(func.count(), func.coalesce(func.sum(scope_count), 0)).where(
                     self.expected.c.attempt_id == identity.attempt_id,
                 )
-            )
+            ).one()
             if (
                 count >= MAX_EXPECTED_CHUNKS
-                or attempt["plan_reference_count"] + len(scopes) > MAX_PLAN_REFERENCES
+                or references + len(scopes) > MAX_PLAN_REFERENCES
             ):
                 raise ExportArtifactError("예상 manifest 상한을 넘었습니다.")
             if (
@@ -480,13 +489,6 @@ class ExportLifecycle:
             session.execute(
                 self.expected.insert().values(
                     attempt_id=identity.attempt_id, chunk_key=chunk_key, **plan
-                )
-            )
-            session.execute(
-                update(self.attempts)
-                .where(self.attempts.c.attempt_id == identity.attempt_id)
-                .values(
-                    plan_reference_count=attempt["plan_reference_count"] + len(scopes),
                 )
             )
 

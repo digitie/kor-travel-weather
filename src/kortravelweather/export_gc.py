@@ -121,8 +121,9 @@ def live_artifact_statement(
     received = select(chunks.c.artifact_digest).join(
         attempts, attempts.c.attempt_id == chunks.c.attempt_id,
     ).where(
-        attempts.c.status.in_([literal_column("'preparing'"), literal_column("'sealed'")]),
-        attempts.c.published_at.is_(None),
+        # 미결(미게시·미퇴역) attempt. ``pending`` 생성 열 = status IN ('preparing','sealed')
+        # AND published_at IS NULL.
+        attempts.c.pending,
     )
     pinned = select(pins.c.artifact_digest)
     if wanted is None:

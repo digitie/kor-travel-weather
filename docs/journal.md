@@ -44,6 +44,68 @@
   4~5% — 라이브러리에서 고친다, ADR-004), bind의 원천 재정규화(증명 계약), `WeatherValue` 생성 검증, artifact point JSON.
   capture 검증의 semantic digest를 bind 값 tuple 비교로 바꾸면 worker busy 약 4%를 더 줄일 수 있으나 증명 경로라 두었다.
 
+## 2026-12-12 — export attempt bookkeeping: attempt update 5 → 3, 계획 닫기·봉인 HOT (W7)
+
+- 운영 읽기 전용 실측(odroid, 2026-12-12 02:40~04:04 1.4시간 + `pg_stat_statements` 11-17~ 누적):
+  - attempt 2,374개(약 28/분)에 `weather_export_attempts` update 11,722번(attempt당 약 5번), HOT 9%, 새 page 4,202,
+    dead 20.9만. 누적 UPDATE WAL은 약 12.3 GB — claim(`owner_epochs`) 1.77 GB, 예상 chunk 카운터 2.06 GB, 계획 닫기
+    2.03 GB, 봉인 4.80 GB(FPI 73만, update마다 약 1개), 게시 0.76 GB, 퇴역 1.19 GB. scope plan bind update는 HOT 36%.
+  - attempt 수는 줄일 대상이 아니다: 최근 3시간 run별 attempt = scope(격자·관측소·위치) 수이고, 게시된 generation
+    3,299개 중 직전 성공과 내용이 같은 것은 2개뿐이다(입력이 그대로인 회차를 건너뛰어도 0.1%). attempt가 곧
+    scope별 owner·head·generation 단위라 묶으면 증명 단위(§3.1.1)가 바뀐다.
+  - "attempt FK 검사 959k회"는 PG 18 queryid 병합이다([observability](architecture/observability.md#pg_stat_statements로-fkri-검사-세기--pg-18-함정)).
+    같은 창의 실제 `weather_export_attempts` 검사는 수령 표 4개 삽입 수와 같은 8,987회이고, 나머지 약 90만은
+    `weather_values`(행마다 2회)·`weather_current_values` 신규 행의 위치·원천 FK다. 로컬 재현도 같다.
+  - artifact DELETE WAL(창 201 MiB, 17,400행 × 11.8 KiB)은 GC 적체를 한 번에 지운 창이었다(같은 창 INSERT 2,212 vs
+    DELETE 19,533). 누적으로는 DELETE 3.9 GB(33.4만 행, 행마다 FPI 약 1.5 — 압축된 TOAST 쪽마다 삭제 표시)이고
+    INSERT는 그 3.6배(13.9 GB)다. GC는 이미 `(created_at, digest)` 순서로 지워 쪽마다 FPI 한 번이다. 시간 partition
+    drop은 25시간보다 오래된 artifact 30,658개 중 15,213개가 아직 참조 중(head·snapshot 재사용)이라 매 drop마다
+    살아 있는 절반을 다시 써야 해 이득이 없다. 그대로 둔다(후속 메모만).
+- 변경(migration `0057_export_attempt_hot`):
+  - 새 attempt는 owner epoch를 먼저 올리고 그 epoch를 INSERT에 담는다(`create_export_attempt(claim=True)`).
+  - `plan_reference_count` 열을 지운다. 예상 chunk 상한은 이미 세던 예상 행 조회에서 source scope 수의 합도 센다.
+  - 생성 열 `pending`(`status IN ('preparing','sealed') AND published_at IS NULL`)을 두 partial 색인
+    (`ix_weather_export_attempts_pending_ids` `(attempt_id)`, `..._pending_runs` `(run_id, attempt_id)`)의 유일한
+    predicate로 한다. 계획 닫기·봉인은 색인 열을 바꾸지 않아 HOT이 될 수 있고, 게시·퇴역만 non-HOT이다.
+    fillfactor는 attempt·scope plan 모두 80(새 page부터).
+  - sweep(`publish_pending_exports`)은 transaction 안에서 정렬을 끈다: generation 없음 판정의 기본 선택도로 후보를
+    몇 행으로 어림해 미결 전체를 판정·정렬하는 계획을 고르던 것을(로컬 4,200 블록·6.7 ms) 미결 색인 순서로 걸어
+    `limit`에서 멈추게 한다(57 블록·0.4 ms, 0057 전과 같다).
+- 로컬(PG 18, attempt 175만 행·미결 388행 합성, `benchmarks/export_attempt_hot/`, 결과 `benchmarks/results/export-attempt-hot-*.json`):
+
+  | 쓰기(attempt 1,800개 × 2회, 문장 재현) | 전 | 후 |
+  |---|---|---|
+  | attempt update/attempt | 4.8 | 2.9 |
+  | attempt HOT 비율 | 39~41% | 67%(계획 닫기·봉인 전부) |
+  | attempt 새 page update | 382~656 | 0 |
+  | scope plan bind HOT | 64~73% | 90% |
+  | 준비 뒤 update WAL/attempt(B 단계) | 1.59~1.97 KB | 0.66~1.18 KB |
+  | attempt+plan 전체 WAL/attempt | 28.1~28.2 KB | 24.8~26.4 KB(−6~12%) |
+
+  실제 collector 300격자 × 3발표(`kma_export_publish/bench.py`, 175만 행 DB): attempt update 4,560 → 2,700, HOT
+  1,765 → 1,793(39 → 66%), dead 2,795 → 908, scope plan HOT 639 → 820/900. 전체 WAL·FPI는 checkpoint 시점에 묻혀
+  비교하지 않는다(fact COPY가 2.6 GB). 게시(봉인 직후)는 이제 non-HOT의 기본키 leaf FPI를 혼자 낸다 — 봉인·게시
+  단계 WAL은 9.5 → 8.7 KB로 조금만 준다. 운영(attempt당 update WAL 약 13 KB)에서는 지운 두 update(약 4.1 KB)와
+  계획 닫기 HOT이 주 이득이다.
+
+  | 읽기(p50 / p95 ms, 블록) | 전 | 후 |
+  |---|---|---|
+  | fresh run 창 | 0.54~0.61 / 0.82~0.95, 9~18 | 0.73~0.83 / 0.97~1.16, 328 |
+  | fresh 후보(run 하나 32행) | 28.3~40.9 / 35.6~50.3, 3,871 | 33.5~38.0 / 41.4~47.5, 3,871 |
+  | sweep 미결 5행 | 0.64 / 0.90, 57 | 0.59 / 0.73, 57 |
+  | 일괄 퇴역 SUPERSEDED·TERMINAL | 173~175 / 205~229 | 176~180 / 215~232 |
+  | GC 참조 판정 256 digest | 2.6~3.6 / 3.9~4.7, 431~950 | 2.9~3.5 / 4.0~4.9, 429~434 |
+
+  fresh run 창은 index-only가 아니게 되어 미결 행(388) heap을 본다(+0.2 ms). fresh 후보는 계획·블록이 같고 시간
+  차이는 측정 간 흔들림이다. migration은 175만 행(heap 909 MB)에 11.5초·WAL 1.0 GB, downgrade 3.5초였다.
+- 적대 리뷰 반영(2명, 차단 없음 — 24/48 thread 경합 시험·기존 행 분류 불변·운영 sweep EXPLAIN 확인): migration은 두 표 잠금을
+  처음에 잡고(scope plan은 SHARE UPDATE EXCLUSIVE — 다시 쓰기 뒤 잠금 대기로 전체가 rollback되지 않게), 끝에 두 표를 ANALYZE
+  한다(새 `pending` 열 통계). downgrade는 계획이 열린 attempt의 카운터를 예상 행 source scope 수 합으로 채운다. odroid 다시
+  쓰기는 1.5~3분 ACCESS EXCLUSIVE로 본다(배포 절차는 `tasks.md`). fresh run 창(8 → 약 330 블록, 실행 0.2 ms)은 그대로 둔다:
+  상태·계획 닫힘을 넣은 좁은 partial 색인은 계획 닫기·봉인을 다시 non-HOT으로 만들고, 성공 run 최신 순 색인을 걷는
+  LATERAL은 후보가 있으면 9 블록이지만 후보가 없는 tick(흔한 상태)에 성공 run 1.6만 개를 다 걸어 3.3만 블록·18.7 ms였다
+  (지금 형태는 후보 유무와 관계없이 미결 수가 상한).
+
 ## 2026-12-12 — 공용 운영 콘솔(common ops console) 채택 포인터·OPS-CONSOLE-ADOPT-20261212 등록(문서만)
 
 - kor-travel-common이 운영 콘솔 설계를 accepted로 머지했다(common PR #112 — `docs/architecture/ops-console.md`, ADR-022, ADR-023).
