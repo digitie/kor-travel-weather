@@ -195,14 +195,19 @@ def test_fresh_candidates_walk_one_run_in_attempt_order_and_stop_at_the_limit(re
             _candidates(repository, run_id, limit=100, after=first[-1]),
         )]
     assert first + rest == expected  # 대체된 시도는 빠지고 순서·keyset이 이어진다.
-    compiled = _candidates(repository, run_id, limit=16).compile(
-        dialect=repository.engine.dialect,
-    )
+    attempts = _publisher_heads(repository).lifecycle.attempts
+    # 위에서는 실제 조회의 소유권 및 keyset 결과를 검증한다. 색인의 순회 능력은 그 조회의
+    # 시도 후보 조건을 그대로 써서 검증한다. 작은 시험 자료의 전체 join 계획은 PG 버전에 따라
+    # 시도 표를 inner로 삼기도 하며, 운영에서 어느 join 순서를 고를지는 이 시험의 계약이 아니다.
+    probe = select(attempts.c.attempt_id).where(
+        attempts.c.run_id == run_id, *_pending(attempts),
+        attempts.c.status == literal_column("'preparing'"),
+        attempts.c.plan_closed_at.is_not(None),
+    ).order_by(attempts.c.attempt_id.desc()).limit(16)
+    compiled = probe.compile(dialect=repository.engine.dialect)
     with repository.engine.connect() as connection:
-        # 시험 자료(100행)에서는 정렬이 실제로 싸다. 색인이 그 순서를 줄 수 있는지만 본다 — 운영
-        # 규모(후보 634행) 계획은 PR 본문의 EXPLAIN이다.
-        connection.execute(text("SET enable_seqscan = off"))
-        connection.execute(text("SET enable_sort = off"))  # 이 transaction(연결)만
+        connection.execute(text("SET LOCAL enable_seqscan = off"))
+        connection.execute(text("SET LOCAL enable_sort = off"))
         plan = connection.exec_driver_sql(
             "EXPLAIN (ANALYZE, FORMAT JSON) " + str(compiled), compiled.params,
         ).scalar_one()[0]["Plan"]
@@ -213,10 +218,9 @@ def test_fresh_candidates_walk_one_run_in_attempt_order_and_stop_at_the_limit(re
     walked = [node for node in nodes(plan) if node.get("Index Name") == NEW]
     # 색인 순서로 걸어 정렬하지 않고, limit을 채우면 멈춘다(run의 100행을 다 판정하지 않는다).
     assert walked and walked[0]["Scan Direction"] == "Backward", walked
-    # (소유권 판정 subplan 안의 array_agg 정렬은 행마다 claim key 한두 개라 따로다.)
     assert not [node for node in nodes(plan) if node["Node Type"] == "Sort"
                 and any("attempt_id" in key for key in node.get("Sort Key", []))]
-    assert walked[0]["Actual Rows"] < 100
+    assert walked[0]["Actual Rows"] == 16
 
 
 def test_artifact_payload_is_lz4_and_binary_reads_verify_the_same_bytes(repository) -> None:
