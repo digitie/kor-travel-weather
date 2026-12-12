@@ -307,13 +307,12 @@ def test_eighteen_hour_wedge_raises_the_recovery_stall_alert(repository, monkeyp
     cursor = [None]
 
     def tick():
-        result = sync_recovery.weather_sync_recovery_sensor.evaluate_tick(
-            build_sensor_context(
-                instance=instance,
-                cursor=cursor[0],
-                resources={"weather_repository": resource},
-            )
-        )
+        with build_sensor_context(
+            instance=instance,
+            cursor=cursor[0],
+            resources={"weather_repository": resource},
+        ) as context:
+            result = sync_recovery.weather_sync_recovery_sensor.evaluate_tick(context)
         cursor[0] = result.cursor
         return result
 
