@@ -120,6 +120,7 @@ test("tier 3 confirms once and resolves an unknown result by requery", async ({ 
   let reads = 0;
   let submittedKey = "";
   let requests = 0;
+  let checked = 0;
   await page.route("**/api/ops/capabilities", (route) => route.fulfill({
     json: envelope({ capabilities: ["dagster"], topics: [], actions: ["run.force_terminate"] }),
   }));
@@ -129,7 +130,7 @@ test("tier 3 confirms once and resolves an unknown result by requery", async ({ 
     if (path.endsWith("/stall")) return route.fulfill({ json: envelope({ suspected: false, estimate: null, confidence: null, evidence: [] }) });
     reads += 1;
     return route.fulfill({ json: envelope({
-      run: { run_id: RUN, job_key: JOB, status: "NEW_ENUM_FROM_SERVER", started_at: STAMP, ended_at: null,
+      run: { run_id: RUN, job_key: JOB, status: checked ? "CANCELED" : "NEW_ENUM_FROM_SERVER", started_at: STAMP, ended_at: null,
         duration_ms: null, trigger_kind: null, trigger_name: null },
       tags: {}, parent_run_id: null, steps: [], failure_reason: null, failure_message: null,
       signature: null, same_signature_count_30d: null,
@@ -148,6 +149,7 @@ test("tier 3 confirms once and resolves an unknown result by requery", async ({ 
   await page.route("**/api/ops/actions/*", (route) => {
     expect(route.request().method()).toBe("GET");
     expect(new URL(route.request().url()).pathname).toContain(submittedKey);
+    checked += 1;
     return route.fulfill({ json: envelope({ result: "accepted", action_id: submittedKey }) });
   });
   await login(page, RUN_PATH);
@@ -161,7 +163,12 @@ test("tier 3 confirms once and resolves an unknown result by requery", async ({ 
   await inputs.nth(0).fill("fixture operation");
   await inputs.nth(1).fill(CONFIRM);
   await modal.getByRole("button", { name: "강제 종료", exact: true }).click();
-  await page.getByRole("button", { name: "결과 확인", exact: true }).click();
-  await expect.poll(() => reads).toBeGreaterThan(1);
+  const check = page.getByRole("button", { name: "결과 확인", exact: true });
+  await expect(check).toBeVisible();
+  const readsBefore = reads;
+  await check.click();
+  await expect(page.getByText("취소됨", { exact: true }).first()).toBeVisible();
+  expect(reads).toBeGreaterThan(readsBefore);
+  expect(checked).toBe(1);
   expect(requests).toBe(1);
 });
