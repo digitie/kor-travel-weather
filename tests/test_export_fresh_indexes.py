@@ -28,8 +28,9 @@ from kortravelweather.export_collector import _fresh_run_window, _publisher_head
 from kortravelweather.repository import Base, WeatherRepository
 
 FRESH = "ix_weather_export_attempts_fresh"
-#: 0056이 FRESH를 대신한 ``(run_id, attempt_id)`` 색인(현재 모델).
-FRESH_KEYS = "ix_weather_export_attempts_fresh_keys"
+#: 0057이 0056의 ``ix_weather_export_attempts_fresh_keys``를 대신한 미결 attempt
+#: ``(run_id, attempt_id)`` 색인(현재 모델).
+FRESH_KEYS = "ix_weather_export_attempts_pending_runs"
 RECENT = "ix_weather_sync_runs_success_recent"
 HEARTBEAT = "ix_weather_sync_runs_heartbeat"
 
@@ -162,10 +163,14 @@ def test_fresh_run_window_reads_two_partial_indexes_without_a_seq_scan(repositor
     # run 쪽은 추정에 따라 최신 순 색인을 걷거나(운영 추정: 후보 run 수백 개) 후보 run마다
     # PK로 찾는다(추정이 정확할 때). 어느 쪽도 seq scan은 아니다.
     assert FRESH_KEYS in used and used & {RECENT, "weather_sync_runs_pkey"}, used
-    # attempt heap(운영 1 GB)을 훑지 않는다: index-only scan이다. Heap Fetches는 visibility
-    # map에 달렸고, 다른 시험의 열린 snapshot이 VACUUM을 막을 수 있어 세지 않는다.
+    # attempt heap(운영 1 GB)을 훑지 않는다: 미결 색인이 준 행(미결 attempt, 운영 약 400행)만
+    # heap에서 ``status``·``plan_closed_at``을 본다(0057). 시험 자료의 미결 행은 62개다.
     fresh = [node for node in nodes if node.get("Index Name") == FRESH_KEYS]
-    assert fresh and all(node["Node Type"] == "Index Only Scan" for node in fresh), fresh
+    assert fresh and all(
+        node["Node Type"] in {"Index Scan", "Index Only Scan", "Bitmap Index Scan"}
+        and node["Actual Rows"] * node["Actual Loops"] <= 62
+        for node in fresh
+    ), fresh
     # 다음 묶음(keyset)도 같은 길로 나머지를 준다.
     after = (rows[-1].finished_at, rows[-1].run_id)
     query = _fresh_run_window(heads, after=after, size=2)

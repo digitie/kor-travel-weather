@@ -349,7 +349,10 @@ PG 18의 query jumbling은 relation을 OID가 아니라 **이름(별칭)**으로
 odroid weather DB에서 `weather_export_attempts`로 표시되는 RI 행(2026-12-04 기준 누적 1.9억 회)은 varchar 1열·attnum 1을
 참조하는 FK 전부 — `weather_values_*`→`weather_locations`·`weather_source_records`(행마다 2회), `weather_current_values`→
 `weather_locations`, `weather_sync_run_sources`, `weather_export_snapshot_refs`, export 수령 표 4개 등 — 의 합이다.
-export 표만의 검사 수는 자식 `n_tup_ins` 합과 1:1이다(로컬·운영 모두).
+export 표만의 검사 수는 자식 `n_tup_ins` 합과 1:1이다(로컬·운영 모두). 예: 2026-12-12 02:40~04:04 창의 959,131회 중
+`weather_values` 397,551행 × 2 + `weather_current_values` 신규 100,917 + 수령 표 4개 8,987 + run source 2,946 × 2 + 대표 위치
+816 = 약 91만이고, `weather_export_attempts`를 실제로 가리키는 검사는 8,987회(삽입당 1회)뿐이다. 로컬 단기예보 게시
+300격자 × 3발표도 같은 비율이다(표시 313만 회 중 export 수령 표 3,720회).
 
 - 표 하나의 RI 비용을 보려면 pg_stat_statements 대신 자식 표 `pg_stat_user_tables.n_tup_ins`(+FK 열을 바꾸는 UPDATE)를
   FK별로 더해 같은 창의 RI `calls` 증가와 맞춘다. 창은 수 분 이상 — `n_tup_*`는 트랜잭션이 끝나야 반영된다.
