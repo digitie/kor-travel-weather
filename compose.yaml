@@ -317,6 +317,9 @@ services:
     healthcheck:
       # 표준 DagsterApi SERVING만 확인한다(판정은 command의 heartbeat 래퍼가 프로세스 안에서 한다). 정의 준비/실행
       # 복구는 별도 계약이다. 점검마다 Python+grpc를 띄우지 않고 heartbeat 파일 신선도만 본다(H1, find 한 번).
+      # 로컬 compose는 판정만 한다(`-exec false`) — Manager 운영 compose의 `-exec python -I -m kortravelcommon.heartbeat
+      # check --escalate-*`(오래 낡으면 writer SIGKILL)는 쓰지 않는다. 이 서비스는 `init: true`가 없어 writer가 PID 1이고,
+      # check는 PID 1을 죽이지 않으므로 escalation이 아무 일도 하지 않는다. 로컬에서 멈춘 code server는 unhealthy로 보인다.
       test: ["CMD", "find", "/tmp/kt-heartbeat", "-mmin", "+2", "-exec", "false", "{}", "+"]
       interval: 90s
       timeout: 10s
