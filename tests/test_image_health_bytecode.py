@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -17,16 +18,19 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+CURL_BIN = shutil.which("curl")
 BUILD = [
     "-I", "-m", "kortravelcommon.build_bytecode", "--stdlib",
     "--source", "/app/src",
     "--source", "/app/packages/kor-travel-weather-api/src",
     "--source", "/app/packages/kor-travel-weather-dagster/src",
 ]
-HTTP = [
-    "CMD", "python", "-I", "-m", "kortravelcommon.http_health",
-    "--port", "14101", "--path", "/health", "--timeout-seconds", "3",
+CURL = [
+    "CMD", "curl", "-q", "--silent", "--fail", "--location", "--max-redirs", "0", "--max-time",
 ]
+CURL_TAIL = ["--max-filesize", "1048576", "--noproxy", "*", "--output", "/dev/null"]
+# 점검마다 Python을 띄우지 않는다(H1) — 옛 http_health와 같은 strict 2xx·3초 판정을 curl로.
+HTTP = [*CURL, "3", *CURL_TAIL, "http://127.0.0.1:14101/health"]
 
 
 def test_shared_final_interpreter_compiles_once_and_propagates_failure(tmp_path: Path) -> None:
@@ -108,36 +112,48 @@ def test_production_health_intervals_tripled_without_probe_budget_changes() -> N
     assert compose["dagster-daemon"]["healthcheck"]["test"] == [
         "CMD", "dagster-daemon", "liveness-check",
     ]
-    # web은 자격증명 없이 /login만 GET하고 redirect 없이 200만 정상으로 본다.
-    web = compose["web"]["healthcheck"]["test"]
-    assert web[:3] == ["CMD", "node", "-e"]
-    assert "http://127.0.0.1:14105/login" in web[3]
-    assert "redirect:'manual'" in web[3] and "r.status===200" in web[3]
-    assert "cookie" not in web[3].lower() and "authorization" not in web[3].lower()
+    # web은 자격증명 없이 /login만 GET하고 redirect 없이 2xx만 정상(Node 없이, H1).
+    assert compose["web"]["healthcheck"]["test"] == [
+        *CURL, "4", *CURL_TAIL, "http://127.0.0.1:14105/login",
+    ]
 
 
-@pytest.mark.parametrize(("reply", "expected"), [
-    (b"HTTP/1.0 200 OK\r\nContent-Length: 100\r\n\r\n", 0),
-    (b"HTTP/1.0 302 Found\r\nLocation: /health\r\n\r\n", 1),
-    (b"HTTP/1.0 503 Error\r\n\r\n", 1),
-    (b"HTTP/1.0 200\r\n\r\n", 1),
-    (b"HTTP/1.0 200 OK\r\n", 1),
+@pytest.mark.parametrize(("dockerfile", "install"), [
+    ("deploy/Dockerfile.python",
+     "apt-get install -y --no-install-recommends git ca-certificates curl"),
+    ("deploy/Dockerfile.web",
+     "COPY deploy/healthcheck-curl/install.sh /tmp/install-healthcheck-curl.sh\n"
+     "RUN sh /tmp/install-healthcheck-curl.sh && rm /tmp/install-healthcheck-curl.sh\n"),
 ])
-def test_installed_http_cli_is_quiet_single_header_probe_without_heavy_import(
+def test_runtime_images_ship_curl_for_the_healthcheck(dockerfile: str, install: str) -> None:
+    text = (ROOT / dockerfile).read_text()
+    if dockerfile.endswith(".web"):
+        text = text.split(" AS runner\n", 1)[1]
+    assert install in text
+    assert not re.search(r"apt-get (purge|remove|autoremove)[^\n]*curl", text)
+
+
+def test_web_curl_install_script_only_installs_curl() -> None:
+    """Common Node guard가 받는 정적 sh 스크립트 — npm 우회 경로로 쓰지 않는다."""
+    script = (ROOT / "deploy/healthcheck-curl/install.sh").read_text()
+    commands = [line for line in script.splitlines() if line and not line.startswith("#")]
+    assert commands == ["set -eu", "apk add --no-cache curl", "curl --version >/dev/null"]
+
+
+@pytest.mark.skipif(not CURL_BIN, reason="호스트 curl이 필요하다(CI ubuntu에는 있다).")
+@pytest.mark.parametrize(("reply", "expected"), [
+    (b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok", 0),
+    (b"HTTP/1.0 204 No Content\r\n\r\n", 0),
+    (b"HTTP/1.0 302 Found\r\nLocation: /health\r\n\r\n", 47),
+    (b"HTTP/1.0 503 Error\r\n\r\n", 22),
+    (b"HTTP/1.0 200 OK\r\nContent-Length: 100\r\n\r\nshort", 18),
+    (b"HTTP/1.0 200 OK\r\nContent-Length: 1048577\r\n\r\n", 63),
+])
+def test_declared_curl_probe_is_quiet_strict_and_ignores_proxy_env(
     reply: bytes, expected: int,
 ) -> None:
+    """선언된 API probe argv 그대로 — strict 2xx, redirect 비추종, 잘린 본문·1MiB 초과 실패."""
     seen: list[bytes] = []
-    source = """
-import importlib.abc, runpy, sys
-class NoHeavy(importlib.abc.MetaPathFinder):
-    def find_spec(self, fullname, path=None, target=None):
-        if fullname.split('.')[0] in {'dagster', 'grpc', 'sqlalchemy', 'kortravelweather'}:
-            raise AssertionError('health imported application or optional dependencies')
-sys.meta_path.insert(0, NoHeavy())
-sys.argv = ['kortravelcommon.http_health', '--port', sys.argv[1],
-            '--path', '/health', '--timeout-seconds', '0.3']
-runpy.run_module('kortravelcommon.http_health', run_name='__main__')
-"""
     with socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as pool:
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
@@ -152,31 +168,29 @@ runpy.run_module('kortravelcommon.http_health', run_name='__main__')
                     chunk = connection.recv(1024)
                     assert chunk
                     request += chunk
-                    assert len(request) <= 16_384
                 seen.append(request)
                 connection.sendall(reply)
 
         future = pool.submit(serve)
+        argv = [*HTTP[1:-1], f"http://127.0.0.1:{listener.getsockname()[1]}/health"]
         result = subprocess.run(
-            [sys.executable, "-I", "-c", source, str(listener.getsockname()[1])],
-            env={**os.environ, "HTTP_PROXY": "http://127.0.0.1:1", "NO_PROXY": ""},
-            capture_output=True, text=True, timeout=5, check=False,
+            argv,
+            env={**os.environ, "http_proxy": "http://127.0.0.1:1", "HTTP_PROXY": "http://127.0.0.1:1"},
+            capture_output=True, text=True, timeout=6, check=False,
         )
         future.result(timeout=5)
     assert result.returncode == expected
     assert result.stdout == result.stderr == ""
-    assert len(seen) == 1 and seen[0].split(b"\r\n", 1)[0] == b"GET /health HTTP/1.0"
+    assert len(seen) == 1 and seen[0].split(b"\r\n", 1)[0] == b"GET /health HTTP/1.1"
 
 
-def test_installed_http_cli_closed_port_is_quiet_failure() -> None:
+@pytest.mark.skipif(not CURL_BIN, reason="호스트 curl이 필요하다.")
+def test_declared_curl_probe_closed_port_is_quiet_failure() -> None:
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
-        result = subprocess.run(
-            [sys.executable, "-I", "-m", "kortravelcommon.http_health",
-             "--port", str(listener.getsockname()[1]), "--timeout-seconds", "0.1"],
-            capture_output=True, text=True, timeout=5, check=False,
-        )
-    assert result.returncode == 1 and result.stdout == result.stderr == ""
+        argv = [*HTTP[1:-1], f"http://127.0.0.1:{listener.getsockname()[1]}/health"]
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=6, check=False)
+    assert result.returncode != 0 and result.stdout == result.stderr == ""
 
 
 def test_app_sources_are_compiled_once_in_the_image(tmp_path: Path) -> None:
