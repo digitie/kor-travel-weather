@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from kortravelcommon.ops.log_handler import ops_log_writer
 from kortravelweather_api.app import create_app
 from kortravelweather_api.ops_telemetry import WeatherOpsLogHandler
 from psycopg.errors import UniqueViolation
@@ -22,6 +23,7 @@ from kortravelweather.ops_calllog import (
     bind_sink,
     provider_http_client,
 )
+from kortravelweather.ops_telemetry import LEDGER, telemetry_engine
 from kortravelweather.repository import WeatherRepository
 from kortravelweather.settings import WeatherSettings
 
@@ -152,6 +154,56 @@ def test_active_sinks_persist_correlated_error_and_provider_call(
     assert tuple(call) == (200, "https://example.test/forecast")
     assert parameters["rid"] in logged
     assert "internal data" not in logged
+
+
+@pytest.mark.asyncio
+async def test_system_log_strips_provider_urls_before_persisting(
+    weather_test_database_url: str,
+) -> None:
+    endpoint = "https://api.openweathermap.org/data/2.5/weather"
+    app_id = "0123456789abcdef0123456789abcdef"
+    url = f"{endpoint}?appid={app_id}&lat=37.511111&lon=127.011111#private-fragment"
+    transport = httpx.MockTransport(lambda _: httpx.Response(401))
+    async with httpx.AsyncClient(transport=transport) as client:
+        response = await client.get(url)
+    with pytest.raises(httpx.HTTPStatusError) as raised:
+        response.raise_for_status()
+
+    logger_name = f"weather.test.provider.{uuid4().hex}"
+    exc = raised.value
+    record = logging.LogRecord(
+        logger_name, logging.ERROR, "test", 1, "provider fetch failed: %s", (url,),
+        (type(exc), exc, exc.__traceback__),
+    )
+    record.ops_detail = {"upstream": [{"url": url.replace("://", "://user:private-pass@")}]}
+
+    engine = telemetry_engine(weather_test_database_url)
+    handler = WeatherOpsLogHandler()
+    try:
+        handler.start(ops_log_writer(engine, LEDGER))
+        handler.handle(record)
+        await handler.stop()
+        async with engine.connect() as connection:
+            row = (await connection.execute(
+                text("SELECT log_id, message, detail FROM ops_console.ops_log WHERE logger=:name"),
+                {"name": logger_name},
+            )).one()
+            event_message = (await connection.execute(
+                text("SELECT data->>'message' FROM ops_console.ops_event "
+                     "WHERE topic='log.tail' AND data->>'log_id'=:id"),
+                {"id": row.log_id},
+            )).scalar_one()
+    finally:
+        await engine.dispose()
+
+    assert row.message == event_message
+    assert "provider fetch failed" in row.message
+    assert "httpx.HTTPStatusError" in row.message and "401 Unauthorized" in row.message
+    assert endpoint in row.message
+    assert row.detail == {"upstream": [{"url": endpoint}]}
+    for value in (app_id, "37.511111", "127.011111", "private-fragment", "private-pass"):
+        assert value not in row.message
+    assert app_id in record.getMessage()
 
 
 def test_system_log_omits_statement_and_bind_values() -> None:

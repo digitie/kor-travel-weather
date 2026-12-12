@@ -47,7 +47,7 @@ const NAV_GROUPS = [
     group: "수집 파이프라인",
     items: [
       { href: "/sync-runs", label: "수집 실행", icon: ActivityIcon },
-      { href: "/admin/dagster", label: "Dagster", icon: WorkflowIcon },
+      { href: "/admin/ops", label: "운영 콘솔", icon: WorkflowIcon },
     ],
   },
   {

@@ -37,6 +37,28 @@ _SQL_CONTEXT = re.compile(
 )
 
 
+_HTTP_URL = re.compile(r"""https?://[^\s"'<>]+""", re.IGNORECASE)
+
+
+def _strip_url_credentials(value: str) -> str:
+    def clean(match: re.Match[str]) -> str:
+        scheme, _, rest = match[0].partition("://")
+        authority, slash, path = rest.partition("?")[0].partition("#")[0].partition("/")
+        return f"{scheme}://{authority.rsplit('@', 1)[-1]}{slash}{path}"
+
+    return _HTTP_URL.sub(clean, value)
+
+
+def _strip_detail_urls(value: Any) -> Any:
+    if isinstance(value, str):
+        return _strip_url_credentials(value)
+    if isinstance(value, dict):
+        return {key: _strip_detail_urls(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_strip_detail_urls(item) for item in value]
+    return value
+
+
 def _database_error(record: logging.LogRecord) -> BaseException | None:
     args = record.args.values() if isinstance(record.args, Mapping) else record.args or ()
     candidates = [arg for arg in args if isinstance(arg, BaseException)]
@@ -75,19 +97,34 @@ def trusted_request_id_peers(cidrs: list[str]) -> Callable[[Scope], bool]:
 class WeatherOpsLogHandler(OpsLogHandler):
     def build_record(self, record: logging.LogRecord) -> dict[str, Any]:
         error = _database_error(record)
-        if error is not None or _SQL_CONTEXT.search(record.getMessage()):
+        try:
+            message = record.getMessage()
+        except Exception:
+            message = str(record.msg)
+        detail = getattr(record, "ops_detail", None)
+        if error is not None or _SQL_CONTEXT.search(message):
             safe = type(error).__name__ if error is not None else "SQL diagnostic"
-            record = logging.makeLogRecord(
-                {
-                    **record.__dict__,
-                    "msg": "Database operation failed (%s)",
-                    "args": (safe,),
-                    "exc_info": None,
-                    "exc_text": None,
-                    "ops_detail": {},
-                }
-            )
-        return super().build_record(record)
+            message = f"Database operation failed ({safe})"
+            detail = {}
+        elif record.exc_info and (exc := record.exc_info[1]) is not None:
+            error_type = type(exc)
+            message = f"{message} | {error_type.__module__}.{error_type.__qualname__}: {exc}"
+
+        # 공용 핸들러가 메시지를 자르기 전에 URL에서 query, fragment, userinfo를 버린다.
+        # 원본 레코드는 다른 logging handler가 그대로 쓴다.
+        safe_record = logging.makeLogRecord(
+            {
+                **record.__dict__,
+                "msg": _strip_url_credentials(message),
+                "args": (),
+                "exc_info": None,
+                "exc_text": None,
+                "ops_detail": detail,
+            }
+        )
+        output = super().build_record(safe_record)
+        output["detail"] = _strip_detail_urls(output["detail"])
+        return output
 
 
 def _emits_to_root(logger: logging.Logger) -> bool:

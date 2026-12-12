@@ -1,12 +1,8 @@
 """운영 콘솔 원장 DDL 시험(OPS-CONSOLE-ADOPT-20261212).
 
 - 현재 DDL(``ops_console_sql.py``)은 핀한 kor-travel-common 생성기 출력과 같아야 한다(drift).
-- revision ``0059``는 자기 문장을 파일 안에 얼린다 — sha256으로 고정한다(한 번 적용된 migration은
-  바뀌면
-  안 된다). common 핀을 올려 생성기 출력이 달라지면 0059는 그대로 두고 차이를 새 revision으로 옮긴
-  뒤
-  ``scripts/gen_ops_console_sql.py``로 현재 DDL을 다시 만든다. 그때 "현재 DDL == 0059" 시험은
-  "0059 + 새 revision == 현재 DDL"을 확인하는 시험으로 바꾼다.
+- revision 0059와 0061은 각자의 SQL을 파일 안에 얼리고 sha256으로 고정한다.
+- 0061 변경은 기존 DB와 fresh init의 action store 선언에 모두 들어가야 한다.
 - 원장 우회 금지(설계 §5.7 "금지"): 앱 코드에 ``SET CONSTRAINTS ALL``이 없다. weather는 runtime 역할
   =
   소유 역할이라 권한으로 강제되지 않으므로, 원장 표 직접 쓰기도 코드에서 찾아 막는다.
@@ -59,10 +55,29 @@ def test_revision_0059_is_frozen() -> None:
     assert _sha(migration.DOWNGRADE_SQL) == _0059_DOWNGRADE_SHA256
 
 
-def test_fresh_init_ddl_equals_migrated_ddl_while_0059_is_the_only_revision() -> None:
-    migration = _migration_0059()
-    assert migration.UPGRADE_SQL == ops_console_sql.OPS_CONSOLE_UPGRADE_SQL
-    assert migration.DOWNGRADE_SQL == ops_console_sql.OPS_CONSOLE_DOWNGRADE_SQL
+def _migration_0061() -> ModuleType:
+    return _load(ROOT / "alembic/versions/0061_ops_console_store_patch.py", "ops_console_0061")
+
+
+def test_revision_0061_is_frozen() -> None:
+    migration = _migration_0061()
+    assert migration.down_revision == "0060_ops_console_bridge"
+    assert _sha(migration.UPGRADE_SQL) == (
+        "edd7d17a08813ae1c44b3e870f09a8ea64d6c6b9ef1d3d7422d312bd67fd897f"
+    )
+    assert _sha(migration.DOWNGRADE_SQL) == (
+        "766bad46a99a28afc7c1eae563e197e364ce47bef00ad1354dbe3e502e70610b"
+    )
+
+
+def test_fresh_init_and_migration_use_the_same_action_audit_guard() -> None:
+    current = ops_console_sql.OPS_CONSOLE_UPGRADE_SQL
+    patch = _migration_0061().UPGRADE_SQL
+    assert patch[2] in current
+    action = next(sql for sql in current if sql.startswith("CREATE TABLE ops_console.ops_action "))
+    assert "resolved_by" in action
+    assert "resolved_request_id" in action
+    assert _migration_0059().DOWNGRADE_SQL == ops_console_sql.OPS_CONSOLE_DOWNGRADE_SQL
 
 
 def test_ddl_has_the_ledger_and_store_objects() -> None:
@@ -87,6 +102,7 @@ def test_statements_carry_no_bind_markers() -> None:
     # 0059·init-db는 text()로 보낸다 — ':name' 표식이 있으면 bind로 오해된다.
     migration = _migration_0059()
     for statement in (*migration.UPGRADE_SQL, *migration.DOWNGRADE_SQL,
+                      *_migration_0061().UPGRADE_SQL, *_migration_0061().DOWNGRADE_SQL,
                       *ops_console_sql.OPS_CONSOLE_UPGRADE_SQL):
         assert not text(statement).compile().params, statement[:60]
 

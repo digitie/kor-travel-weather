@@ -224,7 +224,9 @@ def test_dagster_actions_never_treat_mutation_denial_as_accepted(ops_client):
     assert response.status_code == 422 and response.json()["result"] == "rejected"
 
 
-def test_lost_launch_recovers_without_duplicate_and_replay_preserves_status(ops_client):
+def test_lost_launch_status_finalizes_without_duplicate_and_replay_preserves_status(
+    ops_client, repository,
+):
     client, calls, _, _, _, state = ops_client
     key = str(uuid4())
     state["unknown_launch"] = True
@@ -233,9 +235,14 @@ def test_lost_launch_recovers_without_duplicate_and_replay_preserves_status(ops_
     assert first.status_code == 202 and first.json()["data"]["result"] == "unknown", first.text
     read = client.get(f"{PREFIX}/actions/{key}", headers=AUTH)
     assert read.json()["data"]["result"] == "accepted"
-    denied = client.post(f"{PREFIX}/actions/{key}/recover", headers=AUTH)
-    assert denied.status_code == 422 and denied.json()["code"] == "REASON_REQUIRED"
-    resolved = client.post(f"{PREFIX}/actions/{key}/recover", headers=AUTH, json=body)
+    with repository.engine.connect() as connection:
+        audit = connection.execute(
+            text("SELECT result, attempt, resolved_by, resolved_request_id "
+                 "FROM ops_console.ops_action WHERE action_id = CAST(:key AS uuid)"),
+            {"key": key},
+        ).one()
+    assert audit == ("accepted", 1, "requery", read.headers["X-Request-ID"])
+    resolved = client.post(f"{PREFIX}/actions/{key}/recover", headers=AUTH)
     assert resolved.status_code == 202 and resolved.json()["data"]["result"] == "accepted"
     assert sum(op == "KtOpsWeatherLaunch" for op, _ in calls) == 1
     replay = _action(client, "job.launch", "job", f"{LOCATION}:{_JOB}", key=key, **body)
@@ -360,6 +367,33 @@ def test_call_log_and_timeline_read_redacted_records(ops_client, repository):
     assert (
         client.get(f"{PREFIX}/logs", headers=AUTH, params={"min_level": "ERROR"}).status_code == 200
     )
+
+
+def test_outbound_call_list_filters_and_paginates(ops_client, repository):
+    client, *_ = ops_client
+    with repository.engine.begin() as conn:
+        conn.execute(
+            text("""
+            INSERT INTO ops_console.ops_call_log
+                (call_id,direction,target,method,url,duration_ms,started_at,ended_at)
+            VALUES
+                ('out-1','outbound','fixture-a','GET','https://example.test/path?authkey=hidden',4,
+                 now()-interval '2 seconds',now()),
+                ('out-2','outbound','fixture-a','GET','https://example.test/path',4,
+                 now()-interval '1 second',now()),
+                ('out-3','outbound','fixture-b','GET','https://example.test/path',4,now(),now())
+        """)
+        )
+    params = {"target": "fixture-a", "page_size": 1}
+    first = client.get(f"{PREFIX}/calls", params=params, headers=AUTH)
+    assert first.status_code == 200 and first.json()["data"]["items"][0]["call_id"] == "out-2"
+    second = client.get(
+        f"{PREFIX}/calls",
+        params=params | {"cursor": first.json()["meta"]["page"]["next_cursor"]},
+        headers=AUTH,
+    )
+    assert second.status_code == 200 and second.json()["data"]["items"][0]["call_id"] == "out-1"
+    assert "hidden" not in second.text
 
 
 def test_named_operation_documents_match_native_dagster_schema():

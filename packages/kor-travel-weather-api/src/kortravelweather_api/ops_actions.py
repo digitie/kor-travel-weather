@@ -22,11 +22,11 @@ from kortravelcommon.ops.actions import (
 from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
 from kortravelcommon.ops.events import emit_event
 from kortravelcommon.ops.models import (
-    ActionOutcome,
-    ActionRequest,
-    ActionTarget,
-    AllowedAction,
-    Envelope,
+    OpsActionOutcome,
+    OpsActionRequest,
+    OpsActionTarget,
+    OpsAllowedAction,
+    OpsEnvelope,
 )
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
@@ -57,7 +57,7 @@ _SOURCE_TAG = "kortravel/operator-source-run"
 _LEGACY_SOURCE_TAG = "kortravel/admin-retry-of"
 
 
-class WeatherActionRequest(ActionRequest):
+class WeatherActionRequest(OpsActionRequest):
     reason: str | None = Field(default=None, max_length=500)
     confirm_text: str | None = Field(default=None, max_length=64)
 
@@ -84,9 +84,9 @@ class Decision:
         return 200
 
 
-def allowed_action(action: str, reason: str | None = None, *, run_id: str = "") -> AllowedAction:
+def allowed_action(action: str, reason: str | None = None, *, run_id: str = "") -> OpsAllowedAction:
     tier = ACTION_SPECS[action][1]
-    return AllowedAction(
+    return OpsAllowedAction(
         action=action,
         tier=tier,
         disabled_reason=reason,
@@ -123,7 +123,7 @@ def cancel_block(run: dict[str, Any], *, force: bool) -> str | None:
     return None
 
 
-def run_allowed(run: dict[str, Any]) -> list[AllowedAction]:
+def run_allowed(run: dict[str, Any]) -> list[OpsAllowedAction]:
     return [
         allowed_action("run.cancel", cancel_block(run, force=False)),
         allowed_action("run.force_terminate", cancel_block(run, force=True), run_id=run["runId"]),
@@ -152,7 +152,7 @@ def reject(code: str, action_id: str | None, status: int = 422) -> OpsHttpError:
     return OpsHttpError(status, code, "Action rejected", result="rejected", action_id=action_id)
 
 
-def validate(body: ActionRequest, action_id: str) -> None:
+def validate(body: OpsActionRequest, action_id: str) -> None:
     spec = ACTION_SPECS.get(body.action)
     target = body.target.id
     if spec is None or spec[0] != body.target.kind or not (1 <= len(target) <= 256):
@@ -570,11 +570,11 @@ def _respond(
         )
         response.headers.update(headers)
         return response
-    body = ActionOutcome.model_validate(
+    body = OpsActionOutcome.model_validate(
         {
             "action_id": record.action_id,
             "action": record.action,
-            "target": ActionTarget(kind=record.target_kind, id=record.target_id),
+            "target": OpsActionTarget(kind=record.target_kind, id=record.target_id),
             "result": result,
             "effect": effect,
             "reason_code": code,
@@ -628,8 +628,8 @@ def _key(value: str | None) -> str:
 def install_actions(router: APIRouter, service: WeatherActions) -> None:
     @router.post(
         "/actions",
-        response_model=Envelope[ActionOutcome],
-        responses={202: {"model": Envelope[ActionOutcome]}},
+        response_model=OpsEnvelope[OpsActionOutcome],
+        responses={202: {"model": OpsEnvelope[OpsActionOutcome]}},
     )
     async def post_action(
         request: Request,
@@ -663,7 +663,7 @@ def install_actions(router: APIRouter, service: WeatherActions) -> None:
             raise OpsHttpError(404, "ACTION_NOT_FOUND", "Action not found")
         return row
 
-    @router.get("/actions/{action_id}", response_model=Envelope[ActionOutcome])
+    @router.get("/actions/{action_id}", response_model=OpsEnvelope[OpsActionOutcome])
     async def get_action(request: Request, action_id: str) -> JSONResponse:
         row = await get_record(action_id)
         observed = None
@@ -673,12 +673,23 @@ def install_actions(router: APIRouter, service: WeatherActions) -> None:
                     observed = await service.observed(row)
             except (DagsterUnavailable, TimeoutError):
                 pass
-        return _respond(request, row, observed, state_only=True)
+        if observed is not None and observed.result in {"accepted", "unchanged", "blocked"}:
+            resolved = await service.store.resolve_unknown(
+                ADMIN_ACTOR,
+                row.action_id,
+                result=observed.result,
+                http_status=observed.status,
+                effect=observed.effect,
+                reason_code=observed.code,
+                request_id=request_id(request),
+            )
+            row = resolved if resolved is not None else await get_record(action_id)
+        return _respond(request, row, state_only=True)
 
     @router.post(
         "/actions/{action_id}/recover",
-        response_model=Envelope[ActionOutcome],
-        responses={202: {"model": Envelope[ActionOutcome]}},
+        response_model=OpsEnvelope[OpsActionOutcome],
+        responses={202: {"model": OpsEnvelope[OpsActionOutcome]}},
     )
     async def recover_action(
         request: Request,

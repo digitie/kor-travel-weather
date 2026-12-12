@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Query, Request
-from kortravelcommon.ops.models import Envelope
+from kortravelcommon.ops.models import OpsEnvelope
 from kortravelcommon.ops.redaction import redact_text, redact_value
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
@@ -65,7 +65,8 @@ SELECT * FROM (
   FROM ops_console.ops_log WHERE request_id=:id ORDER BY at DESC LIMIT 100)
  UNION ALL
  (SELECT created_at, 'action', action_id::text, action || ' ' || COALESCE(result,state), NULL::text
-  FROM ops_console.ops_action WHERE request_id=:id OR recovered_request_id=:id
+  FROM ops_console.ops_action
+  WHERE request_id=:id OR recovered_request_id=:id OR resolved_request_id=:id
   ORDER BY created_at DESC LIMIT 100)
  UNION ALL
  (SELECT coalesce(started_at,ended_at,recorded_at), 'run_event', run_id,
@@ -127,7 +128,7 @@ def install_observations(
     *,
     app_name: str,
 ) -> None:
-    @router.get("/calls/outbound", response_model=Envelope[ObservationItems])
+    @router.get("/calls/outbound", response_model=OpsEnvelope[ObservationItems])
     async def outbound(
         request: Request, hours: Annotated[int, Query(ge=1, le=168)] = 24
     ) -> dict[str, Any]:
@@ -148,7 +149,7 @@ def install_observations(
             )
         return query.response({"items": [_safe_row(row) | {"quota": None} for row in data]})
 
-    @router.get("/calls/inbound", response_model=Envelope[ObservationItems])
+    @router.get("/calls/inbound", response_model=OpsEnvelope[ObservationItems])
     async def inbound(
         request: Request, page_size: Limit = 50, cursor: Cursor = None
     ) -> dict[str, Any]:
@@ -169,7 +170,31 @@ def install_observations(
             )
         return query.response({"items": [_safe_row(row) for row in data]})
 
-    @router.get("/calls/{call_id}", response_model=Envelope[dict[str, Any]])
+    @router.get("/calls", response_model=OpsEnvelope[ObservationItems])
+    async def calls(
+        request: Request,
+        target: Annotated[str | None, Query(max_length=200)] = None,
+        page_size: Limit = 50,
+        cursor: Cursor = None,
+    ) -> dict[str, Any]:
+        query = query_for(request)
+        async with query.snapshot(engine) as conn:
+            data = await _page_rows(
+                query,
+                conn,
+                f"""
+                SELECT started_at AS at,call_id AS ref,{CALL_FIELDS}
+                FROM ops_console.ops_call_log
+                WHERE direction='outbound' AND (CAST(:target AS text) IS NULL OR target=:target)
+                """,
+                "outbound-calls",
+                {"target": target},
+                size=page_size,
+                cursor=cursor,
+            )
+        return query.response({"items": [_safe_row(row) for row in data]})
+
+    @router.get("/calls/{call_id}", response_model=OpsEnvelope[dict[str, Any]])
     async def call_detail(request: Request, call_id: str) -> dict[str, Any]:
         query = query_for(request)
         async with query.snapshot(engine) as conn:
@@ -184,7 +209,7 @@ def install_observations(
             raise OpsHttpError(404, "CALL_NOT_FOUND", "Call not found")
         return query.response(_safe_row(result[0]))
 
-    @router.get("/dependencies", response_model=Envelope[ObservationItems])
+    @router.get("/dependencies", response_model=OpsEnvelope[ObservationItems])
     async def dependencies(request: Request) -> dict[str, Any]:
         query = query_for(request)
         async with query.snapshot(engine) as conn:
@@ -212,7 +237,7 @@ def install_observations(
             }
         )
 
-    @router.get("/logs", response_model=Envelope[ObservationItems])
+    @router.get("/logs", response_model=OpsEnvelope[ObservationItems])
     async def logs(
         request: Request,
         source: Literal["system", "run", "audit", "request"] = "system",
@@ -245,7 +270,7 @@ def install_observations(
             }
         )
 
-    @router.get("/timeline/{request_id}", response_model=Envelope[ObservationItems])
+    @router.get("/timeline/{request_id}", response_model=OpsEnvelope[ObservationItems])
     async def timeline(request: Request, request_id: str) -> dict[str, Any]:
         from kortravelcommon.ops.request_id import is_valid_request_id
 

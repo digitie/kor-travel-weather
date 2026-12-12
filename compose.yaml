@@ -506,6 +506,10 @@ services:
     environment:
       WEATHER_API_INTERNAL_URL: http://api:14101
       DAGSTER_UI_INTERNAL_URL: http://dagster-webserver:14102
+      WEATHER_OPS_PUBLIC_API_ORIGIN: ${WEATHER_OPS_PUBLIC_API_ORIGIN:-}
+      KT_OPS_APP: ${KT_OPS_APP:-weather}
+      KT_OPS_LIVE_ALLOWED_ORIGINS: ${KT_OPS_LIVE_ALLOWED_ORIGINS:-}
+      KT_OPS_LIVE_TICKET_SECRET: ${KT_OPS_LIVE_TICKET_SECRET:-}
       NEXT_PUBLIC_DAGSTER_URL: ${NEXT_PUBLIC_DAGSTER_URL:-https://weather-dagster.digitie.mywire.org}
       # The VWorld browser key is public and is embedded at Next build time.
       NEXT_PUBLIC_VWORLD_API_KEY: ${NEXT_PUBLIC_VWORLD_API_KEY:-}

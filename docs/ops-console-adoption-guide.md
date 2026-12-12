@@ -43,7 +43,7 @@ PR①을 이어받을 때: origin/main을 병합하고(다른 PR이 `0059`를 �
   `versions.json`). 핀을 옮기면 `tests/test_common_health_adoption.py`의 `COMMON_COMMIT`·extras 문자열도 같이 바꾼다.
 - **곧**: py dev9 + ui ~0.2.11(공용 화면 부품 `OpsOverview`·`DagsterCatalog`·`RunDetail`·`FailureInbox`·`DatasetFreshness`·`CallExplorer`·
   `LogExplorer`·`RequestTimeline` 등과 수정)을 묶은 릴리스가 준비 중이다(2026-12-12 기준 GitHub release는 py dev8까지 —
-  `gh release list -R digitie/kor-travel-common`으로 확인). **백엔드는 dev8로 시작하고, UI PR은 머지 전에 dev9·ui 0.2.11로 다시 핀한다.**
+  `gh release list -R digitie/kor-travel-common`으로 확인). **백엔드는 dev8로 시작하고, UI PR 앞에서 Common dev10 저장 표 패치를 적용하고, UI는 동결한 0.2.12를 쓴다.**
   ui tarball은 `packages/kor-travel-weather-admin/frontend/vendor/` + `common-artifacts.json`, CI `common-policy` 재사용 workflow ref도 함께.
 
 ## 3. 남은 단계 — §13.1 체크리스트 대응과 권장 PR 분할
@@ -58,7 +58,7 @@ geo #669~#673 순서를 그대로 따르는 것을 권한다(각 PR: draft 일�
 | ③ | 3·4·5 | `GET /v1/ops/capabilities`, `/v1/ops/live` WS(`build_live_router`)·ticket 검증(전용 `KT_OPS_LIVE_TICKET_SECRET`)·`Origin` 허용 목록·polling 대체 `/v1/ops/live/events`, API 앞 proxy upgrade·idle ≥60초 | geo #671, concierge #300·#303 |
 | ④ | 8·12 + 브리지 | Dagster 브리지 leader(pooler 미경유 전용 세션)·`ops_run_summary`·실패 서명·`ops_alert_delivery`·공용 Telegram, Dagster 자원 `application_name = dagster-run:<id8>`·run tag `kortravel/action_id`·`kortravel/request_id`·contextvar `run_id`/`step_key`. 브리지 표 migration은 새 revision | geo #672, Map #1651 |
 | ⑤ | 6·7 | `{ops}` REST(카탈로그·job·run·실패·스케줄·데이터셋·호출·로그·타임라인)·`POST /v1/ops/actions`(`ActionStore`, `Idempotency-Key`, 5결과), 명명 operation 레지스트리에 weather code location 등록, stdout 감사 → `ops_action`, 도메인 이벤트 `emit_event`(한 사실 한 지점), 앱 확장 topic `x.weather.*` | geo #673 |
-| ⑥ | 14·15 | 공용 화면 채택(dev9·ui 0.2.11 재핀 뒤), BFF live ticket route, Next `/api/dagster/{graphql,console}` 프록시와 `lib/dagster-console-client.ts`·`lib/dagster.ts` 중복 삭제, `listSources` 전달, `onResult` accepted → 스냅샷 재조회, `ops-status` 레지스트리 밖 enum 렌더 금지 시험, 라이브 e2e(연결·재연결·since 재개·reset·polling·tier 3·`unknown` 복구) | concierge #301, PinVi #873~#875 |
+| ⑥ | 14·15 | 공용 화면 채택(dev10 저장 표 패치·ui 0.2.12 동결본 사용), BFF live ticket route, Next `/api/dagster/{graphql,console}` 프록시와 `lib/dagster-console-client.ts`·`lib/dagster.ts` 중복 삭제, `listSources` 전달, `onResult` accepted → 스냅샷 재조회, `ops-status` 레지스트리 밖 enum 렌더 금지 시험, 라이브 e2e(연결·재연결·since 재개·reset·polling·tier 3·`unknown` 복구) | concierge #301, PinVi #873~#875 |
 | 외부 | 11 | Manager `ktdctl ops-monitor provision`(DB `kor_travel_weather`, 앱 역할은 모니터 역할 구성원 아님) — 앱은 존재만 확인, 없으면 자원 화면 DB 항목 `unavailable` | Manager `docs/ops-console-prerequisites.md` |
 
 참고 PR: geo #669~#673(가장 가까운 모양 — alembic + src + Dagster 패키지), concierge #299~#303, Map #1649~#1651(열림, 2026-12-12),

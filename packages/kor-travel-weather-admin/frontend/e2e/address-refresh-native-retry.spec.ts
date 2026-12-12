@@ -8,11 +8,11 @@ test.skip(!enabled || !local, "전용 loopback 지연 proxy·native Dagster fixt
 
 test("응답 시간 초과 후 늦은 예약과 재시도가 실제 native 실행 하나를 공유한다", async ({ page }) => {
   test.setTimeout(45_000);
-  await page.goto("/login?next=/admin/dagster");
+  await page.goto("/login?next=/admin/ops/dagster");
   await page.locator('input[name="username"]').fill(process.env.E2E_UI_USER ?? "admin");
   await page.locator('input[name="password"]').fill(process.env.E2E_UI_PASSWORD ?? "");
   await page.getByRole("button", { name: "로그인", exact: true }).click();
-  await page.waitForURL("**/admin/dagster");
+  await page.waitForURL("**/admin/ops/dagster");
   await expect(page.getByRole("heading", { name: "주소 갱신", exact: true })).toBeVisible();
   const requestId = crypto.randomUUID();
   expect((await page.request.post("http://127.0.0.1:24602/arm", { data: {} })).ok()).toBe(true);
