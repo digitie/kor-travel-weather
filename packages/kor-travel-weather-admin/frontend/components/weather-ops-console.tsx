@@ -21,8 +21,12 @@ import {
 } from "@/lib/ops-weather-view";
 
 const SCREENS = [
-  ["overview", "개요"], ["dagster", "Dagster 운영"], ["failures", "실패"],
-  ["datasets", "데이터셋 신선도"], ["calls", "API 호출"], ["logs", "로그"],
+  ["overview", "개요", "정체 실행, 미확인 실패와 최근 운영 동작"],
+  ["dagster", "Dagster 운영", "날씨 수집 작업, 스케줄과 센서 상태"],
+  ["failures", "실패", "실패 서명별 발생 내역과 대응 상태"],
+  ["datasets", "데이터셋 신선도", "최근 수집 성공 시각과 수집 주기"],
+  ["calls", "API 호출", "제공처별 호출과 인바운드 요청"],
+  ["logs", "로그", "시스템, 실행, 감사와 요청 기록"],
 ] as const;
 const statusRegistry: OpsStatusRegistry = {
   ...opsStatusRegistry,
@@ -238,12 +242,13 @@ export function WeatherOpsConsole({ route, websocketUrl }: { route: string[]; we
   const capabilities = useSnapshot<OpsCapabilities>("capabilities");
   const advertised = capabilities.data?.data;
   const screen = route[0] ?? "overview";
-  const title = SCREENS.find(([key]) => key === screen)?.[1] ?? "요청 타임라인";
+  const selected = SCREENS.find(([key]) => key === screen);
+  const title = selected?.[1] ?? "요청 타임라인";
+  const description = selected?.[2] ?? "같은 요청에서 발생한 호출, 로그와 운영 동작";
   const enabled = new Set(advertised?.capabilities);
   const current = screen === "timeline" ? "calls" : screen;
-  return <OpsStatusProvider registry={statusRegistry}><AdminShell title={title}>
+  return <OpsStatusProvider registry={statusRegistry}><AdminShell title={title} description={description}>
     <div className="grid gap-5">
-      <h1 className="text-xl font-semibold">{title}</h1>
       {advertised && <nav aria-label="운영 콘솔" className="flex flex-wrap gap-2">
         {SCREENS.filter(([key]) => enabled.has(key)).map(([key, label]) =>
           <Link aria-current={current === key ? "page" : undefined} className="rounded-md border px-3 py-2 aria-[current=page]:bg-muted"
