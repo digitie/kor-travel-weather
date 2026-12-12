@@ -14,6 +14,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse, Response
+from kortravelcommon.ops.context import bind_call_context
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.concurrency import run_in_threadpool
@@ -135,6 +136,9 @@ class RequestContextMiddleware:
                         await self.app(scope, receive, send_with_context)
                 else:
                     await self.app(scope, receive, send_with_context)
+        except Exception:
+            scope.setdefault("state", {}).setdefault("ops_error_code", "INTERNAL_ERROR")
+            raise
         finally:
             if counted is not None:
                 counted.active -= 1
@@ -294,7 +298,8 @@ def create_app(
     @api.exception_handler(Exception)
     async def unexpected_error(request: Request, exc: Exception) -> JSONResponse:
         rid = request_id(request)
-        logger.error("weather HTTP error request_id=%s type=%s", rid, type(exc).__name__)
+        with bind_call_context(request_id=rid):
+            logger.error("weather HTTP error request_id=%s type=%s", rid, type(exc).__name__)
         response = _problem(
             request, 500, "요청 처리 실패", "잠시 후 다시 요청하세요.", "INTERNAL_ERROR"
         )

@@ -51,6 +51,9 @@ def trusted_request_id_peers(cidrs: list[str]) -> Callable[[Scope], bool]:
 class WeatherOpsLogHandler(OpsLogHandler):
     def build_record(self, record: logging.LogRecord) -> dict[str, Any]:
         error = record.exc_info[1] if record.exc_info else None
+        args = record.args.values() if isinstance(record.args, dict) else record.args or ()
+        if not isinstance(error, StatementError):
+            error = next((arg for arg in args if isinstance(arg, StatementError)), error)
         if isinstance(error, StatementError):
             record = logging.makeLogRecord(
                 {
@@ -94,7 +97,6 @@ class WeatherApiOps:
             if self._engine is not None
             else None
         )
-        self._logs = WeatherOpsLogHandler()
 
     def bind_calls(self) -> AbstractContextManager[None]:
         return nullcontext() if self._calls is None else bind_sink(self._calls)
@@ -122,21 +124,22 @@ class WeatherApiOps:
         fallback = logging.lastResort if not root.handlers else None
         self._requests.start()
         self._calls.start()
-        self._logs.start(ops_log_writer(self._engine, LEDGER))
+        logs = WeatherOpsLogHandler()
+        logs.start(ops_log_writer(self._engine, LEDGER))
         if fallback is not None:
             root.addHandler(fallback)
         for logger in targets:
-            logger.addHandler(self._logs)
+            logger.addHandler(logs)
         try:
             yield
         finally:
             for logger in targets:
-                logger.removeHandler(self._logs)
+                logger.removeHandler(logs)
             if fallback is not None:
                 root.removeHandler(fallback)
             try:
                 async with asyncio.TaskGroup() as tasks:
-                    for stop in (self._requests.stop, self._calls.stop, self._logs.stop):
+                    for stop in (self._requests.stop, self._calls.stop, logs.stop):
                         tasks.create_task(_bounded_stop(stop))
             finally:
                 await self._engine.dispose()

@@ -13,7 +13,7 @@ from kortravelweather_api.app import create_app
 from kortravelweather_api.ops_telemetry import WeatherOpsLogHandler
 from sqlalchemy.exc import StatementError
 
-from kortravelweather.ops_calllog import bind_sink, provider_http_client
+from kortravelweather.ops_calllog import _LoggedAsyncClient, bind_sink, provider_http_client
 from kortravelweather.repository import WeatherRepository
 from kortravelweather.settings import WeatherSettings
 
@@ -85,6 +85,23 @@ def test_streamed_response_failure_is_recorded_once_without_secret() -> None:
     assert row["bytes_in"] == 5
     assert row["url"] == "https://example.test/forecast"
     assert "secret" not in str(row) and "private upstream detail" not in str(row)
+
+
+@pytest.mark.asyncio
+async def test_async_body_is_logged_at_eof() -> None:
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"forecast"
+
+    sink = _Capture()
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, stream=Body()))
+    async with (
+        _LoggedAsyncClient(sink, "weather-test", transport=transport) as client,
+        client.stream("GET", "https://example.test/forecast") as response,
+    ):
+        assert sink.rows == []
+        assert await response.aread() == b"forecast"
+    assert [(r["status"], r["bytes_in"]) for r in sink.rows] == [(200, 8)]
 
 
 def test_system_log_omits_statement_and_bind_values() -> None:
