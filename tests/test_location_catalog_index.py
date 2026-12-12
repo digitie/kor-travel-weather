@@ -24,6 +24,7 @@ def test_catalog_index_avoids_sort_and_preserves_upgrade_downgrade_rows(
     )
     try:
         with engine.begin() as conn:
+            conn.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
             conn.exec_driver_sql("DROP SCHEMA public CASCADE")
             conn.exec_driver_sql("CREATE SCHEMA public")
         config = Config("alembic.ini")

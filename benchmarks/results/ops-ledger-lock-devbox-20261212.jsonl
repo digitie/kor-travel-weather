@@ -1,0 +1,7 @@
+{"phase": "noemit_alone", "n": 500, "commit_ms_p50": 8.81, "commit_ms_p99": 23.69}
+{"phase": "emit_alone", "n": 500, "commit_ms_p50": 10.6, "commit_ms_p99": 33.0}
+{"phase": "baseline", "batches": 152, "rows_per_s": 5067, "batch_ms_p50": 1439.55, "batch_ms_p99": 2116.63, "side_commits": 0, "side_ms_p50": null, "side_ms_p99": null, "ledger_waiters_max": 0, "ledger_waiters_mean": 0.0}
+{"phase": "batch_events", "batches": 137, "rows_per_s": 4567, "batch_ms_p50": 1619.9, "batch_ms_p99": 2488.15, "side_commits": 0, "side_ms_p50": null, "side_ms_p99": null, "ledger_waiters_max": 1, "ledger_waiters_mean": 0.005}
+{"phase": "side_emitters", "batches": 144, "rows_per_s": 4800, "batch_ms_p50": 1523.6, "batch_ms_p99": 2156.3, "side_commits": 1829, "side_ms_p50": 116.81, "side_ms_p99": 372.88, "ledger_waiters_max": 3, "ledger_waiters_mean": 0.338}
+{"phase": "baseline_again", "batches": 135, "rows_per_s": 4500, "batch_ms_p50": 1602.17, "batch_ms_p99": 2540.3, "side_commits": 0, "side_ms_p50": null, "side_ms_p99": null, "ledger_waiters_max": 0, "ledger_waiters_mean": 0.0}
+{"run_id": "c82f84e4", "seconds": 60.0, "writers": 4, "batch": 2000}
