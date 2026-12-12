@@ -2,6 +2,7 @@
 
 import asyncio
 from threading import Event, Lock
+from uuid import UUID
 
 import anyio
 import anyio.lowlevel
@@ -157,10 +158,10 @@ async def test_real_disconnect_reaches_marker_admission_through_request_middlewa
     assert repo.calls == 0
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                 base_url="http://test") as client:
-        echoed = await client.get("/health", headers={"x-request-id": "trace-echo"})
+        health = await client.get("/health", headers={"x-request-id": "trace-echo"})
         generated = await client.get("/v1/weather/markers", params={"location_id": "one"})
-    assert echoed.status_code == 200 and echoed.headers["x-request-id"] == "trace-echo"
-    assert int(echoed.headers["x-duration-ms"]) >= 0
+    assert health.status_code == 200 and UUID(health.headers["x-request-id"]).version == 4
+    assert int(health.headers["x-duration-ms"]) >= 0
     assert generated.status_code == 200 and generated.headers["x-request-id"]
     assert repo.calls == 1
 

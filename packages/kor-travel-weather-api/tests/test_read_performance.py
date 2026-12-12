@@ -418,26 +418,38 @@ def test_snapshot_expiring_while_waiting_for_row_lock_is_not_revived(repository,
 
 def test_public_pool_wait_uses_deadline_without_changing_collector_pool(repository, monkeypatch):
     from contextlib import ExitStack
-    from time import monotonic
 
     def read():
         with repository.engine.connect() as connection:
             assert connection.scalar(text("SELECT 1")) == 1
         return {"ready": False, "items": []}
 
+    budget_seconds = 0.05
     monkeypatch.setattr(repository, "region_locations", read)
     client = TestClient(create_app(WeatherSettings(
-        environment="development", public_read_timeout_seconds=.05,
+        environment="development", public_read_timeout_seconds=budget_seconds,
     ), repository))
     # 현재 공용 pool 10 + overflow 10을 실제 PostgreSQL 연결로 채운다.
     with ExitStack() as held:
         for _ in range(20):
             held.enter_context(repository.engine.connect())
-        started = monotonic()
-        response = client.get("/v1/weather/regions")
+        # 응답 전체가 아닌 SQLAlchemy가 포화 큐에 넘기는 실제 대기 예산을 확인한다.
+        queue = repository.engine.pool._pool
+        original_get = queue.get
+        waits: list[tuple[bool, float | None]] = []
+
+        def observe_get(block=True, timeout=None):
+            waits.append((block, timeout))
+            return original_get(block, timeout)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(queue, "get", observe_get)
+            response = client.get("/v1/weather/regions")
         assert response.status_code == 503
         assert response.json()["code"] == "POOL_BUSY"
-        assert monotonic() - started < 1
+        assert len(waits) == 1
+        blocked, timeout = waits[0]
+        assert blocked and timeout is not None and 0 <= timeout <= budget_seconds
     assert repository.engine.pool.checkedout() == 0
     assert repository.engine.pool.timeout() == 15
     assert client.get("/v1/weather/regions").status_code == 200
