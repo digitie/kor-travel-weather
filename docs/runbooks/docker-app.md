@@ -56,13 +56,13 @@
    http://127.0.0.1:14101/metrics`와 `curl http://127.0.0.1:14104/-/ready`로 scrape를
    확인하고 public gateway에는 14104를 연결하지 않는다.
 
-현재 migration head는 `0008_admin_login_rate_limits`다. 장시간 KMA 실행은 그룹마다
+현재 migration head는 `0060_ops_console_bridge`다. 장시간 KMA 실행은 그룹마다
 heartbeat를 갱신하므로, 180분 동안 heartbeat가 없는 running row만 자동으로 failed
 회수된다.
 
 Next.js admin은 내부 네트워크에서만 노출한다. Dagster 14102는
-`dagster-gateway` Basic Auth 뒤에 있으며, web의 server-side GraphQL proxy만
-내부 `dagster-webserver:14102`에 직접 접근한다. Web UI 자체는 kor-travel-geo와 같이
+`dagster-gateway` Basic Auth 뒤에 있으며, web의 server-side GraphQL proxy와
+활성화한 API Dagster 브리지가 내부 `dagster-webserver:14102`에 직접 접근한다. Web UI 자체는 kor-travel-geo와 같이
 로그인 form에서 발급한 signed session만 사용하고 Basic Auth를 허용하지 않는다.
 n150 reverse proxy에서 외부 접근을 허용할 때는 조직 SSO 또는 TLS로 보호된
 세션 로그인 경계를 사용한다. `WEATHER_API_INTERNAL_URL`과 `WEATHER_ADMIN_TOKEN`은
@@ -126,3 +126,24 @@ immutable facts를 삭제하거나 부분 publish하지 않는다. MVP는 durabl
   첫 `hello`의 `ledger_id`를 확인한다. ticket을 URL에 넣지 않는다. Next의 세션 기반 발급
   endpoint는 PR⑥이 연결한다. PR③의 Weather API는 검증을 담당한다.
 - 되돌리기는 이전 Weather API 이미지/command로 재생성한다. live만 끌 때는 allowlist를 비운다.
+
+## 운영 콘솔 Dagster 브리지 (PR④)
+
+- `0059_ops_console_ledger`에서 `0060_ops_console_bridge`로 migration 한다. `alembic heads`는
+  head 하나를 반환해야 한다. API를 켜기 전에 API와 Dagster code-server가 같은 Weather DB를
+  가리키고 새 표 4개(run 요약, 실패 서명·발생, 경보 전달)를 읽을 수 있는지 확인한다.
+- Manager API 환경에 `KOR_TRAVEL_WEATHER_OPS_DAGSTER_ORIGIN`으로 공용 내부 Dagster 웹서버
+  origin을 넣는다. Manager의 web 서비스가 사용하는 내부 origin과 같다. standalone Compose는
+  `http://dagster-webserver:14102`를 사용한다. 브라우저 공개 gateway 주소는 사용하지 않는다.
+  브리지의 PostgreSQL DSN은 세션 advisory lock을 유지하는 직접 연결이어야 한다.
+- `KOR_TRAVEL_WEATHER_OPS_BRIDGE_ENABLED=true`는 API와 Dagster code-server에 주입한다.
+  API의 한 leader가 Weather 저장소의 run·step과 실패 서명을 기록하고, code-server는 기존
+  retention job의 별도 예산에서 완료 기록을 정리한다. WebSocket에는 `dagster.run`,
+  `dagster.step`, `failure.signature`가 추가된다. 실패 원문과 exception stack은 저장하지 않는다.
+- Telegram은 기본 꺼짐이다. 실제 경보를 승인한 뒤에만 API에
+  `KOR_TRAVEL_WEATHER_OPS_TELEGRAM_ENABLED=true`와 Manager의
+  `KT_OPS_TELEGRAM_BOT_TOKEN`·`KT_OPS_TELEGRAM_CHAT_ID`를 주입한다. 전송 승인 전에는
+  이 옵션을 켜지 않는다. 경보는 run 종료 transaction이 commit된 뒤에만 전달된다.
+- 브리지·경보를 중단하려면 먼저 API와 code-server의 해당 옵션을 끄고 재생성한다. 새 표까지
+  제거해야 한다면 `alembic downgrade 0059_ops_console_ledger`를 실행한다. 이 downgrade는
+  0060의 run 요약·실패·전달 기록을 삭제한다.

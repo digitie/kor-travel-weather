@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 import httpx
 from kortravelcommon.ops.calllog import CallSink, QueueCallSink, build_call_record
-from kortravelcommon.ops.context import bind_call_context
+from kortravelcommon.ops.context import bind_call_context, step_key_var
 from kortravelcommon.ops.store import call_log_writer
 
 from kortravelweather.metrics import note_ops_call_records_dropped
@@ -26,6 +26,9 @@ _sink: contextvars.ContextVar[CallSink | None] = contextvars.ContextVar(
     "weather_ops_call_sink", default=None
 )
 _Client = TypeVar("_Client")
+_step_key: contextvars.ContextVar[Callable[[], str | None] | None] = contextvars.ContextVar(
+    "weather_ops_step_key", default=None,
+)
 
 
 @contextlib.contextmanager
@@ -72,7 +75,10 @@ class WeatherCallSink(QueueCallSink):
 
 
 @contextlib.contextmanager
-def collection_call_log(database_url: str, *, run_id: str | None) -> Iterator[None]:
+def collection_call_log(
+    database_url: str, *, run_id: str, request_id: str | None = None,
+    resolve_step: Callable[[], str | None] | None = None,
+) -> Iterator[None]:
     """Drain a small queue on one loop, even when a collector uses several short loops."""
     engine = telemetry_engine(database_url)
     sink = WeatherCallSink(call_log_writer(engine, LEDGER), process="dagster")
@@ -92,10 +98,12 @@ def collection_call_log(database_url: str, *, run_id: str | None) -> Iterator[No
 
     worker = Thread(target=lambda: asyncio.run(run()), name="weather-ops-calllog", daemon=True)
     worker.start()
+    step_token = _step_key.set(resolve_step)
     try:
-        with bind_call_context(run_id=run_id), bind_sink(sink):
+        with bind_call_context(run_id=run_id, request_id=request_id), bind_sink(sink):
             yield
     finally:
+        _step_key.reset(step_token)
         finished.set_result(None)
         worker.join(timeout=7)
 
@@ -108,6 +116,8 @@ class _Call:
         self.wall_clock = time.time()
         self.clock = time.monotonic()
         self.done = False
+        resolve_step = _step_key.get()
+        self.step_key = step_key_var.get() or (resolve_step() if resolve_step else None)
 
     def complete(
         self,
@@ -126,25 +136,28 @@ class _Call:
             url = self.request.url.copy_with(
                 query=None, fragment=None, username=None, password=None
             )
-            self.sink.submit(
-                build_call_record(
-                    target=self.target,
-                    method=self.request.method,
-                    url=str(url),
-                    started=self.wall_clock,
-                    ended=self.wall_clock + (time.monotonic() - self.clock),
-                    status=response.status_code if response is not None and error is None else None,
-                    bytes_in=size,
-                    error=error,
-                    result_code=(
-                        "body_incomplete"
-                        if incomplete
-                        else "body_read_failed"
-                        if response is not None and error is not None
-                        else None
-                    ),
+            with bind_call_context(step_key=self.step_key):
+                self.sink.submit(
+                    build_call_record(
+                        target=self.target,
+                        method=self.request.method,
+                        url=str(url),
+                        started=self.wall_clock,
+                        ended=self.wall_clock + (time.monotonic() - self.clock),
+                        status=(
+                            response.status_code if response is not None and error is None else None
+                        ),
+                        bytes_in=size,
+                        error=error,
+                        result_code=(
+                            "body_incomplete"
+                            if incomplete
+                            else "body_read_failed"
+                            if response is not None and error is not None
+                            else None
+                        ),
+                    )
                 )
-            )
         except Exception:
             # A broken or saturated sink must not affect the provider call.
             pass

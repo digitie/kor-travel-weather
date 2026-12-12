@@ -1712,7 +1712,7 @@ def weather_retention_purge(context: AssetExecutionContext) -> dict[str, object]
         result["export_attempts"].get("resume_after")
     )
     context.log_event(AssetObservation(asset_key=context.asset_key, metadata=observed))
-    if runtime.ops_telemetry_active:
+    if runtime.ops_telemetry_active or runtime.ops_bridge_enabled:
         remaining = _job_policy(weather_retention_job.name).max_runtime_seconds
         budget = min(30.0, remaining - (time.monotonic() - started) - 600.0)
         if budget > 0:
@@ -1720,7 +1720,10 @@ def weather_retention_purge(context: AssetExecutionContext) -> dict[str, object]
 
             try:
                 result["operational_telemetry"] = asyncio.run(
-                    purge_operational_telemetry(runtime.database_url, budget_seconds=budget)
+                    purge_operational_telemetry(
+                        runtime.database_url, budget_seconds=budget,
+                        include_bridge=runtime.ops_bridge_enabled,
+                    )
                 )
             except Exception as error:
                 context.log.warning("operational telemetry purge failed: %s", type(error).__name__)
