@@ -61,7 +61,7 @@
 
 ## 2026-12-12 — 공용 운영 콘솔(common ops console) 채택
 
-- [ ] **OPS-CONSOLE-ADOPT-20261212 / P2 / 다른 에이전트(나중)** — common P0·Map/PinVi P1 뒤. common `docs/architecture/ops-console.md` §13.1 앱 채택 체크리스트 15항(common py `ops` extra 핀, 원장·로그 표 migration과 runtime `emit_event` EXECUTE만·CI `SET CONSTRAINTS ALL` grep, `{ops}`·capabilities, ticket·`Origin` 허용 목록, API origin WS 직결, 명명 operation 레지스트리, `emit_event` 생산 지점, Dagster tag·`application_name`, `calllog.instrument`, `RequestIdMiddleware`·`OpsLogHandler`, Manager `ops_monitor` 함수(외부 선행), 공용 Telegram 비밀, `purge_older_than`, 공용 화면, 라이브 e2e)을 끝낸다. weather 고유: Next
+- [ ] **OPS-CONSOLE-ADOPT-20261212 / P2 / Codex(진행 중, 2026-12-12 Claude에서 인계)** — PR① draft #360(원장·저장 표 0059). 인계 안내·남은 순서는 [ops-console-adoption-guide.md](ops-console-adoption-guide.md). common P0·Map/PinVi P1 뒤. common `docs/architecture/ops-console.md` §13.1 앱 채택 체크리스트 15항(common py `ops` extra 핀, 원장·로그 표 migration과 runtime `emit_event` EXECUTE만·CI `SET CONSTRAINTS ALL` grep, `{ops}`·capabilities, ticket·`Origin` 허용 목록, API origin WS 직결, 명명 operation 레지스트리, `emit_event` 생산 지점, Dagster tag·`application_name`, `calllog.instrument`, `RequestIdMiddleware`·`OpsLogHandler`, Manager `ops_monitor` 함수(외부 선행), 공용 Telegram 비밀, `purge_older_than`, 공용 화면, 라이브 e2e)을 끝낸다. weather 고유: Next
   `/api/dagster/{graphql,console}` 프록시 삭제(transport와 중복된 dagster-console), stdout 감사 → `ops_action`, polling → 원장 WS, Valkey는 fan-out에
   쓰지 않는다. 요약 [integration-map.md](integration-map.md#공용-운영-콘솔-채택-kor-travel-common-ops-console-2026-12-12).
 
