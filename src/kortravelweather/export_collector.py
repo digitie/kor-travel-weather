@@ -977,6 +977,12 @@ def _fresh_run_window(heads, *, after, size):
     CPU가 포화된 호스트에서 5초 head 상한을 넘겨 fresh가 한 번도 돌지 못했다(2026-11-02
     odroid, pending 5.5천 행에 6~12초). 먼저 싼 열(상태·계획 닫힘)만으로 run을 고르고,
     판정은 그 run의 행에만 건다.
+
+    미결 색인 전체(운영 약 1천 행)를 읽고 heap에서 상태·계획 닫힘을 거른다(0057). 상한이 미결
+    수라 후보가 없는 tick(run 사이의 흔한 상태)도 같은 비용이다. 성공 run 최신 순 색인을 걸으며
+    run마다 미결 색인을 찾는 LATERAL은 후보가 있을 때 9 블록이지만 없을 때 성공 run 전체(로컬
+    1.6만 run, 3.3만 블록·18.7 ms)를 걷는다. 상태·계획 닫힘을 색인 predicate에 넣으면 계획
+    닫기·봉인이 다시 HOT이 될 수 없다.
     """
     attempts = heads.lifecycle.attempts
     runs = heads.metadata.tables["weather_sync_runs"]

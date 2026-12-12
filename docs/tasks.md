@@ -1,12 +1,22 @@
 ## 2026-12-12 — export attempt bookkeeping(W7), PR 리뷰 대기
 
-- `W-EXPORT-ATTEMPT-HOT-DEPLOY-20261212`: 이미지 배포와 **같은 창**에서 one-shot migrate 0057. 생성 열 추가가
-  `weather_export_attempts`를 다시 쓴다(ACCESS EXCLUSIVE, 로컬 175만 행 11.5초·WAL 1.0 GB — odroid는 몇 배 걸릴 수
-  있다). 그동안 collector·publisher·export 읽기가 attempt 표에서 기다리므로 instigator를 멈추고 활성 run을 비운 뒤 돌린다.
-  잠금 10초를 못 잡으면 이 revision만 실패한다(다시 migrate). 옛 앱은 지운 `plan_reference_count`를 읽으므로 migrate와
-  앱 교체 사이에 옛 collector가 돌지 않게 한다. 배포 뒤 다시 잰다(기준 2026-12-12 1.4시간 창): attempt update/attempt
-  (5 → 3 기대), `n_tup_hot_upd` 비율(9% → 계획 닫기·봉인 몫 약 2/3), `n_tup_newpage_upd`, scope plan HOT(36%), 누적
-  attempt UPDATE WAL(12.3 GB/25일) 증가 속도, sweep 문장 평균(운영 159.9 ms × 34,133번).
+- `W-EXPORT-ATTEMPT-HOT-DEPLOY-20261212`: 이미지 배포와 **같은 창**에서 one-shot migrate 0057. 운영 attempt 176만 행
+  (failed 52.5만, 미결 1,147)을 다시 쓰고 기본키·`run_id`·미결 색인 둘을 새로 짓는다 — odroid에서 heap 읽기 약 12초 +
+  en_US.utf8 기본키 정렬 약 40초 + 색인 빌드로 **ACCESS EXCLUSIVE 1.5~3분**(로컬 11.5초는 참고값만). 순서:
+  1. 실행 중인 run을 먼저 비운다(2026-12-12 확인: 05:16부터 `running`인 단기예보 run `bd76…`, 계획이 안 닫힌 attempt 140개).
+     run이 끝나거나 실패 처리될 때까지 migrate하지 않는다.
+  2. instigator를 멈추고 API(`kor-travel-weather-api-latest`)와 Dagster code server를 멈춘다. Manager `ensure weather`는
+     `docker compose up -d …`(kor-travel-docker-manager `backend/src/kor_travel_docker_manager/services/compose_service.py` `ensure_target`, 4874행, main `7d6917ff`)로 migrate one-shot을 먼저 끝낸 뒤 의존
+     서비스를 새로 띄우므로, **옛 API·code server는 migrate 동안 계속 돈다** — API export 조회(`lock_timeout` 2초)가 그동안
+     실패하고 옛 collector는 지운 `plan_reference_count`를 읽는다. 그래서 먼저 손으로 멈춘다.
+  3. Manager migrate 단계에는 시간 상한이 없다: compose 호출이 `subprocess.run`에 timeout 없이 돈다(`compose_service.py`
+     4366행), `kor-travel-weather-migrate`는 `restart: "no"` one-shot이고 API·Dagster가
+     `service_completed_successfully`로 기다린다(`docker-compose.yml` 2507행). 4분 넘게 걸려도 끊기지 않으니 migrate
+     컨테이너를 죽이지 않는다(죽이면 transaction이 rollback되고 처음부터 다시 돈다). 잠금 10초를 못 잡으면 이 revision만 실패한다.
+  4. 배포 뒤 다시 잰다(기준 2026-12-12 1.4시간 창): attempt update/attempt(5 → 3 기대), `n_tup_hot_upd` 비율(9% → 계획
+     닫기·봉인 몫. 로컬 67%였지만 운영은 동시 쓰기로 page 여유가 줄어 더 낮을 것 — 리뷰 부하 재현 49%),
+     `n_tup_newpage_upd`, scope plan HOT(36%), 누적 attempt UPDATE WAL(12.3 GB/25일) 증가 속도, sweep 문장 평균(운영
+     159.9 ms × 34,133번), fresh run 창 평균(운영 370.8 ms × 33,105번).
 - `W-EXPORT-ATTEMPT-RETENTION-20261212`(후속, 소유자 결정): attempt와 수령 표 묶음(attempt 175만·scope plan 170만·
   chunk 167만·expected 167만·closure 161만·evidence 114만·validated 115만 행, 합 약 5.2 GiB)은 지우는 경로가 없다.
   게시 generation은 attempt FK가 없어 정리할 수 있게 설계됐다(W-MAP-07의 F6 잔여와 같은 일). 표가 커질수록 non-HOT

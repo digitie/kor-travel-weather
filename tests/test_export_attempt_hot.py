@@ -196,3 +196,30 @@ def test_new_attempts_carry_owner_epochs_without_an_attempt_update(repository) -
             "WHERE a.attempt_id = :id"
         ), {"id": identity.attempt_id, "scope": descriptor.source_scope}).one()
     assert active == identity.attempt_id and descriptor.source_scope in epochs
+
+
+def test_downgrade_backfills_the_counter_of_open_plans(repository) -> None:
+    scopes = ['["' + "a" * 64 + '","' + "b" * 64 + '"]', '["' + "c" * 64 + '"]']
+    with repository.engine.begin() as connection:
+        open_id = _insert(connection)
+        closed_id = _insert(connection)
+        connection.execute(text(
+            f"UPDATE {ATTEMPTS} SET plan_closed_at = now() WHERE attempt_id = :id"
+        ), {"id": closed_id})
+        for attempt_id in (open_id, closed_id):
+            for number, scope in enumerate(scopes):
+                connection.execute(text(
+                    "INSERT INTO weather_export_expected_chunks (attempt_id, chunk_key, "
+                    "source_scopes, input_point_count, input_digest) VALUES (:id, :key, "
+                    "CAST(:scopes AS json), 1, repeat('0', 64))"
+                ), {"id": attempt_id, "key": f"chunk-{number}", "scopes": scope})
+    _run(repository, "downgrade")
+    try:
+        with repository.engine.connect() as connection:
+            counts = dict(connection.execute(text(
+                f"SELECT attempt_id, plan_reference_count FROM {ATTEMPTS}"
+            )).all())
+        # 계획이 열린 attempt만 옛 앱이 카운터를 읽는다: 예상 행 source scope 수의 합(2 + 1).
+        assert counts == {open_id: 3, closed_id: 0}
+    finally:
+        _run(repository, "upgrade")

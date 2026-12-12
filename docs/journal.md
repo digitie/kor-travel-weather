@@ -52,6 +52,13 @@
 
   fresh run 창은 index-only가 아니게 되어 미결 행(388) heap을 본다(+0.2 ms). fresh 후보는 계획·블록이 같고 시간
   차이는 측정 간 흔들림이다. migration은 175만 행(heap 909 MB)에 11.5초·WAL 1.0 GB, downgrade 3.5초였다.
+- 적대 리뷰 반영(2명, 차단 없음 — 24/48 thread 경합 시험·기존 행 분류 불변·운영 sweep EXPLAIN 확인): migration은 두 표 잠금을
+  처음에 잡고(scope plan은 SHARE UPDATE EXCLUSIVE — 다시 쓰기 뒤 잠금 대기로 전체가 rollback되지 않게), 끝에 두 표를 ANALYZE
+  한다(새 `pending` 열 통계). downgrade는 계획이 열린 attempt의 카운터를 예상 행 source scope 수 합으로 채운다. odroid 다시
+  쓰기는 1.5~3분 ACCESS EXCLUSIVE로 본다(배포 절차는 `tasks.md`). fresh run 창(8 → 약 330 블록, 실행 0.2 ms)은 그대로 둔다:
+  상태·계획 닫힘을 넣은 좁은 partial 색인은 계획 닫기·봉인을 다시 non-HOT으로 만들고, 성공 run 최신 순 색인을 걷는
+  LATERAL은 후보가 있으면 9 블록이지만 후보가 없는 tick(흔한 상태)에 성공 run 1.6만 개를 다 걸어 3.3만 블록·18.7 ms였다
+  (지금 형태는 후보 유무와 관계없이 미결 수가 상한).
 
 ## 2026-12-12 — 공용 운영 콘솔(common ops console) 채택 포인터·OPS-CONSOLE-ADOPT-20261212 등록(문서만)
 

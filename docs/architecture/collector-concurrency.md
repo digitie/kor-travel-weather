@@ -40,14 +40,17 @@ attempt 행과 대조한다. 1개 chunk 격자의 게시 transaction은 9개 →
 (2026-12-11 로컬 측정, 300격자·410위치, `benchmarks/results/kma-export-publish-*.json`).
 KMA 정규화의 날짜·시각 해석(`_parse_datetime`)은 같은 문자열이 되풀이되어 결과를 기억한다.
 
-attempt 행(`weather_export_attempts`)은 attempt 하나에 INSERT 1번과 UPDATE 3번만 받는다. 준비 단계의 claim은
-owner epoch를 먼저 올리고 그 epoch를 attempt INSERT에 담는다(따로 UPDATE하지 않는다). 예상 chunk의 계획 참조
-상한은 attempt 행의 카운터 대신 이미 있는 예상 행에서 센다. 남은 UPDATE는 계획 닫기(`plan_closed_at`·
+attempt 행(`weather_export_attempts`)은 정상 준비 경로(`ExportHeads.begin_declared`)에서 attempt 하나에 INSERT 1번과
+UPDATE 3번만 받는다. 그 경로의 claim은 owner epoch를 먼저 올리고 그 epoch를 attempt INSERT에 담는다(따로 UPDATE하지
+않는다). 준비가 실패해 사유를 남길 attempt를 새로 만드는 거절 경로(`_begin_declared`의 fallback — `begin_export_attempt`
+뒤 `ExportLifecycle.claim`)와 따로 만든 attempt를 claim하는 경로는 여전히 `owner_epochs`를 UPDATE한다. 예상 chunk의
+계획 참조 상한은 attempt 행의 카운터 대신 이미 있는 예상 행에서 센다. 남은 UPDATE는 계획 닫기(`plan_closed_at`·
 `seal_digest`), 봉인(`status`·`sealed_at`), 게시(`published_at`) 또는 퇴역(`status = 'failed'`)이다. 두 partial
 색인(sweep·GC용 `attempt_id`, fresh 후보용 `(run_id, attempt_id)`)의 predicate는 생성 열 `pending`
 (`status IN ('preparing','sealed') AND published_at IS NULL`) 하나라, 계획 닫기·봉인은 색인 열을 바꾸지 않아
-HOT이 될 수 있다(fillfactor 80). 게시·퇴역만 `pending`을 바꾸는 non-HOT update다. fresh 후보의
-`status = 'preparing'`·`plan_closed_at IS NOT NULL`은 미결 행(운영 수백 행) 안에서 heap으로 거른다.
+HOT이 될 수 있다(fillfactor 80 — 같은 page에 자리가 있을 때만이라 동시 쓰기가 많으면 비율이 낮아진다). 게시·퇴역만
+`pending`을 바꾸는 non-HOT update다. fresh 후보의 `status = 'preparing'`·`plan_closed_at IS NOT NULL`은 미결 행(운영
+약 1천 행) 안에서 heap으로 거른다(이 두 열을 색인에 넣으면 계획 닫기·봉인이 다시 non-HOT이 된다).
 scope plan(`weather_export_scope_plans`)도 선언 INSERT 뒤 응답 bind UPDATE가 HOT이 되도록 fillfactor 80이다.
 
 측정은 `benchmarks/kma_export_publish/bench.py`(실제 collector 순서, 단계별 벽시계·DB 시간·문장 수).
