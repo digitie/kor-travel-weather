@@ -1,3 +1,34 @@
+## 2026-12-12 — 단기예보 승인 만료로 export에서 빠진 위치(W9): 격자 하나의 실패가 run 전체 공개를 버림
+
+- 증상(odroid 읽기 전용, 2026-12-12 12시Z): 단기예보 승인(`weather_export_approved_locations`)이 24시간 만료를 넘긴
+  위치 288곳·220격자(그중 12-02~12-09 수집분 79곳). current pointer의 단기예보 TMP는 1,453곳 중 1,452곳이 12-12
+  수집이라 **수집·순환은 정상**이다 — 6일 동안 stale 격자마다 10~12번 방문했다. 빠진 곳은 export 승격이다.
+- 원인 1(이번 수정): 그 격자들의 6일 attempt 2,431건 = 공개 733, `CONFIRMED_TERMINAL` 841, `SUPERSEDED` 850,
+  `NOT_INGESTED` 7. 단기예보 7일 50 run 중 10개가 native `partial`이었고 모두 `KMA_GRID_DEFERRED` 한두 격자
+  (`PROVIDER_NO_DATA` 7, `PROVIDER_SERVER` 2, `PROVIDER_PARSE` 1)였다. native partial은 publisher의 실패 집합
+  (`_FAILED_NATIVE`)이라 그 run의 attempt 300개가 모두 퇴역한다. NO_DATA 7번 중 7번이 같은 격자 (59,125)
+  (`krforest-dust-0051`)다 — 12-04 이후 그 격자 방문 14번 중 10번이 빈 응답이었고, 로컬에서 같은 키로 11번 물으면
+  2번 NO_DATA다(KMA 쪽 간헐 장애). 순환 구간은 `start = slot × take mod N`이고 N ≈ 4 × take라 4 slot(12시간)마다
+  같은 구간이 되풀이되어 (59,125)의 구간 이웃 약 300격자가 매번 함께 버려졌다.
+- 원인 2(이미 해소): 12-08~12-11 run의 attempt 대부분이 공개되기 전에 다음 방문에 `SUPERSEDED`됐다(run당 공개
+  40~287/300). W4·W7(0056 fresh 후보 run별 순회, 0057)이 배포된 12-12 run은 300/300 공개다.
+- 원인 3(작음): 단기예보 slot 경계가 UTC 00·03·…시라 보충 tick(+1·+2시간)이 다음 정규 tick과 같은 slot이 되었다
+  (12-12 03:17Z 보충·05:16Z 정규 run이 같은 구간, 앞 구간은 건너뜀).
+- 수정: KMA 격자·값 건너뜀은 native run을 `success`로 닫고 run `error`에 `KMA_GRID_DEFERRED {...}` 메모, Dagster
+  결과 `status=partial`·`native_status=success`·collection-outcome tag로만 드러낸다(AirKorea·외부 provider와 같은
+  규칙 — ADR-104의 run 단위 승격은 그대로). 실패 격자의 attempt는 따로 `NOT_INGESTED`라 그 격자 위치만 이전 승인에
+  머문다. 특보 location 건너뜀은 export 대상이 아니라 종전대로 native partial. 단기예보 slot 경계를 발표 시각
+  (KST 02·05·…시 = epoch − 2시간 위상)으로 옮겼다(배포 시 순환 위치가 한 번 바뀐다).
+- 앱 재시도는 넣지 않았다(기존 정책 — "실패 격자의 추가 앱 재시도는 없다"). (59,125)는 그 격자 한 곳만 간헐적으로
+  stale이다. 로컬 venv(옛 python-kma-api)는 2쪽 NO_DATA를 1,000행으로 잘랐지만 현재 핀(`666ad76`)은 중간 페이지
+  NO_DATA를 오류로 거절한다 — 라이브러리 수정 불필요.
+- 운영 영향: SQL·schema 변경 없음(migration 없음, 읽기·쓰기 문장 그대로). 기대: partial run 비율 20%만큼 버리던
+  attempt(7일 약 3,000건)가 공개된다. `ktw_sync_failing`은 격자 하나의 실패로 더는 켜지지 않는다 —
+  `kortravel/collection-outcome=partial` tag·asset metadata `grid_failure_counts`로 본다.
+- 시험: `test_one_empty_grid_keeps_the_runs_other_grids_publishable`(실제 PG, sweep·fresh 둘 다 PUBLISHED 2, 퇴역 0,
+  빈 격자만 NOT_INGESTED, 승인 a·b·c), `test_short_forecast_catch_up_ticks_keep_their_regular_tick_slot`(발표 시각
+  8개), `test_kma_grid_resilience` native success 단언.
+
 ## 2026-12-12 — Common 핀 py 0.1.0.dev7로 재핀(H1 B)
 
 - kor-travel-common 핀 `cda3c1a`(dev6) → `088fa9450471b5317580f0c23139633115a1728e`(py-v0.1.0.dev7, Common PR115 병합 — PR114 포함). dev7의 `heartbeat check`는 파일 BOOTTIME이 PID 1 시작보다 앞서거나(앞 컨테이너 실행 — `/tmp`가 재시작을 넘어 남고 `init: true` 아래 writer PID가 매번 같다) 지금보다 앞서면(앞 부팅) escalation하지 않는다(H1 적대 리뷰 P1 재시작 고리). policy ref는 dev7 릴리스 기록 병합 커밋. `uv.lock` 재생성.
