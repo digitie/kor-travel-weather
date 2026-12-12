@@ -5,6 +5,34 @@
   이미지에 `kortravelcommon.heartbeat`가 있어야 한다.
 - [ ] H1-DEPLOY: 이 저장소 H1 1단계(api·web 이미지 curl) 배포가 Manager H1 PR 배포보다 먼저.
 
+## 2026-12-12 — 공용 운영 콘솔(common ops console) 채택
+
+- [ ] **OPS-CONSOLE-ADOPT-20261212 / P2 / 다른 에이전트(나중)** — common P0·Map/PinVi P1 뒤. common `docs/architecture/ops-console.md` §13.1 앱 채택 체크리스트 15항(common py `ops` extra 핀, 원장·로그 표 migration과 runtime `emit_event` EXECUTE만·CI `SET CONSTRAINTS ALL` grep, `{ops}`·capabilities, ticket·`Origin` 허용 목록, API origin WS 직결, 명명 operation 레지스트리, `emit_event` 생산 지점, Dagster tag·`application_name`, `calllog.instrument`, `RequestIdMiddleware`·`OpsLogHandler`, Manager `ops_monitor` 함수(외부 선행), 공용 Telegram 비밀, `purge_older_than`, 공용 화면, 라이브 e2e)을 끝낸다. weather 고유: Next
+  `/api/dagster/{graphql,console}` 프록시 삭제(transport와 중복된 dagster-console), stdout 감사 → `ops_action`, polling → 원장 WS, Valkey는 fan-out에
+  쓰지 않는다. 요약 [integration-map.md](integration-map.md#공용-운영-콘솔-채택-kor-travel-common-ops-console-2026-12-12).
+
+## 2026-12-12 — export 읽기 상위 문장(일별 요약 건강도·fresh 후보·artifact payload, W4), PR 리뷰 대기
+
+- `W-EXPORT-READ-QUERIES-DEPLOY-20261212`: 이미지 배포 + one-shot migrate 0056(fresh 후보 색인 `CONCURRENTLY` 교체 +
+  artifact payload `SET COMPRESSION lz4`). 색인은 쓰기를 막지 않지만 `SET COMPRESSION`은 `weather_export_artifacts`의
+  ACCESS EXCLUSIVE를 잡는다(한 번 1.5초 대기, 못 잡으면 2초 쉬고 다시, 5번까지 — 잡은 뒤에는 catalog만 바꿔 즉시 끝난다).
+  대기마다 artifact 읽기·쓰기(export 페이지·publisher·GC)가 그 뒤에 줄 서 최대 1.5초씩 멈출 수 있으므로 **조용한 창**(사전
+  구성·W5 순회·publisher tick이 몰리지 않는 때)에 돌린다. 다섯 번 모두 못 잡으면 이 revision만 실패하고 다시 migrate한다(멱등). 0052~0055와 같은 창이어도 되고 따로여도 된다. 배포 뒤 `pg_stat_statements`로 다시 잰다(기준 2026-11-17~12-11): 일별 요약 scope 상태
+  join(31,687번 × 907 ms)·coverage(24,333번 × 267 ms) 호출 수, fresh 후보(26,396번 × 937 ms), artifact payload 묶음
+  읽기(321,824번 × 66.5 ms)·단건(1,965,646번 × 6.4 ms)·INSERT(313,253번 × 41.9 ms). `pg_column_compression(payload)`의
+  lz4 비율이 1주 안에 대부분이 되는지.
+- `W-EXPORT-GC-REFERENCE-PASS-20261212`(조사 결과, 후속): DB artifact GC 참조 판정(`gc_candidates`, 92,643번 ×
+  159 ms)은 digest당 블록 약 22개로 이미 색인 길이다(운영 EXPLAIN: 가장 오래된 64개 모두 live, 1,429 블록 중 570 디스크
+  읽기, 계획 190 ms). 비용은 live 약 10만 개 전체를 하루 2.5번 다시 판정하는 전체 순회 자체다. 줄이려면 순회 주기를
+  늦추거나(삭제 지연과 교환) 최근 live 판정을 기억해 건너뛰어야 한다(정리 job은 run마다 새 프로세스라 기억할 곳이
+  필요하다). 소유자 결정 전에는 손대지 않는다.
+- `W-EXPORT-PLAN-PRESENCE-20261212`(조사 결과, 후속): 승인 선택 캐시 hit의 plan 존재 검산(`scope_plans.attempt_id =
+  ANY`, 198,483번 × 68 ms, 호출당 596행)은 캐시 항목이 같은 삭제 변경 번호에서만 재사용되므로 대부분 중복이다. 다만
+  다른 요청의 더 새 RR에서 읽힌 선택을 이 요청의 RR로 검산하는 역할(새 세대가 안 보이면 다시 읽기)도 겸해 그대로 뒀다.
+- 제공처 필터 마커(`markers?provider=`): 운영 호출 0건이라 그대로 둔다(#343이 받아들인 비용, 로컬 200위치 243 → 980 ms).
+  fact 표 마커 색인으로 돌리는 안은 그 색인에 `provider`가 없어 선택 제공처가 그 위치의 주 제공처가 아니면 최신 revision을
+  heap에서 하나씩 걸러야 해 지금보다 낫다고 볼 수 없다. 쓰이기 시작하면 다시 잰다(`W-MARKER-LOOKUP-INDEX-20261211`과 함께).
+
 ## 2026-12-11 — weather DB 상위 문장(재입장 조회·단기예보 행 정리·fact 색인·일별 요약), 배포 대기
 
 - `W-DB-HOTSPOTS-DEPLOY-20261211`: `W-CURRENT-HOT-DEPLOY-20261211`과 **한 창에서** 0052~0055를 함께 올린다
@@ -12,8 +40,9 @@
   막지 않고, 옛 색인 DROP만 짧은 ACCESS EXCLUSIVE다. 호스트 load가 수백인 동안은 하지 않는다(weather #342 배포 뒤).
   배포 뒤 `weather_short_forecast_retention_job` schedule이 사라졌는지, `pg_stat_statements`의 `retained_short_first_keys`
   평균(6.3초 기준)·요약 reader 평균(143 ms 기준)·`COPY weather_values` 평균(333 ms 기준)을 다시 잰다.
-- `W-EXISTING-FACTS-JOIN-20261211`(조사): 수집의 재수집 확인(`_existing_facts_session`, `VALUES` pair join + known_at
-  범위)이 운영 16만 번 × 평균 222~309 ms = 약 42,000초로 상위다. 계획(파티션 수·join 방식)부터 본다.
+- `W-EXISTING-FACTS-JOIN-20261211`(PR 리뷰 대기): 재수집 확인을 `(원천, known_at)` 쌍의 원천 색인 조회로 바꿨다(원인: 무작위 hash
+  기본키 leaf 디스크 읽기, 계획은 이미 bounded). 배포 뒤 `pg_stat_statements`에서 `WITH fact_source_rows AS MATERIALIZED …`
+  평균(운영 EXPLAIN 10~59 ms 기대)과 옛 `JOIN (VALUES … requested_fact_keys` 문장이 더 늘지 않는지 확인한다.
 - `W-MARKER-LOOKUP-INDEX-20261211`(결정 필요): fact `ix_weather_values_marker_lookup`(파티션마다 약 300 MB)은
   `kinds` 없는 마커 fallback(운영 24일 35번)만 읽는다. 그 경로를 포인터 표로 옮기면 지울 수 있다.
 
@@ -29,9 +58,9 @@
 - `W-SHORT-EXPORT-LIFECYCLE-20261211`(W1 PR, 리뷰 대기): 비용 분해 결과 export lifecycle 문장 시간은 작고 Python CPU
   (증명용 재정규화·digest)와 왕복이 컸다. 준비·close를 각각 한 transaction으로, capture 검증은 bind 집합 재사용(로컬
   collector 게시 −21%). 배포 뒤 단기예보 publish_ms 확인.
-- `W-EXPORT-READER-STATE-JOIN-20261211`(후속): 예보 inventory reader의 scope owner 상태 4표 join(호출당 2,430행, 운영
-  평균 907 ms × 31,687번)과 publisher fresh 후보 조회(937 ms × 26,396번)가 CPU 포화 호스트의 공용 부하다. 결과 재사용·
-  범위 축소를 본다(collector 경로 아님).
+- ~~`W-EXPORT-READER-STATE-JOIN-20261211`~~ → 2026-12-12 W4 PR(`W-EXPORT-READ-QUERIES-DEPLOY-20261212`). 4표 join은 예보가
+  아니라 **일별 요약** reader(`DailySummaryExports._selected_coverage`)였다 — cursor 페이지가 첫 페이지 판정을 잇는다.
+  fresh 후보는 run 하나씩 색인 순서로 `limit`에서 멈춘다.
 - 받아들인 비용: 제공처 필터 마커(관리 지도 소스 필터, `markers?provider=`)가 포인터 색인에서 revision 열을 index-only로
   읽지 못해 로컬 측정 약 4배 느려졌다(200위치 243 → 980 ms). 문제가 되면 그 경로만 fact 표 마커 색인으로 돌린다.
 

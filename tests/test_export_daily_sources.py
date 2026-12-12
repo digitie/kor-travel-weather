@@ -390,3 +390,100 @@ def test_daily_fallback_moves_its_date_window_to_the_current_kst_date(
     # 오늘 창의 유효한 fallback handle은 다시 복제하지 않는다.
     again = client.get(path, params=params, headers=headers)
     assert again.json()["meta"]["snapshot_id"] == fallback.json()["meta"]["snapshot_id"]
+
+
+def test_daily_cursor_pages_reuse_the_health_proof_until_epoch_or_lifetime_changes(
+    external_repository, tmp_path, monkeypatch,
+):
+    """일별 요약 cursor 순회는 전체 roster 건강도(coverage·승인 선택·scope 상태)를 승인 수명
+    안에서 한 번만 계산한다(current의 상태 판정 공유와 같은 계약). 첫 페이지는 늘 새로 계산하고,
+    삭제 변경 번호가 바뀌거나 60초가 지나면 다음 cursor 페이지가 다시 계산한다."""
+    from fastapi.testclient import TestClient
+    from kortravelweather_api.app import create_app
+    from sqlalchemy import delete, event
+    from test_export_heads import _candidate, _descriptor
+    from test_frozen_service_exports import _expire_export_state
+
+    from kortravelweather.export_daily_reader import DailySummaryExports
+    from kortravelweather.export_heads import ExportHeads
+    from kortravelweather.models import WeatherLocation
+    from kortravelweather.settings import WeatherSettings
+
+    repo = external_repository
+    descriptor = _descriptor(repo)
+    for key in ("daily-b", "daily-c"):
+        repo.create_location(WeatherLocation(
+            location_id=key, name=key, latitude=37.5, longitude=127, nx=60, ny=127,
+        ))
+    descriptor = descriptor.model_copy(update={
+        "entity_id": "grid:60:127",
+        "location_ids": tuple(sorted([descriptor.location_ids[0], "daily-b", "daily-c"])),
+    })
+    heads, identity, capture, *_ = _candidate(
+        repo, tmp_path, descriptor, cohort=True, artifacts=DatabaseExportArtifactStore(repo),
+    )
+    assert heads.promote(identity, capture.artifacts) == "PUBLISHED"
+    _drain(repo, tmp_path)
+    client = TestClient(create_app(WeatherSettings(
+        admin_token="daily-proof", enabled_providers=["python-kma-api"],
+        service_exports_enabled=True, service_export_artifact_root=tmp_path,
+    ), repo))
+    headers = {"x-admin-token": "daily-proof"}
+    path, params = "/v1/service/exports/daily-summaries", {"days": 1, "limit": 1}
+    computed = []
+    original = DailySummaryExports._coverage_rows
+
+    def counted(self, connection, keys):
+        computed.append(len(keys))  # 같은 RR memo가 아닌 실제 coverage 읽기만 센다.
+        return original(self, connection, keys)
+
+    monkeypatch.setattr(DailySummaryExports, "_coverage_rows", counted)
+    first = client.get(path, params=params, headers=headers)
+    assert first.status_code == 200 and first.json()["meta"]["source_status"] == "ok"
+    assert first.headers["x-export-status-proof"] == "computed"
+    assert computed == [3]  # freeze와 page meta가 같은 RR의 한 번을 쓴다.
+    statements = []
+
+    def capture_sql(_c, _cursor, sql, *_rest):
+        statements.append(sql)
+
+    pages, cursor = [first], first.json()["meta"]["next_cursor"]
+    event.listen(repo.engine, "before_cursor_execute", capture_sql)
+    try:
+        for _ in range(4):
+            page = client.get(path, params={**params, "cursor": cursor}, headers=headers)
+            assert page.status_code == 200, page.text
+            pages.append(page)
+            cursor = page.json()["meta"]["next_cursor"]
+    finally:
+        event.remove(repo.engine, "before_cursor_execute", capture_sql)
+    assert computed == [3]
+    assert {page.headers["x-export-status-proof"] for page in pages[1:]} == {"reused"}
+    assert {page.json()["meta"]["source_status"] for page in pages} == {"ok"}
+    assert {page.json()["meta"]["source_collected_at"] for page in pages} == {
+        first.json()["meta"]["source_collected_at"]
+    }
+    # 이어지는 페이지는 소유·시도·run·세대·coverage 표를 읽지 않는다(값과 삭제 변경 번호만).
+    heavy = ("weather_export_scope_owners", "weather_export_attempts", "weather_sync_runs",
+             "weather_export_generations", "weather_daily_summary_coverage")
+    assert not [sql for sql in statements if any(table in sql for table in heavy)]
+    # head 삭제는 삭제 변경 번호를 바꾼다 — 다음 cursor 페이지가 다시 계산해 stale을 본다.
+    export_heads = ExportHeads(repo)
+    with repo.engine.begin() as connection:
+        connection.execute(delete(export_heads.heads))
+    after_delete = client.get(path, params={**params, "cursor": cursor}, headers=headers)
+    assert after_delete.status_code == 200
+    assert after_delete.headers["x-export-status-proof"] == "computed"
+    assert after_delete.json()["meta"]["source_status"] == "stale"
+    assert computed == [3, 3]
+    cursor = after_delete.json()["meta"]["next_cursor"]
+    reused = client.get(path, params={**params, "cursor": cursor}, headers=headers)
+    assert reused.headers["x-export-status-proof"] == "reused"
+    assert reused.json()["meta"]["source_status"] == "stale"
+    # 승인 수명(60초)이 지나면 같은 번호여도 다시 계산한다.
+    _expire_export_state(client, monkeypatch)
+    cursor = reused.json()["meta"]["next_cursor"]
+    expired = client.get(path, params={**params, "cursor": cursor}, headers=headers)
+    assert expired.status_code == 200
+    assert expired.headers["x-export-status-proof"] == "computed"
+    assert computed == [3, 3, 3]

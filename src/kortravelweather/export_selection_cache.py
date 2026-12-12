@@ -44,9 +44,9 @@ class ExportSelectionCache:
         self.bytes = 0
         self.inflight = {}
         self.lock = threading.Lock()
-        # 고정 snapshot 하나의 "현재 상태" 판정(stale 여부)이다. 같은 승인 수명(최대60초)과
-        # 삭제 변경 번호(page liveness) 안에서만 cursor 페이지가 다시 쓴다. 항목은 bool이라
-        # 개수만 제한한다.
+        # 고정 snapshot 하나의 "현재 상태" 판정(stale 여부 또는 일별 요약의 작은 건강도 tuple)이다.
+        # 같은 승인 수명(최대60초)과 삭제 변경 번호(page liveness) 안에서만 cursor 페이지가 다시
+        # 쓴다. 항목이 작아 개수만 제한한다.
         self.status_proofs = OrderedDict()
 
     def read_status(self, key, token, *, min_remaining=0.0):
@@ -71,12 +71,16 @@ class ExportSelectionCache:
             return entry[0], entry[1]
 
     def put_status(self, key, stale, deadline, token):
-        """판정과 그 근거의 수명·삭제 변경 번호를 남긴다. 이미 끝난 수명은 남기지 않는다."""
+        """판정과 그 근거의 수명·삭제 변경 번호를 남긴다. 이미 끝난 수명은 남기지 않는다.
+
+        판정은 current의 stale bool이거나 일별 요약의 (수집 시각, 미확인, 건강도 digest) 같은
+        작은 불변 tuple이다. 그대로 돌려준다.
+        """
         if token is None or self.clock() >= deadline:
             return
         with self.lock:
             self.status_proofs.pop(key, None)
-            self.status_proofs[key] = (bool(stale), deadline, token)
+            self.status_proofs[key] = (stale, deadline, token)
             while len(self.status_proofs) > _MAX_STATUS_PROOFS:
                 self.status_proofs.popitem(last=False)
 
