@@ -101,3 +101,28 @@ immutable facts를 삭제하거나 부분 publish하지 않는다. MVP는 durabl
   전에는 7 유지.
   `KOR_TRAVEL_WEATHER_RETENTION_DAYS`는 운영 7(2026-10-13 결정, `deploy/n150.md`)을 odroid root
   `.env`에도 명시한다.
+
+## 운영 콘솔 실시간 채널 (PR③)
+
+- 원장 migration `0059_ops_console_ledger`와 telemetry(PR②)를 먼저 배포한다. 이 단계는
+  Weather API만 재생성한다. 브라우저는 Weather 공개 **API** origin의
+  `wss://<weather-api-origin>/v1/ops/live`에 직접 연결한다. Next와 Dagster gateway를 경유하지
+  않는다.
+- Manager의 `ktdctl ops-console env weather` 결과에서 `KT_OPS_APP=weather`와
+  `KT_OPS_LIVE_ALLOWED_ORIGINS`(관리 UI origin의 쉼표 구분 목록)를 API 서비스에 주입한다.
+  `log.tail` 생산에는 PR②의 `KOR_TRAVEL_WEATHER_OPS_TELEMETRY_ACTIVE=true`가 필요하다.
+  allowlist에는 API origin이나 wildcard를 넣지 않는다. `KT_OPS_LIVE_TICKET_SECRET`은 배포
+  secret에서 32바이트 이상의 전용 값을 주입한다. API admin token, 세션 키와 공유하지 않는다. 키나 origin이 비어 있으면 capabilities에서 live가 빠지고,
+  polling은 404, WebSocket은 연결 수락 전에 403이다.
+- Manager 운영 Compose의 Weather API command가 Uvicorn을 직접 시작하므로 standalone Compose와
+  같은 옵션을 추가한다.
+  `--ws websockets --ws-ping-interval 20 --ws-ping-timeout 20 --ws-max-size 16384 --ws-per-message-deflate false`.
+  OPNsense HAProxy의 **Weather API** backend는 WebSocket HTTP/1.1 upgrade를 허용하고
+  `timeout tunnel`을 60초 이상으로 둔다. `Origin`과 `Sec-WebSocket-Protocol`을 upstream에
+  전달하고 protocol 요청 헤더는 access log에 저장하지 않는다.
+- 확인은 서버 측 admin token으로 `GET /v1/ops/capabilities`를 호출하여 `live`와
+  `log.tail`을 확인한다. disposable 환경에서는 Common ticket 발급기로 만든 30초 ticket을
+  `Sec-WebSocket-Protocol`의 두 번째 값으로 전달하여 HTTP 101, 선택된 `kt-ops-live.v1`,
+  첫 `hello`의 `ledger_id`를 확인한다. ticket을 URL에 넣지 않는다. Next의 세션 기반 발급
+  endpoint는 PR⑥이 연결한다. PR③의 Weather API는 검증을 담당한다.
+- 되돌리기는 이전 Weather API 이미지/command로 재생성한다. live만 끌 때는 allowlist를 비운다.
