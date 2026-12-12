@@ -7,6 +7,30 @@
   SERVING(옛 `grpc_health --check live`와 같은 판정)을 확인해 성공할 때만 파일을 갱신, healthcheck은
   `find /tmp/kt-heartbeat -mmin +2 -exec false {} +`. 점검마다 Python+grpc(로컬 x86 81.5 ms CPU)를 띄우지 않는다.
 
+## 2026-12-12 — export 읽기 상위 문장: 일별 요약 건강도 공유, fresh 후보 run별 색인 순회, artifact payload binary·lz4 (W4)
+
+- 운영 읽기 전용 실측(odroid `pg_stat_statements` 11-17~): scope 상태 4표 join 31,687번 × 907 ms(2,430행) = 28,743초,
+  fresh 후보 26,396번 × 937 ms = 24,740초(+ 단일 run 변형 4,105번 × 536 ms), artifact payload 묶음 읽기 321,824번 ×
+  66.5 ms + 단건 1,965,646번 × 6.4 ms + INSERT 313,253번 × 41.9 ms, GC 참조 판정 92,643번 × 159 ms, plan 존재 검산
+  198,483번 × 68 ms.
+- 4표 join은 task 기록과 달리 예보가 아니라 **일별 요약 reader**(`= ANY` 변형은 `_selected_coverage`뿐)다. 페이지마다
+  전체 roster 건강도를 다시 계산했고 상세 상태 writer의 W5 순회(2,000항목 페이지 약 50개)가 같은 판정을 50번 했다.
+  current의 상태 판정 공유(같은 삭제 변경 번호·남은 수명 20초 이상, 최대 60초 지연)를 그대로 썼다. 첫 페이지는 늘 새로
+  계산, 미준비 판정은 남기지 않는다. header `x-export-status-proof`를 일별 요약에도 낸다. 로컬 운영 규모(시도 174만·세대
+  104만·scope 5.7천) join 한 번 p50 81 ms — cursor 페이지에서는 사라지고 삭제 변경 번호 3행만 읽는다.
+- fresh 후보: 최근 run 2개의 후보 전체(운영 634행)에 소유권 판정을 걸고 정렬한 뒤 128행만 썼다. run 하나씩
+  `(run_id, attempt_id)` 색인(0056, 옛 `(run_id)` 대체)을 내림차순으로 걸어 `limit`에서 멈춘다. 같은 finished_at의 두
+  run 행이 섞이지 않는 것 말고 순서는 같다. 창 조회에 "현재 소유 시도가 있는 run만" 거르기를 넣어 봤으나 planner가 fresh
+  색인 전체를 hash join해 창 조회가 1.4 → 16 ms로 나빠져 뺐다. 로컬(3회 교대) tick(128개) p50 42~60 → 17~19 ms, 후보 문장
+  27~60 → 7~9 ms, 4,096개 전체 순회 1.40~1.62 → 0.94~1.13초.
+- artifact payload: text 형식 bytea는 서버가 hex(2배)로 보내고 client가 되돌린다 — payload 읽기만 psycopg binary 결과로
+  (`do_execute` event, cursor 실행 event·취소·마감은 그대로). 운영 표본 400개(308 MB): 10개 묶음 SQL p50 46.8 → 20.5 ms,
+  단건 28.8 → 16.2 ms. 압축 pglz → lz4(0056, 새 행부터): INSERT p50 22.7 → 15.5 ms, 21개 압축 해제 8.9 → 4.1 ms, 크기
+  30.5 → 26.1 MB.
+- 손대지 않은 것(조사 결과는 `docs/tasks.md` 2026-12-12): GC 참조 판정(digest당 블록 약 22, 비용은 live 10만 개 전체
+  재판정 순회 자체), plan 존재 검산(다른 RR 선택 검산을 겸함), 제공처 필터 마커(운영 0건, fact 색인으로 돌려도 낫지 않음).
+- W3(재수집 확인 VALUES 조회)와 겹치는 파일 없음.
+
 ## 2026-12-12 — Dagster 런타임·Prometheus multiprocess를 kortravelcommon(py 0.1.0.dev5)으로
 
 - 로컬 사본을 지우고 공용 모듈을 쓴다: `kortravelweather.prometheus_multiprocess` → `kortravelcommon.prometheus_multiprocess`

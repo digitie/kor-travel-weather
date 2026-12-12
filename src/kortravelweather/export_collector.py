@@ -1011,10 +1011,15 @@ def publish_fresh_exports(
     원본 run이 success이며 모든 claim scope의 현재 owner(같은 scope의 최신 attempt)인
     ``preparing`` attempt다. 한 번 승격을 시도해 ``sealed``가 된 후보(증명 실패·CONFLICT
     등)는 여기서 다시 고르지 않고 sweep이 이어서 본다. 같은 tick 안에서는
-    (finished_at, attempt_id) 키셋으로 한 번씩만 본다. cursor는 남기지 않는다.
+    (run, attempt_id) 키셋으로 한 번씩만 본다. cursor는 남기지 않는다.
 
-    후보는 ``run_window``개 run씩 본다(``_fresh_run_window``). 한 묶음의 후보가 다하면
-    더 오래된 run 묶음으로 넘어가므로 순서(최신 run 먼저)는 전체를 한 번에 본 것과 같다.
+    run은 ``run_window``개씩 고르고(``_fresh_run_window``) 그 안에서 한 run씩 본다. 후보 조회는
+    run 하나의 fresh 색인 ``(run_id, attempt_id)``를 attempt_id 내림차순으로 걸어 ``limit``개를
+    채우면 멈춘다. 예전에는 묶음(run 2개)의 후보 전체에 소유권 판정을 걸고 (finished_at,
+    attempt_id)로 정렬한 뒤 앞 ``limit``개만 썼다 — 운영(2026-12-11 odroid) 최근 run 2개의 후보
+    634행을 tick마다 판정·정렬해 128행을 썼고, 그 문장이 26,396번 × 평균 937 ms였다. 순서(최신 run
+    먼저, run 안에서 attempt_id 내림차순)는 finished_at이 같은 두 run의 행이 섞이지 않는 것 말고는
+    같다. 그 순서는 승격 우선순위일 뿐이고 무엇을 승격하는지는 바꾸지 않는다.
     """
     if not 1 <= limit <= MAX_CANDIDATE_PAGE or not 0 < budget_seconds <= 60 or max_candidates < 1:
         raise ValueError("publisher 실행 예산이 올바르지 않습니다.")
@@ -1029,7 +1034,7 @@ def publish_fresh_exports(
     tally = tally or PublisherTally()
     before_results, before_reasons = Counter(tally.results), Counter(tally.reasons)
     total, after, more = 0, None, False
-    window, window_after = None, None
+    window, window_after, position = None, None, 0
     while total < max_candidates and not tally.stopped and time.monotonic() < deadline:
         with heads._transaction() as session:
             if window is None:
@@ -1038,14 +1043,15 @@ def publish_fresh_exports(
                 ).all()
                 if not window:
                     break
+                position = 0
             query = (
-                select(*_candidate_columns(heads), runs.c.finished_at)
+                select(*_candidate_columns(heads))
                 .select_from(
                     attempts.join(runs, runs.c.run_id == attempts.c.run_id)
                     .join(heads.plans, heads.plans.c.attempt_id == attempts.c.attempt_id)
                 )
                 .where(
-                    attempts.c.run_id.in_([run.run_id for run in window]),
+                    attempts.c.run_id == window[position].run_id,
                     *_pending(attempts),
                     attempts.c.status == literal_column("'preparing'"),
                     attempts.c.plan_closed_at.is_not(None),
@@ -1056,32 +1062,29 @@ def publish_fresh_exports(
                 )
             )
             if after is not None:
-                query = query.where(
-                    tuple_(runs.c.finished_at, attempts.c.attempt_id) < tuple_(*after)
-                )
-            rows = session.execute(
-                query.order_by(runs.c.finished_at.desc(), attempts.c.attempt_id.desc())
-                .limit(min(limit, max_candidates - total))
-            ).all()
-        if not rows:
-            # 이 묶음의 후보가 다했다. 더 오래된 run 묶음으로 넘어간다.
-            oldest = window[-1]
-            # 묶음끼리 run이 겹치지 않으므로 행 keyset은 새 묶음에서 처음부터다(같은 tick의
-            # 중복은 ``tally.seen``이 막는다). 이전 묶음의 keyset을 이어 쓰면 같은 finished_at의
-            # 다음 묶음 run 행 일부를 건너뛴다.
-            window_after, window, after = (oldest.finished_at, oldest.run_id), None, None
-            continue
-        _prefetch(dagster_status, rows)
-        processed, last = _drain(
-            heads, artifacts, rows, deadline=deadline,
-            dagster_status=dagster_status, tally=tally, current_owner=True,
-        )
-        total += processed
-        if last is not None:
-            after = (last.finished_at, last.attempt_id)
-        if processed < len(rows):
-            more = True
-            break
+                query = query.where(attempts.c.attempt_id < after)
+            page = min(limit, max_candidates - total)
+            rows = session.execute(query.order_by(attempts.c.attempt_id.desc()).limit(page)).all()
+        if rows:
+            _prefetch(dagster_status, rows)
+            processed, last = _drain(
+                heads, artifacts, rows, deadline=deadline,
+                dagster_status=dagster_status, tally=tally, current_owner=True,
+            )
+            total += processed
+            if last is not None:
+                after = last.attempt_id
+            if processed < len(rows):
+                more = True
+                break
+        if len(rows) < page:
+            # 이 run의 후보가 다했다(빈 조회를 한 번 더 하지 않는다). 같은 묶음의 다음 run, 묶음이
+            # 끝나면 더 오래된 묶음으로 넘어간다. run끼리 행이 겹치지 않으므로 keyset은 run마다
+            # 처음부터다(같은 tick의 중복은 ``tally.seen``이 막는다).
+            position, after = position + 1, None
+            if position >= len(window):
+                oldest = window[-1]
+                window_after, window = (oldest.finished_at, oldest.run_id), None
     results = tally.results if own else tally.results - before_results
     reasons = tally.reasons if own else tally.reasons - before_reasons
     return ExportPublisherProgress(total, dict(results), None, more, dict(reasons))

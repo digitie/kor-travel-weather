@@ -592,10 +592,12 @@ async def _frozen_response(
             )
         if resource in {"current", "daily-summaries", "forecasts"}:
             headers["x-export-read"] = reader.page_reuse_status
-        if resource == "current":
+        if resource in {"current", "daily-summaries"}:
             # 상태 판정의 출처: frozen(첫 페이지 freeze RR)·reused(앱 공용 판정)·computed(새 계산).
             # 완료 페이지 재사용(x-export-read=reused)이면 이 요청은 판정을 하지 않았다(none).
+            # 일별 요약은 frozen 없이 computed·reused다(첫 페이지 freeze와 meta가 같은 RR이다).
             headers["x-export-status-proof"] = getattr(reader, "page_status_proof", "none")
+        if resource == "current":
             # 첫 페이지 사전 구성 판정(hit·none·changed·selection 등, cursor는 "-")과
             # 이 요청이 쓴 사전 구성 본문 수. 완료 페이지 재사용(reused)이면 둘 다 판정 없음이다.
             outcome = getattr(reader, "prebuilt_outcome", "-")
