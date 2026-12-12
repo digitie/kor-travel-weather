@@ -51,7 +51,7 @@ def test_five_thousand_published_attempts_do_not_enter_pending_history_scan(
     captured = []
 
     def capture(connection, cursor, statement, parameters, context, executemany):
-        if "plan_id" in statement and "published_at IS NULL" in statement:
+        if "plan_id" in statement and "weather_export_attempts.pending" in statement:
             captured.append((statement, parameters))
 
     event.listen(repo.engine, "before_cursor_execute", capture)
@@ -71,7 +71,7 @@ def test_five_thousand_published_attempts_do_not_enter_pending_history_scan(
             name for child in node.get("Plans", []) for name in indexes(child)
         ]
 
-    assert "ix_weather_export_attempts_pending" in indexes(plan)
+    assert "ix_weather_export_attempts_pending_ids" in indexes(plan)
     assert plan["Actual Rows"] == 1
     # 빈번한 microbatch에서도 generic prepared plan이 전체 성공 이력으로
     # 되돌아가지 않아야 한다. 실제 publisher SQL/parameters를 그대로 재사용한다.
@@ -92,7 +92,7 @@ def test_five_thousand_published_attempts_do_not_enter_pending_history_scan(
             ).scalar_one()[0]["Plan"]
         finally:
             connection.exec_driver_sql("DEALLOCATE weather_publisher_pending")
-    assert "ix_weather_export_attempts_pending" in indexes(generic)
+    assert "ix_weather_export_attempts_pending_ids" in indexes(generic)
     assert generic["Actual Rows"] == 1
     (tmp_path / "publisher-pending-explain.json").write_text(
         json.dumps({"custom": plan, "generic": generic}, indent=2), encoding="utf-8",
@@ -123,9 +123,9 @@ def test_publication_marker_is_atomic_and_migration_backfills_exact_success_cloc
         assert fixtures.state(repo, heads, identity)[0]["published_at"] == published
         assert fixtures.state(repo, heads, identity)[0]["status"] == "sealed"
         index = next(item for item in inspect(repo.engine).get_indexes("weather_export_attempts")
-                     if item["name"] == "ix_weather_export_attempts_pending")
+                     if item["name"] == "ix_weather_export_attempts_pending_ids")
         assert index["column_names"] == ["attempt_id"]
-        assert "published_at IS NULL" in index["dialect_options"]["postgresql_where"]
+        assert index["dialect_options"]["postgresql_where"] == "pending"
         command.upgrade(config, "head")  # 이미 수용한 revision의 재실행은 no-op이다.
     finally:
         get_settings.cache_clear()
