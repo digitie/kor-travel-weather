@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from kortravelweather_api.app import create_app
 from kortravelweather_api.ops_telemetry import WeatherOpsLogHandler
+from psycopg.errors import UniqueViolation
 from sqlalchemy import text
 from sqlalchemy.exc import StatementError
 
@@ -162,3 +163,22 @@ def test_system_log_omits_statement_and_bind_values() -> None:
     output = handler.build_record(record)
     assert "StatementError" in output["message"]
     assert "SELECT" not in output["message"] and "secret" not in output["message"]
+
+
+@pytest.mark.parametrize("mode", ["driver", "wrapped", "formatted"])
+def test_system_log_omits_driver_diagnostics(mode: str) -> None:
+    error = UniqueViolation("unique violation\nDETAIL: Key (location)=(private value) exists.")
+    if mode == "formatted":
+        msg, args, info = f"{error}\n[SQL: INSERT INTO table]", (), None
+    else:
+        cause = RuntimeError("wrapped private value") if mode == "wrapped" else error
+        if mode == "wrapped":
+            cause.__cause__ = error
+        msg, args, info = "failed %s", (cause,), (type(cause), cause, None)
+    handler = WeatherOpsLogHandler()
+    record = logging.LogRecord("weather.test", logging.ERROR, "test", 1, msg, args, info)
+    record.ops_detail = {"key": "private value"}
+    output = handler.build_record(record)
+    assert "Database operation failed" in output["message"]
+    assert "private value" not in str(output)
+    assert "INSERT" not in output["message"]
