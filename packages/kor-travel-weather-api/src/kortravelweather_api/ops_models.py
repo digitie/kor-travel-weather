@@ -1,0 +1,191 @@
+"""Weather payload models for the shared operational console REST envelope."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from kortravelcommon.ops.models import AllowedAction, Instant
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class OpsRunItem(_Model):
+    run_id: str
+    job_key: str
+    status: str
+    started_at: Instant | None = None
+    ended_at: Instant | None = None
+    duration_ms: int | None = None
+    trigger_kind: str | None = None
+    trigger_name: str | None = None
+
+
+class OpsJobStats(_Model):
+    runs: int
+    success_rate: float | None = None
+    avg_ms: int | None = None
+    p95_ms: int | None = None
+
+
+class OpsCatalogJob(_Model):
+    job_key: str
+    name: str
+    last_runs: list[OpsRunItem]
+    stats_7d: OpsJobStats
+    next_run_at: Instant | None = None
+    schedule_names: list[str]
+    open_signatures: int
+    allowed_actions: list[AllowedAction] = Field(default_factory=list)
+
+
+class OpsCatalogLocation(_Model):
+    name: str
+    load_status: str
+    jobs: list[OpsCatalogJob]
+    schedule_count: int
+    sensor_count: int
+    asset_count: int
+
+
+class OpsCatalog(_Model):
+    locations: list[OpsCatalogLocation]
+    dagster_url: str | None = None
+
+
+class OpsJobDetail(_Model):
+    job: OpsCatalogJob
+    trigger_counts_30d: dict[str, int]
+    signature_counts_30d: dict[str, int]
+    recent_runs: list[OpsRunItem]
+
+
+class OpsRuns(_Model):
+    items: list[OpsRunItem]
+
+
+class OpsStep(_Model):
+    step_key: str
+    status: str
+    started_at: Instant | None = None
+    ended_at: Instant | None = None
+    attempts: int = 0
+
+
+class OpsRunDetail(_Model):
+    run: OpsRunItem
+    tags: dict[str, str]
+    parent_run_id: str | None = None
+    steps: list[OpsStep]
+    signature: str | None = None
+    failure_reason: str | None = None
+    failure_message: str | None = Field(
+        default=None, description="가린 대표 message(ops:logs scope일 때만)"
+    )
+    same_signature_count_30d: int | None = None
+    allowed_actions: list[AllowedAction]
+    weather_sync_runs: list[dict[str, Any]] = Field(default_factory=list)
+    failure: dict[str, Any] | None = None
+    dagster_run_url: str | None = None
+
+
+class OpsLogLine(_Model):
+    at: Instant | None = None
+    level: str
+    step_key: str | None = None
+    event_type: str | None = None
+    message: str
+
+
+class OpsRunEvents(_Model):
+    items: list[OpsLogLine]
+    step_counts: dict[str, int] = Field(description="이 쪽의 step별 줄 수(step 묶음 표시용)")
+    error_counts: dict[str, int] = Field(description="이 쪽의 step별 ERROR 이상 줄 수")
+
+
+class OpsSchedule(_Model):
+    name: str
+    kind: Literal["schedule", "sensor"]
+    job_key: str | None = None
+    status: str
+    default_status: str | None = None
+    cron: str | None = None
+    timezone: str | None = None
+    flags: dict[str, bool]
+    last_tick: dict[str, Any] | None = None
+    next_tick_at: Instant | None = None
+    allowed_actions: list[AllowedAction]
+
+
+class OpsSchedules(_Model):
+    items: list[OpsSchedule]
+
+
+class OpsFailureSignature(_Model):
+    signature: str
+    state: Literal["open", "acked", "muted", "resolved"]
+    job_keys: list[str]
+    reason: str | None = None
+    step_key: str | None = None
+    error_class: str | None = None
+    sqlstate: str | None = None
+    first_seen_at: Instant
+    last_seen_at: Instant
+    count_24h: int
+    count_total: int
+    last_run_id: str
+    sample_message: str | None = None
+    ack: dict[str, Any] | None = None
+    mute_until: Instant | None = None
+    delivery: dict[str, Any] | None = None
+    allowed_actions: list[AllowedAction]
+
+
+class OpsFailures(_Model):
+    items: list[OpsFailureSignature]
+
+
+class OpsFailureOccurrence(_Model):
+    run_id: str
+    job_key: str
+    at: Instant
+
+
+class OpsFailureDetail(_Model):
+    signature: OpsFailureSignature
+    occurrences: list[OpsFailureOccurrence]
+
+
+class OpsDataset(_Model):
+    dataset_key: str
+    label: str
+    state: Literal["fresh", "due", "stale", "failing", "unknown"]
+    flags: dict[str, bool]
+    policy: dict[str, Any]
+    actual: dict[str, Any]
+    consecutive_failures: int = 0
+    allowed_actions: list[AllowedAction] = Field(default_factory=list)
+
+
+class OpsDatasets(_Model):
+    items: list[OpsDataset]
+
+
+class OpsAction(_Model):
+    action_id: str | None = Field(default=None, description="자기 동작일 때만(남의 키는 숨김)")
+    action: str
+    target_kind: str
+    target_id: str
+    result: str | None
+    actor: str
+    at: Instant
+
+
+class OpsOverview(_Model):
+    open_signatures: int
+    running_runs: int
+    stalled_runs: int
+    stale_datasets: int
+    recent_actions: list[OpsAction]

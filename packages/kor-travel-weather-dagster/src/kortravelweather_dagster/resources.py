@@ -132,6 +132,7 @@ class WeatherRepositoryResource(ConfigurableResource):
         repository = WeatherRepository(
             settings.database_url, export_status_enabled=settings.service_exports_enabled,
             application_name=f"dagster-run:{run_id[:8]}" if run_id else None,
+            ops_sync_events=settings.ops_bridge_enabled,
         )
         repository.orchestrator_run_id = run_id
         if not settings.is_production:

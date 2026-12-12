@@ -18,6 +18,7 @@ from kortravelcommon.ops.live import (
     LiveHub,
     LiveLimits,
     Principal,
+    app_topic,
     build_live_router,
 )
 from kortravelcommon.ops.models import Capabilities, Envelope, OpsMeta, OpsProblem
@@ -25,7 +26,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from kortravelweather.ops_console import OPS_CONSOLE_SCHEMA
+from kortravelweather.ops_console import OPS_CONSOLE_SCHEMA, SYNC_CONSOLE_TOPIC
 
 from .response import request_id
 
@@ -38,6 +39,7 @@ if TYPE_CHECKING:
     from kortravelweather.settings import WeatherSettings
 
 OPS_PREFIX = "/v1/ops"
+ADMIN_ACTOR = "weather-admin"
 ADMIN_OPS_SCOPES = frozenset({"ops:read", "ops:logs"})
 _BRIDGE_TOPICS = {"dagster.run", "dagster.step", "failure.signature"}
 _LEDGER_WATCH_SECONDS = 5.0
@@ -45,11 +47,16 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class OpsHttpError(Exception):
-    def __init__(self, status: int, code: str, title: str) -> None:
+    def __init__(
+        self, status: int, code: str, title: str, *, result: str | None = None,
+        action_id: str | None = None,
+    ) -> None:
         super().__init__(code)
         self.status = status
         self.code = code
         self.title = title
+        self.result = result
+        self.action_id = action_id
 
 
 def ops_problem(request: Request, exc: OpsHttpError) -> JSONResponse:
@@ -63,6 +70,8 @@ def ops_problem(request: Request, exc: OpsHttpError) -> JSONResponse:
             "code": exc.code,
             "request_id": rid,
             "errors": [],
+            **({"result": exc.result, "action_id": exc.action_id}
+               if exc.result is not None or exc.action_id is not None else {}),
         },
         status_code=exc.status,
         media_type="application/problem+json",
@@ -127,7 +136,22 @@ class WeatherLiveHub(LiveHub):
                 await self.engine.dispose()
 
 
-def install_ops_live(app: FastAPI, settings: WeatherSettings) -> WeatherLiveHub:
+async def require_ops_admin(request: Request) -> Principal:
+    # The server-side BFF token grants the existing single Weather administrator role.
+    expected = request.app.state.settings.require_admin_token()
+    supplied = request.headers.get("x-admin-token", "").encode()
+    if not expected or not hmac.compare_digest(supplied, expected.encode()):
+        raise OpsHttpError(
+            403, "FORBIDDEN", "Forbidden",
+            result="rejected" if request.url.path.startswith(f"{OPS_PREFIX}/actions") else None,
+        )
+    return Principal(sub=ADMIN_ACTOR, scopes=ADMIN_OPS_SCOPES)
+
+
+def install_ops_live(
+    app: FastAPI, settings: WeatherSettings, *, rest_capabilities: tuple[str, ...] = (),
+    actions: tuple[str, ...] = (),
+) -> WeatherLiveHub:
     secret = settings.ops_live_ticket_secret
     key = secret.get_secret_value() if secret is not None else ""
     if key and (key != key.strip() or len(key.encode("utf-8")) < 32):
@@ -141,6 +165,15 @@ def install_ops_live(app: FastAPI, settings: WeatherSettings) -> WeatherLiveHub:
         raise ValueError("KT_OPS_LIVE_TICKET_SECRET must differ from Weather API tokens")
     origins = settings.ops_live_allowed_origins if key else ()
     enabled = bool(origins)
+    topics = [
+        topic for topic in DEFAULT_TOPICS
+        if topic.name == "log.tail"
+        or (actions and topic.name in {"action", "failure.signature"})
+        or (settings.ops_bridge_enabled and topic.name in _BRIDGE_TOPICS)
+    ]
+    if settings.ops_bridge_enabled and actions:
+        topics.append(app_topic("weather", SYNC_CONSOLE_TOPIC.rsplit(".", 1)[1],
+                                durable=True, filter_keys=("dataset_key", "provider")))
     hub = WeatherLiveHub(
         create_async_engine(
             make_url(settings.database_url).set(drivername="postgresql+psycopg"),
@@ -159,20 +192,9 @@ def install_ops_live(app: FastAPI, settings: WeatherSettings) -> WeatherLiveHub:
         audience=f"{settings.ops_app}-ops-live",
         ticket_keys=key,
         allowed_origins=origins,
-        topics=tuple(
-            topic for topic in DEFAULT_TOPICS
-            if topic.name == "log.tail"
-            or (settings.ops_bridge_enabled and topic.name in _BRIDGE_TOPICS)
-        ),
+        topics=topics,
         limits=LiveLimits(replay_concurrency=2),
     )
-
-    async def require_ops_admin(request: Request) -> Principal:
-        # The server-side BFF admin token grants the single Weather admin role.
-        supplied = request.headers.get("x-admin-token", "").encode()
-        if not admin_token or not hmac.compare_digest(supplied, admin_token.encode()):
-            raise OpsHttpError(403, "FORBIDDEN", "Forbidden")
-        return Principal(sub="weather-admin", scopes=ADMIN_OPS_SCOPES)
 
     async def require_live_admin(request: Request) -> Principal:
         if not enabled:
@@ -202,9 +224,9 @@ def install_ops_live(app: FastAPI, settings: WeatherSettings) -> WeatherLiveHub:
         response.headers["Cache-Control"] = "no-store"
         return Envelope[Capabilities](
             data=Capabilities(
-                capabilities=["live"] if enabled else [],
+                capabilities=[*rest_capabilities, *(["live"] if enabled else [])],
                 topics=list(hub.topics) if enabled else [],
-                actions=[],
+                actions=list(actions),
             ),
             meta=OpsMeta(
                 request_id=request_id(request),

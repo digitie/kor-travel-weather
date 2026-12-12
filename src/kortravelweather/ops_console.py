@@ -66,6 +66,7 @@ __all__ = [
 ]
 
 OPS_CONSOLE_SCHEMA = "ops_console"
+SYNC_CONSOLE_TOPIC = "x.weather.sync"
 #: 'KW' + 0x00B0 — geo(``0x4B47_00B0``)와 같은 규칙으로 고른 앱 네임스페이스 int4.
 OPS_CONSOLE_NAMESPACE = 0x4B57_00B0
 OPS_CONSOLE_SCHEMA_KEY = 0
