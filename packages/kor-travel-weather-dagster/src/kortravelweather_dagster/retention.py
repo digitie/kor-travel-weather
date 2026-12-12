@@ -140,3 +140,24 @@ def run_weather_retention_purge(
         "default_floor": report.default_floor.isoformat() if report.default_floor else None,
         "forward_partition_days": report.forward_partition_days,
     }
+
+
+#: 끝난 export attempt 정리의 실행당 예산(초). fact 보존 정리 뒤에 같은 run에서 돈다.
+EXPORT_ATTEMPT_PRUNE_BUDGET_SECONDS = 1800.0
+
+
+def run_export_attempt_prune(*, repository: Any, budget_seconds: float = (
+    EXPORT_ATTEMPT_PRUNE_BUDGET_SECONDS
+)) -> dict[str, Any]:
+    """끝난 export attempt를 보존 기간(7일) 뒤 지운다(``export_attempt_retention``).
+
+    fact 보존 정리와 서로 기대지 않는다. 실패해도 보존 run을 실패시키지 않고 분류만 남긴다 —
+    다음 밤이 처음 run부터 다시 걷고, 이미 지운 batch는 commit돼 있다.
+    """
+    from kortravelweather.export_attempt_retention import prune_export_attempts
+    from kortravelweather.export_collector import failure_reason
+
+    try:
+        return prune_export_attempts(repository, budget_seconds=budget_seconds)
+    except Exception as exc:  # noqa: BLE001 - 분류만 남기고 fact 보존 결과를 지킨다.
+        return {"error": failure_reason(exc)}

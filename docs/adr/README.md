@@ -75,6 +75,7 @@
 | [108](108-fact-identity-by-hash-key.md) | fact 중복은 identity hash 기본키 하나로 막는다 | 채택 |
 | [109](109-current-pointer-hot.md) | 현재값 포인터는 논리 지점이 키이고 fact를 FK로 참조하지 않는다 | 제안 |
 | [110](110-short-forecast-partition-retention.md) | KMA 단기예보 fact는 행 단위로 지우지 않고 일별 partition과 함께 사라진다 | 제안 |
+| [111](111-export-attempt-retention.md) | 끝난 export attempt와 수령 행은 7일 뒤 지운다(읽히는 generation의 attempt는 남긴다) | 채택 |
 
 ### 다른 저장소의 결정 (링크만)
 

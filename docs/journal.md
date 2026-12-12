@@ -59,6 +59,28 @@
   상태·계획 닫힘을 넣은 좁은 partial 색인은 계획 닫기·봉인을 다시 non-HOT으로 만들고, 성공 run 최신 순 색인을 걷는
   LATERAL은 후보가 있으면 9 블록이지만 후보가 없는 tick(흔한 상태)에 성공 run 1.6만 개를 다 걸어 3.3만 블록·18.7 ms였다
   (지금 형태는 후보 유무와 관계없이 미결 수가 상한).
+## 2026-12-12 — 끝난 export attempt 보존 7일(ADR-111, W8)
+
+- 소유자 결정(2026-12-12): 끝난 export attempt는 7일 보존. 운영 attempt 176만 행(퇴역 52.5만, 미결 1,147), 수령 행
+  묶음 약 5.2 GiB가 지우는 경로 없이 쌓였다(#355 조사).
+- 변경: `export_attempt_retention.prune_export_attempts`를 보존 정리 job(`weather_retention_purge`) 안에서 fact 정리 뒤
+  돌린다. 퇴역·게시 attempt 중 끝난 지 7일이 지났고 현재 소유·현재 head·승인 inventory·남은 snapshot·일별
+  checkpoint 미독·남은 artifact의 receipt 어디에도 걸리지 않는 것만, run 시작 순으로 batch(2만)마다 commit하며
+  지운다(실행당 40만, 예산 30분). scope plan·pin은 직접, 나머지 수령 행은 FK cascade. generation은 남는다.
+  실패해도 보존 run을 실패시키지 않는다(metadata `export_attempts`).
+- 지키는 대상의 근거: 일별 집계(`export_daily_store`)·승인 inventory 검산(`export_inventory_selection`)·snapshot
+  재사용 검산(`export_snapshots`)이 generation의 scope plan을 attempt id로 읽고, scope 상태 조회가
+  `scope_owners.active_attempt_id`의 attempt를 읽으며, head·cohort 대조가 head generation의 attempt를 읽는다.
+- 로컬(PG 18, 운영 1/4 규모 attempt 43.65만·묶음 1.24 GB, `benchmarks/export_attempt_retention/`):
+
+  | 실행 | 지운 attempt | 시간 | WAL | FPI |
+  |---|---|---|---|---|
+  | 첫 정리 | 314,211 | 19.0초 | 778 MiB(2.6 KB/attempt) | 85,923 |
+  | 지울 것 없음(run 3,240개 순회) | 0 | 0.1초 | 0 | 0 |
+  | 하루치 | 17,460 | 1.1초 | 43 MiB | 19,900 |
+
+  운영 추정: 지울 대상 약 126만 → 밤마다 40만 개·WAL 약 1 GB(odroid 몇 분)씩 약 4밤, 그 뒤 하루치 약 4~7만 개·
+  WAL 100~180 MiB. 디스크는 줄지 않는다(VACUUM이 돌려준 자리를 새 행이 쓴다, VACUUM FULL 없음).
 
 ## 2026-12-12 — 공용 운영 콘솔(common ops console) 채택 포인터·OPS-CONSOLE-ADOPT-20261212 등록(문서만)
 

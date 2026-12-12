@@ -55,6 +55,22 @@ scope plan(`weather_export_scope_plans`)도 선언 INSERT 뒤 응답 bind UPDATE
 
 측정은 `benchmarks/kma_export_publish/bench.py`(실제 collector 순서, 단계별 벽시계·DB 시간·문장 수).
 
+## 끝난 export attempt 보존(7일, ADR-111)
+
+보존 정리 job(`weather_retention_job`, 매일 01:45 KST와 같은 run)이 fact 정리 뒤 끝난 attempt를 지운다
+(`export_attempt_retention.prune_export_attempts`, 실행 예산 30분). 보존 기간 전에 시작한 run을 시작 순으로
+200개씩 고르고, 그 run의 attempt 중 지울 것을 한 문장으로 판정해(최대 2만 개, `FOR UPDATE SKIP LOCKED`) scope
+plan·승격 pin과 attempt를 지운다. 예상 chunk·receipt chunk(→ 검증 행)·완결·terminal 증거는 FK cascade다.
+batch마다 commit하고 한 실행은 40만 개에서 멈춘다(첫 정리는 여러 밤에 나뉜다). 지우지 않는 attempt(미결,
+현재 소유, 읽히는 generation, 남은 artifact의 receipt)는 ADR-111 그대로다. 실패해도 보존 run은 실패하지
+않고 metadata `export_attempts.error`에 분류만 남는다. 한 run의 attempt·수령 행은 함께 삽입되어 heap에서
+이웃이라 run 순서로 지우면 쪽마다 FPI가 한 번이다.
+
+로컬(PG 18, 운영 1/4 규모 attempt 43.65만·묶음 1.24 GB): 첫 정리 31.4만 개 19초·WAL 778 MiB(attempt당 2.6 KB),
+하루치 1.75만 개 1.1초·WAL 43 MiB, 지울 것이 없는 실행(run 3,240개 순회) 0.1초. 운영(attempt 176만, 지울 대상 약
+126만)은 밤마다 40만 개·WAL 약 1 GB씩 약 4밤, 그 뒤로는 하루치(약 4~7만 개, WAL 100~180 MiB)다. 디스크는 줄지
+않고 VACUUM이 돌려준 자리를 새 행이 쓴다.
+
 ## 검증과 배포
 
 두 요청의 겹침, 소비자 backpressure, 순서가 뒤집힌 provider 실패, DB 실패 시 회수,

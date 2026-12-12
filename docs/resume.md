@@ -4,6 +4,11 @@
 predicate를 생성 열 `pending` 하나로 바꿔 계획 닫기·봉인이 HOT이 된다(0057, fillfactor 80). "attempt FK 검사 959k"는
 PG 18 queryid 병합(실제 8,987회), artifact DELETE WAL은 GC 적체 창이었다. 다음 한 작업: draft PR 리뷰 → instigator를 멈춘 창에서
 앱과 함께 migrate 0057 → `pg_stat_user_tables` HOT 비율·`pg_stat_statements` attempt UPDATE WAL 재측정. [상세](journal.md)
+## 2026-12-12 — 끝난 export attempt 보존 7일(ADR-111, W8), PR 리뷰 대기
+
+보존 정리 job이 끝난 지 7일 지난 attempt와 수령 행을 batch로 지운다(읽히는 generation·현재 소유·미결은 남긴다).
+로컬 1/4 규모 첫 정리 31.4만 개 19초·WAL 778 MiB. 다음 한 작업: draft PR 리뷰 → 배포 → 첫 4밤 `export_attempts`
+metadata(deleted·complete)와 WAL 확인. [상세](journal.md)
 
 ## 2026-12-12 — 수집 재수집 확인을 원천 색인으로, PR 리뷰 대기
 

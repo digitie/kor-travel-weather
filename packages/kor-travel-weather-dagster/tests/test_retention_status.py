@@ -308,3 +308,15 @@ def test_retention_runs_in_the_quiet_hour() -> None:
     )
     assert schedule.cron_schedule == "45 1 * * *"
     assert schedule.execution_timezone == "Asia/Seoul"
+
+
+def test_export_attempt_prune_failure_does_not_fail_the_retention_run() -> None:
+    from kortravelweather_dagster.retention import run_export_attempt_prune
+
+    class Broken:
+        @property
+        def _session_factory(self):
+            raise RuntimeError("database unavailable")
+
+    result = run_export_attempt_prune(repository=Broken(), budget_seconds=1)
+    assert set(result) == {"error"} and result["error"]

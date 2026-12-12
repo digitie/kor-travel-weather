@@ -98,7 +98,11 @@ from .resources import (
     KrforestResource,
     WeatherRepositoryResource,
 )
-from .retention import FORWARD_PARTITION_ALERT_DAYS, run_weather_retention_purge
+from .retention import (
+    FORWARD_PARTITION_ALERT_DAYS,
+    run_export_attempt_prune,
+    run_weather_retention_purge,
+)
 from .schedule_catch_up import CatchUpCron, catch_up_schedule
 from .sync_recovery import terminal_worker, weather_sync_recovery_sensor
 from .transient_retry import retries_transient_network
@@ -1652,7 +1656,7 @@ def _previous_sources_deferred_runs(previous: dict[str, object]) -> int:
 @asset(
     name="weather_retention_purge",
     required_resource_keys={"weather_repository"},
-    description="보존 기간이 지난 fact/source 이력을 매일 정리한다.",
+    description="보존 기간이 지난 fact/source 이력과 끝난 export attempt(7일)를 매일 정리한다.",
 )
 def weather_retention_purge(context: AssetExecutionContext) -> dict[str, object]:
     runtime = WeatherSettings()
@@ -1666,6 +1670,12 @@ def weather_retention_purge(context: AssetExecutionContext) -> dict[str, object]
         sources_after=_previous_sources_after(previous),
         prior_sources_deferred_runs=_previous_sources_deferred_runs(previous),
     )
+    # 끝난 export attempt 정리(7일). fact 보존 결과와 독립이며 실패해도 run을 실패시키지 않는다.
+    result["export_attempts"] = run_export_attempt_prune(repository=repository)
+    if result["export_attempts"].get("error"):
+        context.log.warning(
+            "export attempt prune failed: %s", result["export_attempts"]["error"],
+        )
     resume = result[_SOURCES_RESUME_KEY]
     # Recorded before any Failure below: a failed run materializes nothing,
     # and its lost marks must still reach the next run.
