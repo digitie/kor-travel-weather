@@ -214,3 +214,42 @@ def test_explicit_default_schema_translation_uses_existing_dialect(
         assert session.scalar(select(func.count()).select_from(WeatherValueRow)) == 2
         session.rollback()
     assert not copy_calls
+
+
+def test_copy_batch_payload_none_is_json_null_like_the_dialect(repository):
+    """새 COPY 묶음 경로도 SQLAlchemy ``JSON``처럼 None payload를 JSON ``null``로 저장한다."""
+    values = rows()
+    for row in values:
+        row["payload"] = None
+    with Session(repository.engine) as session:
+        repository._insert_pending_facts_session(session, values)
+        stored = session.execute(
+            select(func.jsonb_typeof(func.to_jsonb(WeatherValueRow.payload)))
+            .order_by(WeatherValueRow.value_id)
+        ).scalars().all()
+        session.rollback()
+    assert stored == ["null", "null"]
+
+
+def test_copy_batch_rows_are_not_kept_by_the_compiled_cache(repository):
+    """행 묶음은 실행 option이라 compiled cache의 문장이 첫 묶음을 붙잡지 않는다."""
+    import gc
+    import weakref
+
+    class Payload(dict):
+        pass
+
+    values = rows(3)
+    marker = Payload(raw="kept?")
+    values[1]["payload"] = marker
+    alive = weakref.ref(marker)
+    with Session(repository.engine) as session:
+        repository._insert_pending_facts_session(session, values)
+        session.rollback()
+    del values, marker
+    gc.collect()
+    assert alive() is None
+    for compiled in list(repository.engine._compiled_cache.values()):
+        statement = getattr(compiled, "statement", None)
+        options = getattr(statement, "_execution_options", {}) or {}
+        assert "weather_fact_copy_rows" not in options

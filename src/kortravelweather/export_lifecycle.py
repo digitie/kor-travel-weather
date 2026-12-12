@@ -8,6 +8,7 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal
 
 from kortravelcommon.deadline import call_with_deadline
@@ -52,17 +53,55 @@ _ATTEMPT_RUN_CACHE = 4096
 _TERMINAL_PROBE_SLOTS = threading.BoundedSemaphore(1)
 
 
+_INPUT_EXCLUDED = frozenset({"payload", "source_record_key"})
+_encode_ascii = json.encoder.encode_basestring_ascii
+
+
+def _input_point_text(value: WeatherValue, fields: tuple[str, ...]) -> str | None:
+    """정규 ``WeatherValue`` 한 개의 입력 증거 문자열(필드 선언 순서, 값만). 모르는 형이면 None.
+
+    문자열은 JSON escape(따옴표로 경계가 정해진다), 시각은 ISO, Decimal은 ``str``이다. 같은
+    목록이면 같은 문자열이고 필드 값이 하나라도 다르면 다르다. 이 digest는 같은 프로세스의
+    예상 chunk 계획과 capture가 같은 목록인지 대조하는 데만 쓰여(DB에는 문자열로 남고 다시
+    계산하지 않는다) pydantic JSON 직렬화를 거치지 않는다.
+    """
+    attributes = value.__dict__
+    parts = []
+    for name in fields:
+        item = attributes[name]
+        if item is None:
+            parts.append("null")
+        elif isinstance(item, str):
+            parts.append(_encode_ascii(item))
+        elif isinstance(item, datetime):
+            parts.append(item.isoformat())
+        elif isinstance(item, Decimal):
+            if not item.is_finite():
+                raise ValueError("value_number는 유한한 숫자여야 합니다.")
+            parts.append(str(item))
+        else:
+            return None
+    return ",".join(parts)
+
+
 def normalization_input_digest(values: Sequence[WeatherValue]) -> str:
     # 입력의 typed normalization 증거다. canonical persisted artifact hash와는 별개다.
+    from .models import WeatherValue
+
+    fields = tuple(name for name in WeatherValue.model_fields if name not in _INPUT_EXCLUDED)
     points = []
     byte_count = 0
     for value in values:
-        point = json.dumps(
-            value.model_dump(mode="json", exclude={"payload", "source_record_key"}),
-            sort_keys=True,
-            separators=(",", ":"),
-            allow_nan=False,
+        point = (
+            _input_point_text(value, fields) if type(value) is WeatherValue else None
         )
+        if point is None:
+            point = json.dumps(
+                value.model_dump(mode="json", exclude=set(_INPUT_EXCLUDED)),
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
         byte_count += len(point.encode())
         if byte_count > MAX_CHUNK_BYTES or len(points) >= MAX_CHUNK_POINTS:
             raise ExportArtifactError("normalization 계획의 point/byte 상한을 넘었습니다.")
@@ -357,7 +396,14 @@ class ExportLifecycle:
         *,
         records: Sequence[Mapping[str, Any]],
         values: Sequence[WeatherValue],
+        input_digest: str | None = None,
     ) -> None:
+        """chunk 계획을 고정한다.
+
+        ``input_digest``는 호출자가 같은 ``values``로 미리 계산한 ``normalization_input_digest``다
+        (capture의 ``ingest_batch``에도 같은 값을 넘겨 두 번 계산하지 않는다).
+        없으면 여기서 계산한다.
+        """
         if (
             not chunk_key
             or len(chunk_key) > 64
@@ -383,7 +429,9 @@ class ExportLifecycle:
         plan = {
             "source_scopes": scopes,
             "input_point_count": len(values),
-            "input_digest": normalization_input_digest(values),
+            "input_digest": (
+                input_digest if input_digest is not None else normalization_input_digest(values)
+            ),
         }
         with self._transaction() as session:
             run, attempt = self._locked(session, identity)

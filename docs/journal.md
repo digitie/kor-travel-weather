@@ -12,6 +12,58 @@
 - 운영 probe는 Manager compose가 소유한다(Manager H1 PR). **이 PR의 이미지가 먼저 배포돼야 Manager의 curl probe가 통과한다.**
 - 2단계(code server → heartbeat 파일)는 Common #111(py 0.1.0.dev6) 뒤 Manager compose에서 `--grpc-port 12206` 래퍼로 바꾼다(이 저장소는 핀만).
 
+## 2026-12-12 — weather code server Python CPU: 단기예보 게시의 point별 직렬화·digest·bind 처리(W8)
+
+- 운영 읽기 전용 실측(odroid, 호스트 py-spy `record --nonblocking` 20 Hz, 컨테이너·프로세스는 건드리지 않음):
+  `kma_short_forecast_job` run worker 하나가 run 동안 약 1코어를 쓴다(30분 표본, 유휴 thread 제외 busy 기준).
+  그 안에서 KMA 격자 export 게시(`ingest_fanout`) 73%, 응답 해석·정규화(`stage_grid`) 22%(그중 SDK
+  `_forecast_item` 11%). 게시 안: bind(원천 재정규화 포함) 20%, semantic digest(bind + capture 검증) 19%,
+  chunk 입력 digest(계획·capture에서 두 번) 12%, fact `COPY` 6%(그중 SQLAlchemy 행·열 bind 처리가 절반쯤),
+  export point 재검증·dump 3%, 포인터 upsert 3%(배열 dumper), `identity_key` 3%. DB 문장 실행이 아니라 Python이다.
+  초단기예보 run(10분 표본)도 같은 모양이다(게시 71%, 해석 19%).
+  컨테이너 전체(75분, `--subprocesses`): run worker가 대부분이고 KMA 격자 run·외부 예보 run(openweathermap 등도
+  같은 `ingest_batch`·capture 검증·`redact_secrets`)·gRPC 서버의 export publisher sensor(승격 digest)·run마다의
+  import 순이었다. ARM에서는 py-spy가 유휴 thread를 거르지 못하고(대기 leaf를 직접 걸렀다) 여러 프로세스 표본이
+  최대 약 1,000초 밀려 프로세스 사이 비율은 거칠다. run 시간으로 보면(2026-12-12 창) KMA 격자 run이 worker
+  run-초의 약 절반이다.
+- 로컬 재현(`benchmarks/kma_short_forecast_cpu/bench.py`, 새 bench): 실제 `run_weather_sync`·`KmaClient`에 httpx
+  `MockTransport`로 운영 응답 모양(격자 300·위치 410·격자당 912행)을 주고 끝까지 돌린다(이전 발표 head가 있는
+  정상 상태 run을 잰다). 개발 머신이 다른 작업으로 붐벼(load 10~20) CPU 초가 ±20% 흔들려 `perf_event_open` user 명령어
+  수(run 동안의 모든 thread)를 기준으로 삼았다 — 같은 코드의 반복 차이 0.02%.
+  전/후 각 3번(교대, cores 8-11 고정): 명령어 791.4G → 557.5G(−29.6%), 프로세스 CPU 중앙값 100.8 → 73.0초(−28%),
+  벽시계 129.6 → 102.0초(−21%), publish_ms 126.0 → 100.2초(−20%), normalize_ms 9.7 → 6.2초, 문장 24,520 → 23,606.
+  마지막 수정판 1번: 558.2G·65.6초·92.4초. 점 하나당 명령어(마이크로 측정): semantic digest 169k → 86k, 입력 digest
+  164k(두 번) → 89k(한 번), `identity_key` 47k → 41k. 포인터 upsert 1,000행 클라이언트 CPU 9.8 → 2.8 ms.
+- 바꾼 것(값은 그대로, 계산 방법만):
+  - semantic point digest: `WeatherValue`는 `model_dump(mode="json")`·시각 문자열 재해석 없이 속성에서 같은 dict를 만들고,
+    문자열·None만 담은 평평한 dict/list의 정규 JSON은 `json.encoder.encode_basestring`으로 바로 잇는다(bytes 같음, 시험).
+  - chunk 입력 digest는 collector가 한 번 계산해 `expect_chunk`·`ingest_batch`에 같이 넘긴다. 프로세스 안 대조용이라
+    pydantic JSON 대신 필드 값 문자열을 잇는다.
+  - capture export point는 저장 행에서 `model_construct`로(검증이 바꾸는 Enum·NUMERIC 반올림만 맞춘다).
+  - 새 fact `COPY`는 미리 만든 열 순서 tuple 묶음을 보낸다. SQLAlchemy에는 첫 행 하나로 단건 INSERT 문맥(오류 변환·
+    disconnect·문장 hook)만 만들게 하고 `do_execute` hook이 COPY한다 — executemany가 행·열마다 돌리던 bind 처리가 없다.
+    단건·naive 시각 묶음·schema 번역은 이전 경로 그대로(`tests/test_fact_copy.py`).
+  - 포인터 upsert는 배열 10개 대신 JSON 문자열 하나(`json_array_elements`). 로컬 1,000행: 클라이언트 CPU 9.8 → 2.8 ms,
+    문장 14.7 → 6.5 ms.
+  - `WeatherValue.identity_key`도 같은 정규 JSON 지름길(값은 기본키라 bytes 같음, 시험).
+  - 운영에서 오는 입력(KST·UTC·분 단위 offset)에서는 semantic digest가 이전과 bytes 같다(리뷰 차분 fuzz). 초 단위
+    UTC offset을 가진 시각만 다르다: 이전 경로는 pydantic JSON이 offset의 초를 버린 문자열을 다시 해석해 다른 순간이
+    됐고, 새 경로는 시각 객체에서 바로 UTC로 바꿔 실제 순간을 쓴다 — 새 값이 맞다(운영 데이터에는 없다).
+  - 리뷰 반영: UTC 문자열 기억 key에 `utcoffset()`을 더했다(같은 tzinfo의 DST fold=0/1은 `==`·hash가 같아 다른
+    순간이 같은 결과를 받았다). COPY 행 묶음은 문장이 아니라 실행마다의 option으로 넘긴다(문장에 실으면 compiled
+    cache가 첫 묶음 1,000행을 붙잡았다). None payload는 이전처럼 JSON `null`로 감싼다(열은 NOT NULL).
+  - 원천 payload·source key를 격자 응답마다 한 번만 만든다(전에는 행 JSON 변환 3번·hash 2번).
+  - sync run lease 갱신은 15초에 한 번(전에는 격자·chunk마다 transaction 하나, run 한 번에 약 900번).
+  - 외부 provider `redact_secrets`: key·token·password·secret 힌트와 `=`/`:`가 없는 문자열은 정규식을 건너뛴다(결과 같음,
+    시험). openweathermap 예보 항목 하나 명령어 218k → 156k.
+- 운영 기대(거친 어림): KMA 격자 run worker CPU −25~30%(로컬 명령어 −29.6%, 운영 표본에서 손댄 함수가 worker busy의
+  약 45%). KMA 격자 run이 worker run-초의 약 절반이라 code server 컨테이너 CPU로는 약 −10~15%(1코어의 116~126% →
+  약 100~110%). 호스트가 4코어 포화(busy 95%)라 같은 CPU 일이 줄면 단기예보 publish 벽시계도 줄 것이다 —
+  배포 뒤 2026-12-12 이후 run(이 PR 전 단기예보 run 약 3,300초)과 cAdvisor로 비교한다.
+- 남은 큰 몫(후속): python-kma-api `_forecast_item`(운영 단기예보 worker busy 11%, 그중 행마다 `strptime` 두 번이 약
+  4~5% — 라이브러리에서 고친다, ADR-004), bind의 원천 재정규화(증명 계약), `WeatherValue` 생성 검증, artifact point JSON.
+  capture 검증의 semantic digest를 bind 값 tuple 비교로 바꾸면 worker busy 약 4%를 더 줄일 수 있으나 증명 경로라 두었다.
+
 ## 2026-12-12 — export attempt bookkeeping: attempt update 5 → 3, 계획 닫기·봉인 HOT (W7)
 
 - 운영 읽기 전용 실측(odroid, 2026-12-12 02:40~04:04 1.4시간 + `pg_stat_statements` 11-17~ 누적):

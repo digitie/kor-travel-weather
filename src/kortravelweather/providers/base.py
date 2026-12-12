@@ -325,6 +325,12 @@ def _normalized_key(key: Any) -> str:
     return re.sub(r"(?<!^)(?=[A-Z])", "_", text).lower().replace("-", "_")
 
 
+_SECRET_TEXT = re.compile(
+    r"(?i)(api[_-]?key|access[_-]?key|service[_-]?key|auth[_-]?key|access[_-]?token|token|password|secret|key)(=|:)([^&\s,;]+)"
+)
+_SECRET_HINT = re.compile(r"key|token|password|secret")
+
+
 def redact_secrets(value: Any) -> Any:
     """중첩 payload/request에서 credential과 URL query secret을 제거한다."""
     if isinstance(value, Mapping):
@@ -335,11 +341,13 @@ def redact_secrets(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [redact_secrets(item) for item in value]
     if isinstance(value, str):
-        return re.sub(
-            r"(?i)(api[_-]?key|access[_-]?key|service[_-]?key|auth[_-]?key|access[_-]?token|token|password|secret|key)(=|:)([^&\s,;]+)",
-            r"\1\2[REDACTED]",
-            value,
-        )
+        # 정규식이 고칠 수 있는 문자열만 정규식에 넘긴다(외부 예보 값마다 payload 문자열을
+        # 전부 훑었다). 모든 대안이 key·token·password·secret 중 하나를 품고 ``=``/``:``가
+        # 뒤따른다. ``casefold``는 ``(?i)``의 대소문자 동치(ſ→s, K→k 등)를 포함하는 상위
+        # 집합이라 걸러도 결과가 같다.
+        if ("=" not in value and ":" not in value) or not _SECRET_HINT.search(value.casefold()):
+            return value
+        return _SECRET_TEXT.sub(r"\1\2[REDACTED]", value)
     return value
 
 
