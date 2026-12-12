@@ -1,0 +1,42 @@
+{
+ "label": "after",
+ "mode": "ingest",
+ "runs": [
+  {
+   "facts_per_chunk": 960,
+   "new_source_chunk": {
+    "p50_ms": 226.27,
+    "p95_ms": 286.27,
+    "mean_ms": 231.4
+   },
+   "shared_source_second_chunk": {
+    "p50_ms": 263.8,
+    "p95_ms": 368.43,
+    "mean_ms": 282.18
+   },
+   "full_replay_chunk": {
+    "p50_ms": 166.76,
+    "p95_ms": 265.22,
+    "mean_ms": 189.42
+   }
+  },
+  {
+   "facts_per_chunk": 960,
+   "new_source_chunk": {
+    "p50_ms": 204.77,
+    "p95_ms": 249.06,
+    "mean_ms": 198.7
+   },
+   "shared_source_second_chunk": {
+    "p50_ms": 237.98,
+    "p95_ms": 348.75,
+    "mean_ms": 248.22
+   },
+   "full_replay_chunk": {
+    "p50_ms": 158.63,
+    "p95_ms": 232.75,
+    "mean_ms": 164.5
+   }
+  }
+ ]
+}
