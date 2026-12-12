@@ -516,6 +516,20 @@ class FrozenCurrentExports:
             self.__dict__.pop(name, None)
         return True
 
+    def _require_reused_generations(self, connection):
+        """재사용 페이지가 쓴 generation과 그 scope plan이 모두 남았는지 확인한다."""
+        generations, plans = self.heads.generations, self.heads.plans
+        present = dict(connection.execute(select(
+            generations.c.generation_id, generations.c.attempt_id,
+        ).where(any_of(
+            generations.c.generation_id, sorted(self.reuse_generations),
+        ))).all())
+        attempts = set(present.values())
+        if present.keys() != self.reuse_generations or set(connection.scalars(select(
+            plans.c.attempt_id,
+        ).where(any_of(plans.c.attempt_id, sorted(attempts))))) != attempts:
+            raise ExportArtifactError("검증한 export의 세대 또는 불변 plan이 유실됐습니다.")
+
     @measured_stage("metadata")
     def validate_reusable_page(self):
         """검증한 결과의 작은 DB proof와 실제 사용 파일만 검사한다. 전체 freeze는 하지 않는다."""
@@ -540,19 +554,19 @@ class FrozenCurrentExports:
                     raise PageReuseExpired()
                 if row["manifest_digest"] != self.reuse_snapshot[1]:
                     raise ExportArtifactError("고정 export manifest의 무결성이 바뀌었습니다.")
-                verify_refs = True
                 if self.reuse_liveness is not None:
                     from .export_page_liveness import capture_liveness
 
                     live = capture_liveness(connection, self.heads.metadata)
-                    if live[2] != self.reuse_liveness[2]:
-                        raise PageReuseExpired()
                     # plan·generation 삭제 epoch가 그대로면 이 페이지가 쓴 행도 그대로다. epoch가
                     # 바뀌었으면(끝난 attempt 보존 정리가 밤마다 다른 attempt의 plan을 지운다) 전역
-                    # 변경만으로 유실이라 단정하지 않고, 이 페이지가 쓴 generation·plan을 아래에서
-                    # 직접 확인한다. 실제로 사라졌을 때만 무결성 오류다.
-                    verify_refs = live[:2] != self.reuse_liveness[:2]
-                if verify_refs:
+                    # 변경만으로 유실이라 단정하지 않고 이 페이지가 쓴 generation·plan을 직접
+                    # 확인한다. 실제로 사라졌을 때만 무결성 오류다(head 확인보다 먼저).
+                    if live[:2] != self.reuse_liveness[:2]:
+                        self._require_reused_generations(connection)
+                    if live[2] != self.reuse_liveness[2]:
+                        raise PageReuseExpired()
+                else:
                     if self.reuse_namespaces and set(connection.scalars(select(
                         self.heads.heads.c.namespace,
                     ).where(any_of(
@@ -560,19 +574,7 @@ class FrozenCurrentExports:
                     )))) != self.reuse_namespaces:
                         # 현재 head 유실은 재구성 경로에서 즉시 stale로 판정한다.
                         raise PageReuseExpired()
-                    generations, plans = self.heads.generations, self.heads.plans
-                    present = dict(connection.execute(select(
-                        generations.c.generation_id, generations.c.attempt_id,
-                    ).where(any_of(
-                        generations.c.generation_id, sorted(self.reuse_generations),
-                    ))).all())
-                    attempts = set(present.values())
-                    if present.keys() != self.reuse_generations or set(connection.scalars(select(
-                        plans.c.attempt_id,
-                    ).where(any_of(plans.c.attempt_id, sorted(attempts))))) != attempts:
-                        raise ExportArtifactError(
-                            "검증한 export의 세대 또는 불변 plan이 유실됐습니다."
-                        )
+                    self._require_reused_generations(connection)
             # 재사용 응답은 이미 검증한 메모리 페이지다. 파일 유실(GC·삭제)은 숨기지 않도록 매 hit
             # 존재·크기를 확인하지만, 파일 전체를 다시 읽어 hash하지는 않는다(odroid eMMC IO).
             # 내용 손상은 다음 miss의 재구성이 동일 fd hash로 잡는다.
