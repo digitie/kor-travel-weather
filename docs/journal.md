@@ -1,5 +1,6 @@
 ## 2026-12-12 — HTTP healthcheck을 curl exec로(H1 1단계, `claude/h1-http-probes`)
 
+- 1 MiB 상한은 curl ≥ 8.4이거나 응답에 Content-Length가 있을 때만 걸린다 — Debian bookworm curl 7.88은 chunked 본문에 --max-filesize를 적용하지 않아 그때 상한은 --max-time뿐이다(H1 리뷰).
 - 원인(odroid 읽기 전용 `docker inspect`): healthcheck이 점검마다 인터프리터를 띄운다 — 호스트 전체 Python 분당 약 7.5회·Node 약 6.7회.
   weather api는 `python -I -m kortravelcommon.http_health`(Manager 90초, 이 compose 30초). 로컬 x86 30회 평균 자식 CPU: 그 probe 25.8 ms,
   `node -e` 29.5 ms, curl 5.9 ms. 4코어 ARM 포화 때 probe 자체가 timeout으로 건강한 서비스를 unhealthy로 만든다.
