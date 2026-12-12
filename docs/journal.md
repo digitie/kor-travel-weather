@@ -1,3 +1,15 @@
+## 2026-12-12 — Common ui 0.2.10·tokens 0.1.11 채택, py 0.1.0.dev8 재핀(`claude/common-ui-0.2.10-dev8`)
+
+- Common #119(py 0.1.0.dev8 발행 기록·ui 0.2.10 catalog 동결)가 병합돼, healthcheck 작업 중 dev6 릴리스 기록(`e6f3d50f`)에 남겨 둔
+  frontend guard 호출 SHA·`common-ref`(`ci.yml`·`common-frontend-policy.yml`)를 최신 릴리스 기록 병합 커밋
+  `02d08af847a4994e7a9e76f5c66b8dc7ecc2e871`로 올렸다. backend dependency policy checkout(옛 dev7 기록 `d564519`)도 같은 커밋으로 —
+  그 `versions.json`이 Common ref를 dev8(`060ee844`)로 고정하므로 핀과 함께 움직여야 strict 검사가 통과한다.
+- 관리자 프론트: vendor tarball ui 0.2.9 → 0.2.10, tokens 0.1.10 → 0.1.11(옛 tarball 삭제, toast는 이 앱이 쓰지 않음). 바이트는 Common main
+  artifact 16603492602(source `060ee844`)의 원본이고 ZIP digest·`SHA256SUMS`·SRI를 다시 확인했다. `common-artifacts.json`은
+  `02d08af:frontend-artifacts.json`과 같은 바이트, lock integrity는 SRI와 같다. 두 패키지의 dependencies는 0.2.9·0.1.10과 같고
+  ui peer `@kor-travel/tokens`만 0.1.11로 — 화면 코드 변경 없음(0.2.10은 `./ops`·`./ops-ticket` 추가).
+- Python Common 핀 `088fa94`(dev7) → `060ee844b6e57db68b17a32344201e41b9316315`(py-v0.1.0.dev8, 공개 API 추가만), `uv.lock` 재생성.
+
 ## 2026-12-12 — Common 핀 py 0.1.0.dev7로 재핀(H1 B)
 
 - kor-travel-common 핀 `cda3c1a`(dev6) → `088fa9450471b5317580f0c23139633115a1728e`(py-v0.1.0.dev7, Common PR115 병합 — PR114 포함). dev7의 `heartbeat check`는 파일 BOOTTIME이 PID 1 시작보다 앞서거나(앞 컨테이너 실행 — `/tmp`가 재시작을 넘어 남고 `init: true` 아래 writer PID가 매번 같다) 지금보다 앞서면(앞 부팅) escalation하지 않는다(H1 적대 리뷰 P1 재시작 고리). policy ref는 dev7 릴리스 기록 병합 커밋. `uv.lock` 재생성.

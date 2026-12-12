@@ -1,5 +1,9 @@
 # Common 정본 산출물 채택
 
+## 2026-12-12 — 공통 UI 0.2.10·Tokens 0.1.11
+
+0.2.10은 운영 콘솔 P0(`@kor-travel/ui/ops`·`ops-ticket` 추가), tokens 0.1.11은 내장 정책 bytes 변화로 인한 patch다. dependencies는 0.2.9·0.1.10과 같고 ui peer tokens만 0.1.11이다. 제작 SHA `060ee844b6e57db68b17a32344201e41b9316315`, 카탈로그 머지 SHA `02d08af847a4994e7a9e76f5c66b8dc7ecc2e871`([Common 0.2.10 카탈로그](https://github.com/digitie/kor-travel-common/blob/02d08af847a4994e7a9e76f5c66b8dc7ecc2e871/docs/evidence/releases/ops-console-ui-0.2.10-catalog.md)). tarball은 main artifact 16603492602의 원본 바이트(ZIP sha256 `852da6a7…`, `SHA256SUMS` OK)이고 SHA512 SRI가 common-artifacts.json·lock과 일치한다. 옛 tarball(ui 0.2.9·tokens 0.1.10)은 지웠다.
+
 ## 2026-12-12 — 공통 UI 0.2.9·Tokens 0.1.10
 
 채택(package.json·lock·새 tarball)은 main #352("align vendored UI and tokens with Common")가 했다. H1 B PR은 이 기록을 남기고 남아 있던 옛 tarball(ui 0.2.8·tokens 0.1.9)만 지운다 — lock은 바꾸지 않는다. 0.2.9·0.1.10은 patch(pressed toggle, coarse 칩 해제 44px)이고 파일 수는 0.2.8·0.1.9와 같다(100·25). 제작 SHA `6aacddb4c5622a87a7c6be0761166491e2358084`, 카탈로그 머지 SHA `b1367d7d74b01aa0a2748b558ca5ee974f1dc0e5`([Common 0.2.9 카탈로그](https://github.com/digitie/kor-travel-common/blob/b1367d7d74b01aa0a2748b558ca5ee974f1dc0e5/docs/evidence/releases/pressed-toggle-ui-0.2.9-catalog.md)). tarball은 Manager #678과 같은 바이트이고 SHA512 SRI가 common-artifacts.json·lock과 일치한다.

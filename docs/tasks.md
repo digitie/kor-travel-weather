@@ -1,3 +1,7 @@
+## 2026-12-12 — Common ui 0.2.10·py dev8 채택
+
+- [ ] COMMON-UI-0210-DEV8: guard ref `02d08af`·ui 0.2.10·tokens 0.1.11·py dev8 — 이 PR 병합 시 완료(`tasks-done`으로 이관).
+
 ## 2026-12-12 — H1 healthcheck 인터프리터 제거
 
 - [ ] H1-REPIN: kor-travel-common 핀 py-v0.1.0.dev7(`088fa94`)은 H1 2단계 PR #350이 올린다 — Manager compose가 weather code server를

@@ -1,3 +1,8 @@
+## 2026-12-12 — Common ui 0.2.10·tokens 0.1.11·py dev8 채택, PR 리뷰 대기
+
+frontend guard·backend policy ref를 Common 릴리스 기록 `02d08af`로, 관리자 프론트 vendor를 ui 0.2.10·tokens 0.1.11로, Python Common 핀을
+dev8(`060ee844`)로 올렸다(화면 코드 변경 없음). 다음 한 작업: draft PR 리뷰·병합 → 다음 이미지 배포에 함께 실린다. [상세](journal.md)
+
 ## 2026-12-12 — code server heartbeat(H1 2단계), Common dev7 핀
 
 Common 핀을 py-v0.1.0.dev7(`088fa94`)로 올리고 로컬 compose code server를 heartbeat 래퍼 + find 신선도 점검으로 바꿨다. 다음 한 작업: 병합·이미지 배포 → Manager H1 2단계 PR 배포. [상세](journal.md)
