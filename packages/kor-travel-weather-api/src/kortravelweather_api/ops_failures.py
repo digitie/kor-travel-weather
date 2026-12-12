@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from kortravelcommon.ops.events import emit_event
+from kortravelcommon.ops.models import to_kst_iso
 from kortravelcommon.ops.request_id import is_valid_request_id
 from kortravelcommon.ops.signature import classify_signature, failure_components
 from psycopg import errors
@@ -267,7 +268,7 @@ async def _record_failure(
             "job_key": run.job_key,
             "run_id": run.run_id,
             "delivery": delivery,
-            "last_seen_at": at.isoformat(),
+            "last_seen_at": to_kst_iso(at),
         },
         dedupe_key=f"weather-failure:{run.run_id}",
     )

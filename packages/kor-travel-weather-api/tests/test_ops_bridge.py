@@ -35,6 +35,7 @@ async def test_bridge_leader_records_only_weather_and_retries_telegram(
 ) -> None:
     suffix = uuid4().hex
     now = time.time()
+    request_id, action_id = str(uuid4()), str(uuid4())
     failure_id, success_id, foreign_id = (f"{kind}-{suffix}" for kind in ("fail", "ok", "foreign"))
     origin = {"repositoryLocationName": LOCATION, "repositoryName": REPOSITORY}
     failure = {
@@ -45,7 +46,11 @@ async def test_bridge_leader_records_only_weather_and_retries_telegram(
         "startTime": now - 11,
         "endTime": now - 1,
         "repositoryOrigin": origin,
-        "tags": [{"key": "dagster/schedule_name", "value": "fixture_schedule"}],
+        "tags": [
+            {"key": "dagster/schedule_name", "value": "fixture_schedule"},
+            {"key": "kortravel/request_id", "value": request_id},
+            {"key": "kortravel/action_id", "value": action_id},
+        ],
     }
     success = {
         **failure,
@@ -162,7 +167,7 @@ async def test_bridge_leader_records_only_weather_and_retries_telegram(
                     summary = (
                         await conn.execute(
                             text("""
-                        SELECT run_id, trigger_kind, signature, duration_ms
+                        SELECT run_id, trigger_kind, duration_ms, request_id, action_id
                         FROM ops_console.ops_run_summary
                     """)
                         )
@@ -178,6 +183,15 @@ async def test_bridge_leader_records_only_weather_and_retries_telegram(
                         )
                         == 1
                     )
+                    assert (summary.request_id, summary.action_id) == (request_id, action_id)
+                    observed = await conn.scalar(
+                        text("""
+                        SELECT data->>'last_seen_at' FROM ops_console.ops_event
+                        WHERE topic = 'failure.signature' AND data->>'run_id' = :run_id
+                    """),
+                        {"run_id": failure_id},
+                    )
+                    assert observed and observed.endswith("+09:00")
                     assert "must-never-be-persisted" not in str(
                         (
                             await conn.execute(
