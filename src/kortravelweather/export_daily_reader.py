@@ -152,6 +152,11 @@ class DailySummaryExports(FrozenCurrentExports):
         scope 상태 4표 join이 31,687번 × 평균 907 ms(2,430행), coverage 조회가 24,333번 × 267 ms였다
         — 상세 상태 writer의 W5 순회 한 번이 2,000항목 페이지 약 50개라 같은 판정을 50번 했다.
         coverage를 못 읽은 결과(미준비)는 남기지 않는다 — 다음 페이지가 다시 본다.
+
+        그래서 coverage가 사라져도(위치 비활성화 등) cursor 페이지는 판정 수명(최대 60초) 동안
+        ``ok``를 낼 수 있다(삭제 변경 번호가 바뀌는 head·세대·plan 삭제는 다음 페이지에서 바로
+        반영). 공유는 승인 선택 캐시 경로(``source_inventory``, ``selection_deadline``이 있을
+        때)에서만 하고, 판정 캐시는 current와 같은 LRU라 밀려나면 다시 계산한다.
         """
         cache = self._state_proof_cache()
         token = started = None

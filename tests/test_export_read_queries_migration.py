@@ -101,7 +101,7 @@ def test_migration_roundtrips_and_keeps_the_create_all_index(repository) -> None
     assert indexes == {NEW: (created, True)} and compression == "l"
     _run(repository, "downgrade")
     indexes, compression = _state(repository.engine)
-    assert set(indexes) == {OLD} and indexes[OLD][1] and compression == "p"
+    assert set(indexes) == {OLD} and indexes[OLD][1] and compression == ""  # 0056 전과 같다
     _run(repository, "upgrade")
     indexes, compression = _state(repository.engine)
     assert set(indexes) == {NEW} and indexes[NEW][1] and compression == "l"
@@ -299,3 +299,51 @@ def test_publish_fresh_walks_runs_newest_first_and_advances_after_a_full_page(
     assert pages == [expected_newer, expected_older]
     assert len(statements) == 3
     assert progress.processed == 13 and not progress.has_more
+
+
+def test_compression_lock_wait_is_short_and_retried(repository, monkeypatch) -> None:
+    """``SET COMPRESSION``은 한 번 1.5초만 기다리고(그동안 artifact 읽기가 줄 선다) 다시
+    시도한다."""
+    import threading
+    import time
+
+    module = _migration()
+    assert module.BRIEF_LOCK_TIMEOUT_MS <= 2000 and module.BRIEF_LOCK_ATTEMPTS >= 2
+    monkeypatch.setattr(module, "BRIEF_LOCK_PAUSE_SECONDS", 0.2)
+    held, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with repository.engine.begin() as connection:
+            connection.execute(text("LOCK TABLE weather_export_artifacts IN ACCESS SHARE MODE"))
+            held.set()
+            release.wait(10)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    held.wait(5)
+    threading.Timer(2.0, release.set).start()  # 첫 시도(1.5초)는 실패, 다음 시도에서 잡는다.
+    started = time.monotonic()
+    try:
+        with (
+            repository.engine.connect() as connection,
+            Operations.context(MigrationContext.configure(connection)),
+        ):
+            module.upgrade()
+            connection.commit()
+    finally:
+        release.set()
+        holder.join()
+    assert time.monotonic() - started >= 1.5
+    assert _state(repository.engine)[1] == "l"
+
+
+def test_binary_result_hook_is_registered_once_per_dialect(repository) -> None:
+    from kortravelweather.export_database_artifacts import install_binary_results
+
+    DatabaseExportArtifactStore(repository)
+    listeners = len(repository.engine.dialect.dispatch.do_execute)
+    option_engine = repository.engine.execution_options(isolation_level="REPEATABLE READ")
+    install_binary_results(option_engine)  # 같은 dialect — 다시 걸지 않는다.
+    install_binary_results(repository.engine)
+    DatabaseExportArtifactStore(repository)
+    assert len(repository.engine.dialect.dispatch.do_execute) == listeners

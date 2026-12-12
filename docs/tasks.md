@@ -2,9 +2,9 @@
 
 - `W-EXPORT-READ-QUERIES-DEPLOY-20261212`: 이미지 배포 + one-shot migrate 0056(fresh 후보 색인 `CONCURRENTLY` 교체 +
   artifact payload `SET COMPRESSION lz4`). 색인은 쓰기를 막지 않지만 `SET COMPRESSION`은 `weather_export_artifacts`의
-  ACCESS EXCLUSIVE를 최대 5초 기다려 잡는다(catalog만 바꿔 잡은 뒤에는 즉시 끝난다). 그 대기 동안 artifact 읽기·쓰기(export
-  페이지·publisher·GC)가 그 뒤에 줄 서므로 **조용한 창**(사전 구성·W5 순회·publisher tick이 몰리지 않는 때)에 돌린다. 5초 안에
-  못 잡으면 이 revision만 실패하고 다시 migrate한다(멱등). 0052~0055와 같은 창이어도 되고 따로여도 된다. 배포 뒤 `pg_stat_statements`로 다시 잰다(기준 2026-11-17~12-11): 일별 요약 scope 상태
+  ACCESS EXCLUSIVE를 잡는다(한 번 1.5초 대기, 못 잡으면 2초 쉬고 다시, 5번까지 — 잡은 뒤에는 catalog만 바꿔 즉시 끝난다).
+  대기마다 artifact 읽기·쓰기(export 페이지·publisher·GC)가 그 뒤에 줄 서 최대 1.5초씩 멈출 수 있으므로 **조용한 창**(사전
+  구성·W5 순회·publisher tick이 몰리지 않는 때)에 돌린다. 다섯 번 모두 못 잡으면 이 revision만 실패하고 다시 migrate한다(멱등). 0052~0055와 같은 창이어도 되고 따로여도 된다. 배포 뒤 `pg_stat_statements`로 다시 잰다(기준 2026-11-17~12-11): 일별 요약 scope 상태
   join(31,687번 × 907 ms)·coverage(24,333번 × 267 ms) 호출 수, fresh 후보(26,396번 × 937 ms), artifact payload 묶음
   읽기(321,824번 × 66.5 ms)·단건(1,965,646번 × 6.4 ms)·INSERT(313,253번 × 41.9 ms). `pg_column_compression(payload)`의
   lz4 비율이 1주 안에 대부분이 되는지.

@@ -18,15 +18,19 @@ TOAST 값마다 압축 방식이 기록되어 두 방식이 섞여도 그대로 
 않는다). 빌드는 시작 전에 열린 transaction을 기다리고 그 대기가 ``lock_timeout``을 받으므로
 300초까지 둔다(0048과 같다). 새 색인이 먼저 생기고 옛 색인을 지우므로 그 사이에도 fresh 조회는
 색인을 쓴다. 중간에 끊긴 빌드가 남긴 INVALID 새 색인은 지우고 다시 짓는다(멱등).
-``SET COMPRESSION``은 catalog만 바꾸지만 표 ACCESS EXCLUSIVE를 잡는다 — 그 대기(최대 5초) 동안
-artifact 읽기·쓰기가 뒤에 줄 서므로 조용한 창에서 돌린다. 5초를 넘으면 이 revision만 실패하고 다시
-migrate한다. 모두 autocommit이라 압축만 바뀌고 색인 빌드가 끊겨도
+``SET COMPRESSION``은 catalog만 바꾸지만 표 ACCESS EXCLUSIVE를 잡는다 — 그 대기(한 번 최대 1.5초,
+못 잡으면 2초 쉬고 다시, 5번까지) 동안 artifact 읽기·쓰기(export 페이지·publisher·GC)가 뒤에 줄 서
+최대 1.5초씩 멈출 수 있으므로 조용한 창에서 돌린다. 다섯 번 모두 못 잡으면 이 revision만 실패하고
+다시 migrate한다. 모두 autocommit이라 압축만 바뀌고 색인 빌드가 끊겨도
 다시 돌리면 이어진다(멱등).
 
-downgrade는 옛 색인을 다시 짓고 새 색인을 지우며 압축을 pglz로 되돌린다(행은 다시 쓰지 않는다).
+downgrade는 옛 색인을 다시 짓고 새 색인을 지우며 압축을 열 기본값(``DEFAULT``, 0056 전과 같이 명시
+없음)으로 되돌린다(행은 다시 쓰지 않는다).
 """
 
 from __future__ import annotations
+
+import time
 
 import sqlalchemy as sa
 
@@ -44,8 +48,11 @@ PREDICATE = "status = 'preparing' AND published_at IS NULL AND plan_closed_at IS
 NEW_INDEX = "ix_weather_export_attempts_fresh_keys"
 OLD_INDEX = "ix_weather_export_attempts_fresh"
 CONCURRENT_LOCK_TIMEOUT_MS = 300_000
-#: ``SET COMPRESSION``의 lock 대기 상한(ms). migration 연결 기본값과 같다.
-BRIEF_LOCK_TIMEOUT_MS = 5_000
+#: ``SET COMPRESSION``의 lock 대기 상한(ms)과 재시도. 기다리는 동안 그 뒤의 artifact 읽기·쓰기가
+#: 줄 서므로 한 번은 짧게 기다리고, 못 잡으면 쉬었다가 다시 시도한다.
+BRIEF_LOCK_TIMEOUT_MS = 1_500
+BRIEF_LOCK_ATTEMPTS = 5
+BRIEF_LOCK_PAUSE_SECONDS = 2.0
 
 
 def _valid(bind, name: str) -> bool | None:
@@ -70,8 +77,22 @@ def _rebuild(bind, name: str, columns: str) -> None:
         raise RuntimeError(f"{name}이 valid/ready 상태가 아닙니다.")
 
 
+def _set_compression(bind, compression: str) -> None:
+    for attempt in range(BRIEF_LOCK_ATTEMPTS):
+        try:
+            bind.execute(sa.text(
+                f"ALTER TABLE {ARTIFACTS} ALTER COLUMN payload SET COMPRESSION {compression}"
+            ))
+            return
+        except sa.exc.OperationalError as exc:
+            # 55P03 lock_not_available만 다시 시도한다(autocommit이라 실패한 문장만 되돌아간다).
+            if getattr(exc.orig, "sqlstate", None) != "55P03" or attempt + 1 == BRIEF_LOCK_ATTEMPTS:
+                raise
+            time.sleep(BRIEF_LOCK_PAUSE_SECONDS)
+
+
 def _apply(*, compression: str, build: str, columns: str, drop: str) -> None:
-    """모두 autocommit: 압축 방식(짧은 ACCESS EXCLUSIVE, lock 대기 5초) → 색인 교체."""
+    """모두 autocommit: 압축 방식(짧은 ACCESS EXCLUSIVE, 1.5초 대기 × 재시도) → 색인 교체."""
     with op.get_context().autocommit_block():
         bind = op.get_bind()
         previous = bind.execute(sa.text(
@@ -80,9 +101,7 @@ def _apply(*, compression: str, build: str, columns: str, drop: str) -> None:
         bind.execute(sa.text("SET statement_timeout = 0"))
         try:
             bind.execute(sa.text(f"SET lock_timeout = '{BRIEF_LOCK_TIMEOUT_MS}ms'"))
-            bind.execute(sa.text(
-                f"ALTER TABLE {ARTIFACTS} ALTER COLUMN payload SET COMPRESSION {compression}"
-            ))
+            _set_compression(bind, compression)
             bind.execute(sa.text(f"SET lock_timeout = '{CONCURRENT_LOCK_TIMEOUT_MS}ms'"))
             _rebuild(bind, build, columns)
             bind.execute(sa.text(f"DROP INDEX CONCURRENTLY IF EXISTS {drop}"))
@@ -97,4 +116,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    _apply(compression="pglz", build=OLD_INDEX, columns="run_id", drop=NEW_INDEX)
+    # 0056 전의 열 설정은 명시 방식 없음(``attcompression`` '',
+    # ``default_toast_compression``을 따름)이다.
+    _apply(compression="default", build=OLD_INDEX, columns="run_id", drop=NEW_INDEX)

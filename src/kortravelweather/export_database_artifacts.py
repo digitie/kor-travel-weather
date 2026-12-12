@@ -65,19 +65,23 @@ BINARY_RESULTS_OPTION = "weather_binary_results"
 
 
 def install_binary_results(engine):
-    """``BINARY_RESULTS_OPTION``을 단 문장만 psycopg binary 결과로 실행한다(engine마다 한 번).
+    """``BINARY_RESULTS_OPTION``을 단 문장만 psycopg binary 결과로 실행한다(dialect마다 한 번).
 
     text 형식의 bytea는 서버가 hex 문자열(원문의 2배)로 바꿔 보내고 client가 되돌린다. payload
     읽기는 한 번에 수 MB라(운영 평균 artifact 약 67만 B) 그 변환·전송이 문장 시간의 대부분이었다
     (운영 표본 21개 읽기 로컬 p50 523 → 237 ms). ``do_execute`` 안에서 바꾸므로 cursor 실행 event
     (요청 취소·공개 읽기 마감·SQL 단계 관측)는 다른 문장과 똑같이 돈다.
     """
-    if engine.dialect.name != "postgresql" or engine.dialect.driver != "psycopg":
+    dialect = engine.dialect
+    if dialect.name != "postgresql" or dialect.driver != "psycopg":
         return
+    # ``do_execute``는 dialect event라 engine에 걸어도 그 dialect에 붙는다.
+    # ``execution_options()``가 만든 OptionEngine은 원 engine과 dialect를 같이 쓰므로 표시도
+    # dialect에 둬 두 번 걸지 않는다.
     with _cache_registry_lock:
-        if getattr(engine, "_weather_binary_results", False):
+        if getattr(dialect, "_weather_binary_results", False):
             return
-        engine._weather_binary_results = True
+        dialect._weather_binary_results = True
 
     @event.listens_for(engine, "do_execute")
     def execute(cursor, statement, parameters, context):

@@ -365,6 +365,12 @@ header를 반환한다. source failure나 stale threshold 경과는 health valid
 > roster(운영 2,430 scope)를 다시 판정해 상세 상태 writer의 W5 순회 한 번(2,000항목 페이지 약 50개)이
 > 같은 판정을 50번 했다(2026-11-17~12-11 odroid: scope 상태 join 31,687번 × 평균 907 ms, coverage 조회
 > 24,333번 × 267 ms). 응답 header `x-export-status-proof`가 `computed`·`reused`를 알린다.
+> 지연의 실제 모양: coverage가 사라져도(위치 비활성화, 요약 coverage 행 삭제, 승인 세대 교체·실패) 이어지는
+> cursor 페이지는 판정 수명(최대 60초) 동안 `ok`와 이전 `source_collected_at`을 낼 수 있다. head·세대·plan
+> **삭제**만 삭제 변경 번호를 바꿔 다음 페이지에서 바로 다시 계산된다. 공유는 승인 선택 캐시를 쓰는 경로
+> (`source_inventory` + 앱 공용 selection cache + page liveness, 판정 수명이 `selection_deadline`에 묶임)에서만
+> 일어나고 그 밖(선택 없는 기본 집합)은 예전처럼 페이지마다 계산한다. 판정 캐시는 current와 같은 LRU(64개)를
+> 나눠 쓴다 — 밀려나면 다음 페이지가 다시 계산할 뿐이다.
 
 > **예보 첫 페이지의 완성 페이지 재사용(2026-11-24, 호출 검토 A5).** 예보 첫 페이지는
 > `If-None-Match`가 없어도 앱의 완성 페이지 캐시(완성 뒤 최대60초, target·snapshot 경계 이내)를
