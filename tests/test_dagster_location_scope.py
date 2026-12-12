@@ -48,6 +48,9 @@ def _scope_location() -> str:
 def _code_server_module() -> str:
     compose = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))
     command = compose["services"]["dagster-code-server"]["command"]
+    # H1: Common heartbeat 래퍼(`... heartbeat run ... --`) 뒤가 code server 명령행이다.
+    if "--" in command:
+        command = command[command.index("--") + 1 :]
     return command[command.index("-m") + 1]
 
 
