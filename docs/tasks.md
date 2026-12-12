@@ -5,6 +5,7 @@
   `CONFIRMED_TERMINAL` 없이 공개되는지, 24시간 뒤 `weather_export_approved_locations`의 단기예보 만료 위치(기준
   2026-12-12 12시Z 288곳·220격자)가 (59,125) 같은 반복 실패 격자 몇 곳으로 줄었는지. 순환 slot 위상이 바뀌어 배포 직후
   한 번 구간이 건너뛸 수 있다(12시간 안에 회복).
+- [ ] `W-KMA-GRID-PARTIAL-HANDOFF-20261212`(Codex 인계): PR #359 CI `python` 확인(로컬 전체 pytest 미완) → 적대적 리뷰 → 병합 → 배포. 확인 SQL·기준 수치는 PR 본문 "Codex 인계 가이드".
 - [ ] `W-KMA-FLAKY-GRID-20261212`(관찰): 격자 (59,125)(`krforest-dust-0051`)가 단기예보에서 KMA NO_DATA를 자주 받는다
   (12-04 이후 방문 14번 중 10번). 앱 재시도는 두지 않는 정책이다. 계속되면 KMA 문의나 라이브러리 차원의 NO_DATA 재시도
   (python-kma-api, ADR-004)를 검토한다.
