@@ -121,7 +121,7 @@ class WeatherDagsterGraphQL:
         if len(runs) != 1 or runs[0].get("runId") != run_id:
             # Discard unowned logs before Common can emit them. A deleted open run should
             # not prevent unrelated runs from progressing in the same polling cycle.
-            self._details[run_id] = RunDetail({})
+            self._details.pop(run_id, None)
             return {
                 "logsForRun": {
                     "__typename": "EventConnection",

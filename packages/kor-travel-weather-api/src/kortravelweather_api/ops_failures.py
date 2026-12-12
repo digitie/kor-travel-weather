@@ -226,6 +226,7 @@ async def _record_failure(
     due = (
         state == "open"
         and not muted
+        and not already_recovered
         and not signature.startswith("CANCELED:manual:")
         and at >= now - _ALERT_COALESCE
         and (
@@ -293,7 +294,7 @@ async def _resolve(conn: AsyncConnection, run: BridgeRun, ended: datetime) -> No
         await conn.execute(
             text("""
             UPDATE ops_console.ops_alert_delivery SET status = 'suppressed'
-            WHERE signature = :signature AND status IN ('pending', 'failed')
+            WHERE signature = :signature AND status = 'pending' AND attempts = 0
         """),
             {"signature": signature},
         )

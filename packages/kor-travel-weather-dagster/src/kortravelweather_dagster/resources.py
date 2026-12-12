@@ -103,7 +103,7 @@ class WeatherRepositoryResource(ConfigurableResource):
         self, context: InitResourceContext
     ) -> Generator[WeatherRepositoryResource, None, None]:
         settings = self._settings()
-        run = context.dagster_run
+        run = context.run
         if run is None:
             yield self
             return
