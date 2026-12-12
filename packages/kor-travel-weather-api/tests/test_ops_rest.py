@@ -224,7 +224,9 @@ def test_dagster_actions_never_treat_mutation_denial_as_accepted(ops_client):
     assert response.status_code == 422 and response.json()["result"] == "rejected"
 
 
-def test_lost_launch_recovers_without_duplicate_and_replay_preserves_status(ops_client):
+def test_lost_launch_status_finalizes_without_duplicate_and_replay_preserves_status(
+    ops_client, repository,
+):
     client, calls, _, _, _, state = ops_client
     key = str(uuid4())
     state["unknown_launch"] = True
@@ -233,9 +235,14 @@ def test_lost_launch_recovers_without_duplicate_and_replay_preserves_status(ops_
     assert first.status_code == 202 and first.json()["data"]["result"] == "unknown", first.text
     read = client.get(f"{PREFIX}/actions/{key}", headers=AUTH)
     assert read.json()["data"]["result"] == "accepted"
-    denied = client.post(f"{PREFIX}/actions/{key}/recover", headers=AUTH)
-    assert denied.status_code == 422 and denied.json()["code"] == "REASON_REQUIRED"
-    resolved = client.post(f"{PREFIX}/actions/{key}/recover", headers=AUTH, json=body)
+    with repository.engine.connect() as connection:
+        audit = connection.execute(
+            text("SELECT result, attempt, resolved_by, resolved_request_id "
+                 "FROM ops_console.ops_action WHERE action_id = CAST(:key AS uuid)"),
+            {"key": key},
+        ).one()
+    assert audit == ("accepted", 1, "requery", read.headers["X-Request-ID"])
+    resolved = client.post(f"{PREFIX}/actions/{key}/recover", headers=AUTH)
     assert resolved.status_code == 202 and resolved.json()["data"]["result"] == "accepted"
     assert sum(op == "KtOpsWeatherLaunch" for op, _ in calls) == 1
     replay = _action(client, "job.launch", "job", f"{LOCATION}:{_JOB}", key=key, **body)

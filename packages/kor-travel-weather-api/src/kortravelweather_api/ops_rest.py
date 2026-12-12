@@ -14,7 +14,7 @@ import httpx
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from kortravelcommon.ops.cursor import CursorCodec
 from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
-from kortravelcommon.ops.models import Envelope
+from kortravelcommon.ops.models import OpsEnvelope
 from kortravelcommon.ops.redaction import redact_text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -234,7 +234,7 @@ def _missing_catalog(query: ReadQuery) -> OpsHttpError:
 
 
 def install_catalog(router: APIRouter, ops: WeatherOpsRest) -> None:
-    @router.get("/overview", response_model=Envelope[OpsOverview])
+    @router.get("/overview", response_model=OpsEnvelope[OpsOverview])
     async def overview(request: Request) -> dict[str, Any]:
         query = ops.query(request)
         async with query.snapshot(ops.engine) as conn:
@@ -290,7 +290,7 @@ def install_catalog(router: APIRouter, ops: WeatherOpsRest) -> None:
             )
         )
 
-    @router.get("/dagster/catalog", response_model=Envelope[OpsCatalog])
+    @router.get("/dagster/catalog", response_model=OpsEnvelope[OpsCatalog])
     async def catalog(request: Request) -> dict[str, Any]:
         query = ops.query(request)
         await ops.watermark(query)
@@ -319,7 +319,7 @@ def install_catalog(router: APIRouter, ops: WeatherOpsRest) -> None:
             )
         )
 
-    @router.get("/dagster/jobs/{job_key}", response_model=Envelope[OpsJobDetail])
+    @router.get("/dagster/jobs/{job_key}", response_model=OpsEnvelope[OpsJobDetail])
     async def job_detail(request: Request, job_key: str) -> dict[str, Any]:
         query = ops.query(request)
         name = _job_filter(job_key)
@@ -357,14 +357,14 @@ def install_catalog(router: APIRouter, ops: WeatherOpsRest) -> None:
             )
         )
 
-    @router.get("/dagster/schedules", response_model=Envelope[OpsSchedules])
+    @router.get("/dagster/schedules", response_model=OpsEnvelope[OpsSchedules])
     async def schedules(request: Request) -> dict[str, Any]:
         query = ops.query(request)
         await ops.watermark(query)
         _, repo = await ops.catalog(query)
         return query.response(OpsSchedules(items=schedule_items(repo or {})))
 
-    @router.get("/datasets", response_model=Envelope[OpsDatasets])
+    @router.get("/datasets", response_model=OpsEnvelope[OpsDatasets])
     async def dataset_list(request: Request) -> dict[str, Any]:
         query = ops.query(request)
         async with query.snapshot(ops.engine) as conn:
@@ -381,7 +381,7 @@ def _time_filter(value: datetime | None) -> float | None:
 
 
 def install_runs(router: APIRouter, ops: WeatherOpsRest) -> None:
-    @router.get("/dagster/runs", response_model=Envelope[OpsRuns])
+    @router.get("/dagster/runs", response_model=OpsEnvelope[OpsRuns])
     async def runs(
         request: Request,
         job_key: str | None = None,
@@ -464,7 +464,7 @@ def install_runs(router: APIRouter, ops: WeatherOpsRest) -> None:
         query.page("runs", filters, page_size, next_key)
         return query.response(OpsRuns(items=[run_item(row) for row in records]))
 
-    @router.get("/dagster/runs/{run_id}", response_model=Envelope[OpsRunDetail])
+    @router.get("/dagster/runs/{run_id}", response_model=OpsEnvelope[OpsRunDetail])
     async def detail(request: Request, run_id: str) -> dict[str, Any]:
         query = ops.query(request)
         async with query.snapshot(ops.engine) as conn:
@@ -531,7 +531,7 @@ def install_runs(router: APIRouter, ops: WeatherOpsRest) -> None:
             )
         )
 
-    @router.get("/dagster/runs/{run_id}/events", response_model=Envelope[OpsRunEvents])
+    @router.get("/dagster/runs/{run_id}/events", response_model=OpsEnvelope[OpsRunEvents])
     async def events(
         request: Request,
         run_id: str,
@@ -608,7 +608,7 @@ def install_runs(router: APIRouter, ops: WeatherOpsRest) -> None:
 
 
 def install_failures(router: APIRouter, ops: WeatherOpsRest) -> None:
-    @router.get("/failures", response_model=Envelope[OpsFailures])
+    @router.get("/failures", response_model=OpsEnvelope[OpsFailures])
     async def failures(
         request: Request,
         include_canceled: bool = False,
@@ -647,7 +647,7 @@ def install_failures(router: APIRouter, ops: WeatherOpsRest) -> None:
         )
         return query.response(OpsFailures(items=[failure_item(row) for row in results[:page_size]]))
 
-    @router.get("/failures/{signature}", response_model=Envelope[OpsFailureDetail])
+    @router.get("/failures/{signature}", response_model=OpsEnvelope[OpsFailureDetail])
     async def failure_detail(request: Request, signature: str) -> dict[str, Any]:
         query = ops.query(request)
         async with query.snapshot(ops.engine) as conn:

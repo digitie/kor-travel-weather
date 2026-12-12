@@ -2,17 +2,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import hmac
-import logging
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from time import monotonic
-from typing import TYPE_CHECKING, Any
-from weakref import WeakKeyDictionary
+from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
-from kortravelcommon.ops.events import read_watermark
 from kortravelcommon.ops.live import (
     DEFAULT_TOPICS,
     LiveHub,
@@ -21,9 +17,8 @@ from kortravelcommon.ops.live import (
     app_topic,
     build_live_router,
 )
-from kortravelcommon.ops.models import Capabilities, Envelope, OpsMeta, OpsProblem
+from kortravelcommon.ops.models import OpsCapabilities, OpsEnvelope, OpsMeta, OpsProblem
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from kortravelweather.ops_console import OPS_CONSOLE_SCHEMA, SYNC_CONSOLE_TOPIC
@@ -34,7 +29,6 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
     from fastapi import FastAPI
-    from kortravelcommon.ops.live import _Connection
 
     from kortravelweather.settings import WeatherSettings
 
@@ -42,8 +36,6 @@ OPS_PREFIX = "/v1/ops"
 ADMIN_ACTOR = "weather-admin"
 ADMIN_OPS_SCOPES = frozenset({"ops:read", "ops:logs"})
 _BRIDGE_TOPICS = {"dagster.run", "dagster.step", "failure.signature"}
-_LEDGER_WATCH_SECONDS = 5.0
-_LOGGER = logging.getLogger(__name__)
 
 
 class OpsHttpError(Exception):
@@ -80,57 +72,12 @@ def ops_problem(request: Request, exc: OpsHttpError) -> JSONResponse:
 
 
 class WeatherLiveHub(LiveHub):
-    # Common dev8 does not track ledger generations after hello. Remember the generation
-    # sent to each connection, including during the first watcher interval.
-    _hello_ledgers: WeakKeyDictionary[_Connection, str]
-
-    async def _hello(self, conn: _Connection) -> dict[str, Any]:
-        hello = await super()._hello(conn)
-        ledger_id = str(hello["ledger_id"])
-        self._hello_ledgers[conn] = ledger_id
-        # A connection arriving before the watcher runs must not attach to an old tailer.
-        self._close_replaced_ledger(ledger_id)
-        return hello
-
-    def _close_replaced_ledger(self, ledger_id: str) -> None:
-        clients = tuple(self.connections)
-        if any(
-            conn in self._hello_ledgers and self._hello_ledgers[conn] != ledger_id
-            for conn in clients
-        ):
-            # End every active subscription so the shared tailer starts from the new ledger.
-            for conn in clients:
-                conn.close(4000, "ledger_changed")
-
-    async def _watch_ledger(self) -> None:
-        while True:
-            await asyncio.sleep(_LEDGER_WATCH_SECONDS)
-            if not self.connections:
-                continue
-            try:
-                async with self.engine.connect() as db:
-                    _, current = await read_watermark(db, self.schema)
-            except (SQLAlchemyError, LookupError):
-                _LOGGER.warning("weather ops live ledger check failed")
-                continue
-            self._close_replaced_ledger(current)
-
     @asynccontextmanager
     async def lifespan(self) -> AsyncIterator[None]:
-        self._hello_ledgers = WeakKeyDictionary()
-        watch = (
-            asyncio.create_task(self._watch_ledger(), name="weather-ops-ledger-watch")
-            if self.allowed_origins
-            else None
-        )
         try:
             yield
         finally:
             try:
-                if watch is not None:
-                    watch.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await watch
                 await self.shutdown()
             finally:
                 await self.engine.dispose()
@@ -215,15 +162,15 @@ def install_ops_live(
 
     @router.get(
         "/capabilities",
-        response_model=Envelope[Capabilities],
+        response_model=OpsEnvelope[OpsCapabilities],
         responses={403: {"model": OpsProblem}},
         dependencies=[Depends(require_ops_admin)],
     )
-    async def capabilities(request: Request, response: Response) -> Envelope[Capabilities]:
+    async def capabilities(request: Request, response: Response) -> OpsEnvelope[OpsCapabilities]:
         start = monotonic()
         response.headers["Cache-Control"] = "no-store"
-        return Envelope[Capabilities](
-            data=Capabilities(
+        return OpsEnvelope[OpsCapabilities](
+            data=OpsCapabilities(
                 capabilities=[*rest_capabilities, *(["live"] if enabled else [])],
                 topics=list(hub.topics) if enabled else [],
                 actions=list(actions),

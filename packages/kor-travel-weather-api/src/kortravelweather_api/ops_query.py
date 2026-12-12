@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from kortravelcommon.ops.cursor import CursorCodec, CursorTampered, query_fingerprint
 from kortravelcommon.ops.events import read_live_cursor, read_watermark
-from kortravelcommon.ops.models import OpsMeta, PageMeta, SourceStatus, to_kst_iso
+from kortravelcommon.ops.models import OpsMeta, OpsPageMeta, OpsSourceStatus, to_kst_iso
 from kortravelcommon.ops.redaction import redact_url
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -69,8 +69,8 @@ def iso(value: Any) -> str | None:
     return to_kst_iso(parsed) if parsed else None
 
 
-def source(name: str, reason: str | None = None) -> SourceStatus:
-    return SourceStatus(
+def source(name: str, reason: str | None = None) -> OpsSourceStatus:
+    return OpsSourceStatus(
         name=name,
         status="unavailable" if reason else "ok",
         reason=reason,
@@ -124,7 +124,7 @@ class ReadQuery:
                 key=key,
             )
         )
-        self.meta.page = PageMeta(page_size=size, next_cursor=cursor)
+        self.meta.page = OpsPageMeta(page_size=size, next_cursor=cursor)
 
     def response(self, data: Any) -> dict[str, Any]:
         self.meta.duration_ms = int((monotonic() - self.started) * 1000)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from kortravelcommon.ops.models import AllowedAction, Instant
+from kortravelcommon.ops.models import Instant, OpsAllowedAction
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -38,7 +38,7 @@ class OpsCatalogJob(_Model):
     next_run_at: Instant | None = None
     schedule_names: list[str]
     open_signatures: int
-    allowed_actions: list[AllowedAction] = Field(default_factory=list)
+    allowed_actions: list[OpsAllowedAction] = Field(default_factory=list)
 
 
 class OpsCatalogLocation(_Model):
@@ -85,7 +85,7 @@ class OpsRunDetail(_Model):
         default=None, description="가린 대표 message(ops:logs scope일 때만)"
     )
     same_signature_count_30d: int | None = None
-    allowed_actions: list[AllowedAction]
+    allowed_actions: list[OpsAllowedAction]
     weather_sync_runs: list[dict[str, Any]] = Field(default_factory=list)
     failure: dict[str, Any] | None = None
     dagster_run_url: str | None = None
@@ -116,7 +116,7 @@ class OpsSchedule(_Model):
     flags: dict[str, bool]
     last_tick: dict[str, Any] | None = None
     next_tick_at: Instant | None = None
-    allowed_actions: list[AllowedAction]
+    allowed_actions: list[OpsAllowedAction]
 
 
 class OpsSchedules(_Model):
@@ -140,7 +140,7 @@ class OpsFailureSignature(_Model):
     ack: dict[str, Any] | None = None
     mute_until: Instant | None = None
     delivery: dict[str, Any] | None = None
-    allowed_actions: list[AllowedAction]
+    allowed_actions: list[OpsAllowedAction]
 
 
 class OpsFailures(_Model):
@@ -166,7 +166,7 @@ class OpsDataset(_Model):
     policy: dict[str, Any]
     actual: dict[str, Any]
     consecutive_failures: int = 0
-    allowed_actions: list[AllowedAction] = Field(default_factory=list)
+    allowed_actions: list[OpsAllowedAction] = Field(default_factory=list)
 
 
 class OpsDatasets(_Model):

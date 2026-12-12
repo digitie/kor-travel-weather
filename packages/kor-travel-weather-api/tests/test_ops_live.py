@@ -12,7 +12,6 @@ import pytest
 from fastapi.testclient import TestClient
 from kortravelcommon.ops.live import LIVE_SUBPROTOCOL
 from kortravelcommon.ops.ticket import issue_ticket
-from kortravelweather_api import ops_live
 from kortravelweather_api.app import create_app
 from kortravelweather_api.ops_actions import ACTION_SPECS
 from kortravelweather_api.ops_rest import CAPABILITIES
@@ -227,45 +226,25 @@ def test_telemetry_commit_stream_reconnect_then_poll(live_settings, repository: 
         assert int(payload["delivered_through"]["logs"]) >= int(event["seq"])
 
 
-def test_restore_closes_connection_and_next_hello_has_new_ledger(
-    live_settings, repository, monkeypatch
+def test_restore_closes_subscribed_connections_and_reconnect_uses_new_ledger(
+    live_settings, repository,
 ) -> None:
-    monkeypatch.setattr(ops_live, "_LEDGER_WATCH_SECONDS", 0.15)
     with TestClient(create_app(live_settings, repository)) as client:
         with _connect(client, _ticket()) as ws:
             previous = ws.receive_json()["ledger_id"]
+            since = _cursor(repository)
+            ws.send_json({"type": "subscribe", "id": "tail", "subs": _subscribe(since)})
+            assert ws.receive_json()["type"] == "subscribed"
             assert reset_ops_console_after_restore(repository.engine)
-            assert ws.receive_json() == {
-                "type": "bye", "code": 4000, "reason": "ledger_changed",
-            }
+            bye = ws.receive_json()
+            assert (bye["type"], bye["code"], bye["reason"]) == ("bye", 1012, "ledger_reset")
+            assert 0 <= bye["reconnect_after_ms"] <= 5000
             with pytest.raises(WebSocketDisconnect) as changed:
                 ws.receive_json()
-            assert changed.value.code == 4000
-        with _connect(client, _ticket()) as ws:
-            assert ws.receive_json()["ledger_id"] != previous
-
-
-def test_new_connection_after_restore_cannot_reuse_stale_tailer(
-    live_settings, repository, monkeypatch
-) -> None:
-    monkeypatch.setattr(ops_live, "_LEDGER_WATCH_SECONDS", 60.0)
-    with (
-        TestClient(create_app(live_settings, repository)) as client,
-        _connect(client, _ticket()) as old,
-    ):
-        hello = old.receive_json()
-        since = _cursor(repository)
-        old.send_json({"type": "subscribe", "id": "tail", "subs": _subscribe(since)})
-        assert old.receive_json()["type"] == "subscribed"
-        assert reset_ops_console_after_restore(repository.engine)
-        with _connect(client, _ticket()) as joining:
-            assert joining.receive_json()["ledger_id"] != hello["ledger_id"]
-            for ws in (old, joining):
-                assert ws.receive_json()["reason"] == "ledger_changed"
-                with pytest.raises(WebSocketDisconnect) as closed:
-                    ws.receive_json()
-                assert closed.value.code == 4000
+            assert changed.value.code == 1012
         with _connect(client, _ticket()) as fresh:
-            assert fresh.receive_json()["ledger_id"] != hello["ledger_id"]
-            fresh.send_json({"type": "subscribe", "id": "tail", "subs": _subscribe(since)})
+            assert fresh.receive_json()["ledger_id"] != previous
+            fresh.send_json({
+                "type": "subscribe", "id": "tail", "subs": _subscribe(_cursor(repository)),
+            })
             assert fresh.receive_json()["type"] == "subscribed"
