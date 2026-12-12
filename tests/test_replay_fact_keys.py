@@ -88,7 +88,7 @@ def test_mixed_clock_probe_shape_joins_source_clock_pairs_and_bounds_partitions(
 def test_probe_queries_ask_once_per_source_clock_and_stay_bounded():
     clock = datetime(2026, 10, 16, tzinfo=UTC)
     seed = resolved("seed", clock)
-    # fact 1,001개가 원천 3개 x clock 3개 = 쌍 9개다: 문장 하나.
+    # fact 1,001개가 원천 3개 x clock 3개 = 쌍 9개다. 요청 id는 문장마다 1,000개 이하라 둘로 나뉜다.
     facts = [
         replace(
             seed, value_id=f"value-{i}", source_key=f"source-{i % 3}",
@@ -100,12 +100,16 @@ def test_probe_queries_ask_once_per_source_clock_and_stay_bounded():
     WeatherRepository._existing_facts_session(
         session, facts + facts[:50] + [replace(seed, value_id="fresh", replayed=False)]
     )
-    query, = compiled(session)
-    # 쌍 9개 + 범위 2개 + 요청 id 목록 하나(중복·새 원천 fact는 빠진다).
-    assert len(query.params) == 9 * 2 + 2 + 1
-    assert len(query.params["value_id_1"]) == 1001
-    assert "WITH fact_source_rows AS MATERIALIZED" in str(query)
-    assert "fact_source_rows.value_id IN " in str(query)
+    queries = compiled(session)
+    assert len(queries) == 2
+    sizes = [len(q.params["value_id_1"]) for q in queries]
+    # 중복·새 원천 fact는 빠지고, 묶음마다 그 묶음 쌍의 id만 묻는다.
+    assert sum(sizes) == 1001 and max(sizes) <= 1000
+    for query in queries:
+        assert "WITH fact_source_rows AS MATERIALIZED" in str(query)
+        assert "fact_source_rows.value_id IN " in str(query)
+    covered = [set(q.params["value_id_1"]) for q in queries]
+    assert not covered[0] & covered[1]
     # 원천이 많으면 쌍 100개씩 나눠 묻고, 묶음은 clock 순이라 범위가 겹치지 않는다.
     many = [
         replace(seed, value_id=f"v-{i}", source_key=f"s-{i}", known_at=clock + timedelta(minutes=i))
@@ -119,6 +123,23 @@ def test_probe_queries_ask_once_per_source_clock_and_stay_bounded():
     assert bounds == sorted(bounds)
     pairs = zip(bounds, bounds[1:], strict=False)
     assert all(upper < next_lower for (_, upper), (next_lower, _) in pairs)
+
+
+def test_one_source_with_more_than_1000_ids_splits_only_its_id_list():
+    """큰 ``upsert_values`` 직접 호출: 쌍 하나의 id가 1,000개를 넘으면 그 쌍만 나눠 묻는다."""
+    clock = datetime(2026, 10, 16, tzinfo=UTC)
+    seed = resolved("seed", clock)
+    big = [replace(seed, value_id=f"big-{i:05d}") for i in range(2500)]
+    small = [replace(seed, value_id=f"small-{i}", source_key="z-other") for i in range(30)]
+    session = CaptureSession()
+    WeatherRepository._existing_facts_session(session, big + small)
+    queries = compiled(session)
+    sizes = [len(q.params["value_id_1"]) for q in queries]
+    assert sizes == [1000, 1000, 530]
+    ids = [set(q.params["value_id_1"]) for q in queries]
+    assert set().union(*ids) == {f.value_id for f in big + small}
+    # 마지막 묶음은 큰 원천의 나머지 500개와 작은 원천 30개를 함께 묻는다(같은 clock).
+    assert all("source_record_key IN" in str(q) for q in queries)
 
 
 def test_nonnullable_clock_keys_cannot_match_or_trigger_a_probe():

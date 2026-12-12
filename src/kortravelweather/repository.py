@@ -16,7 +16,7 @@ import re
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, TypeVar
@@ -2489,30 +2489,27 @@ class WeatherRepository:
             for fact in facts
             if fact.replayed and fact.known_at is not None
         }
-        probes = sorted(
-            {
-                (fact.known_at, fact.source_key)
-                for fact in facts
-                if fact.replayed and fact.known_at is not None
-            }
-        )
+        pair_ids: dict[tuple[datetime, str], set[str]] = {}
+        for fact in facts:
+            if fact.replayed and fact.known_at is not None:
+                pair_ids.setdefault((fact.known_at, fact.source_key), set()).add(fact.value_id)
         found: dict[tuple[str, datetime | None], WeatherValueRow] = {}
-        for offset in range(0, len(probes), _SOURCE_PROBE_CHUNK):
-            batch = probes[offset : offset + _SOURCE_PROBE_CHUNK]
-            lower = batch[0][0]
-            upper = batch[-1][0]
+        for batch, ids in WeatherRepository._source_probe_batches(pair_ids):
+            pairs = sorted(set(batch))
+            lower = pairs[0][0]
+            upper = pairs[-1][0]
             table = WeatherValueRow.__table__
             if lower == upper:
                 candidates = select(table).where(
                     table.c.known_at == lower,
-                    table.c.source_record_key.in_([key for _, key in batch]),
+                    table.c.source_record_key.in_([key for _, key in pairs]),
                 )
             else:
                 requested = values(
                     column("source_record_key", table.c.source_record_key.type),
                     column("known_at", table.c.known_at.type),
                     name="requested_fact_sources",
-                ).data([(key, clock) for clock, key in batch])
+                ).data([(key, clock) for clock, key in pairs])
                 candidates = (
                     select(table)
                     .join(
@@ -2529,15 +2526,36 @@ class WeatherRepository:
                 "MATERIALIZED", dialect="postgresql"
             )
             row = aliased(WeatherValueRow, source_rows)
-            sources = {key for _, key in batch}
-            ids = sorted(
-                {fact.value_id for fact in facts if fact.replayed and fact.source_key in sources}
-            )
             for stored in session.scalars(select(row).where(source_rows.c.value_id.in_(ids))):
                 key = (stored.value_id, _canonical_row_datetime(stored.known_at))
                 if key in wanted:
                     found[key] = stored
         return found
+
+    @staticmethod
+    def _source_probe_batches(
+        pair_ids: Mapping[tuple[datetime, str], set[str]],
+    ) -> Iterator[tuple[list[tuple[datetime, str]], list[str]]]:
+        """``(원천, known_at)`` 쌍을 clock 순으로 묶는다: 묶음마다 쌍 100개·요청 id 1,000개 이하.
+
+        id 상한은 이전 기본키 조회의 1,000개 묶음과 같은 bind 수 경계다(psycopg 한 문장 65,535개).
+        id가 1,000개를 넘는 쌍(큰 ``upsert_values`` 직접 호출)은 그 쌍만 id를 나눠 여러 번 묻는다.
+        """
+        batch: list[tuple[datetime, str]] = []
+        ids: list[str] = []
+        for pair in sorted(pair_ids):
+            pair_list = sorted(pair_ids[pair])
+            for offset in range(0, len(pair_list), _IN_CHUNK):
+                piece = pair_list[offset : offset + _IN_CHUNK]
+                if batch and (
+                    len(batch) >= _SOURCE_PROBE_CHUNK or len(ids) + len(piece) > _IN_CHUNK
+                ):
+                    yield batch, ids
+                    batch, ids = [], []
+                batch.append(pair)
+                ids.extend(piece)
+        if batch:
+            yield batch, ids
 
     def _insert_value_session(
         self,

@@ -89,8 +89,8 @@ def test_new_source_1001_facts_skip_queries_but_replay_is_still_checked(reposito
     assert fresh == []
     with fact_probes(repository) as replay:
         assert repository.ingest_batch(source_records=[record], values=values) == 0
-    # 재수집 확인은 fact 1,000개 단위가 아니라 (원천, known_at) 쌍 단위다: 원천 하나 = 문장 하나.
-    assert len(replay) == 1
+    # 재수집 확인은 (원천, known_at) 쌍 단위, 요청 id는 문장마다 1,000개 이하: 1,001개 = 문장 둘.
+    assert len(replay) == 2
     assert counts(repository) == (1001, 1, 1001)
 
 

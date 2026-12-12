@@ -24,6 +24,9 @@
   쓰기 길(`ingest_batch`, 960 fact chunk, 20회 × 2): 새 원천 231~238 → 205~226 ms, 같은 원천 둘째 위치 282~289 →
   238~264 ms, 전부 재수집 174~188 → 159~167 ms(p50) — 회귀 없음(재수집 묶음은 방금 쓴 warm 행이라 이득이 작다).
   측정: `benchmarks/existing_facts/`, 결과 `benchmarks/results/existing-facts-*.json`.
+- 적대 리뷰 반영(2명, 차단 없음 — 차등 비교 13,744키 불일치 0, 운영 cold EXPLAIN 6~7 ms vs 57 ms): 요청 `value_id` 목록을
+  문장마다 1,000개 이하로 나눈다(큰 `upsert_values` 직접 호출이 psycopg bind 65,535개를 넘지 않게, 이전 기본키 묶음과 같은
+  경계). 묶음은 clock 순 쌍 100개·id 1,000개 이하이고 id는 그 묶음 쌍의 것만, id가 1,000개를 넘는 쌍만 그 쌍을 나눠 묻는다.
 
 ## 2026-12-12 — Dagster 런타임·Prometheus multiprocess를 kortravelcommon(py 0.1.0.dev5)으로
 
