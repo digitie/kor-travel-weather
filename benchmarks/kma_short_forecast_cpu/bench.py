@@ -12,16 +12,23 @@ fetch(SDK 응답 해석·``ForecastItem`` 생성)·stage(``_source_spec``·diges
 사용: ``alembic upgrade head`` 된 빈 DB에서
 ``python bench.py <url> --grids 300 [--profile out.txt]``. ``process_cpu_s``는 모든 thread의 CPU 합이다
 (게시는 ``asyncio.to_thread``에서 돈다). py-spy로 볼 때는 ``--warmup-only``/``--measure-only``로 나눈다.
+
+``user_instructions``는 Linux ``perf_event_open``의 user 공간 명령어 수(run 동안 만든 thread 포함)다.
+공용 개발 머신처럼 다른 부하가 CPU를 나눠 쓰면 CPU 초는 ±20% 흔들리지만 명령어 수는 거의 그대로라
+전/후 비교의 기준으로 쓴다(지원하지 않는 환경이면 null).
 """
 
 from __future__ import annotations
 
 import argparse
 import cProfile
+import ctypes
 import io
 import json
+import os
 import pstats
 import resource
+import struct
 import sys
 import tempfile
 import time
@@ -125,6 +132,36 @@ def _targets(grids: int) -> list[WeatherTarget]:
     return targets
 
 
+class _InstructionCounter:
+    """user 공간 명령어 수(``PERF_COUNT_HW_INSTRUCTIONS``, inherit — 이후 만든 thread 포함)."""
+
+    def __init__(self) -> None:
+        self.fd = -1
+        try:
+            libc = ctypes.CDLL(None, use_errno=True)
+            attr = (ctypes.c_uint64 * 16)()
+            ctypes.memmove(attr, struct.pack("IIQ", 0, 128, 1), 16)  # HARDWARE, size, INSTRUCTIONS
+            # disabled | inherit | exclude_kernel | exclude_hv
+            attr[5] = (1 << 0) | (1 << 1) | (1 << 5) | (1 << 6)
+            nr = {"x86_64": 298, "aarch64": 241}.get(os.uname().machine)
+            if nr is not None:
+                self.fd = libc.syscall(nr, ctypes.byref(attr), 0, -1, -1, 0)
+            self._ioctl = libc.ioctl
+        except (OSError, AttributeError):
+            self.fd = -1
+
+    def start(self) -> None:
+        if self.fd >= 0:
+            self._ioctl(self.fd, 0x2403, 0)  # RESET
+            self._ioctl(self.fd, 0x2400, 0)  # ENABLE
+
+    def stop(self) -> int | None:
+        if self.fd < 0:
+            return None
+        self._ioctl(self.fd, 0x2401, 0)  # DISABLE
+        return struct.unpack("q", os.read(self.fd, 8))[0]
+
+
 def run_once(url: str, targets: list[WeatherTarget], base: datetime, artifact_root: Path) -> dict[str, Any]:
     repository = WeatherRepository(url, export_status_enabled=True)
     db = {"s": 0.0, "n": 0}
@@ -144,7 +181,9 @@ def run_once(url: str, targets: list[WeatherTarget], base: datetime, artifact_ro
         "bench-key", retries=0, max_rps=100_000,
         session=httpx.AsyncClient(transport=httpx.MockTransport(_handler)),
     )
+    counter = _InstructionCounter()
     usage0 = resource.getrusage(resource.RUSAGE_SELF)
+    counter.start()
     cpu0, wall0 = time.process_time(), time.perf_counter()
     result = run_weather_sync(
         repository=repository, client=client, targets=targets,
@@ -152,6 +191,7 @@ def run_once(url: str, targets: list[WeatherTarget], base: datetime, artifact_ro
         export_artifact_root=artifact_root,
     )
     cpu, wall = time.process_time() - cpu0, time.perf_counter() - wall0
+    instructions = counter.stop()
     usage = resource.getrusage(resource.RUSAGE_SELF)
     with repository.engine.connect() as connection:
         attempts = dict(connection.execute(text(
@@ -161,6 +201,7 @@ def run_once(url: str, targets: list[WeatherTarget], base: datetime, artifact_ro
     return {
         "base": base.isoformat(), "status": result.get("status"), "values": result.get("values_published") or result.get("published_values"),
         "wall_s": round(wall, 1), "process_cpu_s": round(cpu, 1),
+        "user_instructions": instructions,
         "user_s": round(usage.ru_utime - usage0.ru_utime, 1), "sys_s": round(usage.ru_stime - usage0.ru_stime, 1),
         "db_s": round(db["s"], 1), "statements": db["n"],
         "fetch_ms": result.get("fetch_ms"), "normalize_ms": result.get("normalize_ms"), "publish_ms": result.get("publish_ms"),

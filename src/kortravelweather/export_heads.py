@@ -214,6 +214,10 @@ _SEMANTIC_VALUE_FIELDS = tuple(
 _SEMANTIC_TIME_FIELDS = frozenset(
     {"issued_at", "valid_at", "valid_from", "valid_until", "observed_at", "target_at"}
 )
+#: (필드, 정규 JSON key 머리) — ``sort_keys``와 같은 순서.
+_SEMANTIC_SORTED_PREFIXES = tuple(
+    (name, _encode_text(name) + ":") for name in sorted(_SEMANTIC_VALUE_FIELDS)
+)
 
 
 @lru_cache(maxsize=4096)
@@ -235,9 +239,14 @@ def _semantic_model_point_digest(point: BaseModel) -> str:
         return semantic_point_digest(point.model_dump(mode="json"))
     fields = point.__dict__
     result: dict[str, Any] = {}
-    for name in _SEMANTIC_VALUE_FIELDS:
+    parts = []
+    flat = True
+    # key 정렬 순서로 돌며 ``_flat_json_text``와 같은 문자열을 바로 잇는다(dict 정렬을 건너뛴다).
+    for name, prefix in _SEMANTIC_SORTED_PREFIXES:
         value = fields[name]
-        if value is not None:
+        if value is None:
+            parts.append(prefix + "null")
+        else:
             if name in _SEMANTIC_TIME_FIELDS:
                 value = _utc_isoformat_instant(value)
             elif name == "value_number":
@@ -246,8 +255,14 @@ def _semantic_model_point_digest(point: BaseModel) -> str:
                 )
             elif isinstance(value, Enum):
                 value = value.value
+            if type(value) is str:
+                parts.append(prefix + _encode_text(value))
+            else:
+                flat = False
         result[name] = value
-    return _digest(result)
+    if not flat:
+        return _digest(result)
+    return hashlib.sha256(("{" + ",".join(parts) + "}").encode()).hexdigest()
 
 
 class ScopeDescriptor(BaseModel):
