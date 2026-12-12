@@ -164,12 +164,16 @@ def test_origin_ticket_binding_and_nonce_across_replicas(live_settings, reposito
             assert replay.value.code == 4401
 
 
-def test_telemetry_commit_stream_reconnect_then_poll(live_settings, repository: WeatherRepository):
+def _cursor(repository: WeatherRepository) -> str:
     with repository.engine.connect() as conn:
-        since = str(conn.scalar(text("""
+        return str(conn.scalar(text("""
             SELECT greatest(purged_through, (SELECT max(seq) FROM ops_console.ops_event))
             FROM ops_console.ops_event_watermark
         """)))
+
+
+def test_telemetry_commit_stream_reconnect_then_poll(live_settings, repository: WeatherRepository):
+    since = _cursor(repository)
     marker = f"ops-live {uuid4().hex}"
     settings = live_settings.model_copy(update={"ops_telemetry_active": True})
     with TestClient(create_app(settings, repository)) as client:
@@ -231,3 +235,29 @@ def test_restore_closes_connection_and_next_hello_has_new_ledger(
             assert changed.value.code == 4000
         with _connect(client, _ticket()) as ws:
             assert ws.receive_json()["ledger_id"] != previous
+
+
+def test_new_connection_after_restore_cannot_reuse_stale_tailer(
+    live_settings, repository, monkeypatch
+) -> None:
+    monkeypatch.setattr(ops_live, "_LEDGER_WATCH_SECONDS", 60.0)
+    with (
+        TestClient(create_app(live_settings, repository)) as client,
+        _connect(client, _ticket()) as old,
+    ):
+        hello = old.receive_json()
+        since = _cursor(repository)
+        old.send_json({"type": "subscribe", "id": "tail", "subs": _subscribe(since)})
+        assert old.receive_json()["type"] == "subscribed"
+        assert reset_ops_console_after_restore(repository.engine)
+        with _connect(client, _ticket()) as joining:
+            assert joining.receive_json()["ledger_id"] != hello["ledger_id"]
+            for ws in (old, joining):
+                assert ws.receive_json()["reason"] == "ledger_changed"
+                with pytest.raises(WebSocketDisconnect) as closed:
+                    ws.receive_json()
+                assert closed.value.code == 4000
+        with _connect(client, _ticket()) as fresh:
+            assert fresh.receive_json()["ledger_id"] != hello["ledger_id"]
+            fresh.send_json({"type": "subscribe", "id": "tail", "subs": _subscribe(since)})
+            assert fresh.receive_json()["type"] == "subscribed"

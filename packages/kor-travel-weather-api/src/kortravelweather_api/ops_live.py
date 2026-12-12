@@ -77,8 +77,21 @@ class WeatherLiveHub(LiveHub):
 
     async def _hello(self, conn: _Connection) -> dict[str, Any]:
         hello = await super()._hello(conn)
-        self._hello_ledgers[conn] = str(hello["ledger_id"])
+        ledger_id = str(hello["ledger_id"])
+        self._hello_ledgers[conn] = ledger_id
+        # A connection arriving before the watcher runs must not attach to an old tailer.
+        self._close_replaced_ledger(ledger_id)
         return hello
+
+    def _close_replaced_ledger(self, ledger_id: str) -> None:
+        clients = tuple(self.connections)
+        if any(
+            conn in self._hello_ledgers and self._hello_ledgers[conn] != ledger_id
+            for conn in clients
+        ):
+            # End every active subscription so the shared tailer starts from the new ledger.
+            for conn in clients:
+                conn.close(4000, "ledger_changed")
 
     async def _watch_ledger(self) -> None:
         while True:
@@ -91,14 +104,7 @@ class WeatherLiveHub(LiveHub):
             except (SQLAlchemyError, LookupError):
                 _LOGGER.warning("weather ops live ledger check failed")
                 continue
-            clients = tuple(self.connections)
-            if any(
-                conn in self._hello_ledgers and self._hello_ledgers[conn] != current
-                for conn in clients
-            ):
-                # End every active subscription so the shared tailer restarts from the new ledger.
-                for conn in clients:
-                    conn.close(4000, "ledger_changed")
+            self._close_replaced_ledger(current)
 
     @asynccontextmanager
     async def lifespan(self) -> AsyncIterator[None]:
