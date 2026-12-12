@@ -502,15 +502,12 @@ def _publisher_heads(repository) -> ExportHeads:
 
 
 def _pending(attempts):
-    """partial index ``ix_weather_export_attempts_pending``의 predicate 그대로다.
+    """미결 attempt 두 partial 색인(``ix_weather_export_attempts_pending_*``)의 predicate 그대로다.
 
-    고정 상태를 literal로 남겨 generic plan에서도 partial index의 predicate를 증명한다.
-    사용자 입력은 여기로 들어오지 않는다.
+    ``pending``은 ``status IN ('preparing','sealed') AND published_at IS NULL``의 생성 열이다.
+    parameter가 없어 generic plan에서도 partial index의 predicate를 증명한다.
     """
-    return (
-        attempts.c.status.in_([literal_column("'preparing'"), literal_column("'sealed'")]),
-        attempts.c.published_at.is_(None),
-    )
+    return (attempts.c.pending,)
 
 
 def _no_generation(heads):
@@ -940,6 +937,12 @@ def publish_pending_exports(
         heads.generations.c.attempt_id == attempts.c.attempt_id,
     ).correlate(attempts).scalar_subquery()
     with heads._transaction() as session:
+        # 미결 색인을 attempt_id 순서로 걸어 ``limit``에서 멈추게 한다. generation 없음 판정(상관
+        # scalar subquery)의 기본 선택도(0.5%)로 후보가 몇 행뿐이라 어림하면, 미결 전체(운영
+        # 수백 행)를 읽어 행마다 판정·join한 뒤 정렬하는 계획을 고른다(로컬 175만 행·미결 388행:
+        # 4,200 블록·6.7 ms, 정렬 금지 시 57 블록·0.4 ms). 예전 predicate는 미결 수를 수만으로
+        # 크게 어림해 우연히 순서 길을 골랐다(migration 0057).
+        session.execute(text("SET LOCAL enable_sort = off"))
         query = (
             select(*_candidate_columns(heads))
             .select_from(
@@ -979,8 +982,7 @@ def _fresh_run_window(heads, *, after, size):
     runs = heads.metadata.tables["weather_sync_runs"]
     pending_attempts = attempts.alias("fresh_pending_attempts")
     pending_runs = select(pending_attempts.c.run_id).where(
-        pending_attempts.c.status.in_([literal_column("'preparing'"), literal_column("'sealed'")]),
-        pending_attempts.c.published_at.is_(None),
+        *_pending(pending_attempts),
         pending_attempts.c.status == literal_column("'preparing'"),
         pending_attempts.c.plan_closed_at.is_not(None),
     )

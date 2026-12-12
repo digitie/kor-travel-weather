@@ -39,6 +39,17 @@ DB 게시자는 하나이며 기존 source lineage, 고유 키/upsert, 실행 �
 attempt 행과 대조한다. 1개 chunk 격자의 게시 transaction은 9개 → 5개, 문장은 약 96개 → 73개다
 (2026-12-11 로컬 측정, 300격자·410위치, `benchmarks/results/kma-export-publish-*.json`).
 KMA 정규화의 날짜·시각 해석(`_parse_datetime`)은 같은 문자열이 되풀이되어 결과를 기억한다.
+
+attempt 행(`weather_export_attempts`)은 attempt 하나에 INSERT 1번과 UPDATE 3번만 받는다. 준비 단계의 claim은
+owner epoch를 먼저 올리고 그 epoch를 attempt INSERT에 담는다(따로 UPDATE하지 않는다). 예상 chunk의 계획 참조
+상한은 attempt 행의 카운터 대신 이미 있는 예상 행에서 센다. 남은 UPDATE는 계획 닫기(`plan_closed_at`·
+`seal_digest`), 봉인(`status`·`sealed_at`), 게시(`published_at`) 또는 퇴역(`status = 'failed'`)이다. 두 partial
+색인(sweep·GC용 `attempt_id`, fresh 후보용 `(run_id, attempt_id)`)의 predicate는 생성 열 `pending`
+(`status IN ('preparing','sealed') AND published_at IS NULL`) 하나라, 계획 닫기·봉인은 색인 열을 바꾸지 않아
+HOT이 될 수 있다(fillfactor 80). 게시·퇴역만 `pending`을 바꾸는 non-HOT update다. fresh 후보의
+`status = 'preparing'`·`plan_closed_at IS NOT NULL`은 미결 행(운영 수백 행) 안에서 heap으로 거른다.
+scope plan(`weather_export_scope_plans`)도 선언 INSERT 뒤 응답 bind UPDATE가 HOT이 되도록 fillfactor 80이다.
+
 측정은 `benchmarks/kma_export_publish/bench.py`(실제 collector 순서, 단계별 벽시계·DB 시간·문장 수).
 
 ## 검증과 배포
