@@ -341,7 +341,7 @@ def prebuilt_first_page(reader, limit):
         raise
     except (SQLAlchemyError, ExportArtifactError) as exc:
         # 판정을 못 했을 뿐 사전 구성이 틀린 것은 아니다. 기존 경로가 같은 오류를 분류한다.
-        # 삭제 epoch 조회 실패는 capture_liveness가 ExportArtifactError로 바꿔 올린다.
+        # 삭제 epoch 조회의 일시 경합은 SQLAlchemyError, 구조·검산 오류는 ExportArtifactError다.
         logger.warning("weather_export_prebuilt_check_failed reason=%s", type(exc).__name__)
         reader.prebuilt_outcome = "error"
         return None
@@ -550,7 +550,9 @@ def build_current_profile(
     reader = _builder_reader(repository, settings)
     key = profile_key(reader, limit)
     report["profile_key"] = key
-    if _unchanged(repository, reader, key):
+    unchanged = _unchanged(repository, reader, key)
+    report["check_seconds"] = round(clock() - started, 3)
+    if unchanged:
         return {**report, "outcome": "unchanged", "seconds": round(clock() - started, 3)}
     reader._prebuild_capture = True
     reader._capture_forecast_health = True
@@ -570,6 +572,7 @@ def build_current_profile(
         checked_at = datetime.now(UTC)
         return reader._freeze()
 
+    freeze_started = clock()
     try:
         frozen = ensure_snapshot_files(reader.artifacts, issue, on_retry=reader.reset_reuse_proof)
     except (ExportSnapshotUnavailable, ExportCapacityExceeded):
@@ -582,6 +585,8 @@ def build_current_profile(
     manifest = frozen["manifest"]
     # freeze RR의 판정을 그대로 쓴다(pending). 시각에 따른 부분은 요청이 다시 본다.
     stale = reader._current_state_stale(frozen, manifest, reuse=False)
+    pages_started = clock()
+    report["freeze_seconds"] = round(pages_started - freeze_started, 3)
     state, rows, total, items_total = {"g": 0, "p": 0}, [], 0, 0
     while True:
         if clock() - started > budget_seconds:
@@ -602,6 +607,8 @@ def build_current_profile(
             break
         if (state["g"], state["p"]) <= start:
             raise ExportArtifactError("사전 구성 페이지 위치가 앞으로 가지 않습니다.")
+    write_started = clock()
+    report["pages_seconds"] = round(write_started - pages_started, 3)
     build_id = str(uuid4())
     builds, pages = _tables(reader)
     with repository.engine.connect() as connection, connection.begin():
@@ -627,6 +634,7 @@ def build_current_profile(
         )).rowcount
     return {
         **report, "outcome": "built", "build_id": build_id,
+        "write_seconds": round(clock() - write_started, 3),
         "snapshot_id": frozen["snapshot_id"], "pages": len(rows), "items": items_total,
         "bytes": total, "status": "stale" if stale else "ok", "removed_builds": removed,
         "valid_until": health[1].isoformat(),

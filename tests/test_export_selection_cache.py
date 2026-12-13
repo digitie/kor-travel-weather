@@ -208,3 +208,20 @@ def test_selection_cache_checks_integrity_outside_lock_and_replaces_failed_hit()
     with pytest.raises(ValueError, match="plan 유실"):
         cache.read("key", really_lost, checked_after=0, validate=lost_plan)
     assert not cache.entries and not cache.inflight and cache.bytes == 0
+
+
+@pytest.mark.parametrize("serial,token,checks", [
+    (True, (0, 0, 0), 0), (True, None, 1), (False, (0, 0, 0), 1),
+])
+def test_only_serial_traversal_with_matching_epochs_skips_pk_checks(serial, token, checks):
+    clock = [0]
+    cache = ExportSelectionCache(clock=lambda: clock[0], serial_traversal=serial)
+    validated = []
+    first, second = ApprovedSelection((), False), ApprovedSelection((), True)
+    cache.read("k", lambda: first, checked_after=0, token=token)
+    assert cache.read("k", lambda: pytest.fail("hit"), checked_after=1, token=token,
+                      validate=validated.append) == (first, 60)
+    assert validated == [first] * checks
+    assert cache.read("k", lambda: second, checked_after=1, token=(0, 1, 0))[0] == second
+    clock[0] = 61
+    assert cache.read("k", lambda: first, checked_after=61, token=(0, 1, 0))[0] == first

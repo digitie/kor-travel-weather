@@ -51,9 +51,10 @@ def test_projection_preserves_full_cache_and_selected_mutable_isolation(store, w
 
 
 @pytest.mark.parametrize("bad", ["hash", "line_count", "non_object", "unused_json"])
-def test_projection_rejects_corrupt_tail_before_selecting_fields(bad):
+@pytest.mark.parametrize("cache", [True, False])
+def test_projection_rejects_corrupt_tail_before_selecting_fields(bad, cache):
     engine = create_engine("sqlite://")
-    instance = DatabaseExportArtifactStore(SimpleNamespace(engine=engine))
+    instance = DatabaseExportArtifactStore(SimpleNamespace(engine=engine), cache_projections=cache)
     instance.table.create(engine)
     payload = b'{"value_number":1}\n{"ignored":2}\n'
     if bad == "non_object":
@@ -114,7 +115,9 @@ def fixture_points(now, location):
 
 
 @pytest.mark.parametrize("limit", [1, 200, 2000])
-def test_forecast_projection_preserves_duplicates_order_expiry_and_cursor(store, limit):
+@pytest.mark.parametrize("cache", [True, False])
+def test_forecast_projection_preserves_duplicates_order_expiry_and_cursor(store, limit, cache):
+    store.cache_projections = cache
     now = datetime.now(UTC)
     refs = [dict(put_chunk(store, fixture_points(now, key)), location_ids=[key])
             for key in ("a", "b", "c")]

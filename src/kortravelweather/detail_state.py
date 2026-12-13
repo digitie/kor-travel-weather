@@ -265,6 +265,17 @@ class ForecastGrouper:
             metrics={str(k): list(v) for k, v in dict(item["metrics"]).items()},
         )
 
+    def drain_encoded(self) -> dict[str, bytes]:
+        """writer 전용. 위치별로 직렬화하며 원본 그룹을 비워 두 벌을 함께 두지 않는다."""
+        values = {}
+        for key in list(self._groups):
+            state = DetailForecast(
+                location_id=key, forecast_style=self.style,
+                groups=list(self._groups.pop(key).values()),
+            )
+            values[key] = state.model_dump_json().encode()
+        return values
+
     def states(self) -> dict[str, DetailForecast]:
         return {
             location_id: DetailForecast(

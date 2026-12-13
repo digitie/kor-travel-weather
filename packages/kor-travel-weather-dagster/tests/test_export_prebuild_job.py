@@ -115,3 +115,23 @@ def test_op_hides_the_raw_error_and_skips_when_disabled(monkeypatch, enabled):
     assert export_prebuild.weather_export_prebuild(
         build_op_context(resources={"weather_repository": _Resource()}),
     ) == {"outcome": "disabled"}
+
+
+def test_statement_timeout_only_reports_known_table_family(monkeypatch, enabled):
+    from sqlalchemy.exc import OperationalError
+
+    class Cancelled(Exception):
+        sqlstate = "57014"
+
+    def broken(repository, settings):
+        raise OperationalError("SELECT private FROM weather_export_generation_chunks",
+                               {"id": "private"}, Cancelled("private"))
+
+    monkeypatch.setattr(export_prebuild, "build_current_profile", broken)
+    with pytest.raises(Failure, match="statement_timeout") as failure:
+        export_prebuild.weather_export_prebuild(
+            build_op_context(resources={"weather_repository": _Resource()}),
+        )
+    assert failure.value.metadata["query_family"].value == "generation_chunks"
+    assert "private" not in str(failure.value.metadata)
+    assert "private" not in failure.value.description

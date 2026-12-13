@@ -358,3 +358,98 @@ def test_corrupt_meta_does_not_break_status_or_resolve(repository, tmp_path, sto
                           headers=HEADERS)
     assert resolved.status_code == 200
     assert resolved.json()["data"]["location_freshness"]["served_from"] == "database"
+
+
+@pytest.mark.parametrize("delete_head", [False, True])
+def test_forecast_writer_keeps_cursor_snapshot_but_rechecks_deletions(
+    repository, tmp_path, monkeypatch, delete_head,
+):
+    from sqlalchemy import event
+
+    from kortravelweather import detail_builder
+    from kortravelweather.export_heads import ExportHeads
+
+    _collect_forecast(repository, tmp_path)
+    read = detail_builder._read_page
+    queries = []
+
+    def capture(_c, _cursor, sql, *_rest):
+        if "weather_export_scope_plans" in sql or "weather_export_generations" in sql:
+            queries.append(1)
+
+    def read_page(*args, **kwargs):
+        if len(pages) == 2:
+            if delete_head:
+                with repository.engine.begin() as connection:
+                    connection.execute(ExportHeads(repository).heads.delete())
+            queries.clear()
+        page = read(*args, **kwargs)
+        pages.append(page["meta"]["source_status"])
+        return page
+
+    pages = []
+    monkeypatch.setattr(detail_builder, "_read_page", read_page)
+    event.listen(repository.engine, "before_cursor_execute", capture)
+    try:
+        traversal = detail_builder.traverse_export(
+            repository, _settings(tmp_path), "forecasts", style="ultra_short", limit=1,
+        )
+    finally:
+        event.remove(repository.engine, "before_cursor_execute", capture)
+    assert len(traversal.snapshot_ids) == 1
+    assert sorted(row["location_id"] for row in traversal.items) == ["a", "b", "c"]
+    assert pages == ["ok", "ok", "stale" if delete_head else "ok"]
+    assert bool(queries) == delete_head
+
+
+@pytest.mark.parametrize("recover", [True, False])
+def test_initial_forecast_epoch_timeout_retries_and_never_reports_not_ready(
+    repository, tmp_path, recover,
+):
+    from unittest.mock import Mock
+
+    from psycopg.errors import QueryCanceled
+    from sqlalchemy import event, select
+    from sqlalchemy.exc import OperationalError
+
+    from kortravelweather.detail_builder import TRANSIENT_RETRIES, TRANSIENT_RETRY_SECONDS
+    from kortravelweather.detail_state import DATASET_FORECASTS
+    from kortravelweather.export_page_liveness import TABLE_NAME
+    from kortravelweather.repository import Base
+
+    _collect_forecast(repository, tmp_path)
+    snapshots = Base.metadata.tables["weather_export_snapshots"]
+    with repository.engine.connect() as connection:
+        assert connection.scalar(select(snapshots.c.snapshot_id)) is None
+
+    # 이 시험의 engine에서만 실제 epoch 조회 직전에 드라이버의 57014를 재현한다.
+    attempts = []
+
+    def cancel(_connection, _cursor, sql, *_args):
+        if TABLE_NAME in sql:
+            attempts.append(1)
+            if not recover or len(attempts) == 1:
+                raise OperationalError(sql, {}, QueryCanceled("private detail"))
+
+    store, sleeps, logs = Mock(), [], []
+    store.write_generation.return_value.outcome = "swapped"
+    event.listen(repository.engine, "before_cursor_execute", cancel)
+    try:
+        report, = refresh_detail_state(
+            repository, _settings(tmp_path), store, (DATASET_FORECASTS["ultra_short"],),
+            sleep=sleeps.append, progress=logs.append,
+        )
+    finally:
+        event.remove(repository.engine, "before_cursor_execute", cancel)
+    assert report["outcome"] == ("swapped" if recover else "failed")
+    assert report["retries"] == (1 if recover else TRANSIENT_RETRIES)
+    assert sleeps == [TRANSIENT_RETRY_SECONDS] * report["retries"]
+    assert len(attempts) == report["retries"] + 1
+    assert any("reason=statement_timeout" in line for line in logs)
+    assert all("private detail" not in line and TABLE_NAME not in line for line in logs)
+    if recover:
+        store.write_generation.assert_called_once()
+        assert set(store.write_generation.call_args.args[1]) == {"a", "b", "c"}
+    else:
+        assert report["reason"] == "statement_timeout"
+        store.write_generation.assert_not_called()

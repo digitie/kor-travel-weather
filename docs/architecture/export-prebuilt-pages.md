@@ -129,6 +129,17 @@ manifest = f(활성 catalog 행, 주소 행, 승인 inventory 행, 세대·plan,
 - 같은 조회는 API 첫 페이지 freeze에서도 돈다(17:40 KST에 세대 조회가 같은 이유로 취소됐다). 이 변경은
   두 경로에 같이 적용된다. 실패 대신 같은 총 시간으로 응답한다.
 
+### plan 본문과 세대별 chunk 참조
+
+사전 구성과 API freeze의 PostgreSQL REPEATABLE READ·SERIALIZABLE에서는 plan 본문과 세대별
+chunk 참조도 키 512개씩 나눠 읽는다. 서버 cursor의 FETCH 크기는 결과 전송량을 제한하며,
+키 묶음은 정렬 전에 한 문장이 조회하는 범위를 제한한다. 각 세대의 참조 순서와 전체 행·바이트
+상한은 묶음 경계를 넘어 유지한다. READ COMMITTED는 단일 문장으로 읽는다.
+
+사전 구성 결과의 `check_seconds`는 이전 build 비교, `freeze_seconds`는 승인 선택과 고정,
+`pages_seconds`는 페이지 조립, `write_seconds`는 저장 시간이다. Dagster 실패 metadata의
+`query_family`는 취소된 문장에서 식별한 표 종류다. 확인할 수 없으면 `other`이며 원문은 남기지 않는다.
+
 ## 측정(로컬, 운영 아님)
 
 Windows 11 + WSL `postgres:16`(tmpfs) 위에서 `benchmarks/export_current_pages.py` 운영 규모 fixture

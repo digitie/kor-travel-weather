@@ -157,9 +157,9 @@ def install_artifact_immutability(connection):
     )
 
 
-def export_artifact_store(repository, artifact_root: Path):
+def export_artifact_store(repository, artifact_root: Path, *, cache_projections=True):
     """서비스의 정본 저장소. artifact_root는 이전 파일을 명시적으로 이관할 때만 쓴다."""
-    return DatabaseExportArtifactStore(repository)
+    return DatabaseExportArtifactStore(repository, cache_projections=cache_projections)
 
 
 class DatabaseExportArtifactStore:
@@ -167,7 +167,8 @@ class DatabaseExportArtifactStore:
 
     is_database = True
 
-    def __init__(self, repository):
+    def __init__(self, repository, *, cache_projections=True):
+        self.cache_projections = cache_projections
         self.repository = repository
         self.engine = repository.engine
         from .repository import Base
@@ -363,10 +364,25 @@ class DatabaseExportArtifactStore:
         payload = self._payload(digest, byte_count=byte_count, point_count=point_count)
         yield from self._decoded_points(digest, payload, byte_count)
 
+    @staticmethod
+    def _parse_points(payload, fields):
+        # 미출력 필드까지 JSON을 검증하되 원본 객체는 한 행씩 놓아준다.
+        parse = (_decode_json_line if sys.get_int_max_str_digits()
+                 == sys.int_info.default_max_str_digits else json.loads)
+        for line in payload.splitlines():
+            item = parse(line)
+            if not isinstance(item, dict):
+                raise ExportArtifactError("DB export artifact point 형식이 다릅니다.")
+            yield item if fields is None else {k: item[k] for k in fields if k in item}
+
     def _decoded_points(self, digest, payload, byte_count, *, fields=None):
         from .export_artifacts import _DECODED_ARTIFACT_BYTES, _DECODED_ARTIFACT_ENTRIES
 
         fields = None if fields is None else tuple(fields)
+        if fields is not None and not self.cache_projections:
+            # 단방향 예보 순회는 보관 크기 계산용 JSON 직렬화와 반환용 재복사가 필요 없다.
+            yield from self._parse_points(payload, fields)
+            return
         # engine별 기존 예산을 함께 쓴다. 다른 fieldset이나 전체 읽기를 대체하지 않는다.
         key = digest if fields is None else (digest, frozenset(fields))
         cache = self._decoded
@@ -375,17 +391,9 @@ class DatabaseExportArtifactStore:
             if entry is not None:
                 cache.entries.move_to_end(key)
         if entry is None:
-            # projection 여부와 무관하게 첫 읽기는 모든 JSON 행·point 형식을 검증한다.
-            parse = (_decode_json_line if sys.get_int_max_str_digits()
-                     == sys.int_info.default_max_str_digits else json.loads)
-            items = tuple(parse(line) for line in payload.splitlines())
-            if any(not isinstance(item, dict) for item in items):
-                raise ExportArtifactError("DB export artifact point 형식이 다릅니다.")
+            items = tuple(self._parse_points(payload, fields))
             weight = byte_count
             if fields is not None:
-                items = tuple(
-                    {name: item[name] for name in fields if name in item} for item in items
-                )
                 try:
                     # ASCII escape 길이는 UTF-8 원문보다 보수적이다. fieldset key도 예산에 센다.
                     weight = (len(json.dumps(items, ensure_ascii=True, separators=(",", ":")))

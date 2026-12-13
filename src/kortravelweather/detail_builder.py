@@ -29,11 +29,13 @@ from .detail_state import (
     DailyGrouper,
     DetailDataset,
     ForecastGrouper,
+    ForecastStyle,
     earliest_or_none,
     is_station,
     location_state,
 )
 from .detail_store import DetailStateStore, DetailStoreError
+from .read_performance import MeasuredArtifacts, ReadTrace, read_trace
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +59,8 @@ class ExportNotReady(RuntimeError):
 class ExportTraversal:
     items: list[dict[str, Any]] = field(default_factory=list)
     metas: list[dict[str, Any]] = field(default_factory=list)
+    forecasts: ForecastGrouper | None = None
+    rows: int = 0
 
     @property
     def source_status(self) -> str:
@@ -76,30 +80,49 @@ class ExportTraversal:
                                    if m.get("snapshot_id")))
 
 
-#: API ``db_errors.CONTENTION_SQLSTATES``와 같은 읽기 경합 SQLSTATE.
-_CONTENTION_SQLSTATES = frozenset({"57014", "55P03", "40P01", "40001", "53300"})
-
-
 def _transient(exc: Exception) -> bool:
     """API가 503 EXPORT_TEMPORARILY_UNAVAILABLE로 답할 읽기 경합이면 참이다."""
-    from sqlalchemy.exc import OperationalError
-    from sqlalchemy.exc import TimeoutError as PoolTimeoutError
-
     from .export_artifacts import ExportGuardTimeout
+    from .export_db_errors import is_transient_read_error
     from .export_status_reader import ExportStatusPending
 
-    if isinstance(exc, ExportGuardTimeout | ExportStatusPending | PoolTimeoutError):
-        return True
-    state = getattr(getattr(exc, "orig", None), "sqlstate", None)
-    if state in _CONTENTION_SQLSTATES:
-        return True
-    return isinstance(exc, OperationalError) and bool(getattr(exc, "connection_invalidated", False))
+    return isinstance(exc, ExportGuardTimeout | ExportStatusPending) or is_transient_read_error(exc)
+
+
+@dataclass
+class TraversalStats:
+    """재시도·폐기한 순회까지 센다. 페이지별 trace는 합산 직후 버린다."""
+
+    progress: Callable[[str], None] = logger.info
+    retries: int = 0
+    restarts: int = 0
+    input_bytes: int = 0
+    input_refs: int = 0
+    max_page_seconds: float = 0
+    stages: dict[str, float] = field(default_factory=dict)
+
+    def record(self, trace: ReadTrace, seconds: float) -> None:
+        self.max_page_seconds = max(self.max_page_seconds, seconds)
+        self.input_bytes += trace.forecast_input_bytes
+        self.input_refs += trace.forecast_input_refs
+        for name, elapsed in trace.timings:
+            if name in {"artifact", "freeze", "metadata"}:
+                self.stages[name] = self.stages.get(name, 0) + elapsed
+
+    def report(self) -> dict[str, int | float]:
+        return {
+            "retries": self.retries, "restarts": self.restarts,
+            "input_bytes": self.input_bytes, "input_refs": self.input_refs,
+            "max_page_seconds": round(self.max_page_seconds, 3),
+            **{f"{k}_seconds": round(v, 3) for k, v in self.stages.items()},
+        }
 
 
 def traverse_export(
-    repository: Any, settings: Any, resource: str, *, style: str | None = None,
+    repository: Any, settings: Any, resource: str, *, style: ForecastStyle | None = None,
     days: int = DAILY_SUMMARY_DAYS, limit: int = PAGE_LIMIT,
     sleep: Callable[[float], None] = time.sleep,
+    group_forecasts: bool = False, stats: TraversalStats | None = None,
 ) -> ExportTraversal:
     """``resource`` export를 첫 페이지부터 끝까지 읽는다(API route와 같은 reader 규칙)."""
     from .export_artifacts import ExportArtifactError
@@ -120,22 +143,39 @@ def traverse_export(
             )
         except ExportArtifactError as exc:
             raise ExportNotReady("활성 provider의 export 계약이 준비되지 않았습니다.") from exc
-    artifacts = export_artifact_store(repository, settings.service_export_artifact_root)
-    snapshot_cache, selection_cache = SnapshotMetadataCache(), ExportSelectionCache()
+    stats = stats or TraversalStats()
+    artifacts = MeasuredArtifacts(export_artifact_store(
+        repository, settings.service_export_artifact_root,
+        cache_projections=resource != "forecasts",
+    ))
+    snapshot_cache = SnapshotMetadataCache()
+    selection_cache = ExportSelectionCache(serial_traversal=resource == "forecasts")
     # cursor 서명은 이 순회 안에서만 쓴다(만들고 바로 읽는다).
     signing_key = "weather-detail-state-writer"
     for _restart in range(2):
         traversal, cursor = ExportTraversal(), None
+        if group_forecasts and style is not None:
+            traversal.forecasts = ForecastGrouper(style)
         try:
             for _page in range(MAX_PAGES):
                 page = _read_page(
                     build_export_reader, repository, artifacts, resource, settings,
                     signing_key=signing_key, snapshot_cache=snapshot_cache,
                     selection_cache=selection_cache, selection=selection, style=style,
-                    days=days, limit=limit, cursor=cursor, sleep=sleep,
+                    days=days, limit=limit, cursor=cursor, sleep=sleep, stats=stats,
                 )
-                traversal.items.extend(page["items"])
+                traversal.rows += len(page["items"])
+                if traversal.forecasts is None:
+                    traversal.items.extend(page["items"])
+                else:
+                    for item in page["items"]:
+                        traversal.forecasts.add(item)
                 traversal.metas.append(page["meta"])
+                if resource == "forecasts" and (_page == 0 or (_page + 1) % 10 == 0):
+                    stats.progress(
+                        f"weather_detail_progress style={style} pages={_page + 1} "
+                        f"rows={traversal.rows} stats={stats.report()}"
+                    )
                 if not page["meta"].get("has_more"):
                     return traversal
                 cursor = page["meta"].get("next_cursor")
@@ -143,7 +183,10 @@ def traverse_export(
                     raise ExportArtifactError("has_more인데 next_cursor가 없습니다.")
             raise ExportArtifactError(f"{resource} 페이지가 {MAX_PAGES}개를 넘었습니다.")
         except ExportSnapshotExpired:
-            # 순회 중 handle이 만료됐다. 처음부터 한 번 더 읽는다.
+            # 앞선 페이지와 그룹을 폐기하고 처음부터 한 번 더 읽는다.
+            if _restart == 0:
+                stats.restarts += 1
+                stats.progress(f"weather_detail_restart resource={resource} style={style}")
             continue
         except ExportSnapshotUnavailable as exc:
             raise ExportNotReady(str(exc)) from exc
@@ -154,7 +197,7 @@ def _read_page(
     factory: Callable[..., Any], repository: Any, artifacts: Any, resource: str, settings: Any,
     *, signing_key: str, snapshot_cache: Any, selection_cache: Any, selection: Any,
     style: str | None, days: int, limit: int, cursor: str | None,
-    sleep: Callable[[float], None],
+    sleep: Callable[[float], None], stats: TraversalStats,
 ) -> dict[str, Any]:
     from .export_reader_factory import SHARED_SELECTION_RESOURCES
 
@@ -168,20 +211,31 @@ def _read_page(
         reader.revalidate_first_page = resource == "forecasts" and cursor is None
         reader.selection_min_remaining = None if cursor is None else 30.0
         reader.prebuilt = resource == "current" and settings.service_export_prebuild_enabled
+        trace = ReadTrace(resource, "cursor" if cursor else "first")
+        started = time.monotonic()
         try:
-            if resource in SHARED_SELECTION_RESOURCES:
-                reader.begin_page_reuse()
-            if resource in {"forecasts", "daily-summaries"}:
-                page, _etag = reader.page(limit=limit, cursor=cursor)
-            else:
-                page, _etag = reader.page(resource, limit=limit, cursor=cursor)
-            reader.require_current_selection()
-            return dict(page)
+            with read_trace(trace):
+                if resource in SHARED_SELECTION_RESOURCES:
+                    reader.begin_page_reuse()
+                if resource in {"forecasts", "daily-summaries"}:
+                    page, _etag = reader.page(limit=limit, cursor=cursor)
+                else:
+                    page, _etag = reader.page(resource, limit=limit, cursor=cursor)
+                reader.require_current_selection()
+                return dict(page)
         except Exception as exc:
-            if attempt < TRANSIENT_RETRIES and _transient(exc):
-                sleep(TRANSIENT_RETRY_SECONDS)
-                continue
-            raise
+            if attempt >= TRANSIENT_RETRIES or not _transient(exc):
+                raise
+            stats.retries += 1
+            from .export_collector import failure_reason
+
+            stats.progress(
+                f"weather_detail_retry resource={resource} style={style} "
+                f"attempt={attempt + 1} reason={failure_reason(exc)}"
+            )
+        finally:
+            stats.record(trace, time.monotonic() - started)
+        sleep(TRANSIENT_RETRY_SECONDS)
     raise AssertionError("unreachable")
 
 
@@ -237,23 +291,32 @@ def build_dataset_items(
 def refresh_dataset(
     repository: Any, settings: Any, store: DetailStateStore, dataset: DetailDataset,
     *, sleep: Callable[[float], None] = time.sleep,
+    stats: TraversalStats | None = None,
 ) -> dict[str, Any]:
     """데이터셋 하나를 다시 만든다. 결과 ``outcome``: swapped·unchanged·refused·locked·not_ready."""
     started = time.monotonic()
     report: dict[str, Any] = {"dataset": dataset.name}
+    stats = stats or TraversalStats()
     try:
         traversal = traverse_export(
             repository, settings, dataset.resource, style=dataset.style, sleep=sleep,
+            group_forecasts=True, stats=stats,
         )
     except ExportNotReady as exc:
         logger.info("weather_detail_not_ready dataset=%s reason=%s", dataset.name,
                     type(exc.__cause__).__name__ if exc.__cause__ else "export")
-        return {**report, "outcome": "not_ready"}
+        return {**report, "outcome": "not_ready", **stats.report()}
+    read_end = time.monotonic()
     stations = (
         station_ids(repository, (str(i["location_id"]) for i in traversal.items))
         if dataset is DATASET_LOCATIONS else None
     )
-    values, geo, duplicates = build_dataset_items(dataset, traversal.items, stations=stations)
+    if traversal.forecasts is not None:
+        values = traversal.forecasts.drain_encoded()
+        geo, duplicates = None, traversal.forecasts.duplicates
+    else:
+        values, geo, duplicates = build_dataset_items(dataset, traversal.items, stations=stations)
+    encoded = time.monotonic()
     result = store.write_generation(
         dataset, values,
         source_collected_at=traversal.source_collected_at,
@@ -267,7 +330,10 @@ def refresh_dataset(
     return {
         **report, "outcome": result.outcome, "generation": result.generation,
         "items": result.count, "bytes": result.bytes, "pages": len(traversal.metas),
-        "rows": len(traversal.items), "duplicates": duplicates,
+        "rows": traversal.rows, "duplicates": duplicates,
+        **stats.report(), "read_seconds": round(read_end - started, 3),
+        "encode_seconds": round(encoded - read_end, 3),
+        "write_seconds": round(time.monotonic() - encoded, 3),
         "source_status": traversal.source_status,
         "source_collected_at": (
             traversal.source_collected_at.isoformat() if traversal.source_collected_at else None
@@ -280,10 +346,11 @@ def refresh_dataset(
 def refresh_detail_state(
     repository: Any, settings: Any, store: DetailStateStore,
     datasets: Iterable[DetailDataset], *, sleep: Callable[[float], None] = time.sleep,
+    progress: Callable[[str], None] = logger.info,
 ) -> list[dict[str, Any]]:
     """데이터셋마다 :func:`refresh_dataset`. 하나가 실패해도 나머지는 한다.
 
-    실패 항목은 ``outcome="failed"``와 분류(``reason``)만 싣는다(원문 메시지·SQL·URL은 없다).
+    실패 항목은 ``outcome="failed"``와 분류·측정값만 싣는다(원문 메시지·SQL·URL은 없다).
     """
     from sqlalchemy.exc import SQLAlchemyError
 
@@ -297,8 +364,13 @@ def refresh_detail_state(
                 for d in datasets]
     reports = []
     for dataset in datasets:
+        stats = TraversalStats(progress=progress)
+        if dataset.style is not None:
+            progress(f"weather_detail_start dataset={dataset.name}")
         try:
-            reports.append(refresh_dataset(repository, settings, store, dataset, sleep=sleep))
+            reports.append(refresh_dataset(
+                repository, settings, store, dataset, sleep=sleep, stats=stats,
+            ))
         except DetailStoreError as exc:
             reports.append({"dataset": dataset.name, "outcome": "failed",
                             "reason": exc.failure_kind})
@@ -308,7 +380,9 @@ def refresh_detail_state(
         except (ExportArtifactError, OSError, ValueError) as exc:
             reports.append({"dataset": dataset.name, "outcome": "failed",
                             "reason": type(exc).__name__})
-        logger.info(
+        if reports[-1]["outcome"] == "failed":
+            reports[-1].update(stats.report())
+        progress(
             "weather_detail_refresh "
             + " ".join(f"{key}={value}" for key, value in sorted(reports[-1].items()))
         )
