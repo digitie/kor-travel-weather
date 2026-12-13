@@ -24,6 +24,7 @@ from sqlalchemy import (
 from sqlalchemy.exc import SQLAlchemyError
 
 from .export_artifacts import ExportArtifactError
+from .export_db_errors import is_transient_read_error
 from .export_status import status_transaction
 
 TARGETS = ("weather_export_scope_plans", "weather_export_generations", "weather_export_heads")
@@ -297,7 +298,11 @@ def capture_liveness(connection: Connection, metadata: MetaData) -> tuple[int, i
             "AS intact "
             f"FROM {counter} e"
         ), {"schema": schema, "trigger": TRIGGER_NAME, "function": FUNCTION_NAME}).all()
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
+        # 일반 검산 오류로 바꾸면 최초 freeze가 이전 snapshot을 찾다가 not_ready로 끝난다.
+        # 경합은 원래 SQLSTATE를 보존해 caller가 새 transaction에서 재시도하도록 한다.
+        if is_transient_read_error(exc):
+            raise
         raise ExportArtifactError("완료 페이지 생존 검산을 확인할 수 없습니다.") from None
     epochs = {name: epoch for name, epoch, _ in rows}
     if len(rows) != 3 or set(epochs) != set(TARGETS) or any(

@@ -427,6 +427,11 @@ in-process executor("Executing steps in process")로 돌았다 — `STEP_WORKER_
 provider별 첫 행을 남기고 만료로 재시작하면 앞선 그룹을 폐기한다. 마지막 페이지까지 읽은 뒤에만
 위치별로 직렬화하며 모델을 비운다. 전체 결과 한 세대를 담을 메모리는 필요하다.
 
+삭제 epoch 조회도 일시적 DB 경합이면 SQLSTATE를 보존한다. 최초 예보 구성 중
+`statement_timeout`이 나면 같은 페이지를 새 transaction으로 최대 3번 더 읽는다. 재시도를
+소진하면 해당 데이터셋은 `failed`이고 기존 세대는 유지되며 job이 실패한다. 승인된 export가
+아직 없는 `not_ready`와 구분한다. epoch 행 누락이나 trigger 손상은 계속 무결성 오류로 처리한다.
+
 Dagster는 첫 페이지와 이후 10페이지마다 `weather_detail_progress`를 기록한다.
 `read_seconds`에는 페이지 읽기와 그룹화, 재시도 대기가 포함된다. `artifact_seconds`·
 `metadata_seconds`·`freeze_seconds`는 그 안에서 측정한 구간이다. `max_page_seconds`는

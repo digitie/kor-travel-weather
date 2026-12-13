@@ -80,24 +80,13 @@ class ExportTraversal:
                                    if m.get("snapshot_id")))
 
 
-#: API ``db_errors.CONTENTION_SQLSTATES``와 같은 읽기 경합 SQLSTATE.
-_CONTENTION_SQLSTATES = frozenset({"57014", "55P03", "40P01", "40001", "53300"})
-
-
 def _transient(exc: Exception) -> bool:
     """API가 503 EXPORT_TEMPORARILY_UNAVAILABLE로 답할 읽기 경합이면 참이다."""
-    from sqlalchemy.exc import OperationalError
-    from sqlalchemy.exc import TimeoutError as PoolTimeoutError
-
     from .export_artifacts import ExportGuardTimeout
+    from .export_db_errors import is_transient_read_error
     from .export_status_reader import ExportStatusPending
 
-    if isinstance(exc, ExportGuardTimeout | ExportStatusPending | PoolTimeoutError):
-        return True
-    state = getattr(getattr(exc, "orig", None), "sqlstate", None)
-    if state in _CONTENTION_SQLSTATES:
-        return True
-    return isinstance(exc, OperationalError) and bool(getattr(exc, "connection_invalidated", False))
+    return isinstance(exc, ExportGuardTimeout | ExportStatusPending) or is_transient_read_error(exc)
 
 
 @dataclass

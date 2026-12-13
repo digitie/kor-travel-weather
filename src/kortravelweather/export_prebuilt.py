@@ -341,7 +341,7 @@ def prebuilt_first_page(reader, limit):
         raise
     except (SQLAlchemyError, ExportArtifactError) as exc:
         # 판정을 못 했을 뿐 사전 구성이 틀린 것은 아니다. 기존 경로가 같은 오류를 분류한다.
-        # 삭제 epoch 조회 실패는 capture_liveness가 ExportArtifactError로 바꿔 올린다.
+        # 삭제 epoch 조회의 일시 경합은 SQLAlchemyError, 구조·검산 오류는 ExportArtifactError다.
         logger.warning("weather_export_prebuilt_check_failed reason=%s", type(exc).__name__)
         reader.prebuilt_outcome = "error"
         return None

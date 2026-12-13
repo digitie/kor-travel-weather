@@ -400,3 +400,56 @@ def test_forecast_writer_keeps_cursor_snapshot_but_rechecks_deletions(
     assert sorted(row["location_id"] for row in traversal.items) == ["a", "b", "c"]
     assert pages == ["ok", "ok", "stale" if delete_head else "ok"]
     assert bool(queries) == delete_head
+
+
+@pytest.mark.parametrize("recover", [True, False])
+def test_initial_forecast_epoch_timeout_retries_and_never_reports_not_ready(
+    repository, tmp_path, recover,
+):
+    from unittest.mock import Mock
+
+    from psycopg.errors import QueryCanceled
+    from sqlalchemy import event, select
+    from sqlalchemy.exc import OperationalError
+
+    from kortravelweather.detail_builder import TRANSIENT_RETRIES, TRANSIENT_RETRY_SECONDS
+    from kortravelweather.detail_state import DATASET_FORECASTS
+    from kortravelweather.export_page_liveness import TABLE_NAME
+    from kortravelweather.repository import Base
+
+    _collect_forecast(repository, tmp_path)
+    snapshots = Base.metadata.tables["weather_export_snapshots"]
+    with repository.engine.connect() as connection:
+        assert connection.scalar(select(snapshots.c.snapshot_id)) is None
+
+    # 이 시험의 engine에서만 실제 epoch 조회 직전에 드라이버의 57014를 재현한다.
+    attempts = []
+
+    def cancel(_connection, _cursor, sql, *_args):
+        if TABLE_NAME in sql:
+            attempts.append(1)
+            if not recover or len(attempts) == 1:
+                raise OperationalError(sql, {}, QueryCanceled("private detail"))
+
+    store, sleeps, logs = Mock(), [], []
+    store.write_generation.return_value.outcome = "swapped"
+    event.listen(repository.engine, "before_cursor_execute", cancel)
+    try:
+        report, = refresh_detail_state(
+            repository, _settings(tmp_path), store, (DATASET_FORECASTS["ultra_short"],),
+            sleep=sleeps.append, progress=logs.append,
+        )
+    finally:
+        event.remove(repository.engine, "before_cursor_execute", cancel)
+    assert report["outcome"] == ("swapped" if recover else "failed")
+    assert report["retries"] == (1 if recover else TRANSIENT_RETRIES)
+    assert sleeps == [TRANSIENT_RETRY_SECONDS] * report["retries"]
+    assert len(attempts) == report["retries"] + 1
+    assert any("reason=statement_timeout" in line for line in logs)
+    assert all("private detail" not in line and TABLE_NAME not in line for line in logs)
+    if recover:
+        store.write_generation.assert_called_once()
+        assert set(store.write_generation.call_args.args[1]) == {"a", "b", "c"}
+    else:
+        assert report["reason"] == "statement_timeout"
+        store.write_generation.assert_not_called()
