@@ -14,20 +14,15 @@
   40~287/300). W4·W7(0056 fresh 후보 run별 순회, 0057)이 배포된 12-12 run은 300/300 공개다.
 - 원인 3(작음): 단기예보 slot 경계가 UTC 00·03·…시라 보충 tick(+1·+2시간)이 다음 정규 tick과 같은 slot이 되었다
   (12-12 03:17Z 보충·05:16Z 정규 run이 같은 구간, 앞 구간은 건너뜀).
-- 수정: KMA 격자·값 건너뜀은 native run을 `success`로 닫고 run `error`에 `KMA_GRID_DEFERRED {...}` 메모, Dagster
-  결과 `status=partial`·`native_status=success`·collection-outcome tag로만 드러낸다(AirKorea·외부 provider와 같은
-  규칙 — ADR-104의 run 단위 승격은 그대로). 실패 격자의 attempt는 따로 `NOT_INGESTED`라 그 격자 위치만 이전 승인에
-  머문다. 특보 location 건너뜀은 export 대상이 아니라 종전대로 native partial. 단기예보 slot 경계를 발표 시각
-  (KST 02·05·…시 = epoch − 2시간 위상)으로 옮겼다(배포 시 순환 위치가 한 번 바뀐다).
+- 12월 13일 리뷰 반영으로 수집 상태와 격자별 공개를 분리했다. 부분 완료는 DB와 Dagster 모두 `partial`이다.
+  운영 콘솔의 마지막 성공 시각과 `ktw_sync_failing` 경보를 유지한다. 정규화에서 필수값이 빠지면 해당 격자의
+  이전 승인을 유지한다. 정규·보충 실행은 최초 예약 시각으로 순환 구간을 정한다.
 - 앱 재시도는 넣지 않았다(기존 정책 — "실패 격자의 추가 앱 재시도는 없다"). (59,125)는 그 격자 한 곳만 간헐적으로
   stale이다. 로컬 venv(옛 python-kma-api)는 2쪽 NO_DATA를 1,000행으로 잘랐지만 현재 핀(`666ad76`)은 중간 페이지
   NO_DATA를 오류로 거절한다 — 라이브러리 수정 불필요.
-- 운영 영향: SQL·schema 변경 없음(migration 없음, 읽기·쓰기 문장 그대로). 기대: partial run 비율 20%만큼 버리던
-  attempt(7일 약 3,000건)가 공개된다. `ktw_sync_failing`은 격자 하나의 실패로 더는 켜지지 않는다 —
-  `kortravel/collection-outcome=partial` tag·asset metadata `grid_failure_counts`로 본다.
-- 시험: `test_one_empty_grid_keeps_the_runs_other_grids_publishable`(실제 PG, sweep·fresh 둘 다 PUBLISHED 2, 퇴역 0,
-  빈 격자만 NOT_INGESTED, 승인 a·b·c), `test_short_forecast_catch_up_ticks_keep_their_regular_tick_slot`(발표 시각
-  8개), `test_kma_grid_resilience` native success 단언.
+- 0062가 `weather_sync_runs.allow_partial_grid_export`를 추가한다. 기본값은 false라 기존 부분 완료 실행은 공개되지 않는다.
+- 시험은 300격자 중 299개 실패, sweep·fresh 공개와 일괄 퇴역, 실황 습도 이상값과 같은 회차 재수집, 예보 한 시간
+  필수값 누락, 04:15 보충 실행의 05:00 생성과 다음 정규 실행을 포함한다.
 
 ## 2026-12-12 — Common 핀 py 0.1.0.dev7로 재핀(H1 B)
 

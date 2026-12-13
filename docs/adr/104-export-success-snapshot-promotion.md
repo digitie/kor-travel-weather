@@ -21,6 +21,12 @@ Map은 Weather 서비스 export(W1~W5, `/v1/service/exports/*`)를 cursor로 여
 - 승격 판정은 run 단위다. step 단위 승격은 하지 않는다. current가 늦게 공개되는 문제는 job을
   current와 forecast로 나눠 푼다(2026-10-27 소유자 결정, 2026-11-02 적용).
 
+### 2026-12-13 보완 — KMA 단일 격자 데이터셋
+
+수집이 `partial`로 끝나도 실행 종결 시 `allow_partial_grid_export`를 명시한 경우에 한해 완결된 격자를
+각각 승격한다. 한 격자 장애로 다른 격자의 승인이 함께 만료되는 문제를 막고 수집 경보를 유지하기 위해서다.
+Dagster 실행은 최종 SUCCESS가 필요하다. 실행 도중의 공개와 실패·취소 실행의 공개는 계속 금지한다.
+
 ## 검토한 대안
 
 - `known_at <= cutoff` 조건으로 current를 페이지마다 읽기: 페이지 사이 pointer 교체로 누락이 생긴다.

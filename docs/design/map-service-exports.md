@@ -207,6 +207,10 @@ SyncRun success receipt를 사용한다. manifest 공개와 checkpoint/성공 ex
 같은 commit이다. failed/canceled/stale-owner/부분 run은 이전 공개 성공 generation을 유지하며
 source_status만 stale로 알린다. runner가 끝나기 전 candidate는 API에서 보이지 않는다.
 
+[ADR-104의 KMA 격자 예외](../adr/104-export-success-snapshot-promotion.md)에 따라 단일 격자 데이터셋의
+부분 완료 실행이 공개를 명시적으로 허용하면 정규화한 필수값과 모든 chunk를 확인한 격자만 승격한다.
+실패 격자는 이전 승인을 유지하며 수집 상태와 신선도 판정에는 부분 완료가 남는다.
+
 순환 수집 300격자 run이 전국1450곳 전체 snapshot인 것처럼 표시하지 않는다. 해당 run의 명시
 scope만 완결되는 incremental update이며 기존 성공 group과 병합한다. source별 완전성과 freshness
 범위를 metadata에 표시하고, 지역/격자 밖 과거 group을 absent로 삭제하지 않는다. 원천이 전국
