@@ -1,0 +1,30 @@
+name: Journal
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/journal.d/**'
+      - 'docs/journal.md'
+      - 'docs/resume.md'
+      - 'scripts/*fragment*.py'
+      - '.github/workflows/journal.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  journal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 scripts/assemble_fragments.py --check
+      - if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/check_fragment_policy.py "$BASE_SHA"
+      - run: python3 scripts/test_doc_fragments.py
