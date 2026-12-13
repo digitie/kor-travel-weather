@@ -1775,16 +1775,10 @@ async def _stage_and_publish_weather(
         alerts_skipped = sorted(alert_skipped_locations)
         alerts_starved: list[str] = []
         skip_note: str | None = None
-        # ``status``는 native run 상태, ``outcome``은 Dagster 결과·수집 태그에 드러내는 상태다.
-        # 격자 하나의 조회 실패와 값 건너뜀은 그 격자·값만 빠진 것이고 나머지 격자의 fact와
-        # export 계획은 모두 닫혔다. native를 partial로 닫으면 publisher가 run의 attempt 전부를
-        # CONFIRMED_TERMINAL로 퇴역시켜 정상 격자 약 300개의 공개까지 버린다(2026-12-05~12
-        # odroid: 단기예보 50 run 중 10개, 그중 7개가 격자 (59,125) 한 곳의 빈 응답). AirKorea·외부
-        # provider처럼 native는 success로 두고 부분 완료는 outcome으로만 알린다. 실패한 격자의
-        # attempt는 따로 NOT_INGESTED로 거절되어 그 격자만 이전 승인에 머문다.
-        status = outcome = "success"
+        # 수집 상태는 운영 콘솔·경보의 원천이다. 정상 격자의 공개 허용은 종결 시 따로 기록한다.
+        status = "success"
         if grid_failures:
-            outcome = "partial"
+            status = "partial"
             skip_note = "KMA_GRID_DEFERRED " + json.dumps(
                 dict(sorted(grid_failures.items())), separators=(",", ":"),
             )
@@ -1821,8 +1815,7 @@ async def _stage_and_publish_weather(
                 len(alerts_skipped) >= ALERT_PARTIAL_MIN_SKIPPED
                 and len(alerts_skipped) > ALERT_PARTIAL_SKIP_SHARE * alert_locations
             ):
-                # 특보는 export 대상이 아니다. 특보 fact가 빠진 위치가 많으면 native도 partial이다.
-                status = outcome = "partial"
+                status = "partial"
         values_missing = sum(n for key, n in values_skipped.items() if ":missing:" in key)
         values_invalid = values_skipped.total() - values_missing
         values_attempted = values_accepted + values_skipped.total()
@@ -1848,8 +1841,7 @@ async def _stage_and_publish_weather(
                 values_missing >= VALUE_PARTIAL_MIN_SKIPPED
                 and values_missing > VALUE_PARTIAL_SKIP_SHARE * values_attempted
             ):
-                # 건너뛴 값은 fact와 export 계획 양쪽에서 같이 빠졌다(격자 조회 실패와 같은 이유).
-                outcome = "partial"
+                status = "partial"
                 value_note = (
                     f"KMA 값 {values_skipped.total()}/{values_attempted}건 건너뜀 "
                     f"(missing {values_missing}, invalid {values_invalid})"
@@ -1881,6 +1873,9 @@ async def _stage_and_publish_weather(
                 mid_groups_fetched=len(mid_groups),
                 requests_fetched=base_requests_fetched + mid_requests_fetched + alert_groups,
                 values_loaded_offset=(None if authoritative_count_required else published_values),
+                allow_partial_grid_export=(
+                    base_export_mode and status == "partial" and completed_grid_with_values
+                ),
                 status=status,
                 error=skip_note,
             )
@@ -1915,9 +1910,7 @@ async def _stage_and_publish_weather(
             "values_skipped": values_skipped.total(),
             "values_skipped_by_reason": dict(values_skipped.most_common()),
             "run_id": finished.run_id,
-            # 부분 완료(격자·값 건너뜀)는 native success여도 결과에서 partial이다.
-            "status": outcome,
-            "native_status": finished.status,
+            "status": finished.status,
             "grids_fetched": grids_fetched,
             "mid_groups_fetched": len(mid_groups),
             "requests_fetched": base_requests_fetched + mid_requests_fetched + alert_groups,

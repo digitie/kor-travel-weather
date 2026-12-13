@@ -335,13 +335,71 @@ def _collect_forecast(
     return targets
 
 
+def test_partial_grid_publication_does_not_clear_collection_alert_or_advance_success(
+    repository, tmp_path,
+):
+    from kortravelweather.metrics import sync_failing_exposition
+
+    def dataset(client):
+        response = client.get("/v1/ops/datasets", headers=HEADERS)
+        assert response.status_code == 200
+        return next(row for row in response.json()["data"]["items"]
+                    if row["dataset_key"] == "kma_ultra_short_forecast")
+
+    with _client(repository, tmp_path) as client:
+        # 두 번째 수집의 정상 격자(61)에 새 값이 있어야 last_update_at이 움직인다.
+        first = WeatherTarget(WeatherLocation(
+            location_id="a", name="a", latitude=37.5, longitude=127, nx=60, ny=127,
+        ))
+        _collect_forecast(repository, tmp_path, targets=[first])
+        previous = dataset(client)["actual"]["last_success_at"]
+        assert previous
+        _collect_forecast(repository, tmp_path, no_data_nx=60, expect="partial")
+        current = dataset(client)
+    assert current["state"] == "due" and current["flags"]["partial"]
+    assert current["actual"]["latest_status"] == "partial"
+    assert current["actual"]["last_success_at"] == previous
+    assert current["actual"]["last_update_at"] != previous
+    samples = sync_failing_exposition(repository.latest_sync_states()).decode()
+    assert any(
+        line.startswith("ktw_sync_failing{") and 'cause="partial"' in line
+        and 'dataset="kma_ultra_short_forecast"' in line and line.endswith(" 1.0")
+        for line in samples.splitlines()
+    )
+
+
+def test_partial_grid_export_requires_explicit_permission_and_dagster_success(
+    repository, tmp_path, monkeypatch,
+):
+    from kortravelweather.export_collector import publish_fresh_exports, retire_settled_attempts
+
+    monkeypatch.setattr(repository, "orchestrator_run_id", "grid-run")
+    _collect_forecast(repository, tmp_path, no_data_nx=61, expect="partial", publish=False)
+    progress = publish_fresh_exports(
+        repository, tmp_path, budget_seconds=30, dagster_status=lambda _: "STARTED",
+    )
+    assert progress.results == {"NOT_READY": 1}
+    assert publish_pending_exports(
+        repository, tmp_path, dagster_status=lambda _: "FAILURE",
+    ).results == {"REJECTED": 1}
+    assert repository.list_sync_runs(provider="python-kma-api")[0].status == "partial"
+
+    # 구버전 실행과 같은 조건에서는 격자 수와 오류 메모만으로 공개를 허용하지 않는다.
+    monkeypatch.setattr(repository, "orchestrator_run_id", None)
+    _collect_forecast(repository, tmp_path, no_data_nx=61, expect="partial", publish=False)
+    with repository.engine.begin() as c:
+        c.execute(text("UPDATE weather_sync_runs SET allow_partial_grid_export = false"))
+    assert publish_fresh_exports(repository, tmp_path, budget_seconds=30).processed == 0
+    assert retire_settled_attempts(repository)["CONFIRMED_TERMINAL"] == 1
+
+
 @pytest.mark.parametrize("publisher", ["sweep", "fresh"])
 def test_one_empty_grid_keeps_the_runs_other_grids_publishable(repository, tmp_path, publisher):
     """격자 하나의 빈 응답이 같은 run의 정상 격자 export를 퇴역시키지 않는다.
 
     2026-12-05~12 odroid 단기예보 50 run 중 10개가 격자 하나의 조회 실패로 native partial이 되어
-    publisher가 정상 격자 약 300개의 attempt까지 CONFIRMED_TERMINAL로 버렸다. native는 success,
-    결과만 partial이고, 빈 격자의 attempt만 NOT_INGESTED로 거절된다.
+    publisher가 정상 격자 약 300개의 attempt까지 CONFIRMED_TERMINAL로 버렸다. 수집은 partial로
+    기록하고 정상 격자만 공개하며 빈 격자의 attempt는 NOT_INGESTED로 거절한다.
     """
     from kortravelweather.export_collector import publish_fresh_exports, retire_settled_attempts
 
@@ -359,8 +417,9 @@ def test_one_empty_grid_keeps_the_runs_other_grids_publishable(repository, tmp_p
             "SELECT status, error FROM weather_sync_runs "
             "WHERE dataset_key = 'kma_ultra_short_forecast'"
         )).one()
-    assert run.status == "success"
+    assert run.status == "partial"
     assert run.error == 'KMA_GRID_DEFERRED {"PROVIDER_NO_DATA":1}'
+    assert retire_settled_attempts(repository) == {"SUPERSEDED": 0, "CONFIRMED_TERMINAL": 0}
     if publisher == "fresh":
         progress = publish_fresh_exports(repository, tmp_path, budget_seconds=30)
     else:

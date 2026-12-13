@@ -781,6 +781,10 @@ class SyncRunRow(Base):
     export_status_pending: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false"),
     )
+    # 수집 상태는 partial 그대로 두고, 이 실행에서 검증을 마친 KMA 격자만 승격할 수 있다.
+    allow_partial_grid_export: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false"),
+    )
     export_cohort_required: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false"),
     )
@@ -3380,6 +3384,7 @@ class WeatherRepository:
         status: str = "success",
         error: str | None = None,
         values_loaded_offset: int | None = 0,
+        allow_partial_grid_export: bool = False,
     ) -> tuple[int, SyncRun]:
         """Publish facts and terminalize their run in one transaction.
 
@@ -3408,6 +3413,7 @@ class WeatherRepository:
                     update(SyncRunRow)
                     .where(SyncRunRow.run_id == run_id, SyncRunRow.status == "running")
                     .values(
+                        allow_partial_grid_export=allow_partial_grid_export,
                         status=status,
                         export_status_pending=SyncRunRow.export_status_scopes.is_not(None),
                         finished_at=kst_now(),

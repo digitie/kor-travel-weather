@@ -52,7 +52,7 @@ def _targets():
     ]
 
 
-def _client(*, one_metric=False):
+def _client(*, one_metric=False, bad_reh=None, when=None):
     def respond(request):
         q = request.url.params
         metrics = (
@@ -63,7 +63,7 @@ def _client(*, one_metric=False):
                 ("RN1", "0"),
                 ("UUU", "0"),
                 ("VVV", "0"),
-                ("REH", "50"),
+                ("REH", bad_reh if bad_reh and q["nx"] == "61" else "50"),
                 ("PTY", "0"),
                 ("VEC", "120"),
                 ("WSD", "1"),
@@ -95,7 +95,11 @@ def _client(*, one_metric=False):
             },
         )
 
-    return KmaClient(
+    class Client(KmaClient):
+        async def now(self, **kwargs):
+            return await super().now(**kwargs, when=when)
+
+    return Client(
         "private-key", session=httpx.AsyncClient(transport=httpx.MockTransport(respond)), retries=0
     )
 
@@ -121,7 +125,7 @@ def _counts(repository):
 
 
 def _assert_only_healthy_grid_published(repository, tmp_path, result, approved, rejection):
-    assert result["native_status"] == "success"
+    assert result["status"] == "partial"
     assert publish_pending_exports(repository, tmp_path).results == {"PUBLISHED": 1}
     assert _counts(repository) == (2, 1, 1)
     with repository.engine.connect() as connection:
@@ -133,6 +137,47 @@ def _assert_only_healthy_grid_published(repository, tmp_path, result, approved, 
             "FROM weather_export_attempts WHERE run_id = :run_id ORDER BY status"
         ), {"run_id": result["run_id"]}).all()
     assert attempts == [("failed", rejection, False), ("sealed", None, True)]
+
+
+@pytest.mark.parametrize("bad_reh", ["105", "-998"])
+def test_invalid_nowcast_keeps_previous_approval_until_same_base_is_complete(
+    repository, tmp_path, bad_reh,
+):
+    from datetime import UTC, datetime, timedelta
+
+    clock = datetime.now(UTC) - timedelta(minutes=15)
+
+    def collect(targets, when, reh=None):
+        return run_weather_sync(
+            repository=repository, client=_client(bad_reh=reh, when=when), targets=targets,
+            base_datasets=frozenset({KMA_ULTRA_SHORT_NOWCAST}), export_artifact_root=tmp_path,
+        )
+
+    def approvals():
+        with repository.engine.connect() as c:
+            return dict(c.execute(text(
+                "SELECT location_id, generation_id FROM weather_export_approved_locations"
+            )).all())
+
+    targets = _targets()
+    collect(targets[2:], clock - timedelta(hours=1))
+    assert publish_pending_exports(repository, tmp_path).results == {"PUBLISHED": 1}
+    previous = approvals()["three"]
+    partial = collect(targets, clock, bad_reh)
+    assert partial["values_loaded"] == 23 and partial["values_skipped"] == 1
+    assert publish_pending_exports(repository, tmp_path).results == {"PUBLISHED": 1}
+    current = approvals()
+    assert current["three"] == previous
+    assert current["one"] == current["two"] != previous
+    with repository.engine.connect() as c:
+        assert c.scalar(text(
+            "SELECT error_code FROM weather_export_attempts "
+            "WHERE run_id=:run_id AND status='failed'"
+        ), {"run_id": partial["run_id"]}) == "SOURCE_PROOF_FAILED:proof"
+    # 같은 발표 회차의 정상 응답은 불완전한 7개 값과 충돌하지 않아야 한다.
+    collect(targets[2:], clock)
+    assert publish_pending_exports(repository, tmp_path).results == {"PUBLISHED": 1}
+    assert approvals()["three"] != previous
 
 
 def test_partial_provider_outage_preserves_previous_heads_and_raw_successes(repository, tmp_path):
@@ -536,6 +581,7 @@ def _short_forecast_offsets(base):
 
 def _forecast_client(
     *, short=False, truncated=False, start_hour=1, empty_grid=None, slots=None, no_data_grid=None,
+    invalid_reh_grid=None,
 ):
     from datetime import timedelta
 
@@ -575,7 +621,11 @@ def _forecast_client(
                         nx=int(q["nx"]),
                         ny=int(q["ny"]),
                         category=category,
-                        fcstValue="9999" if int(q["nx"]) == empty_grid else value,
+                        fcstValue=(
+                            "9999" if int(q["nx"]) == empty_grid
+                            else "105" if int(q["nx"]) == invalid_reh_grid
+                            and category == "REH" and hour == 2 else value
+                        ),
                         fcstDate=at.strftime("%Y%m%d"),
                         fcstTime=at.strftime("%H%M"),
                     )
@@ -705,7 +755,6 @@ def test_short_forecast_no_data_keeps_previous_approval_and_publishes_neighbor(
             targets=targets, base_datasets=frozenset({KMA_SHORT_FORECAST}),
             export_artifact_root=tmp_path,
         )
-        assert result["native_status"] == "success"
         assert publish_pending_exports(repository, tmp_path).results == {"PUBLISHED": 1}
         with repository.engine.connect() as connection:
             approved = dict(connection.execute(text(
@@ -724,6 +773,21 @@ def test_short_forecast_no_data_keeps_previous_approval_and_publishes_neighbor(
     assert set(current) == {"one", "two", "three"}
     assert current["three"] == previous["three"]
     assert current["one"] == current["two"] != previous["three"]
+
+
+@pytest.mark.parametrize("short", [False, True])
+def test_one_invalid_forecast_hour_excludes_only_its_grid(repository, tmp_path, short):
+    from kortravelweather_dagster.kma_weather import KMA_SHORT_FORECAST, KMA_ULTRA_SHORT_FORECAST
+
+    result = run_weather_sync(
+        repository=repository, client=_forecast_client(short=short, invalid_reh_grid=61),
+        targets=_targets(), export_artifact_root=tmp_path,
+        base_datasets=frozenset({KMA_SHORT_FORECAST if short else KMA_ULTRA_SHORT_FORECAST}),
+    )
+    assert result["status"] == "partial" and result["values_skipped"] == 1
+    _assert_only_healthy_grid_published(
+        repository, tmp_path, result, ["one", "two"], "SOURCE_PROOF_FAILED:proof",
+    )
 
 
 def test_forecast_all_missing_grid_preserves_raw_and_lineage_once(repository, tmp_path):

@@ -568,6 +568,10 @@ def _forecast_coverage(descriptor, rows, revision):
         if at <= revision:
             raise ExportArtifactError("예보 대상 시각이 발표 이후가 아닙니다.")
         groups.setdefault(at, set()).add(str(row["category"]))
+    _require_forecast_hours(descriptor, groups, revision)
+
+
+def _require_forecast_hours(descriptor, groups, revision):
     required = (
         {"T1H", "RN1", "REH", "PTY", "SKY", "VEC", "WSD"}
         if descriptor.forecast_style == "ultra_short"
@@ -859,12 +863,22 @@ class ExportHeads:
                 raise ExportArtifactError("단일 원천의 정규화 point 상한을 넘었습니다.")
             # 원천 normalizer의 명시 결측/이상값 분류도 함께 보존한다.
             expected, skipped = [], Counter()
-            expected.extend(
-                _semantic_model_point_digest(v)
-                for v in _normalize(descriptor, record, descriptor.location_ids, skipped=skipped)
-            )
+            # raw에 category가 있어도 결측·범위 오류는 정규화 후 사라진다. 한 격자는
+            # 모든 위치가 같은 template을 쓰므로 첫 위치의 시각별 필수값만 대조한다.
+            groups: dict[datetime, set[str]] = {}
+            for value in _normalize(descriptor, record, descriptor.location_ids, skipped=skipped):
+                if value.location_id == descriptor.location_ids[0] and value.target_at is not None:
+                    groups.setdefault(value.target_at, set()).add(value.metric_key)
+                expected.append(_semantic_model_point_digest(value))
             if not expected:
                 raise ExportArtifactError("nonempty 정상 point 증거가 없습니다.")
+            if (
+                descriptor.coverage_contract == "kma-grid-nowcast-v1"
+                and not NOWCAST_REQUIRED_CATEGORIES.issubset(groups.get(revision, set()))
+            ):
+                raise ExportArtifactError("정규화한 실황에 필수 category가 없습니다.")
+            if descriptor.coverage_contract == "kma-grid-forecast-v1":
+                _require_forecast_hours(descriptor, groups, revision)
             previous_count = session.scalar(
                 select(self.generations.c.point_count)
                 .join(self.heads, self.heads.c.generation_id == self.generations.c.generation_id)
@@ -1244,7 +1258,7 @@ class ExportHeads:
                     return "ALREADY_COMMITTED"
             _current_owners(session, self.metadata, attempt)
             if (
-                run["status"] != "success"
+                run["publication_status"] != "success"
                 or attempt["status"] != "sealed"
                 or attempt["seal_digest"] != token
             ):

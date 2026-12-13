@@ -24,7 +24,7 @@ from sqlalchemy.exc import DBAPIError, OperationalError
 from .export_artifacts import ExportArtifactError
 from .export_database_artifacts import export_artifact_store
 from .export_heads import ExportHeads, ScopeDescriptor
-from .export_lifecycle import normalization_input_digest
+from .export_lifecycle import normalization_input_digest, publication_status
 from .export_receipts import ExportAttempt, ExportCapture
 from .models import WeatherValue
 from .partitions import is_lock_conflict
@@ -528,7 +528,7 @@ def _native_failed(heads):
     runs = heads.metadata.tables["weather_sync_runs"]
     return select(runs.c.run_id).where(
         runs.c.run_id == heads.lifecycle.attempts.c.run_id,
-        runs.c.status.in_(sorted(_FAILED_NATIVE)),
+        publication_status(runs).in_(sorted(_FAILED_NATIVE)),
     ).exists()
 
 
@@ -651,7 +651,7 @@ def _publisher_terminal(heads, identity, dagster_status):
     """확정 terminal만 retire한다. orchestration 조회 중 business DB를 반환한다."""
     with heads._transaction() as session:
         run, attempt = heads.lifecycle._locked(session, identity)
-        native, mode = run["status"], attempt["execution_mode"]
+        native, mode = run["publication_status"], attempt["execution_mode"]
         orchestrator_id = attempt["orchestrator_run_id"]
         epochs = attempt["owner_epochs"]
         if epochs:
@@ -681,7 +681,7 @@ def _publisher_terminal(heads, identity, dagster_status):
             return "ALREADY_COMMITTED", status
         # SUCCESS는 native commit보다 먼저 보일 수 있다. 반대로 확정 실패는
         # running CAS만 terminalize하며 기존 partial/success와 fact 개수는 보존한다.
-        if run["status"] not in _FAILED_NATIVE and not (
+        if run["publication_status"] not in _FAILED_NATIVE and not (
             status in {"FAILURE", "CANCELED"}
             and attempt["orchestrator_run_id"] == orchestrator_id
         ):
@@ -706,7 +706,7 @@ def retire_settled_attempts(
     """승격될 수 없는 pending을 `_publisher_terminal`과 같은 판정·기록으로 일괄 퇴역한다.
 
     - ``SUPERSEDED``: 모든 claim scope가 더 새 epoch·다른 attempt로 넘어갔다(같은 SQL).
-    - ``CONFIRMED_TERMINAL``: 원본 native run이 실패·부분·취소로 끝났다(같은 상태 집합).
+    - ``CONFIRMED_TERMINAL``: 실패·취소 또는 공개를 허용하지 않은 부분 완료다.
     generation이 이미 있는 attempt는 건드리지 않는다. 후보는 ``FOR UPDATE SKIP LOCKED``로만
     잡아 수집·단건 publisher가 잡은 행을 기다리지 않는다. 각 문장은 ``limit``개까지다.
 
@@ -761,7 +761,7 @@ def _lock_free_verdict(row, dagster_status):
     수집 중인 run의 행은 같은 run의 ingest가 잡고 있어 3초 lock_timeout에 걸린다.
     orchestrator가 아직 끝나지 않은 run(한 job이 여러 dataset을 이어 도는 경우)도
     `_publisher_terminal`은 NOT_READY로 끝난다. 둘 다 잠그지 않고 ``NOT_READY``다.
-    native success이고 orchestrator가 정확히 SUCCESS(또는 native 실행)면 ``READY``,
+    공개 가능한 실행이고 orchestrator가 정확히 SUCCESS(또는 native 실행)면 ``READY``,
     확정 실패 후보나 run을 알 수 없는 후보는 기존 잠금 경로(``LOCKED``)로 간다.
     """
     native = row.run_status
@@ -806,7 +806,7 @@ def _process_candidate(
         promoted.append(True)
     identity = ExportAttempt(row.attempt_id, row.owner_id)
     if verdict == "READY" and current_owner and row.plan_id is not None:
-        # fresh 조회가 현재 소유자·계획 닫힘·native success를 이미 확인했다. 퇴역 확인
+        # fresh 조회가 현재 소유자·계획 닫힘·공개 허용을 이미 확인했다. 퇴역 확인
         # transaction을 건너뛴다. 그 뒤 소유권이 넘어가면 승격의 소유권 확인이 거절해
         # NOT_READY가 되고, 다음 tick의 일괄 퇴역이 같은 SQL로 정리한다.
         outcome = _promote_and_yield(heads, identity, artifacts, dagster_status)
@@ -905,7 +905,7 @@ def _candidate_columns(heads):
         attempts.c.owner_id,
         attempts.c.execution_mode,
         attempts.c.orchestrator_run_id,
-        runs.c.status.label("run_status"),
+        publication_status(runs).label("run_status"),
         heads.plans.c.attempt_id.label("plan_id"),
     )
 
@@ -1001,7 +1001,7 @@ def _fresh_run_window(heads, *, after, size):
         pending_attempts.c.plan_closed_at.is_not(None),
     )
     query = select(runs.c.run_id, runs.c.finished_at).where(
-        runs.c.status == literal_column("'success'"),
+        publication_status(runs) == "success",
         runs.c.finished_at.is_not(None),
         runs.c.run_id.in_(pending_runs),
     )
@@ -1021,10 +1021,10 @@ def publish_fresh_exports(
     tally: PublisherTally | None = None,
     run_window: int = FRESH_RUN_WINDOW,
 ) -> ExportPublisherProgress:
-    """가장 최근에 SUCCESS로 끝난 run의, 아직 시도하지 않은 현재 소유 attempt부터 승격한다.
+    """가장 최근에 공개를 허용한 run의, 아직 시도하지 않은 현재 소유 attempt부터 승격한다.
 
     run이 끝난 뒤 몇 분 안에 새 회차가 공개되도록 sweep보다 먼저 돈다. 대상은 계획이 닫혔고
-    원본 run이 success이며 모든 claim scope의 현재 owner(같은 scope의 최신 attempt)인
+    원본 run이 공개를 허용하며 모든 claim scope의 현재 owner(같은 scope의 최신 attempt)인
     ``preparing`` attempt다. 한 번 승격을 시도해 ``sealed``가 된 후보(증명 실패·CONFLICT
     등)는 여기서 다시 고르지 않고 sweep이 이어서 본다. 같은 tick 안에서는
     (run, attempt_id) 키셋으로 한 번씩만 본다. cursor는 남기지 않는다.
@@ -1071,7 +1071,7 @@ def publish_fresh_exports(
                     *_pending(attempts),
                     attempts.c.status == literal_column("'preparing'"),
                     attempts.c.plan_closed_at.is_not(None),
-                    runs.c.status == literal_column("'success'"),
+                    publication_status(runs) == "success",
                     runs.c.finished_at.is_not(None),
                     _no_generation(heads),
                     _CURRENT_OWNERSHIP,

@@ -24,6 +24,7 @@ from sqlalchemy import (
     MetaData,
     String,
     Table,
+    case,
     func,
     select,
     text,
@@ -55,6 +56,23 @@ _TERMINAL_PROBE_SLOTS = threading.BoundedSemaphore(1)
 
 _INPUT_EXCLUDED = frozenset({"payload", "source_record_key"})
 _encode_ascii = json.encoder.encode_basestring_ascii
+
+
+def publication_status(runs: Table):
+    """후보 조회·퇴역·봉인·최종 승격에서만 쓰는 실행 상태다. 수집 상태는 바꾸지 않는다."""
+    c = runs.c
+    eligible = (
+        (c.status == "partial")
+        & c.allow_partial_grid_export
+        & c.export_cohort_required
+        & (c.provider == "python-kma-api")
+        & c.dataset_key.in_((
+            "kma_ultra_short_nowcast", "kma_ultra_short_forecast", "kma_short_forecast",
+        ))
+        & c.finished_at.is_not(None)
+        & (c.grids_fetched > 0)
+    )
+    return case((eligible, "success"), else_=c.status)
 
 
 def _input_point_text(value: WeatherValue, fields: tuple[str, ...]) -> str | None:
@@ -325,7 +343,10 @@ class ExportLifecycle:
             )
         run_table = self.metadata.tables["weather_sync_runs"]
         run = (
-            session.execute(select(run_table).where(run_table.c.run_id == run_id).with_for_update())
+            session.execute(
+                select(run_table, publication_status(run_table).label("publication_status"))
+                .where(run_table.c.run_id == run_id).with_for_update()
+            )
             .mappings()
             .one_or_none()
         )
@@ -668,7 +689,7 @@ class ExportLifecycle:
         with self._transaction() as session:
             run, attempt = self._locked(session, identity)
             _current_owners(session, self.metadata, attempt)
-            if attempt["status"] == "failed" or run["status"] in {
+            if attempt["status"] == "failed" or run["publication_status"] in {
                 "failed",
                 "partial",
                 "partial_success",
@@ -677,7 +698,7 @@ class ExportLifecycle:
                 "skipped",
             }:
                 return "REJECTED"
-            if run["status"] != "success" or attempt["plan_closed_at"] is None:
+            if run["publication_status"] != "success" or attempt["plan_closed_at"] is None:
                 return "NOT_READY"
             if attempt["status"] == "sealed":
                 return "ELIGIBLE"
@@ -740,7 +761,7 @@ class ExportLifecycle:
             run, attempt = self._locked(session, identity)
             _current_owners(session, self.metadata, attempt)
             if (
-                run["status"] != "success"
+                run["publication_status"] != "success"
                 or attempt["status"] == "failed"
                 or attempt["seal_digest"] != token
             ):

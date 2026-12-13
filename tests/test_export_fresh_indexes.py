@@ -136,7 +136,9 @@ def _seed(repository: WeatherRepository, *, runs: int = 12000, per_run: int = 4,
 
 
 def _plan(repository: WeatherRepository, query: Any) -> dict[str, Any]:
-    compiled = query.compile(dialect=repository.engine.dialect)
+    compiled = query.compile(
+        dialect=repository.engine.dialect, compile_kwargs={"render_postcompile": True},
+    )
     with repository.engine.connect() as connection:
         return connection.exec_driver_sql(
             "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + str(compiled), compiled.params,
