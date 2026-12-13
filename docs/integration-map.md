@@ -122,7 +122,7 @@ proposed, 미구현)의 범위에서 다룰 일이다). 두 ADR 번호는 2026-1
 > [ADR-023](https://github.com/digitie/kor-travel-common/blob/main/docs/adr/023-ops-telemetry-commonization-reopens-adr-020.md)(요청 ID·로그·호출 로그 공통화, common ADR-020 일부 대체).
 > 이 절은 weather에 무엇을 뜻하는지만 요약하고 계약을 복사하지 않는다. 채택 작업은 `docs/tasks.md`의 **OPS-CONSOLE-ADOPT-20261212**.
 
-- **단계**: common P0(공용 프리미티브)가 먼저, Map·PinVi가 P1(진행 중), **weather는 P2 — 나중, 다른 에이전트**. 호스트 지표는 P3(Manager 외부 선행).
+- Weather는 공용 운영 콘솔의 자원 화면을 `/admin/ops/resources`에 연결했다. 호스트 지표는 Manager가 제공하는 조회 경로를 사용한다.
 - **채택 화면**: 운영 개요·Dagster 카탈로그·job 상세·실행 상세·실패 알림·스케줄·센서·데이터셋 신선도·자원·실시간 지표·API 호출·로그
   (공용 관리자 셸 "운영" 묶음). weather 고유 화면은 확장 칸 `/ops/x/<section>`에 남는다.
 - **대체되는 weather 자산**: Next `/api/dagster/graphql`(이름 붙은 작업만)과 `/api/dagster/console`(`catalog`·`detail`·`requestStatus`·`action`,
@@ -138,7 +138,19 @@ proposed, 미구현)의 범위에서 다룰 일이다). 두 ADR 번호는 2026-1
   잠금 + `CACHE 1` sequence), 두 번 미루는 deferred trigger로 원장 잠금이 transaction의 마지막 잠금이다. runtime 역할은 `emit_event` EXECUTE만, 보존 24시간.
 - **Dagster 브리지**: API 프로세스 중 leader 하나(pooler를 거치지 않는 전용 세션 advisory lock + epoch fencing)가 공용 Dagster webserver를 weather code
   location으로 한정해 2~5초 적응형 polling하고 run·step·schedule·sensor 변화를 원장에 낸다. 
-- **지표**: 호스트·컨테이너는 Prometheus — weather는 odroid라 Manager가 마련할 n150 Prometheus 질의 경로가 선행이다(기존 weather 자체 metrics scrape는 별개). DB 활동은 Manager가 앱 DB에 만든 `ops_monitor` `SECURITY DEFINER` 함수(앱 역할에 `pg_read_all_stats` 없음).
+- **자원 화면**(`/admin/ops/resources`)은 관리자 세션과 `resources` 기능을 확인한 뒤 Common `ResourceBoard`를 표시한다.
+  서버의 `GET /v1/ops/resources`에는 `ops:metrics` 권한이 필요하다. 브라우저에서 쿼리나 주소를 지정할 수 없다.
+  Common `read_resources`가 PostgreSQL의 `ops_monitor`, Dagster, Prometheus를 각각 조회한다. Valkey가 설정돼 있으면 메모리 사용량과 연결 수도 별도로 표시한다.
+  한 원천에서 실패해도 나머지를 표시한다. 확인할 수 없는 값과 실제 0은 구분한다.
+- **Odroid 설정**. 배포할 때 Manager의 `ktdctl ops-console env weather`에서 제공하는 `KT_OPS_PROMETHEUS_URL`을
+  `api` 런타임에만 주입한다. 경로나 인증 정보가 붙지 않은 조회 게이트웨이의 origin을 사용한다.
+  기존 호스트 Compose를 유지하는 배포에서는 해당 변수가 실제 API 컨테이너에도 설정됐는지 값 노출 없이 확인한다.
+  주소가 비면 호스트·컨테이너는 확인 불가로 나타난다. Dagster는 기존 `KOR_TRAVEL_WEATHER_OPS_DAGSTER_ORIGIN`을 사용하며
+  대기열 합계와 동시 실행 한도는 공용 인스턴스 기준이다. DB 원천 장애 시 Manager의 `ktdctl ops-monitor verify`로 권한을 확인한다.
+- **실측 범위**. N150과 Odroid의 `/`, Odroid의 `/mnt/media`를 구분한다.
+  Weather API·웹·코드 서버·Valkey, 공용 PostgreSQL·Dagster 데몬·웹서버까지 7개를 조회한다.
+  호스트 네트워크의 RX/TX를 각 컨테이너에 중복 귀속하지 않는다. Odroid는 커널에서 PSI를 지원하지 않아
+  `psi_unsupported_hosts=("odroid",)`를 지정한다. 커널이 바뀌면 네 PSI 시계열을 확인한 뒤 예외를 해제한다.
 - **경보**: 다섯 앱 공용 Telegram 운영 bot·그룹 하나(메시지에 앱 이름, 비밀은 Manager 주입).
 - **가림·보존**: 가림 규칙 정본은 common `kortravelcommon/ops/redaction.json`(앱은 더할 수만 있다), 저장 전·외부 전송 전·응답 직렬화 전 적용,
   원장에 자유 텍스트 없음. 보존: 원장 24시간·`ops_log` 14일·요청 로그 7일·호출 로그 30일·`ops_action` 400일.

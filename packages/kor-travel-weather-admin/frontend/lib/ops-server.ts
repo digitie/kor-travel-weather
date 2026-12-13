@@ -13,7 +13,7 @@ const SAFE_ID = /^[A-Za-z0-9_:.~-]{1,200}$/;
 const READS = new Set([
   "capabilities", "overview", "datasets", "dependencies", "logs", "live/events",
   "calls", "calls/outbound", "calls/inbound", "dagster/catalog", "dagster/runs",
-  "dagster/schedules", "failures",
+  "dagster/schedules", "failures", "resources",
 ]);
 
 function allowed(method: string, path: string[]) {
@@ -131,6 +131,7 @@ export async function handleOps(request: NextRequest, path: string[]) {
   if (actionRead && request.headers.get("sec-fetch-site") !== "same-origin") {
     return problem(403, "ORIGIN_DENIED");
   }
+  if (path[0] === "resources" && request.nextUrl.search) return problem(400, "INVALID_QUERY");
   const session = await opsSession(request, actionRead);
   if (session.status !== 200) return problem(session.status, "SESSION_REQUIRED");
   if (ticketRequest) return ticket(request, session.secret);

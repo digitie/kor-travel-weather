@@ -562,6 +562,9 @@ class WeatherSettings(BaseSettings):
     ops_dagster_origin: str | None = Field(
         default=None, validation_alias="KOR_TRAVEL_WEATHER_OPS_DAGSTER_ORIGIN"
     )
+    ops_prometheus_url: str | None = Field(
+        default=None, validation_alias="KT_OPS_PROMETHEUS_URL", repr=False, exclude=True
+    )
     ops_telegram_enabled: bool = Field(
         default=False, validation_alias="KOR_TRAVEL_WEATHER_OPS_TELEGRAM_ENABLED"
     )
@@ -571,6 +574,15 @@ class WeatherSettings(BaseSettings):
     ops_telegram_chat_id: str | None = Field(
         default=None, validation_alias="KT_OPS_TELEGRAM_CHAT_ID"
     )
+
+    @field_validator("ops_prometheus_url", mode="before")
+    @classmethod
+    def _parse_ops_prometheus_origin(cls, value: str | None) -> str | None:
+        # 잘못된 선택 설정은 지표 원천만 끈다. URL 원문을 검증 오류에 남기지 않는다.
+        try:
+            return _ops_origin(value.strip()) if value and value.strip() else None
+        except ValueError:
+            return None
 
     @field_validator("ops_dagster_origin", mode="before")
     @classmethod

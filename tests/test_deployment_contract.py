@@ -829,3 +829,13 @@ def test_live_transport_is_configured_for_the_api_and_ticket_issuer(
             assert not settings & _environment_names(service), name
         if name != "web":
             assert public_origin not in _environment_names(service), name
+
+
+def test_prometheus_gateway_is_only_available_to_api(compose_files: dict[str, dict]) -> None:
+    services = compose_files["compose.yaml"]["services"]
+    key = "KT_OPS_PROMETHEUS_URL"
+    assert services["api"]["environment"][key] == "${KT_OPS_PROMETHEUS_URL:-}"
+    assert {name for name, service in services.items() if key in _environment_names(service)} == {
+        "api"
+    }
+    assert key not in services["web"]["build"]["args"]

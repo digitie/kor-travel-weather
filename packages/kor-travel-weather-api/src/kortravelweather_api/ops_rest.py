@@ -14,7 +14,8 @@ import httpx
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from kortravelcommon.ops.cursor import CursorCodec
 from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
-from kortravelcommon.ops.models import OpsEnvelope
+from kortravelcommon.ops.live import Principal
+from kortravelcommon.ops.models import OpsEnvelope, OpsResources
 from kortravelcommon.ops.redaction import redact_text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -45,6 +46,7 @@ from .ops_models import (
 )
 from .ops_observations import install_observations
 from .ops_query import ReadQuery, datasets, instant, iso, ops_read_engine, rows
+from .ops_resources import WeatherResources
 from .ops_views import (
     LOAD_STATES,
     LOG_LEVELS,
@@ -60,7 +62,7 @@ from .ops_views import (
     stalled,
 )
 
-CAPABILITIES = ("overview", "dagster", "failures", "datasets", "calls", "logs")
+CAPABILITIES = ("overview", "dagster", "failures", "datasets", "calls", "logs", "resources")
 Cursor = Annotated[str | None, Query(max_length=2048)]
 Limit = Annotated[int, Query(ge=1, le=200)]
 _DB_DIAGNOSTIC = re.compile(r"sqlalchemy\.|\[(?:SQL|parameters):|psycopg\.errors", re.IGNORECASE)
@@ -143,6 +145,7 @@ class WeatherOpsRest:
         self.settings = settings
         self.engine = ops_read_engine(settings.database_url)
         self.client = httpx.AsyncClient(follow_redirects=False, trust_env=False)
+        self.resources = WeatherResources(settings, self.engine)
         self.dagster = OpsDagster(self.client, settings.ops_dagster_origin)
         # HTTP auth and live tickets have separate purposes. The REST keys are domain-separated
         # from each other and derived from the server-side admin credential, never the live key.
@@ -174,7 +177,8 @@ class WeatherOpsRest:
     @asynccontextmanager
     async def lifespan(self) -> AsyncIterator[None]:
         try:
-            yield
+            async with self.resources.client:
+                yield
         finally:
             try:
                 await self.client.aclose()
@@ -689,6 +693,22 @@ def install_ops_rest(app: FastAPI, settings: WeatherSettings) -> WeatherOpsRest:
     router = APIRouter(
         prefix=OPS_PREFIX, dependencies=[Depends(require_ops_admin), Depends(no_cache)]
     )
+
+    @router.get("/resources", response_model=OpsEnvelope[OpsResources])
+    async def resources(
+        request: Request, principal: Annotated[Principal, Depends(require_ops_admin)]
+    ) -> dict[str, Any]:
+        if "ops:metrics" not in principal.scopes:
+            raise OpsHttpError(403, "FORBIDDEN", "Forbidden")
+        if request.url.query:
+            raise OpsHttpError(422, "INVALID_QUERY", "Resources accept no query parameters")
+        query = ops.query(request)
+        try:
+            data, query.meta.sources, query.meta.generated_at = await ops.resources.read()
+        except TimeoutError as exc:
+            raise OpsHttpError(503, "RESOURCES_TIMEOUT", "Resources unavailable") from exc
+        return query.response(data)
+
     install_catalog(router, ops)
     install_runs(router, ops)
     install_failures(router, ops)
