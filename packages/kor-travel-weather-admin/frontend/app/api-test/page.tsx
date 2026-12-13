@@ -77,7 +77,7 @@ export default function ApiTestPage() {
     <AdminShell
       actions={<Badge variant="success">연결됨</Badge>}
       description="로그인한 관리자 세션으로 API를 직접 호출해서 응답을 확인하는 도구입니다."
-      title="API 테스트"
+      title="API 점검"
     >
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(16rem,20rem)_minmax(0,1fr)]">
         <SectionCard description="자주 쓰는 API 요청" title="빠른 요청">

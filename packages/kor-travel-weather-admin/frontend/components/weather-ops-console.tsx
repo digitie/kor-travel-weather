@@ -2,9 +2,10 @@
 
 import {
   createOpsActionStateStore, DagsterCatalog, DatasetFreshness, FailureInbox, FailureSignatureDetail,
-  JobDetail, OpsLiveBadge, OpsOverview, OpsScreenFallback, OpsStatusProvider, opsStatusRegistry, ResourceBoard, RunDetail, ScheduleBoard,
+  JobDetail, OPS_NAV_ITEMS, OpsLiveBadge, OpsNavigation, opsNavLabel, OpsOverview, OpsScreenFallback,
+  OpsStatusProvider, opsStatusRegistry, ResourceBoard, RunDetail, ScheduleBoard,
   type FailureInboxFilters, type OpsActionHandlers, type OpsCapabilities,
-  type OpsLiveResume, type OpsLiveSubscription, type OpsResources, type OpsStallEstimate, type OpsStatusRegistry,
+  type OpsLiveResume, type OpsLiveSubscription, type OpsNavView, type OpsResources, type OpsStallEstimate, type OpsStatusRegistry,
 } from "@kor-travel/ui/ops";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
@@ -12,7 +13,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { AddressRefresh } from "@/components/address-refresh";
 import { AdminShell } from "@/components/admin-shell";
-import { WeatherCalls, WeatherLogs, WeatherTimeline } from "@/components/weather-ops-explorers";
+import { WeatherCalls, WeatherLogs, WeatherRequestSearch, WeatherTimeline } from "@/components/weather-ops-explorers";
 import { useWeatherLive, type WeatherLive } from "@/components/weather-ops-live";
 import { checkOpsAction, opsHref, opsPath, opsQuery, readOps, submitOpsAction } from "@/lib/ops-client";
 import {
@@ -20,15 +21,17 @@ import {
   overviewView, runListItem, runView, scheduleView, type WeatherItems,
 } from "@/lib/ops-weather-view";
 
-const SCREENS = [
-  ["overview", "개요", "정체 실행, 미확인 실패와 최근 운영 동작"],
-  ["dagster", "Dagster 운영", "날씨 수집 작업, 스케줄과 센서 상태"],
-  ["failures", "실패", "실패 서명별 발생 내역과 대응 상태"],
-  ["datasets", "데이터셋 신선도", "최근 수집 성공 시각과 수집 주기"],
-  ["resources", "자원", "호스트와 컨테이너 사용량, PostgreSQL 상태와 Dagster 실행 대기열"],
-  ["calls", "API 호출", "제공처별 호출과 인바운드 요청"],
-  ["logs", "로그", "시스템, 실행, 감사와 요청 기록"],
-] as const;
+const descriptions: Record<OpsNavView, string> = {
+  overview: "정체 실행, 미확인 실패와 최근 운영 동작",
+  dagster: "날씨 수집 작업과 주소 갱신",
+  failures: "실패 서명별 발생 내역과 대응 상태",
+  schedules: "날씨 수집 스케줄과 센서의 실행 주기 및 상태",
+  datasets: "최근 수집 성공 시각과 수집 주기",
+  resources: "호스트와 컨테이너 사용량, PostgreSQL 상태와 Dagster 실행 대기열",
+  calls: "제공처별 호출과 인바운드 요청",
+  logs: "시스템, 실행, 감사와 요청 기록",
+};
+const REQUEST_TRACE = "요청 추적";
 const statusRegistry: OpsStatusRegistry = {
   ...opsStatusRegistry,
   get(domain, value) {
@@ -133,17 +136,25 @@ function Overview({ live }: ViewProps) {
   </>;
 }
 
-function Catalog({ live, actionsEnabled }: ViewProps) {
+function Catalog({ live }: ViewProps) {
   const { query, state } = useLiveSnapshot<Parameters<typeof catalogView>[0]>("dagster/catalog", live, [{ topic: "dagster.run" }]);
-  const schedules = useSnapshot<WeatherItems<Parameters<typeof scheduleView>[0]>>("dagster/schedules");
-  const actions = useOpsActions(actionsEnabled);
   return <>
     <LiveState live={live} state={state} />
     <AddressRefresh />
     <DagsterCatalog {...screenProps(query)} data={query.data ? catalogView(query.data.data) : null}
       listSources={DAGSTER} links={detailLinks} />
-    <ScheduleBoard {...screenProps(schedules)} {...actions}
-      items={schedules.data?.data.items.map(scheduleView) ?? null} listSources={DAGSTER} links={detailLinks} />
+  </>;
+}
+
+function Schedules({ live, actionsEnabled }: ViewProps) {
+  const { query, state } = useLiveSnapshot<WeatherItems<Parameters<typeof scheduleView>[0]>>(
+    "dagster/schedules", live, [{ topic: "dagster.run" }, { topic: "dagster.schedule" }, { topic: "dagster.sensor" }],
+  );
+  const actions = useOpsActions(actionsEnabled);
+  return <>
+    <LiveState live={live} state={state} />
+    <ScheduleBoard {...screenProps(query)} {...actions}
+      items={query.data?.data.items.map(scheduleView) ?? null} listSources={DAGSTER} links={detailLinks} />
   </>;
 }
 
@@ -251,33 +262,49 @@ function view(route: string[], props: ViewProps) {
     case "overview": return <Overview {...props} />;
     case "dagster": return <Catalog {...props} />;
     case "failures": return <Failures {...props} />;
+    case "schedules": return <Schedules {...props} />;
     case "datasets": return <Datasets {...props} />;
     case "resources": return <Resources />;
     case "calls": return <WeatherCalls />;
+    case "timeline": return <WeatherRequestSearch />;
     case "logs": return <WeatherLogs live={props.live} />;
     default: return <p>운영 화면을 찾을 수 없습니다.</p>;
   }
 }
 
+function screenInfo(screen: string, detail?: string) {
+  if (screen === "timeline") {
+    return {
+      capability: "calls",
+      title: detail ? "요청 타임라인" : REQUEST_TRACE,
+      description: "같은 요청에서 발생한 호출, 로그와 운영 동작",
+    };
+  }
+  const item = OPS_NAV_ITEMS.find(({ view }) => view === screen);
+  if (!item) return { capability: null, title: "운영 콘솔" };
+  return { capability: item.capability, title: opsNavLabel(item.view), description: descriptions[item.view] };
+}
+
 export function WeatherOpsConsole({ route, websocketUrl }: { route: string[]; websocketUrl: string | null }) {
   const capabilities = useSnapshot<OpsCapabilities>("capabilities");
   const advertised = capabilities.data?.data;
-  const screen = route[0] ?? "overview";
-  const selected = SCREENS.find(([key]) => key === screen);
-  const title = selected?.[1] ?? "요청 타임라인";
-  const description = selected?.[2] ?? "같은 요청에서 발생한 호출, 로그와 운영 동작";
   const enabled = new Set(advertised?.capabilities);
-  const current = screen === "timeline" ? "calls" : screen;
+  const [screen = "overview", detail] = route;
+  const { capability, title, description } = screenInfo(screen, detail);
+  const allowed = capability !== null && enabled.has(capability);
   return <OpsStatusProvider registry={statusRegistry}><AdminShell title={title} description={description}>
-    <div className="grid gap-5">
-      {advertised && <nav aria-label="운영 콘솔" className="flex flex-wrap gap-2">
-        {SCREENS.filter(([key]) => enabled.has(key)).map(([key, label]) =>
-          <Link aria-current={current === key ? "page" : undefined} className="rounded-md border px-3 py-2 aria-[current=page]:bg-muted"
-            key={key} href={opsHref(key)}>{label}</Link>,
-        )}
-      </nav>}
+    {advertised && <OpsNavigation
+      capabilities={advertised.capabilities}
+      hrefFor={(view) => opsHref(view)}
+      active={screen}
+      extensions={enabled.has("calls") ? [
+        { href: opsHref("timeline"), label: REQUEST_TRACE, active: screen === "timeline" },
+      ] : []}
+      linkComponent={Link}
+    />}
+    <div className="grid min-w-0 gap-5">
       {!advertised ? <OpsScreenFallback {...screenProps(capabilities)} slot="weather-ops" />
-        : enabled.has(current) ? view(route, {
+        : allowed ? view(route, {
           live: { enabled: enabled.has("live"), topics: advertised.topics, url: websocketUrl },
           actionsEnabled: advertised.actions.length > 0,
         }) : <p>이 환경에서 제공하지 않는 운영 화면입니다.</p>}

@@ -57,6 +57,11 @@ function Detail({ id }: { id: string }) {
   </>;
 }
 
+export function WeatherRequestSearch() {
+  const router = useRouter();
+  return <RequestExplorer onOpen={(id) => router.push(links.requestHref(id))} />;
+}
+
 function Calls() {
   const router = useRouter();
   const dependencies = useQuery({
@@ -65,7 +70,7 @@ function Calls() {
     retry: false,
   });
   return <>
-    <RequestExplorer onOpen={(id) => router.push(links.requestHref(id))} />
+    <WeatherRequestSearch />
     <CallExplorer {...links} fetchOutbound={fetchOutbound} fetchCalls={fetchCalls} fetchInbound={fetchInbound}
       defaultTab="outbound" dependencies={dependencies.data?.data.items.map((row) => ({ ...row, checked_at: row.ended_at }))}
       onOpenCall={(call) => router.push(links.callHref(call.call_id))} />

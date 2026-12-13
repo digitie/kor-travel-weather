@@ -17,9 +17,12 @@ describe("Weather 공통 AdminShell 연결", () => {
     expect(html).toContain('data-slot="admin-shell-menu-button"');
     expect(html).toContain('data-slot="admin-shell-description" title="활성 2곳 · 승인 위치 조회"');
     expect(html).toContain('aria-current="page"');
-    for (const href of ["/", "/weather", "/locations", "/datasets", "/sync-runs", "/admin/ops", "/settings/providers", "/api-test"]) {
+    for (const href of ["/", "/weather", "/locations", "/datasets", "/admin/ops", "/sync-runs", "/settings/providers", "/api-test"]) {
       expect(html).toContain(`href="${href}"`);
     }
+    expect(html).toContain('aria-label="운영 콘솔"');
+    expect(html.indexOf('href="/admin/ops"')).toBeLessThan(html.indexOf('href="/sync-runs"'));
+    expect(html).toContain('aria-label="API 점검"');
     expect(html).toContain('id="main-content"');
     expect(html).toContain("시험 본문");
     expect(html).toContain("로그아웃");

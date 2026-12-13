@@ -9,9 +9,11 @@ const ADMIN_PAGES = [
   ["/locations", "위치 카탈로그"],
   ["/datasets", "데이터셋"],
   ["/sync-runs", "수집 실행"],
-  ["/admin/ops/dagster", "Dagster 운영"],
+  ["/admin/ops", "운영 개요"],
+  ["/admin/ops/dagster", "Dagster 카탈로그"],
+  ["/admin/ops/schedules", "스케줄·센서"],
   ["/settings/providers", "제공처 API 키"],
-  ["/api-test", "API 테스트"],
+  ["/api-test", "API 점검"],
 ] as const;
 
 const SIDO = ["서울특별시", "부산광역시", "대구광역시", "인천광역시", "광주광역시", "대전광역시", "울산광역시", "경기도", "강원특별자치도", "충청북도", "충청남도", "전북특별자치도", "전라남도", "경상북도", "경상남도", "제주특별자치도"];

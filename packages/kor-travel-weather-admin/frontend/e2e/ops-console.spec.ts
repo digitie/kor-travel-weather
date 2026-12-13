@@ -56,6 +56,93 @@ function logFixture(page: Page) {
   };
 }
 
+function opsNavigation(page: Page) {
+  return page.getByRole("navigation", { name: "운영 콘솔 화면", exact: true });
+}
+
+test("공통 메뉴 순서와 카탈로그·스케줄 분리, 요청 추적 딥링크를 유지한다", async ({ page }) => {
+  await page.route("**/api/ops/capabilities", (route) => route.fulfill({
+    json: envelope({
+      capabilities: ["calls", "dagster", "logs", "resources", "datasets", "failures", "overview"],
+      topics: [], actions: [],
+    }),
+  }));
+  await page.route("**/api/address-refresh", (route) => route.fulfill({ status: 503 }));
+  await page.route("**/api/ops/dagster/catalog", (route) => route.fulfill({
+    json: envelope({ locations: [] }),
+  }));
+  let schedules = 0;
+  await page.route("**/api/ops/dagster/schedules", (route) => {
+    schedules += 1;
+    return route.fulfill({ json: envelope({ items: [] }) });
+  });
+  await page.route("**/api/ops/timeline/" + RUN, (route) => route.fulfill({
+    json: envelope({ items: [] }),
+  }));
+
+  await login(page, "/admin/ops/dagster");
+  const menu = page.getByRole("navigation", { name: "주요 메뉴", exact: true });
+  const operations = menu.getByRole("list", { name: "운영", exact: true });
+  await expect(operations.getByRole("link")).toHaveText(["운영 콘솔", "수집 실행"]);
+  await expect(operations.getByRole("link", { name: "운영 콘솔" })).toHaveAttribute("aria-current", "page");
+  await expect(menu.getByRole("link", { name: "API 점검" })).toHaveAttribute("href", "/api-test");
+
+  const nav = opsNavigation(page);
+  const current = nav.locator('a[aria-current="page"]');
+  await expect(nav.getByRole("link")).toHaveText([
+    "운영 개요", "Dagster 카탈로그", "실패 알림", "스케줄·센서", "데이터셋 신선도",
+    "자원·실시간 지표", "API 호출", "로그", "요청 추적",
+  ]);
+  await expect(current).toHaveText("Dagster 카탈로그");
+  expect(await nav.getByRole("link").evaluateAll((links) => links.map((link) => link.getAttribute("href")))).toEqual(
+    ["overview", "dagster", "failures", "schedules", "datasets", "resources", "calls", "logs", "timeline"]
+      .map((path) => "/admin/ops/" + path),
+  );
+  await expect(page.getByRole("region", { name: "주소 갱신" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "코드 위치" })).toBeVisible();
+  await expect(page.locator('[data-slot="schedule-board"]')).toHaveCount(0);
+  expect(schedules).toBe(0);
+
+  await nav.getByRole("link", { name: "스케줄·센서" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/admin\/ops\/schedules$/);
+  await expect(current).toHaveText("스케줄·센서");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("날씨 - 스케줄·센서");
+  await expect(page.getByText("스케줄·센서가 없습니다.")).toBeVisible();
+  await expect(page.getByRole("region", { name: "주소 갱신" })).toHaveCount(0);
+  await expect(page.locator('[data-slot="dagster-catalog"]')).toHaveCount(0);
+  expect(schedules).toBe(1);
+
+  await nav.getByRole("link", { name: "요청 추적" }).click();
+  await page.getByLabel("요청 ID", { exact: true }).fill(RUN);
+  await page.getByRole("button", { name: "타임라인 보기" }).click();
+  await expect(page).toHaveURL(new RegExp("/admin/ops/timeline/" + RUN + "$"));
+  await expect(current).toHaveText("요청 추적");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("날씨 - 요청 타임라인");
+  await page.goto("/admin/dagster");
+  await expect(page).toHaveURL(/\/admin\/ops\/dagster$/);
+  await expect(current).toHaveText("Dagster 카탈로그");
+});
+
+test("스케줄과 요청 추적은 상위 권한이 없으면 직접 접근해도 조회하지 않는다", async ({ page }) => {
+  await page.route("**/api/ops/capabilities", (route) => route.fulfill({
+    json: envelope({ capabilities: ["overview", "schedules", "timeline"], topics: [], actions: [] }),
+  }));
+  const reads: string[] = [];
+  await page.route(/\/api\/ops\/(dagster\/schedules|timeline\/.*)$/, (route) => {
+    reads.push(route.request().url());
+    return route.fulfill({ status: 403 });
+  });
+  await login(page, "/admin/ops/schedules");
+  const denied = page.getByText("이 환경에서 제공하지 않는 운영 화면입니다.");
+  await expect(denied).toBeVisible();
+  await expect(opsNavigation(page).getByRole("link")).toHaveText(["운영 개요"]);
+  await page.goto("/admin/ops/timeline/" + RUN);
+  await expect(denied).toBeVisible();
+  await expect(opsNavigation(page).getByRole("link")).toHaveText(["운영 개요"]);
+  expect(reads).toEqual([]);
+});
+
 test("resources requires the capability even on direct navigation", async ({ page }) => {
   let reads = 0;
   await page.route("**/api/ops/capabilities", (route) => route.fulfill({
@@ -67,7 +154,7 @@ test("resources requires the capability even on direct navigation", async ({ pag
   });
   await login(page, "/admin/ops/resources");
   await expect(page.getByText("이 환경에서 제공하지 않는 운영 화면입니다.")).toBeVisible();
-  await expect(page.getByRole("link", { name: "자원", exact: true })).toHaveCount(0);
+  await expect(opsNavigation(page).getByRole("link", { name: "자원·실시간 지표", exact: true })).toHaveCount(0);
   expect(reads).toBe(0);
 });
 
@@ -102,8 +189,9 @@ test("resources retries a failed read and keeps healthy sources visible on mobil
     ] } } });
   });
   await login(page, "/admin/ops/resources");
-  const nav = page.getByRole("navigation", { name: "운영 콘솔" });
-  await expect(nav.getByRole("link", { name: "자원" })).toHaveAttribute("aria-current", "page");
+  const nav = opsNavigation(page);
+  await expect(nav.getByRole("link", { name: "자원·실시간 지표", exact: true })).toHaveAttribute("aria-current", "page");
+  expect(await nav.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   const error = page.locator('[data-slot="resource-board-error"]');
   await expect(error).toContainText("운영 정보를 읽지 못했습니다.");
   await expect(error).not.toContainText("internal error");
@@ -143,7 +231,7 @@ test("live ticket, reconnect resume, and changed ledger reset", async ({ page })
     hello(ws, sockets.length < 3 ? LEDGER : NEW_LEDGER);
   });
   await login(page, "/admin/ops/logs");
-  await expect(page.getByRole("navigation", { name: "운영 콘솔" }).getByRole("link")).toHaveCount(1);
+  await expect(opsNavigation(page).getByRole("link")).toHaveCount(1);
   await expect.poll(() => subs[0]?.since).toBe("10");
   expect(subs[0]?.filter).toEqual({ source: "system" });
   await expect.poll(() => tickets.length).toBe(1);
@@ -221,6 +309,7 @@ test("tier 3 confirms once and resolves an unknown result by requery", async ({ 
     return route.fulfill({ json: envelope({ result: "accepted", action_id: submittedKey }) });
   });
   await login(page, RUN_PATH);
+  await expect(opsNavigation(page).locator('a[aria-current="page"]')).toHaveText("Dagster 카탈로그");
   const force = page.getByRole("button", { name: "강제 종료", exact: true });
   await expect(force).toBeVisible();
   await expect(page.getByText("NEW_ENUM_FROM_SERVER", { exact: true })).toHaveCount(0);

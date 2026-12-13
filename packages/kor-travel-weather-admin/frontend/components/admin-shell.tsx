@@ -44,17 +44,17 @@ const NAV_GROUPS = [
     ],
   },
   {
-    group: "수집 파이프라인",
+    group: "운영",
     items: [
-      { href: "/sync-runs", label: "수집 실행", icon: ActivityIcon },
       { href: "/admin/ops", label: "운영 콘솔", icon: WorkflowIcon },
+      { href: "/sync-runs", label: "수집 실행", icon: ActivityIcon },
     ],
   },
   {
     group: "설정·도구",
     items: [
       { href: "/settings/providers", label: "API 키 설정", icon: KeyRoundIcon },
-      { href: "/api-test", label: "API 테스트", icon: CodeIcon },
+      { href: "/api-test", label: "API 점검", icon: CodeIcon },
     ],
   },
 ] as const;
