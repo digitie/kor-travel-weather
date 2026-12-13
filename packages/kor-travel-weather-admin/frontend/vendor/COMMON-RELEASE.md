@@ -1,5 +1,9 @@
 # Common 정본 산출물 채택
 
+## 2026-12-13 — 공통 UI 0.2.14·Tokens 0.1.15
+
+[Common #142](https://github.com/digitie/kor-travel-common/pull/142)의 카탈로그와 제작 커밋 ce983eb8420c7197474569f500108b6e224ac57b의 [원본 산출물](https://github.com/digitie/kor-travel-common/actions/runs/49050205143/artifacts/16649472089)을 사용한다. Toast 0.1.14는 원장에만 기록한다.
+
 ## 2026-12-13 — 공통 UI 0.2.13·Tokens 0.1.14
 
 [Common #135](https://github.com/digitie/kor-travel-common/pull/135)의 카탈로그와 제작 커밋 2f97e5c83303a81417ac92a24909dafb78a5e1d3의 [원본 산출물](https://github.com/digitie/kor-travel-common/actions/runs/49045025205/artifacts/16646692243)을 사용한다. Weather는 UI와 Tokens를 설치하고 Toast 0.1.13은 원장에만 기록한다.
