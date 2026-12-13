@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from uuid import uuid4
@@ -10,15 +11,17 @@ import httpx
 import pytest
 from dagster_graphql.schema import create_schema
 from graphql import parse, validate
-from kortravelcommon.ops.dagster_bridge import DagsterBridge
+from kortravelcommon.ops.dagster_bridge import BridgeRun, DagsterBridge
+from kortravelweather_api import ops_bridge
 from kortravelweather_api.ops_bridge import TelegramDelivery
 from kortravelweather_api.ops_dagster import LOCATION, OPERATIONS, REPOSITORY, WeatherDagsterGraphQL
 from kortravelweather_api.ops_failures import RunRecorder
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from kortravelweather.ops_telemetry import LEDGER, telemetry_engine
+from kortravelweather.settings import WeatherSettings
 
 
 def test_named_operations_match_installed_dagster() -> None:
@@ -159,6 +162,29 @@ async def test_bridge_leader_records_only_weather_and_retries_telegram(
                 on_run_finished=recorder,
             )
             try:
+                # 두 번째 종료 콜백이 실패하면 첫 실행의 기록과 전송 예약도 롤백한다.
+                recorded = []
+
+                async def fail_second(conn: AsyncConnection, run: BridgeRun) -> None:
+                    await recorder(conn, run)
+                    recorded.append(run.run_id)
+                    if len(recorded) == 2:
+                        raise RuntimeError("rollback fixture")
+
+                offered.insert(0, success)
+                bridge.on_run_finished = fail_second
+                with pytest.raises(RuntimeError, match="rollback fixture"):
+                    await bridge.poll_once()
+                assert set(recorded) == {success_id, failure_id}
+                async with engine.connect() as conn:
+                    assert not await conn.scalar(
+                        text("SELECT count(*) FROM ops_console.ops_run_summary")
+                    )
+                    assert not await conn.scalar(
+                        text("SELECT count(*) FROM ops_console.ops_alert_delivery")
+                    )
+                bridge.on_run_finished = recorder
+                offered.remove(success)
                 stats = await bridge.poll_once()
                 assert stats and stats.finished == 1 and stats.step_events == 1
                 assert await follower.poll_once() is None
@@ -257,3 +283,35 @@ async def test_bridge_leader_records_only_weather_and_retries_telegram(
             )
         await leader_engine.dispose()
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_bridge_keeps_weather_store_and_isolates_telegram(
+    monkeypatch: pytest.MonkeyPatch,
+    weather_test_database_url: str,
+) -> None:
+    started = asyncio.Event()
+    observed = []
+
+    async def capture(bridge: DagsterBridge, delivery: TelegramDelivery | None) -> None:
+        observed.append((bridge, delivery))
+        started.set()
+
+    monkeypatch.setattr(ops_bridge, "_poll", capture)
+    settings = WeatherSettings(
+        environment="development",
+        database_url=weather_test_database_url,
+        ops_dagster_origin="http://127.0.0.1:3000",
+        ops_telegram_enabled=True,
+        ops_telegram_bot_token="fixture",
+        ops_telegram_chat_id="fixture",
+    )
+    async with ops_bridge.ops_bridge_lifespan(settings, enabled=True):
+        await asyncio.wait_for(started.wait(), timeout=3)
+        bridge, delivery = observed[0]
+        assert isinstance(bridge.on_run_finished, RunRecorder)
+        assert bridge.failure_app_prefixes is None
+        assert delivery is not None and delivery.client is not bridge.graphql.client
+        assert not any(delivery.client.event_hooks.values())
+        assert not delivery.client.follow_redirects and not delivery.client.trust_env
+    assert delivery.client.is_closed and bridge.graphql.client.is_closed

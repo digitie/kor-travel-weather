@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from typing import TYPE_CHECKING
 
 import httpx
@@ -150,15 +150,22 @@ async def ops_bridge_lifespan(settings: WeatherSettings, *, enabled: bool) -> As
         },
     )
     try:
-        async with httpx.AsyncClient(follow_redirects=False, trust_env=False) as client:
+        async with AsyncExitStack() as clients:
+            client = await clients.enter_async_context(
+                httpx.AsyncClient(follow_redirects=False, trust_env=False)
+            )
             graphql = WeatherDagsterGraphQL(client, settings.ops_dagster_origin + "/graphql")
             token = settings.ops_telegram_bot_token
             chat = settings.ops_telegram_chat_id
-            delivery = (
-                TelegramDelivery(client, token.get_secret_value(), chat, settings.ops_app)
-                if settings.ops_telegram_enabled and token and chat
-                else None
-            )
+            delivery = None
+            if settings.ops_telegram_enabled and token and chat:
+                # 봇 토큰이 포함된 URL은 Dagster 클라이언트의 훅과 공유하지 않는다.
+                telegram = await clients.enter_async_context(
+                    httpx.AsyncClient(follow_redirects=False, trust_env=False)
+                )
+                delivery = TelegramDelivery(
+                    telegram, token.get_secret_value(), chat, settings.ops_app
+                )
             bridge = DagsterBridge(
                 engine=engine,
                 leader_engine=leader_engine,
