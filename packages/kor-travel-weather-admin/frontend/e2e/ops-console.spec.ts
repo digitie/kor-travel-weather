@@ -1,5 +1,5 @@
 import type { OpsResources } from "@kor-travel/ui/ops";
-import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
+import { expect, test, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
 
 const WS_URL = "ws://127.0.0.1:29710/v1/ops/live";
 const RUN = "ef134dd4-eab2-44e2-9961-1c3e7bf8765e";
@@ -23,7 +23,7 @@ async function login(page: Page, to: string) {
   await page.locator('input[name="username"]').fill("admin");
   await page.locator('input[name="password"]').fill(process.env.E2E_UI_PASSWORD!);
   await page.getByRole("button", { name: "로그인", exact: true }).click();
-  await expect.poll(() => new URL(page.url()).pathname).toBe(to);
+  await expect.poll(() => new URL(page.url()).pathname, { timeout: 30_000 }).toBe(to);
 }
 
 function hello(ws: WebSocketRoute, ledger: string) {
@@ -57,8 +57,145 @@ function logFixture(page: Page) {
 }
 
 function opsNavigation(page: Page) {
-  return page.getByRole("navigation", { name: "운영 콘솔 화면", exact: true });
+  return page.getByRole("navigation", { name: "주요 메뉴", exact: true });
 }
+
+function groupLinks(nav: Locator, name: string) {
+  return nav.getByRole("list", { name, exact: true }).getByRole("link");
+}
+
+async function checkOpsGroups(nav: Locator) {
+  await expect(groupLinks(nav, "수집 파이프라인")).toHaveText([
+    "운영 개요", "Dagster 카탈로그", "실패 알림", "스케줄·센서", "데이터셋 신선도", "자원·실시간 지표",
+  ]);
+  await expect(groupLinks(nav, "모니터링")).toHaveText(["API 호출", "로그·요청 타임라인"]);
+  await expect(groupLinks(nav, "앱 확장 칸")).toHaveText(["수집 실행"]);
+  await expect(nav.getByRole("link", { name: "수집 실행" })).toHaveCount(1);
+  expect(await nav.locator('a[href^="/admin/ops"]').evaluateAll((links) =>
+    links.map((link) => link.getAttribute("href")))).toEqual([
+    "/admin/ops", "/admin/ops/dagster", "/admin/ops/failures", "/admin/ops/schedules",
+    "/admin/ops/datasets", "/admin/ops/resources", "/admin/ops/calls", "/admin/ops/logs",
+  ]);
+}
+
+const failure = {
+  signature: "weather-test", job_keys: [JOB], last_run_id: RUN, count_24h: 4, count_total: 42,
+  first_seen_at: STAMP, last_seen_at: STAMP, state: "open", sample_message: "가린 실패 요약",
+  reason: "수집 오류", allowed_actions: [], delivery: null, ack: null, mute_until: null,
+  step_key: null, sqlstate: null, error_class: null,
+};
+
+for (const width of [320, 390, 1440]) test("홈과 공통 운영 메뉴·개요 " + width, async ({ page }) => {
+  await page.setViewportSize({ width, height: 910 });
+  const routes = {
+    capabilities: { capabilities: ["calls", "dagster", "logs", "resources", "datasets", "failures", "overview"] },
+    overview: {
+      active_runs: [
+        { run_id: RUN, job_key: JOB, status: "STARTED", started_at: STAMP },
+        { run_id: LEDGER, job_key: "wait_job", status: "QUEUED", started_at: null },
+      ],
+      running_runs: 2, stalled_runs: 0, stalled_run_items: [], stale_datasets: 1,
+      open_signatures: 7, recent_actions: [],
+    },
+    "dagster/catalog": { locations: [{ name: "weather", load_status: "LOADED", jobs: [], schedule_count: 2, sensor_count: 1 }] },
+    "failures?*": { items: [failure] },
+    datasets: { items: [{ label: "예보", flags: { partial: true }, actual: { last_update_at: STAMP } }] },
+  };
+  for (const [path, data] of Object.entries(routes)) {
+    await page.route("**/api/ops/" + path, (route) => route.fulfill({ json: envelope(data) }));
+  }
+  await login(page, "/");
+  const home = page.getByRole("navigation", { name: "운영 바로가기" });
+  await checkOpsGroups(home);
+  await home.getByRole("link", { name: "운영 개요" }).click();
+  await expect(page).toHaveURL(/\/admin\/ops$/);
+  const board = page.locator('[data-slot="ops-dashboard"]');
+  await expect(board).toContainText("예보 부분 수집");
+  await expect(board).toContainText("주기 조회");
+  await expect(board).toContainText("KST");
+  await expect(board.getByRole("link", { name: /24시간 실패/ })).toContainText("4");
+  await expect(page.getByText("7개", { exact: true })).toBeVisible();
+  await expect(board.getByRole("link", { name: /wait_job/ })).toBeVisible();
+  const search = board.getByRole("searchbox");
+  await search.fill(RUN.slice(0, 8));
+  await search.press("Enter");
+  await expect(board.getByRole("link", { name: /wait_job/ })).toHaveCount(0);
+  await expect(board.locator('a[href="' + RUN_PATH + '"]')).toHaveCount(1);
+  await expect(page.getByRole("navigation", { name: "운영 콘솔 화면" })).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+  if (width < 1024) await page.locator('[data-slot="admin-shell-menu-button"]').click();
+  const nav = opsNavigation(page);
+  await checkOpsGroups(nav);
+  await expect(nav.getByRole("link")).toHaveText([
+    "홈", "운영 개요", "Dagster 카탈로그", "실패 알림", "스케줄·센서", "데이터셋 신선도",
+    "자원·실시간 지표", "API 호출", "로그·요청 타임라인", "수집 실행",
+    "날씨 지도", "위치 카탈로그", "데이터셋", "API 키 설정", "API 점검",
+  ]);
+  const active = nav.locator('a[aria-current="page"]');
+  await expect(active).toHaveText("운영 개요");
+  await expect(active).toHaveClass(/\bbg-kt-brand\b/);
+});
+
+test("개요 집계 0과 신선도 조회 장애를 구분하고 처리 중인 동작을 보존한다", async ({ page }) => {
+  const denied: string[] = [];
+  await page.route("**/api/ops/capabilities", (route) => route.fulfill({
+    json: envelope({ capabilities: ["overview", "datasets"], topics: [], actions: [] }),
+  }));
+  await page.route("**/api/ops/overview", (route) => route.fulfill({ json: envelope({
+    stale_datasets: 0, open_signatures: 7, active_runs: [], running_runs: 0,
+    recent_actions: [{ action_id: RUN, action: "ack", result: null, actor: "weather-admin", target_id: "weather-test", at: STAMP }],
+  }) }));
+  await page.route("**/api/ops/datasets", (route) => route.fulfill({ status: 503 }));
+  await page.route(/\/api\/ops\/(dagster|failures)/, (route) => {
+    denied.push(route.request().method());
+    return route.fulfill({ status: 403 });
+  });
+  await login(page, "/admin/ops/overview");
+  const board = page.locator('[data-slot="ops-dashboard"]');
+  await expect(board).toContainText("부분 수집 여부 미확인");
+  await expect(page.getByText("처리 중", { exact: true })).toBeVisible();
+  await expect(board.getByRole("searchbox")).toHaveCount(0);
+  await expect(page.getByText("미해결 원인", { exact: true })).toHaveCount(0);
+  await expect(opsNavigation(page).locator('a[aria-current="page"]')).toHaveText("운영 개요");
+  expect(denied).toEqual([]);
+});
+
+for (const dagster of [false, true]) test("실패 상세 실행 링크 권한 " + dagster, async ({ page }) => {
+  const capabilities = dagster ? ["failures", "dagster"] : ["failures"];
+  await page.route("**/api/ops/capabilities", (route) => route.fulfill({ json: envelope({ capabilities }) }));
+  await page.route("**/api/ops/failures/weather-test", (route) => route.fulfill({ json: envelope({
+    signature: failure, occurrences: [{ job_key: "weather_occurrence", run_id: RUN }],
+  }) }));
+  await login(page, "/admin/ops/failures/weather-test");
+  await expect(opsNavigation(page).locator('a[aria-current="page"]')).toHaveText("실패 알림");
+  const main = page.getByRole("main");
+  await expect(main.getByText("weather_occurrence")).toBeVisible();
+  if (dagster) await expect(main.getByRole("link", { name: "weather_occurrence" })).toHaveAttribute("href", RUN_PATH);
+  else await expect(main.locator('a[href^="/admin/ops/dagster"]')).toHaveCount(0);
+});
+
+for (const width of [320, 390]) test("서랍에서 신선도 이동 후 본문 초점 " + width, async ({ page }) => {
+  await page.setViewportSize({ width, height: 812 });
+  await page.route("**/api/ops/capabilities", (route) => route.fulfill({
+    json: envelope({ capabilities: ["overview", "datasets"], topics: [], actions: [] }),
+  }));
+  await page.route("**/api/ops/overview", (route) => route.fulfill({ json: envelope({ recent_actions: [] }) }));
+  await page.route("**/api/ops/datasets", (route) => route.fulfill({ json: envelope({ items: [] }) }));
+  await login(page, "/admin/ops");
+  const trigger = page.locator('[data-slot="admin-shell-menu-button"]');
+  const drawer = page.getByRole("dialog", { name: "메뉴", exact: true });
+  await expect(page.locator('[data-slot="ops-dashboard"]')).toBeVisible();
+  await trigger.click();
+  await drawer.getByRole("link", { name: "데이터셋 신선도" }).click();
+  await expect(page).toHaveURL(/\/admin\/ops\/datasets$/);
+  await expect(drawer).toHaveCount(0);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("날씨 - 데이터셋 신선도");
+  await expect(page.getByRole("main")).toBeFocused();
+  await trigger.click();
+  await expect(drawer.locator('a[aria-current="page"]')).toHaveText("데이터셋 신선도");
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+});
 
 test("공통 메뉴 순서와 카탈로그·스케줄 분리, 요청 추적 딥링크를 유지한다", async ({ page }) => {
   await page.route("**/api/ops/capabilities", (route) => route.fulfill({
@@ -81,23 +218,11 @@ test("공통 메뉴 순서와 카탈로그·스케줄 분리, 요청 추적 딥�
   }));
 
   await login(page, "/admin/ops/dagster");
-  const menu = page.getByRole("navigation", { name: "주요 메뉴", exact: true });
-  const operations = menu.getByRole("list", { name: "운영", exact: true });
-  await expect(operations.getByRole("link")).toHaveText(["운영 콘솔", "수집 실행"]);
-  await expect(operations.getByRole("link", { name: "운영 콘솔" })).toHaveAttribute("aria-current", "page");
-  await expect(menu.getByRole("link", { name: "API 점검" })).toHaveAttribute("href", "/api-test");
-
   const nav = opsNavigation(page);
+  await checkOpsGroups(nav);
+  await expect(nav.getByRole("link", { name: "API 점검" })).toHaveAttribute("href", "/api-test");
   const current = nav.locator('a[aria-current="page"]');
-  await expect(nav.getByRole("link")).toHaveText([
-    "운영 개요", "Dagster 카탈로그", "실패 알림", "스케줄·센서", "데이터셋 신선도",
-    "자원·실시간 지표", "API 호출", "로그", "요청 추적",
-  ]);
   await expect(current).toHaveText("Dagster 카탈로그");
-  expect(await nav.getByRole("link").evaluateAll((links) => links.map((link) => link.getAttribute("href")))).toEqual(
-    ["overview", "dagster", "failures", "schedules", "datasets", "resources", "calls", "logs", "timeline"]
-      .map((path) => "/admin/ops/" + path),
-  );
   await expect(page.getByRole("region", { name: "주소 갱신" })).toBeVisible();
   await expect(page.getByRole("region", { name: "코드 위치" })).toBeVisible();
   await expect(page.locator('[data-slot="schedule-board"]')).toHaveCount(0);
@@ -113,12 +238,16 @@ test("공통 메뉴 순서와 카탈로그·스케줄 분리, 요청 추적 딥�
   await expect(page.locator('[data-slot="dagster-catalog"]')).toHaveCount(0);
   expect(schedules).toBe(1);
 
-  await nav.getByRole("link", { name: "요청 추적" }).click();
+  await page.route("**/api/ops/logs?*", (route) => route.fulfill({ json: envelope({ items: [] }) }));
+  await nav.getByRole("link", { name: "로그·요청 타임라인" }).click();
   await page.getByLabel("요청 ID", { exact: true }).fill(RUN);
   await page.getByRole("button", { name: "타임라인 보기" }).click();
   await expect(page).toHaveURL(new RegExp("/admin/ops/timeline/" + RUN + "$"));
-  await expect(current).toHaveText("요청 추적");
+  await expect(current).toHaveText("로그·요청 타임라인");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("날씨 - 요청 타임라인");
+  await page.goBack();
+  await expect(page).toHaveURL(/\/admin\/ops\/logs$/);
+  await expect(current).toHaveText("로그·요청 타임라인");
   await page.goto("/admin/dagster");
   await expect(page).toHaveURL(/\/admin\/ops\/dagster$/);
   await expect(current).toHaveText("Dagster 카탈로그");
@@ -126,7 +255,7 @@ test("공통 메뉴 순서와 카탈로그·스케줄 분리, 요청 추적 딥�
 
 test("스케줄과 요청 추적은 상위 권한이 없으면 직접 접근해도 조회하지 않는다", async ({ page }) => {
   await page.route("**/api/ops/capabilities", (route) => route.fulfill({
-    json: envelope({ capabilities: ["overview", "schedules", "timeline"], topics: [], actions: [] }),
+    json: envelope({ capabilities: ["overview", "schedules", "timeline", "calls"], topics: [], actions: [] }),
   }));
   const reads: string[] = [];
   await page.route(/\/api\/ops\/(dagster\/schedules|timeline\/.*)$/, (route) => {
@@ -136,10 +265,12 @@ test("스케줄과 요청 추적은 상위 권한이 없으면 직접 접근해�
   await login(page, "/admin/ops/schedules");
   const denied = page.getByText("이 환경에서 제공하지 않는 운영 화면입니다.");
   await expect(denied).toBeVisible();
-  await expect(opsNavigation(page).getByRole("link")).toHaveText(["운영 개요"]);
+  await expect(groupLinks(opsNavigation(page), "수집 파이프라인")).toHaveText(["운영 개요"]);
+  await expect(groupLinks(opsNavigation(page), "모니터링")).toHaveText(["API 호출"]);
   await page.goto("/admin/ops/timeline/" + RUN);
   await expect(denied).toBeVisible();
-  await expect(opsNavigation(page).getByRole("link")).toHaveText(["운영 개요"]);
+  await expect(groupLinks(opsNavigation(page), "수집 파이프라인")).toHaveText(["운영 개요"]);
+  await expect(groupLinks(opsNavigation(page), "모니터링")).toHaveText(["API 호출"]);
   expect(reads).toEqual([]);
 });
 
@@ -189,9 +320,11 @@ test("resources retries a failed read and keeps healthy sources visible on mobil
     ] } } });
   });
   await login(page, "/admin/ops/resources");
+  await page.locator('[data-slot="admin-shell-menu-button"]').click();
   const nav = opsNavigation(page);
   await expect(nav.getByRole("link", { name: "자원·실시간 지표", exact: true })).toHaveAttribute("aria-current", "page");
   expect(await nav.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await page.keyboard.press("Escape");
   const error = page.locator('[data-slot="resource-board-error"]');
   await expect(error).toContainText("운영 정보를 읽지 못했습니다.");
   await expect(error).not.toContainText("internal error");
@@ -231,7 +364,7 @@ test("live ticket, reconnect resume, and changed ledger reset", async ({ page })
     hello(ws, sockets.length < 3 ? LEDGER : NEW_LEDGER);
   });
   await login(page, "/admin/ops/logs");
-  await expect(opsNavigation(page).getByRole("link")).toHaveCount(1);
+  await expect(groupLinks(opsNavigation(page), "모니터링")).toHaveText(["로그·요청 타임라인"]);
   await expect.poll(() => subs[0]?.since).toBe("10");
   expect(subs[0]?.filter).toEqual({ source: "system" });
   await expect.poll(() => tickets.length).toBe(1);

@@ -44,6 +44,7 @@ for (const width of [320, 375]) test(`공통 왼쪽 drawer·초점·이동·로�
   await expect(page).toHaveURL(/\/datasets$/);
   await expect(drawer).toHaveCount(0);
   await expect(page.locator('[data-slot="admin-shell-header"] h1')).toHaveText("날씨 - 데이터셋");
+  await expect(page.getByRole("main")).toBeFocused();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
   expect(overflow).toBeLessThanOrEqual(1);
 

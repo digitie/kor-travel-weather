@@ -2,7 +2,6 @@
 // Hallmark · genre: editorial-utilitarian · macrostructure: Rail-Workbench · design-system: design.md · designed-as-app
 
 import {
-  ActivityIcon,
   CloudSunIcon,
   CodeIcon,
   DatabaseIcon,
@@ -10,14 +9,15 @@ import {
   KeyRoundIcon,
   LogOutIcon,
   MapPinIcon,
-  WorkflowIcon,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useRef, useState, type ReactNode } from "react";
 import { AdminShell as CommonAdminShell } from "@kor-travel/ui/admin-shell";
-import { AppMenu, type AppMenuLinkProps } from "@kor-travel/ui/app-menu";
+import { AppMenu, type AppMenuGroup } from "@kor-travel/ui/app-menu";
 
+import { DrawerFocus, WeatherMenuLink } from "@/components/weather-ops-menu";
+import { activeWeatherMenuId, useWeatherOpsCapabilities, weatherOpsGroups } from "@/lib/ops-menu";
 import { HelpTip } from "@/components/help-tip";
 import {
   beginAdminLogout,
@@ -29,65 +29,26 @@ import { cn } from "@/lib/utils";
 /** 상단 바 제목의 영역 이름. 제목은 "날씨 - <페이지>" 한 줄이다. */
 export const ADMIN_AREA = "날씨";
 
-/**
- * 작업 지향 nav 그룹 — 메뉴 라벨의 단일 정본.
- * 그룹 헤더는 비링크이며 href는 존치하는 canonical 화면만 가리킨다.
- */
-const NAV_GROUPS = [
-  { group: null, items: [{ href: "/", label: "홈", icon: HomeIcon }] },
-  {
-    group: "날씨",
-    items: [
-      { href: "/weather", label: "날씨 지도", icon: CloudSunIcon },
-      { href: "/locations", label: "위치 카탈로그", icon: MapPinIcon },
-      { href: "/datasets", label: "데이터셋", icon: DatabaseIcon },
-    ],
-  },
-  {
-    group: "운영",
-    items: [
-      { href: "/admin/ops", label: "운영 콘솔", icon: WorkflowIcon },
-      { href: "/sync-runs", label: "수집 실행", icon: ActivityIcon },
-    ],
-  },
-  {
-    group: "설정·도구",
-    items: [
-      { href: "/settings/providers", label: "API 키 설정", icon: KeyRoundIcon },
-      { href: "/api-test", label: "API 점검", icon: CodeIcon },
-    ],
-  },
-] as const;
-
-function WeatherMenuLink(props: AppMenuLinkProps) {
-  return <Link {...props} />;
+function menuItem(href: string, label: string, Icon: typeof HomeIcon) {
+  return { id: href, href, label, icon: <Icon aria-hidden="true" className="size-4" /> };
 }
 
-const MENU_GROUPS = NAV_GROUPS.map((group) => ({
-  id: group.group ?? "root",
-  label: group.group ?? undefined,
-  items: group.items.map(({ href, label, icon: Icon }) => ({
-    id: href,
-    href,
-    label,
-    icon: <Icon aria-hidden="true" className="size-4" />,
-  })),
-}));
-
-const NAV_HREFS: readonly string[] = NAV_GROUPS.flatMap((group) =>
-  group.items.map((item) => item.href),
-);
-
-/** 가장 긴 접두로 현재 메뉴를 고른다(`/` 는 정확히 일치할 때만). */
-function activeHref(pathname: string) {
-  return (
-    NAV_HREFS.filter((href) =>
-      href === "/"
-        ? pathname === "/"
-        : pathname === href || pathname.startsWith(`${href}/`),
-    ).sort((a, b) => b.length - a.length)[0] ?? null
-  );
-}
+const home: AppMenuGroup = { id: "root", items: [{ ...menuItem("/", "홈", HomeIcon), exact: true }] };
+const weather: AppMenuGroup = {
+  id: "weather", label: "날씨",
+  items: [
+    menuItem("/weather", "날씨 지도", CloudSunIcon),
+    menuItem("/locations", "위치 카탈로그", MapPinIcon),
+    menuItem("/datasets", "데이터셋", DatabaseIcon),
+  ],
+};
+const tools: AppMenuGroup = {
+  id: "tools", label: "설정·도구",
+  items: [
+    menuItem("/settings/providers", "API 키 설정", KeyRoundIcon),
+    menuItem("/api-test", "API 점검", CodeIcon),
+  ],
+};
 
 const SIDEBAR_COLLAPSED_KEY = "kor-travel-weather:sidebar-collapsed";
 
@@ -124,6 +85,8 @@ export function AdminShell({
   children,
 }: AdminShellProps) {
   const pathname = usePathname();
+  const { advertised } = useWeatherOpsCapabilities();
+  const groups = [home, ...weatherOpsGroups(advertised?.capabilities ?? []), weather, tools];
   const helpTip = help ? (
     <HelpTip label={title} variant={helpVariant}>
       {help}
@@ -160,8 +123,9 @@ export function AdminShell({
       }
       menu={
         <AppMenu
-          activeItemId={activeHref(pathname)}
-          groups={MENU_GROUPS}
+          activeItemId={activeWeatherMenuId(groups, pathname)}
+          groups={groups}
+          selection="solid"
           label="주요 메뉴"
           linkComponent={WeatherMenuLink}
           pathname={pathname}
@@ -173,6 +137,7 @@ export function AdminShell({
       testId="weather-admin-shell"
       title={title}
     >
+      <DrawerFocus pathname={pathname} />
       {children}
     </CommonAdminShell>
   );

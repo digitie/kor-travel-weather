@@ -20,6 +20,16 @@ const links = {
   callHref: (id: string) => opsHref("calls", id),
 };
 
+type Permissions = { enabled: ReadonlySet<string> };
+
+function visibleLinks(enabled: ReadonlySet<string>) {
+  return {
+    requestHref: enabled.has("logs") ? links.requestHref : undefined,
+    runHref: enabled.has("dagster") ? links.runHref : undefined,
+    callHref: enabled.has("calls") ? links.callHref : undefined,
+  };
+}
+
 const fetchOutbound: CallExplorerProps["fetchOutbound"] = async (signal) => {
   const { data, meta } = await readOps<WeatherItems<OpsOutboundTargetStats>>("calls/outbound", signal);
   const end = meta.generated_at ?? new Date().toISOString();
@@ -43,7 +53,7 @@ const fetchInbound: NonNullable<CallExplorerProps["fetchInbound"]> = async ({ cu
   return { items: data.items, meta, nextCursor: meta.page?.next_cursor ?? null };
 };
 
-function Detail({ id }: { id: string }) {
+function Detail({ id, enabled }: Permissions & { id: string }) {
   const call = useQuery({
     queryKey: ["weather-ops", "calls", id],
     queryFn: ({ signal }) => readOps<OpsCallRecord>(opsPath("calls", id), signal),
@@ -52,7 +62,7 @@ function Detail({ id }: { id: string }) {
   if (!call.data) return <OpsScreenFallback slot="weather-ops-call" loading={call.isPending}
     error={call.isError ? "호출 정보를 읽지 못했습니다." : undefined} onRetry={() => { void call.refetch(); }} />;
   return <>
-    <OutboundCallTable {...links} calls={[call.data.data]} />
+    <OutboundCallTable {...visibleLinks(enabled)} calls={[call.data.data]} />
     <OpsJsonButton value={call.data.data} />
   </>;
 }
@@ -62,7 +72,7 @@ export function WeatherRequestSearch() {
   return <RequestExplorer onOpen={(id) => router.push(links.requestHref(id))} />;
 }
 
-function Calls() {
+function Calls({ enabled }: Permissions) {
   const router = useRouter();
   const dependencies = useQuery({
     queryKey: ["weather-ops", "dependencies"],
@@ -70,18 +80,18 @@ function Calls() {
     retry: false,
   });
   return <>
-    <WeatherRequestSearch />
-    <CallExplorer {...links} fetchOutbound={fetchOutbound} fetchCalls={fetchCalls} fetchInbound={fetchInbound}
+    {enabled.has("logs") && <WeatherRequestSearch />}
+    <CallExplorer {...visibleLinks(enabled)} fetchOutbound={fetchOutbound} fetchCalls={fetchCalls} fetchInbound={fetchInbound}
       defaultTab="outbound" dependencies={dependencies.data?.data.items.map((row) => ({ ...row, checked_at: row.ended_at }))}
       onOpenCall={(call) => router.push(links.callHref(call.call_id))} />
   </>;
 }
 
-export function WeatherCalls({ callId }: { callId?: string }) {
-  return callId ? <Detail id={callId} /> : <Calls />;
+export function WeatherCalls({ callId, enabled }: Permissions & { callId?: string }) {
+  return callId ? <Detail id={callId} enabled={enabled} /> : <Calls enabled={enabled} />;
 }
 
-export function WeatherTimeline({ requestId }: { requestId: string }) {
+export function WeatherTimeline({ requestId, enabled }: Permissions & { requestId: string }) {
   const timeline = useQuery({
     queryKey: ["weather-ops", "timeline", requestId],
     queryFn: ({ signal }) => readOps<Pick<OpsTimelineData, "items">>(opsPath("timeline", requestId), signal),
@@ -90,8 +100,8 @@ export function WeatherTimeline({ requestId }: { requestId: string }) {
   return <RequestTimeline data={timeline.data ? { ...timeline.data.data, request_id: requestId } : null}
     sources={timeline.data?.meta.sources} isLoading={timeline.isPending} isError={timeline.isError}
     onRetry={() => { void timeline.refetch(); }}
-    refHref={(item) => item.kind === "call" ? links.callHref(item.ref)
-      : item.kind === "run_event" ? links.runHref(item.ref) : null} />;
+    refHref={(item) => item.kind === "call" && enabled.has("calls") ? links.callHref(item.ref)
+      : item.kind === "run_event" && enabled.has("dagster") ? links.runHref(item.ref) : null} />;
 }
 
 const fetchLogs: LogExplorerProps["fetchPage"] = async ({ filters, cursor, pageSize }, signal) => {
@@ -111,7 +121,7 @@ function subscriptionName({ filters }: OpsLogSnapshot) {
   return "logs-" + filters.source + "-" + (filters.min_level ?? "all");
 }
 
-export function WeatherLogs({ live }: { live: WeatherLive }) {
+export function WeatherLogs({ live, enabled: capabilities }: Permissions & { live: WeatherLive }) {
   const [feed] = useState(createOpsLogTailFeed);
   const [snapshot, setSnapshot] = useState<OpsLogSnapshot | null>(null);
   const [refresh, setRefresh] = useState(0);
@@ -127,7 +137,7 @@ export function WeatherLogs({ live }: { live: WeatherLive }) {
     pending.current = { name, resume };
     setRefresh((value) => value + 1);
   });
-  return <LogExplorer {...links} fetchPage={fetchLogs} refreshKey={refresh} live={enabled ? feed : undefined}
+  return <LogExplorer {...visibleLinks(capabilities)} fetchPage={fetchLogs} refreshKey={refresh} live={enabled ? feed : undefined}
     liveState={enabled ? pipe.state : undefined} lastEventAt={pipe.lastEventAt}
     onSnapshot={(value) => {
       if (pending.current?.name === subscriptionName(value) && value.liveCursor) {
