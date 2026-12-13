@@ -1,12 +1,21 @@
+import { opsStatusRegistry } from "@kor-travel/ui/ops";
 import type {
   OpsActionOutcome, OpsAllowedAction, OpsCatalogJob, OpsDagsterCatalog, OpsDatasetItem,
-  OpsFailureSignature, OpsJobDetail, OpsLogRecord, OpsOverviewData, OpsRunDetail,
-  OpsRunEvent, OpsRunListItem, OpsScheduleItem, OpsStep,
+  OpsFailureSignature, OpsJobDetail, OpsLogRecord, OpsRunDetail,
+  OpsRunEvent, OpsRunListItem, OpsScheduleItem, OpsStatusRegistry, OpsStep,
 } from "@kor-travel/ui/ops";
+
+export const weatherStatusRegistry: OpsStatusRegistry = {
+  ...opsStatusRegistry,
+  get(domain, value) {
+    const registered = value && Object.hasOwn(opsStatusRegistry.table[domain], value);
+    return opsStatusRegistry.get(domain, registered ? value : null);
+  },
+};
 
 export type WeatherItems<T> = { items: T[] };
 
-type RunItem = Omit<OpsRunListItem, "trigger" | "signature"> & {
+export type RunItem = Omit<OpsRunListItem, "trigger" | "signature"> & {
   trigger_kind: string | null;
   trigger_name: string | null;
 };
@@ -18,7 +27,7 @@ export function runListItem(item: RunItem): OpsRunListItem {
   };
 }
 
-type WeatherOverview = {
+export type WeatherOverview = {
   open_signatures: number;
   running_runs: number;
   stalled_runs: number;
@@ -31,24 +40,7 @@ type WeatherOverview = {
   }>;
 };
 
-export function overviewView(value: WeatherOverview): OpsOverviewData {
-  const run = (row: RunItem) => ({
-    ...row,
-    elapsed_ms: row.started_at ? Math.max(0, Date.now() - Date.parse(row.started_at)) : null,
-  });
-  return {
-    provided: ["open_signatures", "running_runs", "stalled_runs", "sla_exceeded_datasets", "recent_actions"],
-    open_signatures: { count: value.open_signatures, items: [] },
-    running_runs: { count: value.running_runs, items: value.active_runs.map(run) },
-    stalled_runs: { count: value.stalled_runs, items: value.stalled_run_items.map(run) },
-    sla_exceeded_datasets: { count: value.stale_datasets, items: [] },
-    recent_actions: value.recent_actions.flatMap((row) => row.action_id && row.result ? [{
-      ...row, action_id: row.action_id, result: row.result, target: { kind: row.target_kind, id: row.target_id },
-    }] : []),
-  };
-}
-
-type WeatherCatalog = {
+export type WeatherCatalog = {
   locations: Array<Omit<OpsDagsterCatalog["locations"][number], "assets_stale" | "error_code" | "updated_at">>;
 };
 
@@ -131,14 +123,18 @@ export function scheduleView(row: WeatherSchedule): OpsScheduleItem {
   return { ...row, holds: [], src_ver: "", last_tick: row.last_tick ? { ...row.last_tick, error_code: null } : null };
 }
 
-type WeatherFailure = Omit<OpsFailureSignature, "reason" | "upstream"> & { reason: string | null };
+export type WeatherFailure = Omit<OpsFailureSignature, "reason" | "upstream"> & { reason: string | null };
 export function failureView(row: WeatherFailure): OpsFailureSignature {
   return { ...row, upstream: null, reason: row.reason ?? "" };
 }
 
-type WeatherDataset = Omit<OpsDatasetItem, "actual" | "policy" | "flags" | "cooldown_until" | "quota" | "completeness"> & {
+export type WeatherDataset = Omit<OpsDatasetItem, "actual" | "policy" | "flags" | "cooldown_until" | "quota" | "completeness"> & {
   policy: Omit<OpsDatasetItem["policy"], "revision">;
-  actual: Omit<OpsDatasetItem["actual"], "observed_interval_p50_ms">;
+  flags: { partial: boolean; skipped: boolean };
+  actual: Omit<OpsDatasetItem["actual"], "observed_interval_p50_ms"> & {
+    last_update_at: string | null;
+    latest_status: string | null;
+  };
 };
 export function datasetView(row: WeatherDataset): OpsDatasetItem {
   return {

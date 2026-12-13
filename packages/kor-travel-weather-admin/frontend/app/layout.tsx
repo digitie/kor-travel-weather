@@ -10,6 +10,7 @@ import { Geist_Mono } from "next/font/google";
 import type { ReactNode } from "react";
 
 import { ConfirmDialogProvider } from "@/components/confirm-dialog";
+import { DrawerFocusProvider } from "@/components/weather-ops-menu";
 import { Toaster } from "@/components/ui/sonner";
 import { cn } from "@/lib/utils";
 import { AppQueryClientProvider } from "@/providers/query-client-provider";
@@ -37,7 +38,9 @@ export default function RootLayout({ children }: RootLayoutProps) {
     <html lang="ko" className={cn("font-sans", geistMono.variable)}>
       <body>
         <AppQueryClientProvider>
-          <ConfirmDialogProvider>{children}</ConfirmDialogProvider>
+          <DrawerFocusProvider>
+            <ConfirmDialogProvider>{children}</ConfirmDialogProvider>
+          </DrawerFocusProvider>
           <Toaster position="top-right" />
         </AppQueryClientProvider>
       </body>

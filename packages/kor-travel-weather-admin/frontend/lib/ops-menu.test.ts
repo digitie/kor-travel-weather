@@ -1,0 +1,38 @@
+import { describe, expect, it } from "vitest";
+
+import { activeWeatherMenuId, weatherOpsGroups } from "./ops-menu";
+
+const full = weatherOpsGroups(["logs", "calls", "dagster", "overview", "datasets", "resources", "failures"]);
+
+describe("날씨 운영 메뉴", () => {
+  it("공통 순서를 따르고 수집 실행을 한 번만 노출한다", () => {
+    expect(full.map((group) => [group.label, group.items.map((item) => item.label)])).toEqual([
+      ["수집 파이프라인", ["운영 개요", "Dagster 카탈로그", "실패 알림", "스케줄·센서", "데이터셋 신선도", "자원·실시간 지표"]],
+      ["모니터링", ["API 호출", "로그·요청 타임라인"]],
+      ["앱 확장 칸", ["수집 실행"]],
+    ]);
+    expect(full.flatMap((group) => group.items.map((item) => item.href))).toEqual([
+      "/admin/ops", "/admin/ops/dagster", "/admin/ops/failures", "/admin/ops/schedules",
+      "/admin/ops/datasets", "/admin/ops/resources", "/admin/ops/calls", "/admin/ops/logs", "/sync-runs",
+    ]);
+  });
+
+  it.each([
+    ["/admin/ops", "ops-overview"], ["/admin/ops/overview", "ops-overview"],
+    ["/admin/dagster", "ops-dagster"], ["/admin/ops/dagster/jobs/weather%3Ajob", "ops-dagster"],
+    ["/admin/ops/dagster/runs/run-id", "ops-dagster"], ["/admin/ops/schedules", "ops-schedules"],
+    ["/admin/ops/failures/hash", "ops-failures"], ["/admin/ops/calls/call-id", "ops-calls"],
+    ["/admin/ops/timeline/request-id", "ops-logs"], ["/admin/ops/timeline", "ops-logs"],
+    ["/admin/ops/unknown", null], ["/sync-runs", "sync-runs"],
+  ])("%s의 부모 항목을 선택한다", (path, expected) => {
+    expect(activeWeatherMenuId(full, path)).toBe(expected);
+  });
+
+  it("권한이 없는 화면과 그 상세 경로에 부모를 부여하지 않는다", () => {
+    const groups = weatherOpsGroups(["calls", "schedules", "timeline"]);
+    expect(groups.flatMap((group) => group.items.map((item) => item.href))).toEqual(["/admin/ops/calls", "/sync-runs"]);
+    expect(activeWeatherMenuId(groups, "/admin/ops/timeline/request")).toBeNull();
+    expect(activeWeatherMenuId(groups, "/admin/ops/schedules")).toBeNull();
+    expect(weatherOpsGroups([]).map((group) => group.id)).toEqual(["ops-extensions"]);
+  });
+});

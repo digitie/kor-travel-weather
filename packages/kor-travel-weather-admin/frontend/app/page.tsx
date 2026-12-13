@@ -11,6 +11,7 @@ import { StatusBadge } from "@/components/status-badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { HomeOpsMenu } from "@/components/weather-ops-menu";
 import { getHealth, getLocations, getPublicLocations, getSyncRuns, syncRunStatusLabel } from "@/lib/api";
 import { type CardState, type HomeFetchers, type HomeSummary, loadingSummary, startHomeSummary } from "@/lib/home-summary";
 
@@ -152,6 +153,9 @@ export default function HomePage() {
           <CardContent>
             <StatStrip ariaLabel="운영 요약" className={HOME_STAT_COLUMNS} items={summaryItems(summary)} size="lg" />
           </CardContent>
+        </Card>
+        <Card size="sm">
+          <CardContent><HomeOpsMenu /></CardContent>
         </Card>
         <SectionCard description="수집이 실패해도 이전에 저장된 값은 그대로 남습니다." title="운영 기준">
           <div className="grid gap-4 sm:grid-cols-3">
