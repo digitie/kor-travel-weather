@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 
 OPS_PREFIX = "/v1/ops"
 ADMIN_ACTOR = "weather-admin"
-ADMIN_OPS_SCOPES = frozenset({"ops:read", "ops:logs"})
+ADMIN_OPS_SCOPES = frozenset({"ops:read", "ops:logs", "ops:metrics"})
 _BRIDGE_TOPICS = {"dagster.run", "dagster.step", "failure.signature"}
 
 

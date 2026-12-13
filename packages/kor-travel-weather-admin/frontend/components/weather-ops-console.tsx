@@ -2,9 +2,9 @@
 
 import {
   createOpsActionStateStore, DagsterCatalog, DatasetFreshness, FailureInbox, FailureSignatureDetail,
-  JobDetail, OpsLiveBadge, OpsOverview, OpsScreenFallback, OpsStatusProvider, opsStatusRegistry, RunDetail, ScheduleBoard,
+  JobDetail, OpsLiveBadge, OpsOverview, OpsScreenFallback, OpsStatusProvider, opsStatusRegistry, ResourceBoard, RunDetail, ScheduleBoard,
   type FailureInboxFilters, type OpsActionHandlers, type OpsCapabilities,
-  type OpsLiveResume, type OpsLiveSubscription, type OpsStallEstimate, type OpsStatusRegistry,
+  type OpsLiveResume, type OpsLiveSubscription, type OpsResources, type OpsStallEstimate, type OpsStatusRegistry,
 } from "@kor-travel/ui/ops";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
@@ -25,6 +25,7 @@ const SCREENS = [
   ["dagster", "Dagster 운영", "날씨 수집 작업, 스케줄과 센서 상태"],
   ["failures", "실패", "실패 서명별 발생 내역과 대응 상태"],
   ["datasets", "데이터셋 신선도", "최근 수집 성공 시각과 수집 주기"],
+  ["resources", "자원", "호스트와 컨테이너 사용량, PostgreSQL 상태와 Dagster 실행 대기열"],
   ["calls", "API 호출", "제공처별 호출과 인바운드 요청"],
   ["logs", "로그", "시스템, 실행, 감사와 요청 기록"],
 ] as const;
@@ -154,6 +155,11 @@ function Datasets({ live }: ViewProps) {
   </>;
 }
 
+function Resources() {
+  const query = useSnapshot<OpsResources>("resources");
+  return <ResourceBoard {...screenProps(query)} data={query.data?.data} />;
+}
+
 function useCursor() {
   const [cursor, setCursor] = useState<string | null>(null);
   const [pageSize, setPageSize] = useState(50);
@@ -246,6 +252,7 @@ function view(route: string[], props: ViewProps) {
     case "dagster": return <Catalog {...props} />;
     case "failures": return <Failures {...props} />;
     case "datasets": return <Datasets {...props} />;
+    case "resources": return <Resources />;
     case "calls": return <WeatherCalls />;
     case "logs": return <WeatherLogs live={props.live} />;
     default: return <p>운영 화면을 찾을 수 없습니다.</p>;

@@ -54,6 +54,27 @@ test("only known same-origin admin operations can reach Weather", async () => {
   expect(upstream).not.toHaveBeenCalled();
 });
 
+test("resources only forwards an authenticated GET to the fixed snapshot endpoint", async () => {
+  const upstream = vi.fn().mockResolvedValue(Response.json({ data: {}, meta: { sources: [] } }));
+  vi.stubGlobal("fetch", upstream);
+  const path = ["resources"];
+  expect((await handleOps(request("resources", { method: "POST" }), path)).status).toBe(404);
+  expect((await handleOps(request("resources/query"), [...path, "query"])).status).toBe(404);
+  expect((await handleOps(request("resources?query=up"), path)).status).toBe(400);
+  vi.mocked(checkDurableSession).mockResolvedValueOnce("revoked");
+  expect((await handleOps(request("resources"), path)).status).toBe(401);
+  expect(upstream).not.toHaveBeenCalled();
+
+  const response = await handleOps(request("resources"), path);
+  expect(upstream).toHaveBeenCalledTimes(1);
+  const [url, options] = upstream.mock.calls[0];
+  expect(url.href).toBe("http://weather-api.example.test/v1/ops/resources");
+  expect(options).toMatchObject({ method: "GET", cache: "no-store", redirect: "error" });
+  expect(options.headers.get("x-admin-token")).toBe("server-token");
+  expect(response.headers.get("cache-control")).toContain("no-store");
+  expect(await response.json()).toEqual({ data: {}, meta: { sources: [] } });
+});
+
 test("admin token stays server-side, and only selected response headers are forwarded", async () => {
   const upstream = vi.fn().mockResolvedValue(Response.json({}, {
     status: 202,

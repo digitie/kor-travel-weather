@@ -1,3 +1,4 @@
+import type { OpsResources } from "@kor-travel/ui/ops";
 import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
 
 const WS_URL = "ws://127.0.0.1:29710/v1/ops/live";
@@ -54,6 +55,73 @@ function logFixture(page: Page) {
     reset(nextSeq: string) { seq = nextSeq; ledger = NEW_LEDGER; },
   };
 }
+
+test("resources requires the capability even on direct navigation", async ({ page }) => {
+  let reads = 0;
+  await page.route("**/api/ops/capabilities", (route) => route.fulfill({
+    json: envelope({ capabilities: ["overview"], topics: [], actions: [] }),
+  }));
+  await page.route("**/api/ops/resources**", (route) => {
+    reads += 1;
+    return route.fulfill({ status: 403 });
+  });
+  await login(page, "/admin/ops/resources");
+  await expect(page.getByText("이 환경에서 제공하지 않는 운영 화면입니다.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "자원", exact: true })).toHaveCount(0);
+  expect(reads).toBe(0);
+});
+
+test("resources retries a failed read and keeps healthy sources visible on mobile", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 812 });
+  await page.route("**/api/ops/capabilities", (route) => route.fulfill({
+    json: envelope({ capabilities: ["overview", "resources"], topics: [], actions: [] }),
+  }));
+  const snapshot = envelope<OpsResources>({
+    hosts: [{
+      host: "odroid", sampled_at: STAMP, cpu_pct: 0, load1: 0.25, psi: null,
+      mem_total_bytes: 8589934592, mem_used_bytes: 4294967296,
+      disks: [{ mount: "/", total_bytes: 64000000000, used_bytes: 32000000000, avail_bytes: 31000000000 }],
+    }],
+    containers: [{
+      host: "odroid", name: "kor-travel-weather-dagster-code-server-1", shared_network: true,
+      cpu_pct: 120, mem_bytes: 1234567890, mem_limit_bytes: 2684354560,
+      net_rx_bps: null, net_tx_bps: null, state: null, health: null,
+    }],
+    db: null, valkey: null, concurrency: [],
+    run_queue: { counts_scope: "instance", queued: 0, in_progress: 2, max_concurrent: 4 },
+  });
+  let reads = 0;
+  await page.route("**/api/ops/resources**", (route) => {
+    expect(route.request().method()).toBe("GET");
+    expect(new URL(route.request().url()).search).toBe("");
+    if (++reads === 1) return route.fulfill({ status: 502, json: { detail: "internal error" } });
+    return route.fulfill({ json: { ...snapshot, meta: { ...snapshot.meta, sources: [
+      { name: "prometheus", status: "stale", reason: "INCOMPLETE_SAMPLES", checked_at: STAMP },
+      { name: "postgres", status: "unavailable", checked_at: STAMP },
+      { name: "dagster", status: "ok", checked_at: STAMP },
+    ] } } });
+  });
+  await login(page, "/admin/ops/resources");
+  const nav = page.getByRole("navigation", { name: "운영 콘솔" });
+  await expect(nav.getByRole("link", { name: "자원" })).toHaveAttribute("aria-current", "page");
+  const error = page.locator('[data-slot="resource-board-error"]');
+  await expect(error).toContainText("운영 정보를 읽지 못했습니다.");
+  await expect(error).not.toContainText("internal error");
+  await error.getByRole("button", { name: "다시 시도" }).click();
+
+  const board = page.locator('[data-slot="resource-board"]');
+  await expect(board).toContainText("일부 지표만 수집했습니다.");
+  await expect(board.locator('[data-source="postgres"]')).toBeVisible();
+  await expect(board.getByRole("region", { name: "PostgreSQL" })).toContainText("확인 불가");
+  const host = board.getByRole("region", { name: "odroid" });
+  await expect(host).toContainText("자원 대기율(PSI) 확인 불가");
+  await expect(host).toContainText("0.0%");
+  await expect(board.getByRole("region", { name: "컨테이너" })).toContainText("호스트 공유");
+  await expect(board.getByRole("region", { name: "Dagster 실행 대기열" })).toContainText("공유 인스턴스 대기");
+  await expect(board.getByText("Valkey")).toHaveCount(0);
+  expect(reads).toBe(2);
+  expect(await board.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+});
 
 test("live ticket, reconnect resume, and changed ledger reset", async ({ page }) => {
   const fixture = logFixture(page);

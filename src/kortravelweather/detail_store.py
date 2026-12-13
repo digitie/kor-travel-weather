@@ -25,6 +25,7 @@
 
 from __future__ import annotations
 
+import builtins
 import hashlib
 import json
 import logging
@@ -32,9 +33,10 @@ import secrets
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, Final, Literal
 
-from redis import Redis
+from redis import ConnectionPool, Redis
 from redis.exceptions import OutOfMemoryError, RedisError
 
 from .detail_state import DETAIL_KEY_NAMESPACE, DETAIL_KEY_PREFIX, DetailDataset
@@ -101,7 +103,7 @@ class GenerationMeta:
         return json.dumps(raw, separators=(",", ":"), sort_keys=True)
 
     @classmethod
-    def loads(cls, value: bytes | str) -> GenerationMeta:
+    def loads(cls, value: builtins.bytes | str) -> GenerationMeta:
         raw = json.loads(value)
         source = raw.get("source_collected_at")
         return cls(
@@ -190,10 +192,11 @@ def make_client(settings: Any, *, timeout: float | None = None) -> Redis | None:
         "retry_on_timeout": False,
         "client_name": "kor-travel-weather-detail",
     }
-    if settings.valkey_password is not None:
-        options["password"] = settings.valkey_password.get_secret_value()
     try:
-        return Redis.from_url(url, **options)
+        pool = ConnectionPool.from_url(url, **options)
+        if settings.valkey_password is not None:
+            pool.connection_kwargs["password"] = settings.valkey_password.get_secret_value()
+        return Redis.from_pool(pool)
     except (ValueError, RedisError) as exc:
         # URL 원문(비밀번호 포함 가능)을 메시지에 싣지 않는다.
         raise DetailStoreUnavailable(
@@ -585,7 +588,7 @@ class DetailStateStore:
             doomed.extend(key for key, ttl in zip(chunk, ttls, strict=True) if int(ttl) == -1)
         for start in range(0, len(doomed), WRITE_BATCH):
             chunk = doomed[start:start + WRITE_BATCH]
-            self._call(lambda chunk=chunk: self.client.unlink(*chunk))
+            self._call(partial(self.client.unlink, *chunk))
         return len(doomed)
 
     def retire_other_versions(self) -> int:
@@ -600,7 +603,7 @@ class DetailStateStore:
         ]
         for start in range(0, len(doomed), WRITE_BATCH):
             chunk = doomed[start:start + WRITE_BATCH]
-            self._call(lambda chunk=chunk: self.client.unlink(*chunk))
+            self._call(partial(self.client.unlink, *chunk))
         return len(doomed)
 
     def memory_used(self) -> int | None:
