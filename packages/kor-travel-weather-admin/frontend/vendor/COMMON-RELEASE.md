@@ -1,5 +1,9 @@
 # Common 정본 산출물 채택
 
+## 2026-12-13 — 공통 UI 0.2.13·Tokens 0.1.14
+
+[Common #135](https://github.com/digitie/kor-travel-common/pull/135)의 카탈로그와 제작 커밋 2f97e5c83303a81417ac92a24909dafb78a5e1d3의 [원본 산출물](https://github.com/digitie/kor-travel-common/actions/runs/49045025205/artifacts/16646692243)을 사용한다. Weather는 UI와 Tokens를 설치하고 Toast 0.1.13은 원장에만 기록한다.
+
 ## 2026-12-12 — 공통 UI 0.2.9·Tokens 0.1.10
 
 채택(package.json·lock·새 tarball)은 main #352("align vendored UI and tokens with Common")가 했다. H1 B PR은 이 기록을 남기고 남아 있던 옛 tarball(ui 0.2.8·tokens 0.1.9)만 지운다 — lock은 바꾸지 않는다. 0.2.9·0.1.10은 patch(pressed toggle, coarse 칩 해제 44px)이고 파일 수는 0.2.8·0.1.9와 같다(100·25). 제작 SHA `6aacddb4c5622a87a7c6be0761166491e2358084`, 카탈로그 머지 SHA `b1367d7d74b01aa0a2748b558ca5ee974f1dc0e5`([Common 0.2.9 카탈로그](https://github.com/digitie/kor-travel-common/blob/b1367d7d74b01aa0a2748b558ca5ee974f1dc0e5/docs/evidence/releases/pressed-toggle-ui-0.2.9-catalog.md)). tarball은 Manager #678과 같은 바이트이고 SHA512 SRI가 common-artifacts.json·lock과 일치한다.
