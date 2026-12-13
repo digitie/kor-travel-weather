@@ -81,18 +81,10 @@ describe("Weather 요청 상세", () => {
     await expect(loadWeatherTimeline(id, signal)).rejects.toThrow();
   });
 
-  it("단일 요청의 검증된 HTTP 요약만 남기고 경로의 인자와 조각을 제외한다", async () => {
+  it("단일 요청도 Weather 계약에 없는 HTTP 요약이나 별도 조회 시간을 표시하지 않는다", async () => {
     const data = { request_id: id, items: [request] };
     respond({ ...data, http: { ...http, route: "/health?test=hidden#fragment", client: "hidden" } });
-    expect(await loadWeatherTimeline(id, signal)).toEqual({ meta, data: { ...data, http } });
-    for (const invalid of [null, {}, { ...http, duration_ms: null }, { ...http, status: 0 }]) {
-      respond({ ...data, http: invalid });
-      expect((await loadWeatherTimeline(id, signal)).data).toEqual(data);
-    }
-    for (const items of [[], [request, request]]) {
-      respond({ ...data, items, http });
-      expect((await loadWeatherTimeline(id, signal)).data.http).toBeUndefined();
-    }
+    expect(await loadWeatherTimeline(id, signal)).toEqual({ meta, data });
   });
 
   it("종류별 생략 상태를 보존하고 미확인 HTTP 요약은 사용하지 않는다", async () => {

@@ -31,6 +31,10 @@ function LogMode({ live, enabled }: Props) {
         {tail ? "기간별 로그 검색으로 돌아가기" : "실시간 로그 보기"}
       </Button>}
       <Link className="text-kt-brand underline" href={opsHref("timeline")}>요청 ID 별도 조회</Link>
+      {!tail && <details className="text-sm text-text-secondary">
+        <summary className="cursor-pointer">검색 범위</summary>
+        <p>실행·감사·요청은 INFO 수준입니다. 검색 한도에 도달하면 현재 페이지가 비어 있어도 다음 페이지에서 검색을 이어갈 수 있습니다.</p>
+      </details>}
     </div>
     {canTail && tail
       ? <WeatherLogs enabled={enabled} live={live} />

@@ -621,7 +621,6 @@ test.describe("터치로 요청 첫 행 열기", () => {
         timelines++;
         const response = envelope({
           request_id: RUN,
-          http: { method: "GET", route: "/weather?test=hidden", status: 200, duration_ms: 35 },
           items: [{ at: STAMP, kind: "request", app: "weather", ref: RUN, summary: "터치 상세" }],
         });
         return route.fulfill({ json: {
@@ -639,9 +638,7 @@ test.describe("터치로 요청 첫 행 열기", () => {
       await expect(dialog.getByText("선택한 로그", { exact: true })).toBeVisible();
       await expect(dialog.getByText(RUN, { exact: true }).first()).toBeVisible();
       await expect(dialog).not.toContainText(NEW_LEDGER);
-      await expect(dialog.getByText("/weather", { exact: true })).toBeVisible();
-      await expect(dialog.getByText("35 ms", { exact: true })).toBeVisible();
-      await expect(dialog).not.toContainText("test=hidden");
+      await expect(dialog.getByText(/^응답 시간/)).toContainText("—");
       expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
       await dialog.getByRole("button", { name: "상세 닫기" }).tap();
       await expect(dialog).toHaveCount(0);
@@ -665,8 +662,13 @@ test("로그 원천·기간·수준·검색을 함께 보내고 실패와 부분
     latest = Object.fromEntries(new URL(route.request().url()).searchParams);
     if (latest.q === search && ++attempts === 1) return route.fulfill({ status: 503 });
     const response = envelope({ first_cursor: "first", items: [] });
-    return route.fulfill({ json: latest.q === search
-      ? { ...response, meta: { ...response.meta, sources: [unavailable] } } : response });
+    if (latest.q === search && !latest.cursor) {
+      return route.fulfill({ json: { ...response, meta: {
+        ...response.meta, page: { page_size: 9, next_cursor: "continue" },
+        sources: [...response.meta.sources, { ...unavailable, name: "logs.search", reason: "LOG_SEARCH_LIMIT" }],
+      } } });
+    }
+    return route.fulfill({ json: response });
   });
   await page.route("**/api/ops/timeline/" + RUN, (route) => {
     lookups++;
@@ -694,6 +696,9 @@ test("로그 원천·기간·수준·검색을 함께 보내고 실패와 부분
   await ui.getByRole("button", { name: "다시 조회" }).click();
   await expect(ui.getByText("현재 받은 기록에서 일치하는 항목을 찾지 못했습니다.")).toBeVisible();
   await expect(ui.getByText("일부 원천에서 최신 기록을 받지 못했습니다.")).toBeVisible();
+  await ui.getByRole("button", { name: "다음 페이지" }).click();
+  await expect(ui.getByText("조건에 맞는 기록이 없습니다.")).toBeVisible();
+  expect(latest).toMatchObject({ cursor: "continue", q: search, source: "system", min_level: "WARNING" });
   await input.press("Enter");
   expect(lookups).toBe(0);
   await input.fill(RUN);
