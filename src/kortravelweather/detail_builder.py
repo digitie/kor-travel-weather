@@ -104,6 +104,7 @@ def _transient(exc: Exception) -> bool:
 class TraversalStats:
     """재시도·폐기한 순회까지 센다. 페이지별 trace는 합산 직후 버린다."""
 
+    progress: Callable[[str], None] = logger.info
     retries: int = 0
     restarts: int = 0
     input_bytes: int = 0
@@ -129,10 +130,10 @@ class TraversalStats:
 
 
 def traverse_export(
-    repository: Any, settings: Any, resource: str, *, style: str | None = None,
+    repository: Any, settings: Any, resource: str, *, style: ForecastStyle | None = None,
     days: int = DAILY_SUMMARY_DAYS, limit: int = PAGE_LIMIT,
     sleep: Callable[[float], None] = time.sleep,
-    group_style: ForecastStyle | None = None, stats: TraversalStats | None = None,
+    group_forecasts: bool = False, stats: TraversalStats | None = None,
 ) -> ExportTraversal:
     """``resource`` export를 첫 페이지부터 끝까지 읽는다(API route와 같은 reader 규칙)."""
     from .export_artifacts import ExportArtifactError
@@ -164,8 +165,8 @@ def traverse_export(
     signing_key = "weather-detail-state-writer"
     for _restart in range(2):
         traversal, cursor = ExportTraversal(), None
-        if group_style is not None:
-            traversal.forecasts = ForecastGrouper(group_style)
+        if group_forecasts and style is not None:
+            traversal.forecasts = ForecastGrouper(style)
         try:
             for _page in range(MAX_PAGES):
                 page = _read_page(
@@ -182,8 +183,10 @@ def traverse_export(
                         traversal.forecasts.add(item)
                 traversal.metas.append(page["meta"])
                 if resource == "forecasts" and (_page == 0 or (_page + 1) % 10 == 0):
-                    logger.info("weather_detail_progress style=%s pages=%d rows=%d stats=%s",
-                                style, _page + 1, traversal.rows, stats.report())
+                    stats.progress(
+                        f"weather_detail_progress style={style} pages={_page + 1} "
+                        f"rows={traversal.rows} stats={stats.report()}"
+                    )
                 if not page["meta"].get("has_more"):
                     return traversal
                 cursor = page["meta"].get("next_cursor")
@@ -191,8 +194,10 @@ def traverse_export(
                     raise ExportArtifactError("has_more인데 next_cursor가 없습니다.")
             raise ExportArtifactError(f"{resource} 페이지가 {MAX_PAGES}개를 넘었습니다.")
         except ExportSnapshotExpired:
-            stats.restarts += 1
-            # 순회 중 handle이 만료됐다. 처음부터 한 번 더 읽는다.
+            # 앞선 페이지와 그룹을 폐기하고 처음부터 한 번 더 읽는다.
+            if _restart == 0:
+                stats.restarts += 1
+                stats.progress(f"weather_detail_restart resource={resource} style={style}")
             continue
         except ExportSnapshotUnavailable as exc:
             raise ExportNotReady(str(exc)) from exc
@@ -233,8 +238,12 @@ def _read_page(
             if attempt >= TRANSIENT_RETRIES or not _transient(exc):
                 raise
             stats.retries += 1
-            logger.info("weather_detail_retry resource=%s style=%s attempt=%d reason=%s",
-                        resource, style, attempt + 1, type(exc).__name__)
+            from .export_collector import failure_reason
+
+            stats.progress(
+                f"weather_detail_retry resource={resource} style={style} "
+                f"attempt={attempt + 1} reason={failure_reason(exc)}"
+            )
         finally:
             stats.record(trace, time.monotonic() - started)
         sleep(TRANSIENT_RETRY_SECONDS)
@@ -293,15 +302,16 @@ def build_dataset_items(
 def refresh_dataset(
     repository: Any, settings: Any, store: DetailStateStore, dataset: DetailDataset,
     *, sleep: Callable[[float], None] = time.sleep,
+    stats: TraversalStats | None = None,
 ) -> dict[str, Any]:
     """데이터셋 하나를 다시 만든다. 결과 ``outcome``: swapped·unchanged·refused·locked·not_ready."""
     started = time.monotonic()
     report: dict[str, Any] = {"dataset": dataset.name}
-    stats = TraversalStats()
+    stats = stats or TraversalStats()
     try:
         traversal = traverse_export(
             repository, settings, dataset.resource, style=dataset.style, sleep=sleep,
-            group_style=dataset.style, stats=stats,
+            group_forecasts=True, stats=stats,
         )
     except ExportNotReady as exc:
         logger.info("weather_detail_not_ready dataset=%s reason=%s", dataset.name,
@@ -347,10 +357,11 @@ def refresh_dataset(
 def refresh_detail_state(
     repository: Any, settings: Any, store: DetailStateStore,
     datasets: Iterable[DetailDataset], *, sleep: Callable[[float], None] = time.sleep,
+    progress: Callable[[str], None] = logger.info,
 ) -> list[dict[str, Any]]:
     """데이터셋마다 :func:`refresh_dataset`. 하나가 실패해도 나머지는 한다.
 
-    실패 항목은 ``outcome="failed"``와 분류(``reason``)만 싣는다(원문 메시지·SQL·URL은 없다).
+    실패 항목은 ``outcome="failed"``와 분류·측정값만 싣는다(원문 메시지·SQL·URL은 없다).
     """
     from sqlalchemy.exc import SQLAlchemyError
 
@@ -364,8 +375,13 @@ def refresh_detail_state(
                 for d in datasets]
     reports = []
     for dataset in datasets:
+        stats = TraversalStats(progress=progress)
+        if dataset.style is not None:
+            progress(f"weather_detail_start dataset={dataset.name}")
         try:
-            reports.append(refresh_dataset(repository, settings, store, dataset, sleep=sleep))
+            reports.append(refresh_dataset(
+                repository, settings, store, dataset, sleep=sleep, stats=stats,
+            ))
         except DetailStoreError as exc:
             reports.append({"dataset": dataset.name, "outcome": "failed",
                             "reason": exc.failure_kind})
@@ -375,7 +391,9 @@ def refresh_detail_state(
         except (ExportArtifactError, OSError, ValueError) as exc:
             reports.append({"dataset": dataset.name, "outcome": "failed",
                             "reason": type(exc).__name__})
-        logger.info(
+        if reports[-1]["outcome"] == "failed":
+            reports[-1].update(stats.report())
+        progress(
             "weather_detail_refresh "
             + " ".join(f"{key}={value}" for key, value in sorted(reports[-1].items()))
         )

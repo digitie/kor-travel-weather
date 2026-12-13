@@ -45,9 +45,15 @@ def test_writer_restarts_without_mixing_or_publishing_partial_pages(monkeypatch,
         return page
 
     reader.page.side_effect = read
+    logs = []
     report = detail_builder.refresh_dataset(
         repository, settings, store, dataset, sleep=lambda _: None,
+        stats=detail_builder.TraversalStats(progress=logs.append),
     )
+    assert [line.split()[0] for line in logs] == [
+        "weather_detail_progress", "weather_detail_restart",
+        "weather_detail_progress", "weather_detail_retry",
+    ]
     expected, _, _ = detail_builder.build_dataset_items(dataset, [first, second])
     store.write_generation.assert_called_once()
     assert store.write_generation.call_args.args == (dataset, expected)

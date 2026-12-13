@@ -358,3 +358,45 @@ def test_corrupt_meta_does_not_break_status_or_resolve(repository, tmp_path, sto
                           headers=HEADERS)
     assert resolved.status_code == 200
     assert resolved.json()["data"]["location_freshness"]["served_from"] == "database"
+
+
+@pytest.mark.parametrize("delete_head", [False, True])
+def test_forecast_writer_keeps_cursor_snapshot_but_rechecks_deletions(
+    repository, tmp_path, monkeypatch, delete_head,
+):
+    from sqlalchemy import event
+
+    from kortravelweather import detail_builder
+    from kortravelweather.export_heads import ExportHeads
+
+    _collect_forecast(repository, tmp_path)
+    read = detail_builder._read_page
+    queries = []
+
+    def capture(_c, _cursor, sql, *_rest):
+        if "weather_export_scope_plans" in sql or "weather_export_generations" in sql:
+            queries.append(1)
+
+    def read_page(*args, **kwargs):
+        if len(pages) == 2:
+            if delete_head:
+                with repository.engine.begin() as connection:
+                    connection.execute(ExportHeads(repository).heads.delete())
+            queries.clear()
+        page = read(*args, **kwargs)
+        pages.append(page["meta"]["source_status"])
+        return page
+
+    pages = []
+    monkeypatch.setattr(detail_builder, "_read_page", read_page)
+    event.listen(repository.engine, "before_cursor_execute", capture)
+    try:
+        traversal = detail_builder.traverse_export(
+            repository, _settings(tmp_path), "forecasts", style="ultra_short", limit=1,
+        )
+    finally:
+        event.remove(repository.engine, "before_cursor_execute", capture)
+    assert len(traversal.snapshot_ids) == 1
+    assert sorted(row["location_id"] for row in traversal.items) == ["a", "b", "c"]
+    assert pages == ["ok", "ok", "stale" if delete_head else "ok"]
+    assert bool(queries) == delete_head

@@ -418,6 +418,22 @@ in-process executor("Executing steps in process")로 돌았다 — `STEP_WORKER_
 구성 job을 합치는 안은 실행 시간(상세 현황 p50 7분)이 간격(15분)에 가까워 coalescing으로 tick을 잃거나
 예약 슬롯을 batch 작업이 쥐게 되어 고르지 않았다.
 
+## 예보 상세 상태 순회
+
+`weather_detail_state_forecast_job`은 style마다 전용 승인 캐시를 두고 cursor를 직렬로 읽는다.
+같은 catalog·원천 키와 기존 승인 수명 안에서, 이전 조회와 현재 RR의 삭제 epoch가 일치하면
+불변 plan·세대의 PK를 다시 조회하지 않는다. 동시 요청이 쓰는 API 캐시는 PK를 계속 확인한다.
+각 페이지의 원문은 전체 검산하되 단방향 projection을 캐시에 넣지 않는다. 페이지마다 위치와
+provider별 첫 행을 남기고 만료로 재시작하면 앞선 그룹을 폐기한다. 마지막 페이지까지 읽은 뒤에만
+위치별로 직렬화하며 모델을 비운다. 전체 결과 한 세대를 담을 메모리는 필요하다.
+
+Dagster는 첫 페이지와 이후 10페이지마다 `weather_detail_progress`를 기록한다.
+`read_seconds`에는 페이지 읽기와 그룹화, 재시도 대기가 포함된다. `artifact_seconds`·
+`metadata_seconds`·`freeze_seconds`는 그 안에서 측정한 구간이다. `max_page_seconds`는
+단일 시도의 최댓값이다. `input_bytes`와 `input_refs`는 재시작 전과 선읽기를 포함한 검산량이며
+`rows`·`pages`·`duplicates`는 마지막 순회의 결과다. `encode_seconds`와 `write_seconds`는
+각각 위치별 직렬화와 Valkey 세대 쓰기 시간이다.
+
 ## 공용 queue 우선순위(`dagster/priority`)
 
 공용 Dagster(odroid)는 transport·weather·geo가 instance queue 하나를 나눠 쓴다

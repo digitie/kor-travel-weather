@@ -95,7 +95,10 @@ def run_detail_state(context: Any, datasets: tuple[DetailDataset, ...]) -> list[
     )
     repository = context.resources.weather_repository.create_repository()
     try:
-        reports = refresh_detail_state(repository, settings, store, datasets)
+        # run 상한에 도달해도 완료한 dataset과 마지막 순회 위치가 Dagster에 남는다.
+        reports = refresh_detail_state(
+            repository, settings, store, datasets, progress=context.log.info,
+        )
     finally:
         repository.engine.dispose()
         client.close()
