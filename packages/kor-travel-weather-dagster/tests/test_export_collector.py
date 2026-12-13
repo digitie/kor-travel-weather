@@ -120,6 +120,21 @@ def _counts(repository):
         )
 
 
+def _assert_only_healthy_grid_published(repository, tmp_path, result, approved, rejection):
+    assert result["native_status"] == "success"
+    assert publish_pending_exports(repository, tmp_path).results == {"PUBLISHED": 1}
+    assert _counts(repository) == (2, 1, 1)
+    with repository.engine.connect() as connection:
+        assert connection.scalars(text(
+            "SELECT location_id FROM weather_export_approved_locations ORDER BY location_id"
+        )).all() == approved
+        attempts = connection.execute(text(
+            "SELECT status, error_code, published_at IS NOT NULL "
+            "FROM weather_export_attempts WHERE run_id = :run_id ORDER BY status"
+        ), {"run_id": result["run_id"]}).all()
+    assert attempts == [("failed", rejection, False), ("sealed", None, True)]
+
+
 def test_partial_provider_outage_preserves_previous_heads_and_raw_successes(repository, tmp_path):
     from kma.exceptions import KmaError
     from test_kma_grid_publish import _Client
@@ -258,8 +273,7 @@ def test_export_grid_lock_does_not_abort_later_grid_or_lose_committed_count(
     assert result["requests_fetched"] == 2  # 두 SDK 조회 완료와 한 격자 게시 유예는 별개다.
     assert result["grid_failure_counts"] == {"DB_LOCK_CONTENTION": 1}
     assert result["deferred_grid_ids"] == ["grid:60:127"]
-    assert "PUBLISHED" not in publish_pending_exports(repository, tmp_path).results
-    heads = ExportHeads(repository)
+    _assert_only_healthy_grid_published(repository, tmp_path, result, ["three"], "NOT_INGESTED")
     with repository.engine.connect() as connection:
         assert connection.scalar(select(func.count()).select_from(
             Base.metadata.tables["weather_values"],
@@ -268,10 +282,42 @@ def test_export_grid_lock_does_not_abort_later_grid_or_lose_committed_count(
         ).where(Base.metadata.tables["weather_sync_runs"].c.run_id == result["run_id"])) == 84
         assert connection.scalar(select(Base.metadata.tables["weather_sync_runs"].c.requests_fetched
         ).where(Base.metadata.tables["weather_sync_runs"].c.run_id == result["run_id"])) == 2
-        assert connection.scalar(select(func.count()).select_from(heads.heads)) == 0
-        assert connection.scalar(select(func.count()).select_from(heads.lifecycle.attempts).where(
-            heads.lifecycle.attempts.c.status == "preparing",
-        )) == 0
+
+
+@pytest.mark.parametrize("committed_chunks", [0, 1])
+def test_locked_grid_and_only_missing_values_cannot_succeed(
+    repository, tmp_path, monkeypatch, committed_chunks,
+):
+    from kortravelweather_dagster import kma_weather
+    from sqlalchemy.exc import OperationalError
+
+    class LockError(Exception):
+        sqlstate = "55P03"
+
+    monkeypatch.setattr(kma_weather, "GRID_PUBLISH_VALUES", 42)
+    original = repository.ingest_batch
+
+    def ingest(**kwargs):
+        if kwargs.get("values"):
+            if committed_chunks:
+                original(**kwargs)
+            raise OperationalError("fixture SQL", {}, LockError())
+        return original(**kwargs)
+
+    monkeypatch.setattr(repository, "ingest_batch", ingest)
+    with pytest.raises(kma_weather.KmaAllGridsFailedError) as caught:
+        run_weather_sync(
+            repository=repository, client=_forecast_client(empty_grid=61), targets=_targets(),
+            base_datasets=frozenset({kma_weather.KMA_ULTRA_SHORT_FORECAST}),
+            export_artifact_root=tmp_path,
+        )
+
+    assert caught.value.grid_failure_counts == {"DB_LOCK_CONTENTION": 1}
+    assert caught.value.kma_stage == "publication"
+    run = repository.list_sync_runs(provider="python-kma-api")[0]
+    assert run.status == "failed" and run.values_loaded == 42 * committed_chunks
+    assert "PUBLISHED" not in publish_pending_exports(repository, tmp_path).results
+    assert _counts(repository) == (2, 0, 0)
 
 
 def test_export_connection_failure_is_real_failed_with_committed_count(
@@ -488,13 +534,20 @@ def _short_forecast_offsets(base):
     return list(range(1, hourly + 1)) + [hourly + 3 * (i + 1) for i in range(8)]
 
 
-def _forecast_client(*, short=False, truncated=False, start_hour=1, empty_grid=None, slots=None):
+def _forecast_client(
+    *, short=False, truncated=False, start_hour=1, empty_grid=None, slots=None, no_data_grid=None,
+):
     from datetime import timedelta
 
     from kma.time_utils import parse_kma_datetime
 
     def respond(request):
         q = request.url.params
+        if int(q["nx"]) == no_data_grid:
+            return httpx.Response(200, json={"response": {
+                "header": {"resultCode": "03", "resultMsg": "NODATA_ERROR"},
+                "body": {"pageNo": 1, "numOfRows": 1000, "totalCount": 0},
+            }})
         base = parse_kma_datetime(q["base_date"], q["base_time"])
         offsets = _short_forecast_offsets(base) if short else list(range(1, 7))
         offsets = [offset + start_hour - 1 for offset in offsets]
@@ -641,6 +694,38 @@ def test_forecast_cannot_replace_missing_near_term_with_distant_complete_window(
     assert publish_pending_exports(repository, tmp_path).processed == 0
 
 
+def test_short_forecast_no_data_keeps_previous_approval_and_publishes_neighbor(
+    repository, tmp_path,
+):
+    from kortravelweather_dagster.kma_weather import KMA_SHORT_FORECAST
+
+    def collect_and_publish(targets, no_data_grid=None):
+        result = run_weather_sync(
+            repository=repository, client=_forecast_client(short=True, no_data_grid=no_data_grid),
+            targets=targets, base_datasets=frozenset({KMA_SHORT_FORECAST}),
+            export_artifact_root=tmp_path,
+        )
+        assert result["native_status"] == "success"
+        assert publish_pending_exports(repository, tmp_path).results == {"PUBLISHED": 1}
+        with repository.engine.connect() as connection:
+            approved = dict(connection.execute(text(
+                "SELECT location_id, generation_id FROM weather_export_approved_locations "
+                "WHERE dataset_key = 'kma_short_forecast'"
+            )).all())
+        return result, approved
+
+    targets = _targets()
+    # 먼저 61번 격자만 승인하고 다음 수집에서 이 격자의 조회만 실패시킨다.
+    _, previous = collect_and_publish(targets[2:])
+    assert set(previous) == {"three"}
+    result, current = collect_and_publish(targets, no_data_grid=61)
+    assert result["status"] == "partial"
+    assert result["grid_failure_counts"] == {"PROVIDER_NO_DATA": 1}
+    assert set(current) == {"one", "two", "three"}
+    assert current["three"] == previous["three"]
+    assert current["one"] == current["two"] != previous["three"]
+
+
 def test_forecast_all_missing_grid_preserves_raw_and_lineage_once(repository, tmp_path):
     from kortravelweather_dagster.kma_weather import KMA_ULTRA_SHORT_FORECAST
 
@@ -664,25 +749,18 @@ def test_forecast_all_missing_grid_preserves_raw_and_lineage_once(repository, tm
     assert result["status"] == "partial" and result["values_loaded"] == 84
     assert len(empty_calls) == 1 and len(empty_calls[0]) == 1
     assert len(empty_calls[0][0]["payload"]["rows"]) == 42
-    records, links = (
-        Base.metadata.tables["weather_source_records"],
-        Base.metadata.tables["weather_sync_run_sources"],
-    )
+    records = Base.metadata.tables["weather_source_records"]
+    links = Base.metadata.tables["weather_sync_run_sources"]
     with repository.engine.connect() as c:
-        source_key = c.scalar(
-            select(records.c.source_record_key).where(records.c.source_entity_id == "grid:61:127")
-        )
-        assert source_key is not None
-        assert (
-            c.scalar(
-                select(func.count())
-                .select_from(links)
-                .where(links.c.source_record_key == source_key)
-            )
-            == 1
-        )
-    assert "PUBLISHED" not in publish_pending_exports(repository, tmp_path).results
-    assert _counts(repository) == (2, 0, 0)
+        linked = c.scalars(
+            select(records.c.source_record_key)
+            .join(links, links.c.source_record_key == records.c.source_record_key)
+            .where(links.c.run_id == result["run_id"], records.c.source_entity_id == "grid:61:127")
+        ).all()
+    assert linked == [empty_calls[0][0]["source_record_key"]]
+    _assert_only_healthy_grid_published(
+        repository, tmp_path, result, ["one", "two"], "NO_NORMALIZED_POINTS",
+    )
 
 
 def test_grid_exports_are_prepared_before_any_ingest_holds_the_run_row(
