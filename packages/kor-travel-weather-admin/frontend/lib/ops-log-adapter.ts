@@ -1,6 +1,5 @@
 import {
-  isValidRequestId, type OpsConsoleLogs, type OpsConsoleTimeline,
-  type OpsLogConsoleProps, type OpsTimelineItem,
+  isValidRequestId, type OpsConsoleLogs, type OpsConsoleTimeline, type OpsLogConsoleProps,
 } from "@kor-travel/ui/ops";
 
 import { opsPath, opsQuery, readOps } from "@/lib/ops-client";
@@ -13,36 +12,34 @@ export const loadWeatherLogs: OpsLogConsoleProps["loadLogs"] = async (query, sig
     signal,
   );
   // 미지원 API가 minutes를 무시하고 기존 단일 원천을 돌려주는 경우를 거부한다.
-  if (!response.data.first_cursor || !Array.isArray(response.data.items)) {
+  const { first_cursor, items } = response.data;
+  const next = response.meta.page?.next_cursor;
+  if (!Array.isArray(items) || typeof first_cursor !== "string" || !first_cursor
+    || (next != null && (typeof next !== "string" || !next))) {
     throw new Error("기간별 로그 조회를 지원하지 않습니다.");
   }
   return response;
 };
 
-type TimelineWire = {
-  items: OpsTimelineItem[];
-  request_id?: string;
-  http?: OpsConsoleTimeline["http"];
-};
-
 export const loadWeatherTimeline: OpsLogConsoleProps["loadTimeline"] = async (id, signal) => {
   if (!isValidRequestId(id)) throw new Error("요청 ID 형식이 올바르지 않습니다.");
-  const { data, meta } = await readOps<TimelineWire>(opsPath("timeline", id), signal);
-  // meta.request_id는 조회 자체의 ID다. 명시된 다른 요청의 결과는 결합하지 않는다.
-  if (data.request_id !== undefined && data.request_id !== id) {
+  const { data, meta } = await readOps<OpsConsoleTimeline>(opsPath("timeline", id), signal);
+  // meta.request_id는 조회 자체의 ID다. 다른 요청의 이벤트를 현재 선택에 붙이지 않는다.
+  const { request_id, items, http } = data;
+  if (request_id !== id || !Array.isArray(items)
+    || items.some((item) => item.kind === "request" && item.ref !== id)) {
     throw new Error("조회 대상과 응답의 요청 ID가 다릅니다.");
   }
-  const items = data.items.map((item) => {
-    // request_log_id 대신 연관 요청 ID를 전달한다. 같은 시각의 중복은 Common이 구분한다.
-    if (item.kind === "request") return { ...item, ref: id };
-    return item;
-  });
-  // HTTP 요약은 단일 요청이 확인된 경우에만 사용한다. summary 문자열은 역파싱하지 않는다.
-  const unique = items.filter((item) => item.kind === "request").length === 1;
+  // 저장된 HTTP 요청이 한 건으로 확정될 때만 사용한다. summary 문자열은 역파싱하지 않는다.
   const sources = meta.sources ?? [];
-  const complete = sources.length > 0 && sources.every((s) => s.status === "ok");
-  return {
-    meta,
-    data: { request_id: id, items, ...(complete && unique && data.http ? { http: data.http } : {}) },
-  };
+  const complete = sources.length > 0 && sources.every((source) => source.status === "ok");
+  const unique = items.filter((item) => item.kind === "request").length === 1;
+  const timeline: OpsConsoleTimeline = { request_id, items };
+  if (complete && unique && http && typeof http.method === "string" && typeof http.route === "string"
+    && Number.isInteger(http.status) && http.status >= 100 && http.status <= 599
+    && Number.isInteger(http.duration_ms) && http.duration_ms >= 0) {
+    const { method, route, status, duration_ms } = http;
+    timeline.http = { method, route: route.split(/[?#]/, 1)[0], status, duration_ms };
+  }
+  return { meta, data: timeline };
 };

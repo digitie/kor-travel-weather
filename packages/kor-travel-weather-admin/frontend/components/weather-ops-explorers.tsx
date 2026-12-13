@@ -4,7 +4,7 @@ import {
   CallExplorer, createOpsLogTailFeed, LogExplorer, logTailFilter, OpsJsonButton, OpsScreenFallback,
   OutboundCallTable, RequestExplorer, RequestTimeline, type CallExplorerProps, type LogExplorerProps,
   type OpsCallRecord, type OpsDependencyStatus, type OpsLiveResume, type OpsLogSnapshot,
-  type OpsOutboundTargetStats, type OpsTimelineData,
+  type OpsOutboundTargetStats,
 } from "@kor-travel/ui/ops";
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
@@ -12,6 +12,7 @@ import { useRef, useState } from "react";
 
 import { useWeatherLive, type WeatherLive } from "@/components/weather-ops-live";
 import { opsHref, opsPath, opsQuery, readOps } from "@/lib/ops-client";
+import { loadWeatherTimeline } from "@/lib/ops-log-adapter";
 import { logView, type WeatherItems } from "@/lib/ops-weather-view";
 
 const links = {
@@ -94,10 +95,11 @@ export function WeatherCalls({ callId, enabled }: Permissions & { callId?: strin
 export function WeatherTimeline({ requestId, enabled }: Permissions & { requestId: string }) {
   const timeline = useQuery({
     queryKey: ["weather-ops", "timeline", requestId],
-    queryFn: ({ signal }) => readOps<Pick<OpsTimelineData, "items">>(opsPath("timeline", requestId), signal),
+    queryFn: ({ signal }) => loadWeatherTimeline(requestId, signal),
+    gcTime: 0,
     retry: false,
   });
-  return <RequestTimeline data={timeline.data ? { ...timeline.data.data, request_id: requestId } : null}
+  return <RequestTimeline data={timeline.data?.data ?? null}
     sources={timeline.data?.meta.sources} isLoading={timeline.isPending} isError={timeline.isError}
     onRetry={() => { void timeline.refetch(); }}
     refHref={(item) => item.kind === "call" && enabled.has("calls") ? links.callHref(item.ref)

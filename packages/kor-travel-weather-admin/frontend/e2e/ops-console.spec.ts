@@ -48,9 +48,16 @@ function logFixture(page: Page) {
       await page.route("**/api/ops/capabilities", (route) => route.fulfill({
         json: envelope({ capabilities: ["logs", "live"], topics: ["log.tail"], actions: [] }),
       }));
-      await page.route("**/api/ops/logs?*", (route) => route.fulfill({
-        json: envelope({ first_cursor: "start", items: [{ log_id: seq, at: STAMP, level: "INFO", source: "system", message: "snapshot " + seq }] }, seq, ledger),
-      }));
+      await page.route("**/api/ops/logs?*", (route) => {
+        const query = new URL(route.request().url()).searchParams;
+        if (query.has("minutes")) {
+          return route.fulfill({ json: envelope({ first_cursor: "start", items: [] }, seq, ledger) });
+        }
+        expect(query.get("source")).toBe("system");
+        return route.fulfill({ json: envelope({ items: [
+          { log_id: seq, at: STAMP, level: "INFO", source: "system", message: "snapshot " + seq },
+        ] }, seq, ledger) });
+      });
     },
     reset(nextSeq: string) { seq = nextSeq; ledger = NEW_LEDGER; },
   };
@@ -241,7 +248,7 @@ test("공통 메뉴 순서와 카탈로그·스케줄 분리, 요청 추적 딥�
     return route.fulfill({ json: envelope({ items: [] }) });
   });
   await page.route("**/api/ops/timeline/" + RUN, (route) => route.fulfill({
-    json: envelope({ items: [] }),
+    json: envelope({ request_id: RUN, items: [] }),
   }));
 
   await login(page, "/admin/ops/dagster");
@@ -394,6 +401,8 @@ test("live ticket, reconnect resume, and changed ledger reset", async ({ page })
     hello(ws, sockets.length < 3 ? LEDGER : NEW_LEDGER);
   });
   await login(page, "/admin/ops/logs");
+  await expect(page.getByText("조건에 맞는 기록이 없습니다.")).toBeVisible();
+  expect(sockets).toHaveLength(0);
   await page.getByRole("button", { name: "실시간 로그 보기" }).click();
   await expect(groupLinks(opsNavigation(page), "모니터링")).toHaveText(["로그·요청 타임라인"]);
   await expect.poll(() => subs[0]?.since).toBe("10");
@@ -415,6 +424,9 @@ test("live ticket, reconnect resume, and changed ledger reset", async ({ page })
   await expect.poll(() => subs[2]?.since, { timeout: 10_000 }).toBe("3");
   await expect(page.getByText("snapshot 3", { exact: true })).toBeVisible();
   await expect(page.getByText("live weather log", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "기간별 로그 검색으로 돌아가기" }).click();
+  await expect(page.getByText("조건에 맞는 기록이 없습니다.")).toBeVisible();
+  await expect(page.locator('[data-slot="ops-live-badge"]')).toHaveCount(0);
 });
 
 test("WebSocket failure falls back to scoped polling", async ({ page }) => {
@@ -521,8 +533,8 @@ for (const width of [320, 390, 768, 1099, 1100, 1440]) {
     });
     await page.route("**/api/ops/timeline/" + RUN, async (route) => {
       timelines++;
-      await route.fulfill({ json: envelope({ items: [
-        { at: STAMP, app: "weather", kind: "request", summary: "기상 요청 시작", ref: "r_first" },
+      await route.fulfill({ json: envelope({ request_id: RUN, items: [
+        { at: STAMP, app: "weather", kind: "request", summary: "기상 요청 시작", ref: RUN },
       ] }) });
     });
     await login(page, "/admin/ops/logs");
@@ -607,9 +619,11 @@ test.describe("터치로 요청 첫 행 열기", () => {
       }));
       await page.route("**/api/ops/timeline/" + RUN, (route) => {
         timelines++;
-        const response = envelope({ items: [
-          { at: STAMP, kind: "request", app: "weather", ref: "r_primary", summary: "터치 상세" },
-        ] });
+        const response = envelope({
+          request_id: RUN,
+          http: { method: "GET", route: "/weather?test=hidden", status: 200, duration_ms: 35 },
+          items: [{ at: STAMP, kind: "request", app: "weather", ref: RUN, summary: "터치 상세" }],
+        });
         return route.fulfill({ json: {
           ...response, meta: { ...response.meta, request_id: NEW_LEDGER },
         } });
@@ -625,6 +639,9 @@ test.describe("터치로 요청 첫 행 열기", () => {
       await expect(dialog.getByText("선택한 로그", { exact: true })).toBeVisible();
       await expect(dialog.getByText(RUN, { exact: true }).first()).toBeVisible();
       await expect(dialog).not.toContainText(NEW_LEDGER);
+      await expect(dialog.getByText("/weather", { exact: true })).toBeVisible();
+      await expect(dialog.getByText("35 ms", { exact: true })).toBeVisible();
+      await expect(dialog).not.toContainText("test=hidden");
       expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
       await dialog.getByRole("button", { name: "상세 닫기" }).tap();
       await expect(dialog).toHaveCount(0);
@@ -632,4 +649,98 @@ test.describe("터치로 요청 첫 행 열기", () => {
       await expect(page).toHaveURL(/\/admin\/ops\/logs$/);
     });
   }
+});
+
+test("로그 원천·기간·수준·검색을 함께 보내고 실패와 부분 결과를 구분한다", async ({ page }) => {
+  await page.route("**/api/ops/capabilities", (route) => route.fulfill({
+    json: envelope({ capabilities: ["logs"], topics: [], actions: [] }),
+  }));
+  const search = "한글 %_ &+?#";
+  let latest: Record<string, string> = {};
+  let attempts = 0;
+  let lookups = 0;
+  let offline = true;
+  const unavailable = { name: "postgres", status: "unavailable", checked_at: STAMP };
+  await page.route("**/api/ops/logs?*", (route) => {
+    latest = Object.fromEntries(new URL(route.request().url()).searchParams);
+    if (latest.q === search && ++attempts === 1) return route.fulfill({ status: 503 });
+    const response = envelope({ first_cursor: "first", items: [] });
+    return route.fulfill({ json: latest.q === search
+      ? { ...response, meta: { ...response.meta, sources: [unavailable] } } : response });
+  });
+  await page.route("**/api/ops/timeline/" + RUN, (route) => {
+    lookups++;
+    if (offline) return route.fulfill({ status: 503 });
+    const response = envelope({ request_id: RUN, items: [] });
+    return route.fulfill({ json: { ...response, meta: { ...response.meta, sources: [unavailable] } } });
+  });
+
+  await login(page, "/admin/ops/logs");
+  const ui = page.locator('[data-slot="ops-log-console"]');
+  await expect(ui.getByText("조건에 맞는 기록이 없습니다.")).toBeVisible();
+  await expect(ui.getByText(/일부만 저장/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "실시간 로그 보기" })).toHaveCount(0);
+  const sources = ui.getByRole("group", { name: "로그 원천" });
+  for (const [label, source] of [["실행", "run"], ["감사", "audit"], ["요청", "request"], ["시스템", "system"]]) {
+    await sources.getByRole("button", { name: label, exact: true }).click();
+    await expect.poll(() => latest.source).toBe(source);
+  }
+  await ui.getByLabel("조회 기간").selectOption("1440");
+  await ui.getByLabel("최소 로그 수준").selectOption("WARNING");
+  const input = ui.getByLabel("로그 검색", { exact: true });
+  await input.fill(search);
+  await expect(ui.getByRole("alert")).toContainText("로그를 불러오지 못했습니다.");
+  expect(latest).toEqual({ source: "system", minutes: "1440", min_level: "WARNING", q: search, page_size: "9" });
+  await ui.getByRole("button", { name: "다시 조회" }).click();
+  await expect(ui.getByText("현재 받은 기록에서 일치하는 항목을 찾지 못했습니다.")).toBeVisible();
+  await expect(ui.getByText("일부 원천에서 최신 기록을 받지 못했습니다.")).toBeVisible();
+  await input.press("Enter");
+  expect(lookups).toBe(0);
+  await input.fill(RUN);
+  await input.press("Enter");
+  const inspector = ui.getByRole("region", { name: "선택 로그" });
+  await expect(inspector.getByRole("alert")).toContainText("요청 기록을 불러오지 못했습니다.");
+  offline = false;
+  await inspector.getByRole("button", { name: "다시 조회" }).click();
+  await expect(inspector.getByText("일부 원천의 기록이 누락됐습니다.")).toBeVisible();
+  await expect(inspector.getByText("현재 받은 기록에는 이벤트가 없습니다.")).toBeVisible();
+  await ui.getByRole("button", { name: "필터 초기화" }).click();
+  await expect.poll(() => latest).toEqual({ source: "all", minutes: "60", page_size: "9" });
+  await expect(input).toHaveValue("");
+  await expect(inspector.getByText(RUN, { exact: true })).toHaveCount(0);
+});
+
+test("로그 권한 회수 시 열려 있던 상세와 검색을 비우고 재부여 후 새로 조회한다", async ({ page }) => {
+  await page.clock.install();
+  let allowed = true;
+  let queries = 0;
+  await page.route("**/api/ops/capabilities", (route) => route.fulfill({
+    json: envelope({ capabilities: allowed ? ["logs"] : ["calls"], topics: [], actions: [] }),
+  }));
+  await page.route("**/api/ops/logs?*", (route) => {
+    queries++;
+    return route.fulfill({ json: envelope({ first_cursor: "first", items: [] }) });
+  });
+  await page.route("**/api/ops/timeline/" + RUN, (route) => route.fulfill({
+    json: envelope({ request_id: RUN, items: [
+      { at: STAMP, kind: "request", ref: RUN, app: "weather", summary: "권한 변경 전 상세" },
+    ] }),
+  }));
+  await login(page, "/admin/ops/logs");
+  const input = page.getByLabel("로그 검색", { exact: true });
+  await input.fill(RUN);
+  await input.press("Enter");
+  await expect(page.getByText("권한 변경 전 상세")).toBeVisible();
+  await expect(page.getByText("조건에 맞는 기록이 없습니다.")).toBeVisible();
+  allowed = false;
+  await page.clock.fastForward(31_000);
+  await expect(page.getByText("이 환경에서 제공하지 않는 운영 화면입니다.")).toBeVisible();
+  await expect(page.getByText("권한 변경 전 상세")).toHaveCount(0);
+  const before = queries;
+  allowed = true;
+  await page.clock.fastForward(31_000);
+  await expect(input).toHaveValue("");
+  await expect(page.getByText("조건에 맞는 기록이 없습니다.")).toBeVisible();
+  expect(queries).toBeGreaterThan(before);
+  await expect(page.getByText("권한 변경 전 상세")).toHaveCount(0);
 });

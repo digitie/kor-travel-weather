@@ -35,6 +35,6 @@ function LogMode({ live, enabled }: Props) {
     {canTail && tail
       ? <WeatherLogs enabled={enabled} live={live} />
       : <OpsLogConsole loadLogs={loadWeatherLogs} loadTimeline={loadWeatherTimeline}
-          requestNote="일반 조회 요청은 일부만 저장됩니다. 요청 ID로 검색해도 기록이 없을 수 있습니다." />}
+          requestNote="일반 조회 요청은 일부만 저장됩니다. 요청 타임라인은 종류별로 최신 100건까지 표시합니다." />}
   </div>;
 }

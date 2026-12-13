@@ -5,7 +5,7 @@ import { loadWeatherLogs, loadWeatherTimeline } from "./ops-log-adapter";
 const id = "ef134dd4-eab2-44e2-9961-1c3e7bf8765e";
 const at = "2026-12-14T08:00:00+09:00";
 const query = { source: "all", minutes: 60, page_size: 9 } as const;
-const request = { app: "weather", at, kind: "request", ref: "r_1", summary: "GET /health 200" };
+const request = { app: "weather", at, kind: "request", ref: id, summary: "GET /health 200" };
 const http = { method: "GET", route: "/health", status: 200, duration_ms: 3 };
 const meta = {
   request_id: "transport", duration_ms: 3, generated_at: at,
@@ -51,6 +51,8 @@ describe("Weather 기간별 로그", () => {
   it("기간 계약이 없는 응답과 요청 실패를 빈 결과로 처리하지 않는다", async () => {
     respond({ items: [] });
     await expect(loadWeatherLogs(query, signal)).rejects.toThrow();
+    respond({ items: [], first_cursor: "first" }, { ...meta, page: { next_cursor: ["bad"] } });
+    await expect(loadWeatherLogs(query, signal)).rejects.toThrow();
     vi.stubGlobal("fetch", async () => new Response(null, { status: 503 }));
     await expect(loadWeatherLogs(query, signal)).rejects.toThrow();
   });
@@ -59,10 +61,10 @@ describe("Weather 기간별 로그", () => {
 describe("Weather 요청 상세", () => {
   it("조회 자체의 ID와 대상 ID를 분리하고 요청 외 이벤트의 참조를 보존한다", async () => {
     const log = { ...request, kind: "log", ref: "l_1" };
-    const fetch = respond({ items: [request, log] });
+    const fetch = respond({ request_id: id, items: [request, log] });
     const result = await loadWeatherTimeline(id, signal);
     expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/ops/timeline/" + id, { signal, cache: "no-store" });
-    expect(result).toEqual({ meta, data: { request_id: id, items: [{ ...request, ref: id }, log] } });
+    expect(result).toEqual({ meta, data: { request_id: id, items: [request, log] } });
   });
 
   it("잘못된 요청 ID는 전송하지 않고 대상이 다른 응답도 거절한다", async () => {
@@ -72,16 +74,33 @@ describe("Weather 요청 상세", () => {
     await expect(loadWeatherTimeline(id, signal)).rejects.toThrow();
   });
 
-  it("단일 HTTP 기록만 사용하고 부분·결측·중복 조회에 응답 시간을 붙이지 않는다", async () => {
-    respond({ items: [request], request_id: id, http });
-    expect((await loadWeatherTimeline(id, signal)).data.http).toEqual(http);
-    for (const [items, metadata] of [
-      [[request], partial], [[], meta], [[request, request], meta], [[request], { ...meta, sources: [] }],
-    ] as const) {
-      respond({ items, http }, metadata);
-      expect(await loadWeatherTimeline(id, signal)).toEqual({
-        data: { request_id: id, items: items.map(() => ({ ...request, ref: id })) }, meta: metadata,
-      });
+  it("대상 ID가 누락되거나 요청 이벤트가 다른 대상이면 표시하지 않는다", async () => {
+    respond({ items: [request] });
+    await expect(loadWeatherTimeline(id, signal)).rejects.toThrow();
+    respond({ request_id: id, items: [{ ...request, ref: "r_1" }] });
+    await expect(loadWeatherTimeline(id, signal)).rejects.toThrow();
+  });
+
+  it("단일 요청의 검증된 HTTP 요약만 남기고 경로의 인자와 조각을 제외한다", async () => {
+    const data = { request_id: id, items: [request] };
+    respond({ ...data, http: { ...http, route: "/health?test=hidden#fragment", client: "hidden" } });
+    expect(await loadWeatherTimeline(id, signal)).toEqual({ meta, data: { ...data, http } });
+    for (const invalid of [null, {}, { ...http, duration_ms: null }, { ...http, status: 0 }]) {
+      respond({ ...data, http: invalid });
+      expect((await loadWeatherTimeline(id, signal)).data).toEqual(data);
     }
+    for (const items of [[], [request, request]]) {
+      respond({ ...data, items, http });
+      expect((await loadWeatherTimeline(id, signal)).data.http).toBeUndefined();
+    }
+  });
+
+  it("종류별 생략 상태를 보존하고 미확인 HTTP 요약은 사용하지 않는다", async () => {
+    const metadata = { ...meta, sources: [...meta.sources, {
+      name: "timeline.request", checked_at: at, status: "unavailable", reason: "TIMELINE_TRUNCATED",
+    }] };
+    const data = { request_id: id, items: [request] };
+    respond({ ...data, http }, metadata);
+    expect(await loadWeatherTimeline(id, signal)).toEqual({ meta: metadata, data });
   });
 });
