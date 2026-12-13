@@ -416,7 +416,8 @@ class ForecastQuery(BaseModel):
 
 
 async def repository(request: Request) -> WeatherRepository:
-    return request.app.state.repository
+    repo: WeatherRepository = request.app.state.repository
+    return repo
 
 
 def _location_fields(value: WeatherLocation, *, public: bool = True) -> dict[str, Any]:
@@ -828,12 +829,12 @@ def _nearby_reads(
     alert_many = getattr(repo, "alert_values_many", None)
     # Warnings are read on their own budget. Sharing the current-value cap drops
     # them as soon as enough observations arrive after the announcement.
-    dedicated_alerts_available = callable(alert_many)
-    alert_by_location = (
-        alert_many(location_ids, limit_per_location=_NEARBY_ALERT_PER_LOCATION)
-        if dedicated_alerts_available
-        else {}
-    )
+    if callable(alert_many):
+        alert_by_location = alert_many(location_ids, limit_per_location=_NEARBY_ALERT_PER_LOCATION)
+        dedicated_alerts_available = True
+    else:
+        alert_by_location = {}
+        dedicated_alerts_available = False
     return _NearbyReads(
         rows=rows,
         latest=latest_by_location,
@@ -935,7 +936,7 @@ def _resolve_anchor(
     """
     resolve = getattr(repo, "resolve_locations", None)
     if callable(resolve):
-        return resolve(lat, lon, radius_km=radius_km)
+        return repo.resolve_locations(lat, lon, radius_km=radius_km)
     rows = repo.nearest_locations(lat, lon, radius_km=radius_km, limit=10_000)
     if not rows:
         return None

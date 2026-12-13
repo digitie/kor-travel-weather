@@ -136,7 +136,7 @@ class RequestContextMiddleware:
             counted.active += 1
         try:
             with self.ops.bind_calls() if self.ops is not None else nullcontext():
-                if public:
+                if trace is not None:
                     with public_read_deadline(self.public_read_timeout_seconds), read_trace(trace):
                         await self.app(scope, receive, send_with_context)
                 else:
@@ -258,7 +258,7 @@ def create_app(
             if task is not None:
                 await stop_prewarm(task)
 
-    api = FastAPI(
+    api = _WeatherAPI(
         title="kor-travel-weather API",
         version=__version__,
         description="Provider-independent Korean weather facts and forecasts.",
@@ -495,6 +495,7 @@ def create_app(
                         observed_since=observed_since,
                     )
                 else:
+                    assert callable(sync_states)
                     sample = sync_failing_exposition(await run_in_threadpool(sync_states))
                 forward_sample += sample
             except Exception:
@@ -532,14 +533,18 @@ def create_app(
     api.include_router(alert_event_router)
     rest = install_ops_rest(api, runtime_settings)
 
-    def custom_openapi() -> dict[str, object]:
-        if api.openapi_schema:
-            return api.openapi_schema
+    return api
+
+
+class _WeatherAPI(FastAPI):
+    def openapi(self) -> dict[str, object]:
+        if self.openapi_schema:
+            return self.openapi_schema
         schema = get_openapi(
-            title=api.title,
-            version=api.version,
-            description=api.description,
-            routes=api.routes,
+            title=self.title,
+            version=self.version,
+            description=self.description,
+            routes=self.routes,
         )
         components = schema.setdefault("components", {})
         schemas = components.setdefault("schemas", {})
@@ -636,11 +641,8 @@ def create_app(
                     )
                 ):
                     responses["409"] = problem_response("Resource conflict")
-        api.openapi_schema = schema
+        self.openapi_schema = schema
         return schema
-
-    api.openapi = custom_openapi
-    return api
 
 
 app = create_app()

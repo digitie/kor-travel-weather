@@ -26,7 +26,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from time import perf_counter
-from typing import Annotated, Any, Final, Literal
+from typing import Annotated, Any, Final, Literal, TypeVar
 
 from anyio import to_thread
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -577,7 +577,7 @@ def _db_phase(
         return
     now = datetime.now(UTC)
     # 예보 네 style은 DB 한 번(forecast_many)으로 읽는다. 그 읽기가 실패하면 네 style 모두 실패다.
-    forecasts: dict[str, dict[str, Any]] | None = None
+    forecasts: dict[ForecastStyle, dict[str, DetailForecast]] | None = None
     forecast_failed = False
     with public_read_deadline(timeout), shared_read(repository.engine):
         for entry in pending:
@@ -594,10 +594,11 @@ def _db_phase(
                     entry.source_at = daily_progress_at(repository)
                 else:
                     if forecasts is None:
-                        forecasts = dict(fallback_forecasts(
+                        forecasts = fallback_forecasts(
                             repository, ids, since=since, enabled=enabled,
-                        ))
-                    values = dict(forecasts.get(entry.dataset.style or "", {}))
+                        )
+                    assert entry.dataset.style is not None
+                    values = dict(forecasts.get(entry.dataset.style, {}))
             except (SQLAlchemyError, PublicReadTimeout) as exc:
                 logger.warning("weather_detail_db_unavailable dataset=%s reason=%s",
                                entry.dataset.name, type(exc).__name__)
@@ -668,7 +669,10 @@ def _unavailable(request: Request) -> Response:
     )
 
 
-async def _run(request: Request, work: Callable[[], Any], *, db: bool = False) -> Any:
+_Result = TypeVar("_Result")
+
+
+async def _run(request: Request, work: Callable[[], _Result], *, db: bool = False) -> _Result:
     limiter = (
         request.app.state.service_weather_db_limiter if db
         else request.app.state.service_weather_limiter
@@ -692,7 +696,7 @@ def _section_status(entry: _Dataset, value: Any, usable: Any) -> SectionStatus:
 
 
 def _bundle(
-    location: DetailLocation, plan: _Plan, *, sections: set[str], styles: set[str],
+    location: DetailLocation, plan: _Plan, *, sections: set[Section], styles: set[ForecastStyle],
     since: datetime, until: datetime | None, days: int, now: datetime,
     alerts: dict[str, DetailAlertSection] | None,
 ) -> DetailBundle:
@@ -739,9 +743,11 @@ def _bundle(
             freshness=_freshness(entry, now, value) if entry.served_from else None,
             slots=slots,
         )
+    location_freshness = _freshness(plan.entries[DATASET_LOCATIONS.name], now)
+    assert location_freshness is not None
     return DetailBundle(
         location=DetailLocationOut(**location.model_dump()),
-        location_freshness=_freshness(plan.entries[DATASET_LOCATIONS.name], now),
+        location_freshness=location_freshness,
         current=current,
         forecasts=DetailForecastSections(**forecast_sections),
         daily_summaries=daily,
@@ -1090,7 +1096,7 @@ def _resolve_db(
             return
         near = [c.location.location_id for c in resolution.candidates[:NEAREST_CANDIDATES]]
         wide = [c.location.location_id for c in resolution.candidates]
-        forecasts: dict[str, dict[str, Any]] | None = None
+        forecasts: dict[ForecastStyle, dict[str, DetailForecast]] | None = None
         for dataset in pending:
             entry = plan.entries[dataset.name]
             try:
@@ -1104,10 +1110,11 @@ def _resolve_db(
                 else:
                     if forecasts is None:
                         # 존재만 보면 되므로 위치마다 가까운 몇 시각만 읽는다.
-                        forecasts = dict(fallback_forecasts(repository, wide, since=now,
-                                                            rows_per_location=200,
-                                                            enabled=enabled))
-                    values = dict(forecasts.get(dataset.style or "", {}))
+                        forecasts = fallback_forecasts(
+                            repository, wide, since=now, rows_per_location=200, enabled=enabled,
+                        )
+                    assert dataset.style is not None
+                    values = dict(forecasts.get(dataset.style, {}))
             except (SQLAlchemyError, PublicReadTimeout) as exc:
                 logger.warning("weather_detail_db_unavailable dataset=%s reason=%s",
                                dataset.name, type(exc).__name__)

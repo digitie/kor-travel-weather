@@ -15,12 +15,12 @@ import os
 import re
 import signal
 import struct
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from datetime import datetime
 from threading import Lock
 from time import perf_counter
-from typing import Any
+from typing import Any, Protocol
 
 from kortravelcommon.prometheus_multiprocess import (
     SingleFlightRegistry,
@@ -134,6 +134,10 @@ def _readable_multiprocess_files(path: str) -> list[str]:
     readable: list[str] = []
     validated_keys: set[str] = set()
     validated_key_chars = 0
+    # prometheus_client의 mmap 판독기에는 타입 표기가 없다.
+    read_values: Callable[[str], Iterable[tuple[str, float, float, int]]] = (
+        MmapedDict.read_all_values_from_file
+    )
     for filename in files:
         basename = os.path.basename(filename)
         gauge_match = _GAUGE_FILE.fullmatch(basename)
@@ -146,7 +150,7 @@ def _readable_multiprocess_files(path: str) -> list[str]:
             continue
         try:
             # The parser is lazy, so consume it to validate every mmap entry.
-            for key, _, _, _ in MmapedDict.read_all_values_from_file(filename):
+            for key, _, _, _ in read_values(filename):
                 # ``MultiProcessCollector`` decodes this JSON later.  Decode
                 # it during preflight so one torn key cannot blank a scrape.
                 if not isinstance(key, str) or key not in validated_keys:
@@ -213,14 +217,15 @@ class _CleaningMultiProcessCollector(MultiProcessCollector):
         # 공유 잠금 안에서 끝내고 결과만 내보낸다.
         with multiprocess_read_lock(self._path):
             files = _readable_multiprocess_files(self._path)
+            merge: Callable[[list[str]], Iterable[object]] = self.merge
             try:
-                families = list(self.merge(files))
+                families = list(merge(files))
             except _MALFORMED_FILE_ERRORS:
                 # A writer may race the validation pass.  Retry with a fresh file
                 # list; if it is still malformed, return an empty scrape rather
                 # than propagating parser errors as HTTP 500.
                 try:
-                    families = list(self.merge(_readable_multiprocess_files(self._path)))
+                    families = list(merge(_readable_multiprocess_files(self._path)))
                 except _MALFORMED_FILE_ERRORS:
                     families = []
         yield from families
@@ -238,7 +243,10 @@ def _registries() -> tuple[CollectorRegistry, CollectorRegistry]:
         )
     cleanup_dead_multiprocess_gauges()
     scrape_registry = CollectorRegistry(auto_describe=True)
-    _CleaningMultiProcessCollector(scrape_registry, path=multiprocess_dir)
+    register: Callable[[CollectorRegistry, str], _CleaningMultiProcessCollector] = (
+        _CleaningMultiProcessCollector
+    )
+    register(scrape_registry, multiprocess_dir)
     instrumentation_registry = CollectorRegistry(auto_describe=True)
     return scrape_registry, instrumentation_registry
 
@@ -250,7 +258,8 @@ def _cleanup_multiprocess_gauges() -> None:
     """Remove this process's live gauges during normal worker shutdown."""
     if _MULTIPROCESS_DIR:
         with suppress(Exception):
-            multiprocess.mark_process_dead(os.getpid())
+            mark_dead: Callable[[int], None] = multiprocess.mark_process_dead
+            mark_dead(os.getpid())
 
 
 if _MULTIPROCESS_DIR:
@@ -735,17 +744,16 @@ def observe_provider_request(
     safe_provider = provider_label(provider)
     safe_dataset = dataset_label(dataset)
     safe_outcome = outcome if outcome in PROVIDER_OUTCOMES else "error"
-    _safe(
-        "provider",
-        lambda: (
-            PROVIDER_REQUESTS.labels(
-                provider=safe_provider, dataset=safe_dataset, outcome=safe_outcome
-            ).inc(),
-            PROVIDER_DURATION.labels(provider=safe_provider, dataset=safe_dataset).observe(
-                max(0.0, duration_seconds)
-            ),
-        ),
-    )
+
+    def observe() -> None:
+        PROVIDER_REQUESTS.labels(
+            provider=safe_provider, dataset=safe_dataset, outcome=safe_outcome
+        ).inc()
+        PROVIDER_DURATION.labels(provider=safe_provider, dataset=safe_dataset).observe(
+            max(0.0, duration_seconds)
+        )
+
+    _safe("provider", observe)
 
 
 def observe_schema_drift(provider: object, dataset: object) -> None:
@@ -1237,7 +1245,9 @@ __all__ = [
 ]
 
 
-def observe_read_stage(resource, page, stage, outcome, duration):
+def observe_read_stage(
+    resource: str, page: str, stage: str, outcome: str, duration: float,
+) -> None:
     resources = {"public", "current", "locations", "forecasts", "daily-summaries", "status"}
     stages = {"worker_queue", "pool_admission", "sql", "freeze", "metadata", "artifact", "render"}
     labels = (
@@ -1256,11 +1266,11 @@ EXPORT_PREBUILT_OUTCOMES = frozenset({
 })
 
 
-def observe_export_prebuilt(outcome, page, pages):
+def observe_export_prebuilt(outcome: str, page: str, pages: int) -> None:
     """판정이 있는 요청(``outcome``이 ``-``가 아님)만 판정으로 세고, 쓴 본문 수는 늘 더한다."""
     page = page if page in {"first", "cursor"} else "other"
 
-    def observe():
+    def observe() -> None:
         if outcome != "-":
             EXPORT_PREBUILT_DECISIONS.labels(
                 outcome if outcome in EXPORT_PREBUILT_OUTCOMES else "other",
@@ -1271,10 +1281,15 @@ def observe_export_prebuilt(outcome, page, pages):
     _safe("export_prebuilt", observe)
 
 
-def observe_database_payload_read(mode, rows):
+class _PayloadRow(Protocol):
+    @property
+    def payload(self) -> bytes: ...
+
+
+def observe_database_payload_read(mode: str, rows: Sequence[_PayloadRow]) -> None:
     mode = mode if mode in {"single", "batch"} else "other"
 
-    def observe():
+    def observe() -> None:
         EXPORT_DATABASE_PAYLOAD_READS.labels(mode=mode).inc()
         EXPORT_DATABASE_PAYLOAD_CHUNKS.labels(mode=mode).inc(len(rows))
         EXPORT_DATABASE_PAYLOAD_BYTES.labels(mode=mode).inc(sum(len(row.payload) for row in rows))
@@ -1288,7 +1303,7 @@ API_PREWARM_STEPS = frozenset({
 })
 
 
-def observe_api_prewarm_step(step, outcome, duration):
+def observe_api_prewarm_step(step: str, outcome: str, duration: float) -> None:
     labels = (
         step if step in API_PREWARM_STEPS else "other",
         outcome if outcome in {"ok", "failed", "skipped"} else "other",

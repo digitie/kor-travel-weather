@@ -3,18 +3,24 @@
 import json
 import threading
 from collections import OrderedDict
+from collections.abc import Callable, Hashable
 from time import monotonic
+from typing import Any
+
+_Manifest = dict[str, Any]
 
 
 class SnapshotMetadataCache:
-    def __init__(self, *, clock=monotonic, max_bytes=16 * 1024 * 1024):
+    def __init__(
+        self, *, clock: Callable[[], float] = monotonic, max_bytes: int = 16 * 1024 * 1024,
+    ) -> None:
         self.clock = clock
         self.max_bytes = max_bytes
-        self.entries = OrderedDict()
+        self.entries: OrderedDict[Hashable, tuple[_Manifest, float, int]] = OrderedDict()
         self.bytes = 0
         self.lock = threading.Lock()
 
-    def read(self, key, load):
+    def read(self, key: Hashable, load: Callable[[], _Manifest | None]) -> _Manifest | None:
         started = self.clock()
         with self.lock:
             for old_key, (_value, deadline, size) in list(self.entries.items()):

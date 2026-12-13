@@ -316,12 +316,12 @@
   }
 
   html {
-    overflow-x: clip;
     @apply font-sans;
   }
 
   html,
   body {
+    overflow-x: clip;
     min-height: 100%;
     background: var(--surface-page);
   }

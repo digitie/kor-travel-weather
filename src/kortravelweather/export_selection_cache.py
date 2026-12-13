@@ -1,11 +1,25 @@
 """API 소유 승인 상태 캐시. 소유자가 허용한 최대 60초를 넘겨 재사용하지 않는다."""
 
+from __future__ import annotations
+
 import threading
 from collections import OrderedDict
+from collections.abc import Callable, Hashable, Iterable, Mapping
 from time import monotonic
+from typing import TYPE_CHECKING
 
 from .export_artifacts import ExportGuardTimeout
 from .export_cancellation import ExportRequestCancelled, wait_event
+
+if TYPE_CHECKING:
+    from sqlalchemy.engine import Connection
+
+    from .export_inventory_selection import ApprovedSelection
+
+    _Entry = tuple[ApprovedSelection, float, int, object]
+
+_Status = bool | tuple[object, ...]
+_Source = tuple[str, str]
 
 SELECTION_MAX_AGE_SECONDS = 60
 # 예보(초단기·단기·외부 × provider 필터)도 같은 캐시를 쓴다(2026-11-10). 현재·일별 항목이
@@ -38,18 +52,20 @@ class ExportSelectionCache:
     실패는 기억하지 않는다. 캐시 만료/갱신 실패 때 이전 정상 상태로 연장하지 않는다.
     """
 
-    def __init__(self, *, clock=monotonic):
+    def __init__(self, *, clock: Callable[[], float] = monotonic) -> None:
         self.clock = clock
-        self.entries = OrderedDict()
+        self.entries: OrderedDict[Hashable, _Entry] = OrderedDict()
         self.bytes = 0
-        self.inflight = {}
+        self.inflight: dict[Hashable, threading.Event] = {}
         self.lock = threading.Lock()
         # 고정 snapshot 하나의 "현재 상태" 판정(stale 여부 또는 일별 요약의 작은 건강도 tuple)이다.
         # 같은 승인 수명(최대60초)과 삭제 변경 번호(page liveness) 안에서만 cursor 페이지가 다시
         # 쓴다. 항목이 작아 개수만 제한한다.
-        self.status_proofs = OrderedDict()
+        self.status_proofs: OrderedDict[Hashable, tuple[_Status, float, object]] = OrderedDict()
 
-    def read_status(self, key, token, *, min_remaining=0.0):
+    def read_status(
+        self, key: Hashable, token: object, *, min_remaining: float = 0.0,
+    ) -> tuple[_Status, float] | None:
         """같은 삭제 변경 번호에서 검산한, 아직 승인 수명 안인 상태 판정만 돌려준다.
 
         ``min_remaining``초보다 일찍 끝나는 판정은 이 요청에 쓰지 않는다(지우지는 않는다).
@@ -70,7 +86,7 @@ class ExportSelectionCache:
             self.status_proofs.move_to_end(key)
             return entry[0], entry[1]
 
-    def put_status(self, key, stale, deadline, token):
+    def put_status(self, key: Hashable, stale: _Status, deadline: float, token: object) -> None:
         """판정과 그 근거의 수명·삭제 변경 번호를 남긴다. 이미 끝난 수명은 남기지 않는다.
 
         판정은 current의 stale bool이거나 일별 요약의 (수집 시각, 미확인, 건강도 digest) 같은
@@ -85,7 +101,11 @@ class ExportSelectionCache:
                 self.status_proofs.popitem(last=False)
 
     @staticmethod
-    def key(connection, locations, expected, optional, health_location_ids):
+    def key(
+        connection: Connection, locations: Iterable[Mapping[str, object]],
+        expected: Iterable[_Source], optional: Iterable[_Source],
+        health_location_ids: Iterable[str] | None,
+    ) -> tuple[object, ...]:
         return (
             id(connection.engine),
             tuple(sorted(expected)),
@@ -103,7 +123,11 @@ class ExportSelectionCache:
             ),
         )
 
-    def read(self, key, load, *, checked_after, validate=None, min_deadline=None, token=None):
+    def read(
+        self, key: Hashable, load: Callable[[], ApprovedSelection], *, checked_after: float,
+        validate: Callable[[ApprovedSelection], None] | None = None,
+        min_deadline: float | None = None, token: object = None,
+    ) -> tuple[ApprovedSelection, float]:
         """승인 선택을 읽는다. 조건에 맞는 공용 항목만 재사용하고, 아니면 이 요청이 새로 읽는다.
 
         - ``min_deadline``: 이 시각보다 일찍 끝나는 항목은 이 요청에 쓰지 않는다(지우지는 않는다).
@@ -120,7 +144,7 @@ class ExportSelectionCache:
         """
         own_deadline = checked_after + SELECTION_MAX_AGE_SECONDS
 
-        def usable(entry, now):
+        def usable(entry: _Entry, now: float) -> bool:
             return (
                 now < entry[1]
                 and (min_deadline is None or entry[1] >= min_deadline)
@@ -197,11 +221,11 @@ class ExportSelectionCache:
             with self.lock:
                 self.inflight.pop(key).set()
 
-    def _drop(self, key, entry):
+    def _drop(self, key: Hashable, entry: _Entry) -> None:
         with self.lock:
             if self.entries.get(key) is entry:
                 self.bytes -= self.entries.pop(key)[2]
 
-    def require_current(self, deadline):
+    def require_current(self, deadline: float) -> None:
         if self.clock() >= deadline:
             raise ExportGuardTimeout("승인 상태 확인이 60초를 넘어 다시 조회해야 합니다.")

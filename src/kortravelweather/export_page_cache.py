@@ -1,13 +1,19 @@
 """검증 완료 페이지 재사용. 첫 예보 본문 보관과 매 hit의 fresh 승인 proof를 구분한다."""
 
+from __future__ import annotations
+
 import json
 import threading
 from collections import Counter, OrderedDict
+from collections.abc import Callable, Hashable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Protocol
 
 from .export_artifacts import ExportGuardTimeout
 from .export_cancellation import (
+    ExportCancellation,
     ExportRequestCancelled,
     current_cancellation,
     leading,
@@ -23,10 +29,29 @@ class PageReuseExpired(ExportGuardTimeout):
     """hit는 다시 구성하고, 최초 생성 중 경계 변화도 500 대신 503으로 닫는다."""
 
 
+PageResult = tuple[dict[str, Any], str]
+PageRead = Callable[[], PageResult]
+
+
+class PageReader(Protocol):
+    """완료 페이지를 검산하고 재사용할 때 필요한 reader 경계."""
+
+    selection_deadline: float | None
+    selection_checked_after: float
+    reuse_wall_started: datetime
+    page_reuse_status: str
+    page_waiters: Callable[[], bool] | None
+    _current_page_seed: tuple[PageReader, float] | None
+
+    def validate_cached_first_page(self, cached: PageReader) -> PageReader: ...
+    def validate_reusable_page(self) -> None: ...
+    def reusable_page_size(self) -> int: ...
+
+
 @dataclass(frozen=True)
 class _Entry:
-    result: tuple
-    reader: object
+    result: PageResult
+    reader: PageReader
     deadline: float
     size: int
 
@@ -41,18 +66,21 @@ class ExportPageCache:
     리더가 멈추거나 실패하면 대기자 하나가 새 리더가 된다.
     """
 
-    def __init__(self, *, clock, max_bytes=64 * 1024 * 1024, max_entry_bytes=8 * 1024 * 1024):
+    def __init__(
+        self, *, clock: Callable[[], float], max_bytes: int = 64 * 1024 * 1024,
+        max_entry_bytes: int = 8 * 1024 * 1024,
+    ) -> None:
         self.clock = clock
         self.max_bytes, self.max_entry_bytes = max_bytes, max_entry_bytes
-        self.entries = OrderedDict()
+        self.entries: OrderedDict[Hashable, _Entry] = OrderedDict()
         self.bytes = 0
-        self.inflight = {}
-        self.waiting = Counter()
+        self.inflight: dict[Hashable, threading.Event] = {}
+        self.waiting: Counter[Hashable] = Counter()
         #: 아직 ``read``에 들어오지 않은(export 슬롯 대기 중인) 같은 키 요청의 끊김 표시.
-        self.arrivals = {}
+        self.arrivals: dict[Hashable, set[ExportCancellation]] = {}
         self.lock = threading.Lock()
 
-    def has_waiters(self, key):
+    def has_waiters(self, key: Hashable) -> bool:
         with self.lock:
             if self.waiting[key] > 0:
                 return True
@@ -61,7 +89,7 @@ class ExportPageCache:
                        for request in self.arrivals.get(key, ()))
 
     @contextmanager
-    def arriving(self, key, request):
+    def arriving(self, key: Hashable, request: ExportCancellation) -> Iterator[None]:
         """``read`` 전(export 슬롯 대기)의 같은 키 요청을 끊긴 리더의 계속 판정에 넣는다.
 
         export 슬롯이 다른 export로 차 있으면 Map 재시도는 limiter에서 기다려 대기자로 세지
@@ -76,7 +104,7 @@ class ExportPageCache:
             with self.lock:
                 self._arrived(key, request)
 
-    def _arrived(self, key, request):
+    def _arrived(self, key: Hashable, request: ExportCancellation) -> None:
         # self.lock 안에서 부른다. 여러 번 불러도 같다(재귀 read·route 종료).
         requests = self.arrivals.get(key)
         if requests is not None:
@@ -84,12 +112,14 @@ class ExportPageCache:
             if not requests:
                 del self.arrivals[key]
 
-    def _evict(self, key, entry):
+    def _evict(self, key: Hashable, entry: _Entry) -> None:
         with self.lock:
             if self.entries.get(key) is entry:
                 self.bytes -= self.entries.pop(key).size
 
-    def _prepare(self, reader, load):
+    def _prepare(
+        self, reader: PageReader, load: PageRead,
+    ) -> tuple[PageResult, _Entry | None]:
         result = load()
         seed_check = getattr(reader, "_check_current_seed_deadline", None)
         if seed_check is not None:
@@ -122,7 +152,7 @@ class ExportPageCache:
             entry = _Entry(result, reader, deadline, size)
         return result, entry
 
-    def _put(self, key, entry):
+    def _put(self, key: Hashable, entry: _Entry) -> None:
         with self.lock:
             previous = self.entries.pop(key, None)
             if previous is not None:
@@ -133,7 +163,7 @@ class ExportPageCache:
                 old_key, old = self.entries.popitem(last=False)
                 self.bytes -= old.size
 
-    def read(self, key, reader, load):
+    def read(self, key: Hashable, reader: PageReader, load: PageRead) -> PageResult:
         """완성 페이지를 재사용하거나 이 요청이 만든다.
 
         예보 첫 페이지(``revalidate_first_page``)도 조건부 여부와 관계없이 같은 길을 쓴다.
@@ -179,6 +209,7 @@ class ExportPageCache:
                 # 파일·DB 유실을 60초 캐시로 감추지 않는다. 이 검산은 snapshot 재구성이 아니다.
                 if getattr(reader, "revalidate_first_page", False):
                     proof = reader.validate_cached_first_page(entry.reader)
+                    assert proof.selection_deadline is not None
                     deadline = min(entry.deadline, proof.selection_deadline)
                 else:
                     entry.reader.validate_reusable_page()
@@ -198,6 +229,7 @@ class ExportPageCache:
                 self._evict(key, entry)
                 raise
         if not owner:
+            assert event is not None
             try:
                 if not wait_event(event, _INFLIGHT_WAIT_SECONDS, stage="page_wait"):
                     raise ExportGuardTimeout("동일 export 페이지 생성 대기 상한을 넘었습니다.")
@@ -210,7 +242,8 @@ class ExportPageCache:
             # 소유자가 실패(410/422/503)·취소했거나 캐시하지 않은 결과면 이 요청이 직접 읽는다.
             # 소유자의 오류를 일시 경합 503으로 바꿔 숨기지 않는다.
             return self.read(key, reader, load)
-        def waiters():
+
+        def waiters() -> bool:
             return self.has_waiters(key)
 
         try:

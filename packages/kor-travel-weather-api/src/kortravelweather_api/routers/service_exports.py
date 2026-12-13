@@ -11,7 +11,7 @@ from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, date, datetime
 from functools import partial
 from time import monotonic
-from typing import Annotated, Any, Generic, Literal, TypeVar
+from typing import Annotated, Any, Generic, Literal, Protocol, TypeVar
 
 import anyio
 from anyio import to_thread
@@ -34,6 +34,7 @@ from kortravelweather.export_cancellation import (
 )
 from kortravelweather.export_conditional import ExportNotModified, matches_etag
 from kortravelweather.export_database_artifacts import export_artifact_store
+from kortravelweather.export_page_cache import PageRead, PageReader, PageResult
 from kortravelweather.export_reader_factory import build_export_reader
 from kortravelweather.export_snapshots import (
     ExportCursorInvalid,
@@ -166,7 +167,7 @@ class ExportUnavailable(Problem):
     meta: ExportMeta
 
 
-_PAGE_MODELS: dict[str, Any] = {
+_PAGE_MODELS: dict[str, type[ExportPage[Any]]] = {
     "locations": ExportPage[ExportLocation],
     "current": ExportPage[ExportCurrentValue],
     "forecasts": ExportPage[ExportForecastGroup],
@@ -302,7 +303,7 @@ def _accepts_gzip(header: str) -> bool:
     return False
 
 
-def _cause(exc: Exception) -> str:
+def _cause(exc: BaseException) -> str:
     # DB 오류는 SQLSTATE 분류(lock_timeout 등), 그 밖은 예외 클래스 이름만 쓴다.
     from kortravelweather.export_collector import failure_reason
 
@@ -334,8 +335,8 @@ def _validator_headers(etag: str, source_status: str) -> dict[str, str]:
 
 
 def _render_page(
-    read: Callable[[], tuple[dict[str, Any], str]],
-    model: Any,
+    read: PageRead,
+    model: type[ExportPage[Any]],
     if_none_match: str,
     accept_encoding: str,
     *,
@@ -451,7 +452,21 @@ async def _run_export_worker(
     return result
 
 
-def _validated_read(read, model, reader):
+class _ExportReader(PageReader, Protocol):
+    if_none_match: str
+    revalidate_first_page: bool
+    selection_min_remaining: float | None
+    prebuilt: bool
+    artifacts: object
+
+    def begin_page_reuse(self) -> None: ...
+    def require_current_selection(self) -> None: ...
+    def page(self, *args: str, limit: int, cursor: str | None) -> PageResult: ...
+
+
+def _validated_read(
+    read: PageRead, model: type[ExportPage[Any]], reader: _ExportReader,
+) -> PageResult:
     # limiter/worker 대기는 승인 조회 전이다. hit나 이미 읽은 상태의 수명을 늘리지 않는다.
     reader.begin_page_reuse()
     result = read()
@@ -493,33 +508,6 @@ async def _frozen_response(
     try:
         repository = request.app.state.repository
         selection_cache = request.app.state.export_selection_cache
-        # 예보는 cursor 페이지만 공용 승인 선택을 쓴다
-        # (소유자 결정 2026-11-11: 최대 60초 반영 지연 허용).
-        # 첫 페이지는 예전처럼 매번 새로 읽어 승인/실패를 바로 반영하고
-        # 긴 freeze에 60초 상한(503)을 새로 걸지 않는다. 중기는 쓰지 않는다.
-        forecast_reuse = resource == "forecasts" and style != "mid" and cursor is not None
-
-        def make_reader():
-            # reader 종류·인자 규칙은 상세 상태 writer(ADR-107)와 공유한다.
-            return build_export_reader(
-                repository,
-                MeasuredArtifacts(export_artifact_store(
-                    repository, settings.service_export_artifact_root,
-                )),
-                resource,
-                snapshot_cache=request.app.state.export_snapshot_cache,
-                signing_key=settings.admin_token.get_secret_value(),
-                selection_cache=selection_cache,
-                selection=selection,
-                style=style, since=since, days=days, location_id=location_id,
-            )
-
-        def page_read(reader):
-            return partial(
-                reader.page,
-                *([] if resource in {"forecasts", "daily-summaries"} else [resource]),
-                limit=limit, cursor=cursor,
-            )
 
         # 첫 페이지 miss(긴 freeze)는 승인 선택을 항상 새로 읽어 60초 전체를 쓴다. 그 결과는
         # 앱 공용 캐시에 남아, 이어지는 cursor 페이지는 30초 이상 남았으면 다시 읽지 않는다.
@@ -527,7 +515,19 @@ async def _frozen_response(
         # 예보 첫 페이지는 If-None-Match가 없어도 완성 페이지 캐시를 쓴다. hit마다 새 freeze로
         # 최신 승인·head vector를 확인하고 snapshot·manifest·건강도·삭제 epoch가 같을 때만 본문을
         # 재사용하므로 "첫 페이지는 바로 반영" 계약은 그대로다(호출 검토 A5).
-        reader = make_reader()
+        # reader 종류·인자 규칙은 상세 상태 writer(ADR-107)와 공유한다.
+        reader: _ExportReader = build_export_reader(
+            repository,
+            MeasuredArtifacts(export_artifact_store(
+                repository, settings.service_export_artifact_root,
+            )),
+            resource,
+            snapshot_cache=request.app.state.export_snapshot_cache,
+            signing_key=settings.admin_token.get_secret_value(),
+            selection_cache=selection_cache,
+            selection=selection,
+            style=style, since=since, days=days, location_id=location_id,
+        )
         # current·locations 첫 페이지는 상태 판정 뒤 본문을 읽기 전에 내용 ETag를 비교한다(A2).
         reader.if_none_match = request.headers.get("if-none-match", "")
         reader.revalidate_first_page = resource == "forecasts" and cursor is None
@@ -535,7 +535,11 @@ async def _frozen_response(
         # Map 표준 프로필(current)은 publisher 뒤 job이 미리 만든 페이지 본문을 검산해 쓴다(A3).
         # 준비가 안 됐거나 입력이 바뀌었으면 reader가 기존 freeze 경로로 간다.
         reader.prebuilt = resource == "current" and settings.service_export_prebuild_enabled
-        read = page_read(reader)
+        read: PageRead = partial(
+            reader.page,
+            *([] if resource in {"forecasts", "daily-summaries"} else [resource]),
+            limit=limit, cursor=cursor,
+        )
         arriving = None
         if resource in {"current", "daily-summaries", "forecasts"}:
             key = (
@@ -550,15 +554,10 @@ async def _frozen_response(
             )
             # 슬롯이 차서 limiter에서 기다리는 같은 키 재시도도 끊긴 리더가 계속할 이유로 센다.
             arriving = partial(request.app.state.export_page_cache.arriving, key)
-        elif forecast_reuse:
-            # 승인 선택의 60초 수명은 limiter 대기 뒤 실제 읽기부터 센다(현재·일별과 같다).
-            def read(inner=read):
-                reader.begin_page_reuse()
-                return inner()
         trace = ReadTrace(resource, "cursor" if cursor else "first")
         queued = monotonic()
 
-        def render():
+        def render() -> tuple[bytes | None, dict[str, str]]:
             trace.timings.append(("worker_queue", monotonic() - queued))
             with read_trace(trace):
                 return _render_page(
@@ -636,7 +635,7 @@ async def export_locations(
     request: Request,
     limit: Limit = 500,
     cursor: Cursor = None,
-) -> JSONResponse:
+) -> Response:
     """활성 catalog 전체 reference. 원천 조회 시각 미확인은 null/stale로 표시한다."""
     return await _frozen_response(request, "locations", limit, cursor)
 
