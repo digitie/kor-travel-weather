@@ -70,13 +70,16 @@ function WeatherActivity({ overview, enabled }: Omit<Props, "live">) {
 
 export function WeatherDashboard({ overview, enabled, live }: Props) {
   const [search, setSearch] = useState("");
-  const catalog = useSection<WeatherCatalog>("dagster/catalog", enabled.has("dagster"));
+  const canReadDagster = enabled.has("dagster");
+  const catalog = useSection<WeatherCatalog>("dagster/catalog", canReadDagster);
   const failures = useSection<WeatherItems<WeatherFailure>>("failures?page_size=50", enabled.has("failures"));
   const datasets = useSection<WeatherItems<WeatherDataset>>("datasets", enabled.has("datasets"));
-  const props = weatherDashboard({ overview, catalog, failures, datasets }, search);
+  const props = weatherDashboard({
+    overview, dagster: canReadDagster ? { catalog } : undefined, failures, datasets,
+  }, search);
   return <>
     <OpsDashboard {...props} live={live}
-      search={enabled.has("dagster") ? { label: "활성 실행 표본에서 job · run ID 검색", submit: setSearch } : undefined}
+      search={canReadDagster ? { label: "활성 실행 표본에서 job · run ID 검색", submit: setSearch } : undefined}
     />
     {enabled.has("datasets") && datasets === undefined && <p role="status">데이터셋 상세 조회 중…</p>}
     <WeatherActivity overview={overview} enabled={enabled} />

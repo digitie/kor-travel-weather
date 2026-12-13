@@ -136,6 +136,33 @@ for (const width of [320, 390, 1440]) test("홈과 공통 운영 메뉴·개요 
   await expect(active).toHaveClass(/\bbg-kt-brand\b/);
 });
 
+test("카탈로그가 지연돼도 개요의 실행 표가 먼저 표시된다", async ({ page }) => {
+  await page.route("**/api/ops/capabilities", (route) => route.fulfill({
+    json: envelope({ capabilities: ["overview", "dagster"], topics: [], actions: [] }),
+  }));
+  await page.route("**/api/ops/overview", (route) => route.fulfill({ json: envelope({
+    active_runs: [{ run_id: RUN, job_key: JOB, status: "STARTED", started_at: STAMP }],
+    running_runs: 1, stalled_runs: 0, stalled_run_items: [], recent_actions: [],
+  }) }));
+  let releaseCatalog!: () => void;
+  const gate = new Promise<void>((resolve) => { releaseCatalog = resolve; });
+  await page.route("**/api/ops/dagster/catalog", async (route) => {
+    await gate;
+    await route.fulfill({ json: envelope({ locations: [] }) });
+  });
+  const requested = page.waitForRequest("**/api/ops/dagster/catalog");
+  const board = page.locator('[data-slot="ops-dashboard"]');
+  try {
+    await Promise.all([login(page, "/admin/ops"), requested]);
+    await expect(board.locator('a[href="' + RUN_PATH + '"]')).toBeVisible();
+    await expect(board.getByText("대기열", { exact: true })).toBeVisible();
+    await expect(board.getByRole("heading", { name: "앱 상태" })).toHaveCount(0);
+  } finally {
+    releaseCatalog();
+  }
+  await expect(board.getByRole("heading", { name: "앱 상태" })).toBeVisible();
+});
+
 test("개요 집계 0과 신선도 조회 장애를 구분하고 처리 중인 동작을 보존한다", async ({ page }) => {
   const denied: string[] = [];
   await page.route("**/api/ops/capabilities", (route) => route.fulfill({

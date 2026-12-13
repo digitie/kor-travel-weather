@@ -28,8 +28,20 @@ const failure: WeatherFailure = {
 const failures = { data: { items: [failure] }, meta: { ...meta, page: { page_size: 50, next_cursor: null } } };
 
 describe("Weather 운영 개요", () => {
+  it("카탈로그 대기 중에도 권한이 있으면 개요의 실행·대기열과 실행 표를 표시한다", () => {
+    const pending = weatherDashboard({ overview, dagster: { catalog: undefined } }, "");
+    expect(pending.summary.running?.value).toBe(1);
+    expect(pending.summary.queued?.value).toBe(1);
+    expect(pending.runs).toHaveLength(5);
+    expect(pending.app).toBeUndefined();
+    const denied = weatherDashboard({ overview }, "");
+    expect(denied.summary.running).toBeUndefined();
+    expect(denied.summary.queued).toBeUndefined();
+    expect(denied.runs).toBeUndefined();
+  });
+
   it("활성 전체와 진행·대기를 구분하고 검색으로 합계를 바꾸지 않는다", () => {
-    const result = weatherDashboard({ overview, catalog: null }, " TEST-started ");
+    const result = weatherDashboard({ overview, dagster: { catalog: null } }, " TEST-started ");
     expect(result.summary.running?.value).toBe(1);
     expect(result.summary.queued?.value).toBe(1);
     expect(result.runs).toHaveLength(1);
@@ -43,7 +55,7 @@ describe("Weather 운영 개요", () => {
 
   it("일부 표본에서 빠진 상태를 0으로 추정하지 않는다", () => {
     const sample = { meta, data: { ...overview.data, active_runs: [run("STARTED")], running_runs: 23 } };
-    const result = weatherDashboard({ overview: sample, catalog: null }, "");
+    const result = weatherDashboard({ overview: sample, dagster: { catalog: null } }, "");
     expect(result.summary.running?.value).toBe("최소 1");
     expect(result.summary.queued?.value).toBeNull();
     expect(result.runLabel).toContain("표본 1건 / 전체 23건");
@@ -53,7 +65,7 @@ describe("Weather 운영 개요", () => {
     const capped: OpsMeta = { ...meta, sources: [
       { name: "dagster", status: "unavailable", checked_at: at, reason: "DAGSTER_ACTIVE_LIMIT" },
     ] };
-    const result = weatherDashboard({ overview: { ...overview, meta: capped }, catalog: null }, "");
+    const result = weatherDashboard({ overview: { ...overview, meta: capped }, dagster: { catalog: null } }, "");
     expect(result.runLabel).toContain("조회 한도 초과");
     expect(result.summary.running?.value).toBeNull();
   });
@@ -97,7 +109,7 @@ describe("Weather 운영 개요", () => {
   it("원천 장애 시 빈 실행·실패 자료를 0건으로 표시하지 않는다", () => {
     const outage: OpsMeta = { ...meta, sources: meta.sources?.map((entry) => ({ ...entry, status: "unavailable" })) };
     const result = weatherDashboard({
-      overview: { meta: outage, data: { ...overview.data, running_runs: 0, active_runs: [] } }, catalog: null,
+      overview: { meta: outage, data: { ...overview.data, running_runs: 0, active_runs: [] } }, dagster: { catalog: null },
       failures: { meta: { ...outage, page: failures.meta.page }, data: { items: [] } },
     }, "");
     expect(result.runs).toBeNull();

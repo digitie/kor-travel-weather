@@ -12,7 +12,8 @@ import type {
 type Snapshot<T> = OpsEnvelope<T> | null;
 export type DashboardData = {
   overview: OpsEnvelope<WeatherOverview>;
-  catalog?: Snapshot<WeatherCatalog>;
+  // 권한이 있으면 카탈로그 응답을 기다리지 않고 개요의 실행 자료를 표시한다.
+  dagster?: { catalog: Snapshot<WeatherCatalog> | undefined };
   failures?: Snapshot<WeatherItems<WeatherFailure>>;
   datasets?: Snapshot<WeatherItems<WeatherDataset>>;
 };
@@ -127,7 +128,8 @@ function appStatus(snapshot: Snapshot<WeatherCatalog>) {
 }
 
 export function weatherDashboard(data: DashboardData, search: string): OpsDashboardProps {
-  const { overview, catalog, failures, datasets } = data;
+  const { overview, dagster, failures, datasets } = data;
+  const catalog = dagster?.catalog;
   const props: OpsDashboardProps = {
     meta: {
       ...overview.meta,
@@ -142,7 +144,8 @@ export function weatherDashboard(data: DashboardData, search: string): OpsDashbo
       running: ["dagster"], queued: ["dagster"], runs: ["dagster"], app: ["카탈로그"],
       failed24h: ["실패 알림"], failures: ["실패 알림"], stale: ["postgres"], notices: ["데이터셋"],
     },
-    ...(catalog !== undefined ? { ...activity(overview, search), app: appStatus(catalog) } : { summary: {} }),
+    ...(dagster ? activity(overview, search) : { summary: {} }),
+    app: catalog === undefined ? undefined : appStatus(catalog),
   };
   if (failures !== undefined) {
     const { failed24h, ...table } = failureSummary(failures);
