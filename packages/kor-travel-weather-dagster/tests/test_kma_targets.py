@@ -225,6 +225,34 @@ def test_short_forecast_catch_up_ticks_keep_their_regular_tick_slot(regular_kst_
     assert slot(regular + timedelta(hours=2, minutes=44)) == base
 
 
+@pytest.mark.parametrize("scheduled_hour", [2, 3, 4])
+def test_late_short_forecast_root_and_retry_use_the_scheduled_slot(scheduled_hour):
+    from zoneinfo import ZoneInfo
+
+    from dagster._core.storage.tags import SCHEDULED_EXECUTION_TIME_TAG
+
+    regular = datetime(2026, 12, 12, 2, 15, tzinfo=ZoneInfo("Asia/Seoul"))
+    scheduled = regular.replace(hour=scheduled_hour)
+    tags = {SCHEDULED_EXECUTION_TIME_TAG: scheduled.astimezone(UTC).isoformat()}
+    record = SimpleNamespace(
+        create_timestamp=regular.replace(hour=5, minute=0), dagster_run=SimpleNamespace(tags=tags),
+    )
+    context = SimpleNamespace(
+        instance=SimpleNamespace(get_run_record_by_id=lambda _: record), run_id="root",
+        run=SimpleNamespace(run_id="root", root_run_id=None),
+    )
+    key = "kma_short_forecast"
+    slot = _kma_rotation_slot(context, key)
+    assert slot == int((regular.timestamp() - 2 * 3600) // (3 * 3600))
+    context.run = SimpleNamespace(run_id="retry", root_run_id="root")
+    assert _kma_rotation_slot(context, key) == slot
+    tags[SCHEDULED_EXECUTION_TIME_TAG] = regular.replace(hour=5).isoformat()
+    record.create_timestamp = regular.replace(hour=8, minute=1)
+    assert _kma_rotation_slot(context, key) == slot + 1
+    tags[KMA_ROTATION_SLOT_TAG] = "123"
+    assert _kma_rotation_slot(context, key) == 123
+
+
 def test_station_fill_never_pushes_the_total_past_the_run_ceiling() -> None:
     explicit = [
         WeatherLocation(location_id="seoul", name="서울", latitude=37.5665, longitude=126.978),

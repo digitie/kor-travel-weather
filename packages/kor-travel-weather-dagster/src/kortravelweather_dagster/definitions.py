@@ -106,7 +106,7 @@ from .retention import (
     run_export_attempt_prune,
     run_weather_retention_purge,
 )
-from .schedule_catch_up import CatchUpCron, catch_up_schedule
+from .schedule_catch_up import CatchUpCron, catch_up_schedule, scheduled_tick
 from .sync_recovery import terminal_worker, weather_sync_recovery_sensor
 from .transient_retry import retries_transient_network
 
@@ -381,10 +381,10 @@ def _station_grid_fill(
 
 
 def _kma_rotation_slot(context: AssetExecutionContext, dataset_key: str) -> int:
-    """대기·재실행이 시간 경계를 넘어도 최초 run 생성 시각의 구간을 유지한다."""
+    """대기·재실행이 시간 경계를 넘어도 최초 run의 예약 구간을 유지한다."""
     if context.run_id == "EPHEMERAL":
         # build_asset_context의 직접 호출에는 저장된 Dagster run이 없다.
-        created = kst_now()
+        basis = kst_now()
     else:
         run = context.run
         record = context.instance.get_run_record_by_id(run.root_run_id or run.run_id)
@@ -397,16 +397,17 @@ def _kma_rotation_slot(context: AssetExecutionContext, dataset_key: str) -> int:
             if not (override.isascii() and override.isdigit() and len(override) <= 12):
                 raise ValueError("KMA 순환 slot tag는 12자리 이하 비음수 정수여야 합니다.")
             return int(override)
-        created = record.create_timestamp
-    if not isinstance(created, datetime) or created.tzinfo is None:
+        # 04:15 보충 run이 05:00 이후 생성돼도 02:15 정규 tick의 구간이다.
+        basis = scheduled_tick(record) or record.create_timestamp
+    if not isinstance(basis, datetime) or basis.tzinfo is None:
         raise ValueError("KMA 순환 기준 시각은 timezone-aware datetime이어야 합니다.")
     if dataset_key != KMA_SHORT_FORECAST:
-        return int(created.timestamp() // 3600)
+        return int(basis.timestamp() // 3600)
     # 단기예보 slot 경계는 발표 시각(KST 02·05·…·23시 = UTC 17·20·…·14시)이다. 정규 tick(:15)과
     # 그 보충 tick(+1·+2시간, ``MISSED_TICK_CATCH_UPS``)이 한 slot에 든다. 예전 UTC 00·03·…시
     # 경계에서는 보충 tick이 다음 정규 tick과 같은 slot이 되어 한 구간을 두 번 걷고 자기 구간은
     # 건너뛰었다(2026-12-12 odroid 03:17·05:16 run이 같은 slot).
-    return int((created.timestamp() - KMA_SHORT_FORECAST_SLOT_PHASE_SECONDS) // (3 * 3600))
+    return int((basis.timestamp() - KMA_SHORT_FORECAST_SLOT_PHASE_SECONDS) // (3 * 3600))
 
 
 def _kma_alert_targets(
