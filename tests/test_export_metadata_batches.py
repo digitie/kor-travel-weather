@@ -53,7 +53,7 @@ def test_plan_stream_bytes_allow_large_batch_only_for_uncompressed_small_total(c
     finally:
         event.remove(connection.engine, "before_cursor_execute", inspect)
     assert actual == {r["attempt_id"]: r["descriptor"] for r in rows}
-    assert observed == [(True, capacity.PLAN_FETCH_ROWS if large else capacity.FAST_FETCH_ROWS)]
+    assert observed == [(True, capacity.PLAN_FETCH_ROWS if large else capacity.FAST_FETCH_ROWS)] * 2
 
 
 def test_fast_stream_keeps_missing_and_total_budget_rejection(connection, monkeypatch):

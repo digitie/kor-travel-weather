@@ -16,6 +16,7 @@ publisher를 멈추면 사전 구성도 멈춘다).
 
 from __future__ import annotations
 
+from time import monotonic
 from typing import Any
 
 from dagster import (
@@ -58,6 +59,21 @@ def prebuild_policy() -> RecoveryPolicy:
     return _POLICY
 
 
+def _query_family(exc: Exception) -> str:
+    """SQL 원문·파라미터는 버리고 미리 정한 표 이름만 기록한다."""
+    from sqlalchemy.exc import StatementError
+
+    statement = exc.statement if isinstance(exc, StatementError) else None
+    for name in (
+        "generation_chunks", "scope_plans", "generations", "attempts", "heads",
+        "artifacts", "approved_locations", "snapshots", "snapshot_refs",
+        "prebuilt_pages", "prebuilt_builds",
+    ):
+        if statement and f"weather_export_{name}" in statement:
+            return name
+    return "other"
+
+
 @op(required_resource_keys={"weather_repository"})
 def weather_export_prebuild(context) -> dict[str, Any]:
     from kortravelweather.export_collector import failure_reason
@@ -67,11 +83,16 @@ def weather_export_prebuild(context) -> dict[str, Any]:
         context.log.info("export 또는 사전 구성이 꺼져 있어 만들 것이 없습니다.")
         return {"outcome": "disabled"}
     repository = context.resources.weather_repository.create_repository()
+    started = monotonic()
     try:
         report = build_current_profile(repository, settings)
     except Exception as exc:
         # DB URL·SQL 파라미터가 담길 수 있는 원문 대신 분류만 남긴다.
-        raise Failure(description=f"export 사전 구성 실패({failure_reason(exc)})") from None
+        raise Failure(
+            description=f"export 사전 구성 실패({failure_reason(exc)})",
+            metadata={"query_family": _query_family(exc),
+                      "seconds": round(monotonic() - started, 3)},
+        ) from None
     finally:
         repository.engine.dispose()
     context.log.info(

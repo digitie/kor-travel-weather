@@ -199,3 +199,44 @@ def test_manifest_state_reserve_fits_fallback_marker_at_exact_limit():
     assert capacity.MetadataBudget(normal_maximum).add(value) == normal_maximum
     assert capacity.bounded_manifest_digest(value, normal_maximum) == _digest(value)
     capacity.MetadataBudget().add(dict(value, capacity_limited=True))
+
+
+@pytest.mark.parametrize("isolation,batches", [("REPEATABLE READ", 3), ("READ COMMITTED", 1)])
+def test_ref_statement_limit_requires_one_snapshot_and_keeps_global_budget(
+    weather_test_database_url, monkeypatch, isolation, batches,
+):
+    monkeypatch.setattr(capacity, "KEY_LOOKUP_BATCH", 1)
+    engine = create_engine(weather_test_database_url)
+    calls = []
+
+    def inspect(_c, _cur, _sql, _params, ctx, _many):
+        if ctx.execution_options.get("stream_results"):
+            calls.append(ctx.execution_options["yield_per"])
+
+    event.listen(engine, "before_cursor_execute", inspect)
+    with engine.connect().execution_options(isolation_level=isolation) as conn, conn.begin():
+        table = Table(
+            "refs_" + uuid.uuid4().hex, MetaData(),
+            Column("generation_id", String, primary_key=True),
+            Column("ordinal", Integer, primary_key=True), Column("artifact_digest", String),
+            Column("byte_count", Integer), Column("point_count", Integer),
+            Column("location_ids", JSON), prefixes=["TEMPORARY"],
+        )
+        table.create(conn)
+        rows = [ref_row(key, n, [key]) for key in "abc" for n in (0, 1)]
+        conn.execute(table.insert(), rows[::-1])
+        keys = ["c", "a", "b", "a"]
+        result = capacity.read_generation_refs(conn, table, keys)
+        assert result == {key: [r for r in rows if r["generation_id"] == key] for key in "abc"}
+        assert calls == [capacity.REF_FETCH_ROWS] * batches
+        monkeypatch.setattr(capacity, "MAX_GENERATION_REFS", 5)
+        with pytest.raises(capacity.ExportCapacityExceeded):
+            capacity.read_generation_refs(conn, table, keys)
+        monkeypatch.setattr(capacity, "MAX_GENERATION_REFS", 6)
+        budget = capacity.MetadataBudget
+        limit = budget().add_bounded_record(rows[0], 1024) * 5
+        monkeypatch.setattr(capacity, "MetadataBudget", lambda: budget(limit))
+        with pytest.raises(capacity.ExportCapacityExceeded):
+            capacity.read_generation_refs(conn, table, keys)
+        assert conn.exec_driver_sql("SELECT 1").scalar() == 1
+    engine.dispose()

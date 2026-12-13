@@ -132,6 +132,16 @@ def bounded_manifest_digest(value, maximum):
     return hashlib.sha256(payload).hexdigest()
 
 
+def _metadata_batches(connection, keys):
+    # yield_per는 FETCH 크기만 제한한다. 정렬 전의 index·heap 읽기도 문장마다 묶는다.
+    # 같은 snapshot을 보장할 수 없는 READ COMMITTED에서는 한 문장을 유지한다.
+    if (connection.dialect.name == "postgresql"
+            and connection.get_execution_options().get("isolation_level")
+            in {"REPEATABLE READ", "SERIALIZABLE"}):
+        return key_batches(sorted(keys))
+    return [keys]
+
+
 def read_generation_refs(connection, table, generation_ids):
     """같은 MVCC에서 server cursor로 참조만 읽는다. 파일 I/O는 호출자가 나중에 한다."""
     generation_ids = tuple(dict.fromkeys(generation_ids))
@@ -142,9 +152,6 @@ def read_generation_refs(connection, table, generation_ids):
         return grouped
     # 잘못된 큰 JSON을 드라이버의 64행 버퍼에 먼저 적재하지 않는다.
     oversized = func.octet_length(cast(table.c.location_ids, Text)) > MAX_REF_LOCATION_BYTES
-    predicate = (any_of(table.c.generation_id, generation_ids)
-                 if connection.dialect.name == "postgresql"
-                 else table.c.generation_id.in_(generation_ids))
     # 참조는 고정 작은 묶음 유지: 큰 refs 표의 크기 예비 조회가 실제로 더 느렸다.
     fetch_rows = REF_FETCH_ROWS
     statement = (
@@ -154,25 +161,26 @@ def read_generation_refs(connection, table, generation_ids):
             case((oversized, None), else_=table.c.location_ids).label("location_ids"),
             oversized.label("oversized_locations"),
         )
-        .where(predicate)
         .order_by(table.c.generation_id, table.c.ordinal)
-        .limit(MAX_GENERATION_REFS + 1)
         .execution_options(stream_results=True, yield_per=fetch_rows,
                            max_row_buffer=fetch_rows)
     )
     budget = MetadataBudget()
-    result = connection.execute(statement)
-    try:
-        for count, row in enumerate(result.mappings(), 1):
-            # FETCH는 SQL hook 밖이다. 끊긴 요청이면 다음 FETCH 전에 멈춘다(export_cancellation).
-            checkpoint("sql")
-            if count > MAX_GENERATION_REFS or row["oversized_locations"]:
-                raise ExportCapacityExceeded("승인 artifact 참조 상한을 넘었습니다.")
-            ref = {key: value for key, value in row.items() if key != "oversized_locations"}
-            budget.add_bounded_record(ref, MAX_REF_LOCATION_BYTES + 512)
-            grouped[ref["generation_id"]].append(ref)
-    finally:
-        result.close()
+    count = 0
+    for batch in _metadata_batches(connection, generation_ids):
+        predicate = (any_of(table.c.generation_id, batch)
+                     if connection.dialect.name == "postgresql"
+                     else table.c.generation_id.in_(batch))
+        query = statement.where(predicate).limit(MAX_GENERATION_REFS - count + 1)
+        with connection.execute(query) as result:
+            for row in result.mappings():
+                checkpoint("sql")  # server cursor FETCH는 SQL hook 밖이다.
+                count += 1
+                if count > MAX_GENERATION_REFS or row["oversized_locations"]:
+                    raise ExportCapacityExceeded("승인 artifact 참조 상한을 넘었습니다.")
+                ref = {k: v for k, v in row.items() if k != "oversized_locations"}
+                budget.add_bounded_record(ref, MAX_REF_LOCATION_BYTES + 512)
+                grouped[ref["generation_id"]].append(ref)
     return grouped
 
 
@@ -190,7 +198,6 @@ def read_scope_plans(connection, table, attempt_ids, *, byte_sizes=None):
     if not attempt_ids:
         return {}
     oversized = func.octet_length(cast(table.c.descriptor, Text)) > MAX_SCOPE_PLAN_BYTES
-    predicate = any_of(table.c.attempt_id, attempt_ids)
     fetch_rows = _metadata_fetch_rows(
         connection, table, table.c.descriptor, table.c.attempt_id, attempt_ids,
         MAX_SOURCE_SCOPES, PLAN_FETCH_ROWS,
@@ -199,25 +206,23 @@ def read_scope_plans(connection, table, attempt_ids, *, byte_sizes=None):
         table.c.attempt_id,
         case((oversized, None), else_=table.c.descriptor).label("descriptor"),
         oversized.label("oversized_descriptor"),
-    ).where(predicate).order_by(table.c.attempt_id).limit(
+    ).order_by(table.c.attempt_id).limit(
         MAX_SOURCE_SCOPES + 1,
     ).execution_options(
         stream_results=True, yield_per=fetch_rows, max_row_buffer=fetch_rows,
     )
     budget, plans = MetadataBudget(), {}
-    result = connection.execute(statement)
-    try:
-        for row in result.mappings():
-            checkpoint("sql")  # server cursor FETCH 사이의 끊김 확인(위와 같다)
-            if row["oversized_descriptor"] or row["descriptor"] is None:
-                raise ExportCapacityExceeded("승인 source plan 메타데이터 상한을 넘었습니다.")
-            before = budget.used
-            budget.add_bounded_record(row["descriptor"], MAX_SCOPE_PLAN_BYTES)
-            if byte_sizes is not None:
-                byte_sizes[row["attempt_id"]] = budget.used - before
-            plans[row["attempt_id"]] = row["descriptor"]
-    finally:
-        result.close()
+    for batch in _metadata_batches(connection, attempt_ids):
+        with connection.execute(statement.where(any_of(table.c.attempt_id, batch))) as result:
+            for row in result.mappings():
+                checkpoint("sql")
+                if row["oversized_descriptor"] or row["descriptor"] is None:
+                    raise ExportCapacityExceeded("승인 source plan 메타데이터 상한을 넘었습니다.")
+                before = budget.used
+                budget.add_bounded_record(row["descriptor"], MAX_SCOPE_PLAN_BYTES)
+                if byte_sizes is not None:
+                    byte_sizes[row["attempt_id"]] = budget.used - before
+                plans[row["attempt_id"]] = row["descriptor"]
     if set(plans) != set(attempt_ids):
         raise ExportCapacityExceeded("승인 source의 불변 plan이 유실됐습니다.")
     return plans
