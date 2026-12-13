@@ -1,5 +1,12 @@
 # Common 정본 산출물 채택
 
+## 2026-12-13 — 공통 UI 0.2.19·Tokens 0.1.20
+
+[Common #158](https://github.com/digitie/kor-travel-common/pull/158)의 카탈로그에 고정한
+[산출물 16678355188](https://github.com/digitie/kor-travel-common/actions/runs/49117598837/artifacts/16678355188)을 사용한다.
+제작 커밋은 `0eb9c01e7f859b08491a1a89f67c26a3256d9b6d`다. ZIP과 패키지별 SHA-256, SHA-512 SRI를 대조했다.
+Toast 0.1.19도 같은 산출물로 고정한다.
+
 ## 2026-12-13 — 공통 UI 0.2.17·Tokens 0.1.18
 
 [Common #155](https://github.com/digitie/kor-travel-common/pull/155)의 카탈로그에 고정한
