@@ -6,14 +6,17 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Annotated, Any, Literal, cast
 
-from fastapi import APIRouter, Query, Request
-from kortravelcommon.ops.models import OpsEnvelope
-from kortravelcommon.ops.redaction import redact_text, redact_value
+from fastapi import APIRouter, Depends, Query, Request
+from kortravelcommon.ops.live import Principal
+from kortravelcommon.ops.models import OpsEnvelope, OpsTimelineData
+from kortravelcommon.ops.redaction import redact_value
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from .ops_live import OpsHttpError
+from .ops_live import OpsHttpError, require_ops_admin
+from .ops_log_console import ConsoleLogs, read_console_logs
 from .ops_query import ReadQuery, iso, rows, safe_call_url
+from .ops_telemetry import _strip_url_credentials
 
 _LOG_LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 Limit = Annotated[int, Query(ge=1, le=200)]
@@ -51,29 +54,36 @@ LOG_QUERIES = {
     """,
 }
 
+# 종류마다 한 건 더 읽어 실제로 생략한 경우만 원천 상태에 표시한다.
 TIMELINE = """
-SELECT * FROM (
+SELECT *, row_number() OVER (PARTITION BY kind ORDER BY at DESC, ref DESC) AS position FROM (
  (SELECT at, 'request' AS kind, request_log_id AS ref,
-         method || ' ' || route || ' ' || status::text AS summary, NULL::text AS level
-  FROM ops_console.ops_request_log WHERE request_id=:id ORDER BY at DESC LIMIT 100)
+         concat_ws(' ', method, split_part(split_part(route,'?',1),'#',1), status) AS summary,
+         NULL::text AS level
+  FROM ops_console.ops_request_log WHERE request_id=:id
+  ORDER BY at DESC, request_log_id DESC LIMIT 101)
  UNION ALL
  (SELECT started_at, 'call', call_id,
          target || ' ' || method || COALESCE(' ' || status::text,''), NULL::text
-  FROM ops_console.ops_call_log WHERE request_id=:id ORDER BY started_at DESC LIMIT 100)
+  FROM ops_console.ops_call_log WHERE request_id=:id
+  ORDER BY started_at DESC, call_id DESC LIMIT 101)
  UNION ALL
  (SELECT at, 'log', log_id, message, level
-  FROM ops_console.ops_log WHERE request_id=:id ORDER BY at DESC LIMIT 100)
+  FROM ops_console.ops_log WHERE request_id=:id
+  ORDER BY at DESC, log_id DESC LIMIT 101)
  UNION ALL
- (SELECT created_at, 'action', action_id::text, action || ' ' || COALESCE(result,state), NULL::text
+ (SELECT created_at, 'action', action_id::text,
+         action || ' ' || COALESCE(result,state), NULL::text
   FROM ops_console.ops_action
   WHERE request_id=:id OR recovered_request_id=:id OR resolved_request_id=:id
-  ORDER BY created_at DESC LIMIT 100)
+  ORDER BY created_at DESC, action_id DESC LIMIT 101)
  UNION ALL
  (SELECT coalesce(started_at,ended_at,recorded_at), 'run_event', run_id,
          job_key || ' ' || status, NULL::text
-  FROM ops_console.ops_run_summary WHERE request_id=:id ORDER BY recorded_at DESC LIMIT 100)
+  FROM ops_console.ops_run_summary WHERE request_id=:id
+  ORDER BY 1 DESC, run_id DESC LIMIT 101)
 ) timeline
-ORDER BY at ASC, kind, ref LIMIT 500
+ORDER BY at ASC, kind, ref
 """
 
 
@@ -121,12 +131,18 @@ async def _page_rows(
     return data[:size]
 
 
+async def _require_logs(principal: Annotated[Principal, Depends(require_ops_admin)]) -> None:
+    if "ops:logs" not in principal.scopes:
+        raise OpsHttpError(403, "FORBIDDEN", "Forbidden")
+
+
 def install_observations(
     router: APIRouter,
     engine: AsyncEngine,
     query_for: Callable[[Request], ReadQuery],
     *,
     app_name: str,
+    display_message: Callable[[str, int], str],
 ) -> None:
     @router.get("/calls/outbound", response_model=OpsEnvelope[ObservationItems])
     async def outbound(
@@ -237,19 +253,52 @@ def install_observations(
             }
         )
 
-    @router.get("/logs", response_model=OpsEnvelope[ObservationItems])
+    @router.get(
+        "/logs",
+        dependencies=[Depends(_require_logs)],
+        response_model=OpsEnvelope[ConsoleLogs | ObservationItems],
+        response_model_exclude_unset=True,
+    )
     async def logs(
         request: Request,
-        source: Literal["system", "run", "audit", "request"] = "system",
+        source: Literal["all", "system", "run", "audit", "request"] = "system",
+        minutes: Annotated[
+            int | None,
+            Query(description="조회 기간(분)", json_schema_extra={"enum": [15, 60, 1440, None]}),
+        ] = None,
         min_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] | None = None,
         q: Annotated[str | None, Query(max_length=200)] = None,
         run_id: Annotated[str | None, Query(max_length=64)] = None,
         page_size: Limit = 50,
         cursor: Cursor = None,
     ) -> dict[str, Any]:
+        """기간을 지정하면 네 원천을 같은 시간 범위와 기준 시각으로 조회한다.
+
+        all은 기간 조회 전용이다. 기간 조회는 run_id 대신 q로 실행 ID를 검색한다.
+        수준이 없는 실행·감사·요청은 INFO로 분류한다. 집계는 제공하지 않는다.
+        """
         query = query_for(request)
         levels = _LOG_LEVELS[_LOG_LEVELS.index(min_level) :] if min_level else None
-        if min_level and source != "system" or run_id and source != "run":
+        if (q and "\x00" in q) or (run_id and "\x00" in run_id):
+            raise OpsHttpError(422, "INVALID_QUERY", "Invalid search string")
+        if minutes is not None:
+            if minutes not in (15, 60, 1440) or run_id is not None:
+                raise OpsHttpError(422, "LOG_FILTER_UNSUPPORTED", "Unsupported log filter")
+            async with query.snapshot(engine) as conn:
+                result = await read_console_logs(
+                    query,
+                    conn,
+                    app_name=app_name,
+                    source=source,
+                    minutes=minutes,
+                    levels=levels or _LOG_LEVELS,
+                    q=q,
+                    page_size=page_size,
+                    cursor=cursor,
+                    display_message=display_message,
+                )
+            return query.response(result)
+        if source == "all" or (min_level and source != "system") or (run_id and source != "run"):
             raise OpsHttpError(422, "LOG_FILTER_UNSUPPORTED", "Unsupported log filter")
         async with query.snapshot(engine) as conn:
             data = await _page_rows(
@@ -270,8 +319,16 @@ def install_observations(
             }
         )
 
-    @router.get("/timeline/{request_id}", response_model=OpsEnvelope[ObservationItems])
+    @router.get(
+        "/timeline/{request_id}",
+        dependencies=[Depends(_require_logs)],
+        response_model=OpsEnvelope[OpsTimelineData],
+    )
     async def timeline(request: Request, request_id: str) -> dict[str, Any]:
+        """저장된 요청 표본과 관련 이벤트를 종류별 최신 100건까지 시간순으로 돌려준다.
+
+        실제 생략이 있으면 meta.sources에 해당 종류와 TIMELINE_TRUNCATED를 추가한다.
+        """
         from kortravelcommon.ops.request_id import is_valid_request_id
 
         if not is_valid_request_id(request_id):
@@ -279,12 +336,19 @@ def install_observations(
         query = query_for(request)
         async with query.snapshot(engine) as conn:
             data = await rows(conn, TIMELINE, {"id": request_id})
-        return query.response(
-            {
-                "items": [
-                    _safe_row(row)
-                    | {"app": app_name, "summary": redact_text(row["summary"] or "")[:500]}
-                    for row in data
-                ]
-            }
-        )
+        items = []
+        for row in data:
+            if row["position"] > 100:
+                query.add_source(f"timeline.{row['kind']}", "TIMELINE_TRUNCATED")
+                continue
+            items.append(
+                {
+                    "at": iso(row["at"]),
+                    "app": app_name,
+                    "kind": row["kind"],
+                    "ref": request_id if row["kind"] == "request" else row["ref"],
+                    "summary": display_message(_strip_url_credentials(row["summary"] or ""), 500),
+                    "level": row["level"],
+                }
+            )
+        return query.response({"request_id": request_id, "items": redact_value(items)})

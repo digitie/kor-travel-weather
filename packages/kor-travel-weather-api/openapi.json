@@ -4204,6 +4204,7 @@
     "/v1/ops/logs": {
       "get": {
         "summary": "Logs",
+        "description": "기간을 지정하면 네 원천을 같은 시간 범위와 기준 시각으로 조회한다.\n\nall은 기간 조회 전용이다. 기간 조회는 run_id 대신 q로 실행 ID를 검색한다.\n수준이 없는 실행·감사·요청은 INFO로 분류한다. 집계는 제공하지 않는다.",
         "operationId": "logs_v1_ops_logs_get",
         "parameters": [
           {
@@ -4212,6 +4213,7 @@
             "required": false,
             "schema": {
               "enum": [
+                "all",
                 "system",
                 "run",
                 "audit",
@@ -4221,6 +4223,30 @@
               "default": "system",
               "title": "Source"
             }
+          },
+          {
+            "name": "minutes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "조회 기간(분)",
+              "enum": [
+                15,
+                60,
+                1440,
+                null
+              ],
+              "title": "Minutes"
+            },
+            "description": "조회 기간(분)"
           },
           {
             "name": "min_level",
@@ -4315,7 +4341,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OpsEnvelope_ObservationItems_"
+                  "$ref": "#/components/schemas/OpsEnvelope_Union_ConsoleLogs__ObservationItems__"
                 }
               }
             }
@@ -4371,6 +4397,7 @@
     "/v1/ops/timeline/{request_id}": {
       "get": {
         "summary": "Timeline",
+        "description": "저장된 요청 표본과 관련 이벤트를 종류별 최신 100건까지 시간순으로 돌려준다.\n\n실제 생략이 있으면 meta.sources에 해당 종류와 TIMELINE_TRUNCATED를 추가한다.",
         "operationId": "timeline_v1_ops_timeline__request_id__get",
         "parameters": [
           {
@@ -4389,7 +4416,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OpsEnvelope_ObservationItems_"
+                  "$ref": "#/components/schemas/OpsEnvelope_OpsTimelineData_"
                 }
               }
             }
@@ -4982,6 +5009,29 @@
         ],
         "title": "BundleMeta",
         "description": "Per-location row caps a multi-location bundle actually applied.\n\nA whole-response row budget is shared across the returned locations, so a\nwide request returns fewer rows per location than a narrow one.  Publish\nthe effective caps instead of truncating silently: a client that needs the\nfull depth for one location can follow up on the per-location endpoints."
+      },
+      "ConsoleLogs": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OpsLogRecord"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "first_cursor": {
+            "type": "string",
+            "title": "First Cursor"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "first_cursor"
+        ],
+        "title": "ConsoleLogs",
+        "description": "첫 페이지의 기간 상한을 고정한다. 전체 건수는 집계하지 않는다."
       },
       "CoordinateRequestOut": {
         "properties": {
@@ -8922,6 +8972,48 @@
         ],
         "title": "OpsEnvelope[OpsSchedules]"
       },
+      "OpsEnvelope_OpsTimelineData_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/OpsTimelineData"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/OpsMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "OpsEnvelope[OpsTimelineData]"
+      },
+      "OpsEnvelope_Union_ConsoleLogs__ObservationItems__": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConsoleLogs"
+              },
+              {
+                "$ref": "#/components/schemas/ObservationItems"
+              }
+            ],
+            "title": "Data"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/OpsMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "OpsEnvelope[Union[ConsoleLogs, ObservationItems]]"
+      },
       "OpsEnvelope_dict_str__Any__": {
         "properties": {
           "data": {
@@ -9547,6 +9639,132 @@
           "message"
         ],
         "title": "OpsLogLine"
+      },
+      "OpsLogRecord": {
+        "properties": {
+          "log_id": {
+            "type": "string",
+            "title": "Log Id"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "system",
+              "run",
+              "audit",
+              "request"
+            ],
+            "title": "Source"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "DEBUG",
+              "INFO",
+              "WARNING",
+              "ERROR",
+              "CRITICAL"
+            ],
+            "title": "Level"
+          },
+          "at": {
+            "type": "string",
+            "title": "At"
+          },
+          "app": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App"
+          },
+          "logger": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Logger"
+          },
+          "event": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "actor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "log_id",
+          "source",
+          "level",
+          "at",
+          "message"
+        ],
+        "title": "OpsLogRecord",
+        "description": "로그 한 줄(§4.8). `GET {ops}/logs` 항목과 `log.tail` 이벤트 `data`가 같은 모양이다.\n\n`message`·`detail`은 저장 전에 가린 값이다(§10). UI는 React text로만 그린다."
       },
       "OpsMeta": {
         "properties": {
@@ -10560,6 +10778,89 @@
           "status"
         ],
         "title": "OpsStep"
+      },
+      "OpsTimelineData": {
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OpsTimelineItem"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "request_id",
+          "items"
+        ],
+        "title": "OpsTimelineData",
+        "description": "`GET {ops}/timeline/{request_id}` 응답 `data`. 시각순(오름차순).\n\n부른 앱마다 결과는 `meta.sources`(`name` = 앱 이름)에 둔다. 시계 차이는 보정하지 않는다."
+      },
+      "OpsTimelineItem": {
+        "properties": {
+          "at": {
+            "type": "string",
+            "title": "At"
+          },
+          "app": {
+            "type": "string",
+            "title": "App"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "request",
+              "call",
+              "log",
+              "action",
+              "run_event"
+            ],
+            "title": "Kind"
+          },
+          "ref": {
+            "type": "string",
+            "title": "Ref"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "DEBUG",
+                  "INFO",
+                  "WARNING",
+                  "ERROR",
+                  "CRITICAL"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Level"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "at",
+          "app",
+          "kind",
+          "ref",
+          "summary"
+        ],
+        "title": "OpsTimelineItem",
+        "description": "요청 타임라인 항목 하나(§4.8·§9.3).\n\n`ref`는 `kind`의 안정 키다 — request: `request_id`, call: `call_id`, log: `log_id`,\naction: `action_id`, run_event: `run_id`. `summary`는 가린 짧은 문장이다."
       },
       "OpsTransaction": {
         "properties": {
