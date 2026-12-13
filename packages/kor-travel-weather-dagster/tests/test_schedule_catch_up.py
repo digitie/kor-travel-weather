@@ -217,6 +217,27 @@ def test_run_created_after_the_regular_tick_counts_as_ran() -> None:
     assert logs == []
 
 
+def test_delayed_catch_up_does_not_cover_the_next_regular_tick():
+    from dagster._core.storage.tags import SCHEDULED_EXECUTION_TIME_TAG
+
+    gate = missed_tick_gate(
+        SHORT, "kma_short_forecast_job", regular_schedule_name="kma_short_forecast_publish_hours",
+        location_name=LOCATION, regular_default_running=True,
+    )
+    record = _record(_at(5, 20))
+    tags = {SCHEDULED_EXECUTION_TIME_TAG: _at(4, 15).astimezone(UTC).isoformat()}
+    record.dagster_run = SimpleNamespace(tags=tags)
+    context, _ = _context(_Records([record]), _at(6, 15))
+    assert gate(context) is True
+    retry = _record(_at(5, 45))
+    retry.dagster_run = SimpleNamespace(root_run_id="original", tags={})
+    context.instance.records = [retry]
+    context.instance.get_run_record_by_id = lambda _: record
+    assert gate(context) is True
+    tags[SCHEDULED_EXECUTION_TIME_TAG] = _at(5, 15).isoformat()
+    assert gate(context) is False
+
+
 def test_run_still_going_at_the_regular_tick_does_not_count() -> None:
     # 2026-12-01 odroid: 배포 pause로 11:15 정규 tick이 빠져 12:15 보충 run이 돈다. 단기예보 run은
     # 2시간 안팎이라 14:15 정규 tick 때도 돌고 있으면 coalescing이 그 tick을 합친다. 그 run은 11시
@@ -226,7 +247,7 @@ def test_run_still_going_at_the_regular_tick_does_not_count() -> None:
         location_name=LOCATION, regular_default_running=True,
     )
     catch_up_run = _record(_at(12, 15), _at(14, 27))
-    assert covers_regular_tick(catch_up_run, _at(14, 15).timestamp()) is False
+    assert covers_regular_tick(catch_up_run, _at(14, 15).timestamp(), SHORT) is False
     context, logs = _context(_Records([catch_up_run]), _at(15, 15))
     assert gate(context) is True
     assert logs
@@ -239,7 +260,7 @@ def test_run_still_going_at_the_regular_tick_does_not_count() -> None:
 def test_naive_run_timestamps_are_read_as_utc() -> None:
     created = (REGULAR + timedelta(minutes=1)).astimezone(UTC).replace(tzinfo=None)
     record = SimpleNamespace(create_timestamp=created, end_time=None)
-    assert covers_regular_tick(record, REGULAR.timestamp()) is True
+    assert covers_regular_tick(record, REGULAR.timestamp(), MID) is True
 
 
 def test_does_not_run_a_collection_the_operator_stopped() -> None:

@@ -14,7 +14,7 @@ schedule 상태의 시작 시각이 재개 시각으로 바뀌었고 그 사이 
 규칙
 - 정규 schedule은 그대로 둔다(cron·/status 다음 예정 시각·Manager watchdog 주기 모두 그대로).
   보충 시각은 ``<정규 이름>_catch_up`` schedule이 따로 갖는다.
-- 보충 tick은 마지막 정규 tick 뒤에 만들어진 그 job의 run이 없을 때만 run을 만든다. 실패·취소
+- 보충 tick은 마지막 정규 tick을 실행한 run이 없을 때만 run을 만든다. 실패·취소
   run도 실행한 것이다 — 실패 재시도는 이 장치가 아니라 기존 재시도 경로의 몫이다(지역 원천의
   보충 tick은 SUCCESS 기준이라 실패도 다시 돌린다. ``definitions._regional_catch_up_gate``).
 - 정규 tick 때 진행 중이던 run은 그 tick을 실행한 것으로 보지 않는다. coalescing이 그 tick을
@@ -34,6 +34,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from dagster import DefaultScheduleStatus, RunsFilter, ScheduleDefinition
+from dagster._core.storage.tags import SCHEDULED_EXECUTION_TIME_TAG
 from kortravelcommon.dagster import coalescing_schedule
 
 #: 보충 tick이 정규 tick을 덮었는지 볼 때 읽는 run 기록 수. 정규 tick 뒤에 만들어진 기록만 읽으므로
@@ -124,12 +125,23 @@ def _epoch(value: Any) -> float | None:
     return float(value)
 
 
-def covers_regular_tick(record: Any, regular_epoch: float) -> bool:
-    """정규 tick 뒤에 만들어진 run인가.
+def scheduled_tick(record: Any) -> datetime | None:
+    """Dagster가 정규·보충 run에 기록한 UTC ISO 시각. 수동 실행에는 태그가 없다."""
+    tags = getattr(getattr(record, "dagster_run", None), "tags", None) or {}
+    raw = tags.get(SCHEDULED_EXECUTION_TIME_TAG)
+    if raw is None:
+        return None
+    scheduled = datetime.fromisoformat(raw)
+    if scheduled.tzinfo is None:
+        raise ValueError("예약 tick 시각에는 timezone이 필요합니다.")
+    return scheduled
 
-    정규 tick 때 진행 중이다가 그 뒤에 끝난 run은 세지 않는다(모듈 설명). 저장소의 ``created_after``
-    로 이미 걸렀지만 시간대 없는 시각을 UTC로 읽어 한 번 더 본다.
-    """
+
+def covers_regular_tick(record: Any, regular_epoch: float, cron: CatchUpCron) -> bool:
+    """예약 실행은 원래 tick을, 수동 실행은 생성 시각을 기준으로 판정한다."""
+    scheduled = scheduled_tick(record)
+    if scheduled is not None:
+        return cron.last_regular_tick(scheduled).timestamp() == regular_epoch
     created = _epoch(record.create_timestamp)
     return created is not None and created > regular_epoch
 
@@ -161,7 +173,7 @@ def missed_tick_gate(
     location_name: str,
     regular_default_running: bool,
 ) -> Callable[[Any], bool]:
-    """정규 schedule이 켜져 있고 마지막 정규 tick 뒤 만들어진 그 job의 run이 없을 때만 보충한다."""
+    """정규 schedule이 켜져 있고 마지막 정규 tick을 실행한 run이 없을 때만 보충한다."""
 
     def should_execute(context) -> bool:
         if not regular_schedule_running(
@@ -182,10 +194,15 @@ def missed_tick_gate(
             filters=RunsFilter(job_name=job_name, created_after=regular_utc),
             limit=COVERING_RUN_LOOKUP_LIMIT,
         )
-        if any(covers_regular_tick(record, regular_utc.timestamp()) for record in records):
-            return False
+        for record in records:
+            # 재시도에 예약 태그가 없어도 대상 선택과 똑같이 최초 실행의 구간을 본다.
+            root_id = getattr(getattr(record, "dagster_run", None), "root_run_id", None)
+            if root_id:
+                record = context.instance.get_run_record_by_id(root_id) or record
+            if covers_regular_tick(record, regular_utc.timestamp(), catch_up):
+                return False
         context.log.info(
-            "%s: 정규 tick(%s) 뒤 만들어진 run이 없어 놓친 tick을 보충합니다",
+            "%s: 정규 tick(%s)을 실행한 run이 없어 놓친 tick을 보충합니다",
             job_name, regular.isoformat(),
         )
         return True

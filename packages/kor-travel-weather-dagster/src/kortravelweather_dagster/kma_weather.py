@@ -1077,6 +1077,7 @@ async def _stage_and_publish_weather(
     timings: Counter[str] = Counter()
     grid_failures: Counter[str] = Counter()
     deferred_grid_ids: list[str] = []
+    completed_grid_with_values = False
     authoritative_count_required = False
     last_progress_log = time.monotonic()
 
@@ -1558,6 +1559,8 @@ async def _stage_and_publish_weather(
                             "grid:",
                         ) for response in responses):
                             timings["completed_grids"] += 1
+                            if any(response.values for response in responses):
+                                completed_grid_with_values = True
                     except OperationalError as exc:
                         state = getattr(getattr(exc, "orig", None), "sqlstate", None)
                         # 여러 격자가 섞인 staging batch는 격자 단위로
@@ -1733,7 +1736,11 @@ async def _stage_and_publish_weather(
                             await flush_alert_batch()
                 keep_alive()
         grids_fetched = timings["completed_grids"] if include_base else 0
-        if grid_failures and not grids_fetched:
+        # 결측뿐인 격자도 조회 완료로 센다. 잠금 실패 격자는 일부 chunk가 commit됐거나
+        # 정규화 값이 있어도 게시를 끝낸 격자가 아니므로 이것만으로 성공 처리하지 않는다.
+        if (grid_failures and not grids_fetched) or (
+            "DB_LOCK_CONTENTION" in grid_failures and not completed_grid_with_values
+        ):
             raise KmaAllGridsFailedError(grid_failures)
         base_requests_fetched = timings["base_requests_fetched"]
         # Every fact publishes in location chunks, each its own short
@@ -1768,6 +1775,7 @@ async def _stage_and_publish_weather(
         alerts_skipped = sorted(alert_skipped_locations)
         alerts_starved: list[str] = []
         skip_note: str | None = None
+        # 수집 상태는 운영 콘솔·경보의 원천이다. 정상 격자의 공개 허용은 종결 시 따로 기록한다.
         status = "success"
         if grid_failures:
             status = "partial"
@@ -1865,6 +1873,9 @@ async def _stage_and_publish_weather(
                 mid_groups_fetched=len(mid_groups),
                 requests_fetched=base_requests_fetched + mid_requests_fetched + alert_groups,
                 values_loaded_offset=(None if authoritative_count_required else published_values),
+                allow_partial_grid_export=(
+                    base_export_mode and status == "partial" and completed_grid_with_values
+                ),
                 status=status,
                 error=skip_note,
             )

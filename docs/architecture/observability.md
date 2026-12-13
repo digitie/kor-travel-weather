@@ -115,7 +115,12 @@ rule·알람을 새 이름으로 함께 전환한다.
 - `ktw_provider_request_duration_seconds{provider,dataset}`
 - `ktw_sync_failing{provider,dataset,cause}`(API, 매 scrape `weather_sync_runs` 최근 48시간에서 계산) — provider/
   dataset의 가장 최근에 끝난 run이 failed·partial이면 1, 성공이면 0(`cause="none"`). `cause`는 run 오류 앞의 원인
-  서명(`[예외클래스:failure_kind|code]`; 서명 없는 failed는 `unclassified`, partial은 `partial`). 상태 경보
+  서명(`[예외클래스:failure_kind|code]`; 서명 없는 failed는 `unclassified`, partial은 `partial`).
+  KMA 격자 일부를 미룬 실행은 정상 격자를 공개해도 `partial`이므로 이 지표가 1이다. 운영 콘솔은
+  부분 완료를 표시하고 마지막 전체 성공 시각을 유지한다.
+  부분 완료는 Dagster `kortravel/collection-outcome=partial` 태그로 확인한다. 격자 유예는 실행 메모
+  `KMA_GRID_DEFERRED`와 `grid_failure_counts`·`deferred_grid_ids`, 값 누락은 `values_skipped_by_reason`에 남는다.
+  잠금 경합으로 유효한 값이 있는 격자를 하나도 끝내지 못하면 `failed`로 기록해 이 지표가 1이 된다. 상태 경보
   `KorTravelWeatherSyncFailed`(`== 1`, `for: 5m`)는 같은 원인이 이어지면 한 번 울려 머물고, 원인이 바뀌면 새로
   울리고, 성공하면 풀린다. 조회 실패로 이 sample과 `ktw_sync_state_pairs`가 빠지면
   `KorTravelWeatherSyncStateUnknown`(30분, `ktw_metrics_errors_total{operation="sync_state"}`). 예전 규칙

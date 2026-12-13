@@ -198,6 +198,61 @@ def test_rotation_uses_root_run_creation_and_three_hour_short_forecast_slots() -
         _kma_rotation_slot(retry, key)
 
 
+@pytest.mark.parametrize("regular_kst_hour", [2, 5, 8, 11, 14, 17, 20, 23])
+def test_short_forecast_catch_up_ticks_keep_their_regular_tick_slot(regular_kst_hour) -> None:
+    """보충 tick(+1·+2시간)은 놓친 정규 tick의 slot이고 다음 정규 tick은 다음 slot이다.
+
+    2026-12-12 odroid: 02:15Z 정규 tick 대신 돈 03:17Z 보충 run과 05:16Z 정규 run이 UTC 00·03시
+    경계에서 같은 slot이 되어 같은 격자 구간을 두 번 걷고 앞 구간은 건너뛰었다.
+    """
+    from zoneinfo import ZoneInfo
+
+    regular = datetime(2026, 12, 12, regular_kst_hour, 15, tzinfo=ZoneInfo("Asia/Seoul"))
+    record = SimpleNamespace(create_timestamp=regular, dagster_run=SimpleNamespace(tags={}))
+    context = SimpleNamespace(
+        instance=SimpleNamespace(get_run_record_by_id=lambda _: record), run_id="root",
+        run=SimpleNamespace(run_id="root", root_run_id=None),
+    )
+
+    def slot(at):
+        record.create_timestamp = at.astimezone(UTC)
+        return _kma_rotation_slot(context, "kma_short_forecast")
+
+    base = slot(regular)
+    assert slot(regular + timedelta(hours=1, minutes=2)) == base  # 보충 +1시간(늦은 생성 포함)
+    assert slot(regular + timedelta(hours=2)) == base  # 보충 +2시간
+    assert slot(regular + timedelta(hours=3)) == base + 1  # 다음 정규 tick
+    assert slot(regular + timedelta(hours=2, minutes=44)) == base
+
+
+@pytest.mark.parametrize("scheduled_hour", [2, 3, 4])
+def test_late_short_forecast_root_and_retry_use_the_scheduled_slot(scheduled_hour):
+    from zoneinfo import ZoneInfo
+
+    from dagster._core.storage.tags import SCHEDULED_EXECUTION_TIME_TAG
+
+    regular = datetime(2026, 12, 12, 2, 15, tzinfo=ZoneInfo("Asia/Seoul"))
+    scheduled = regular.replace(hour=scheduled_hour)
+    tags = {SCHEDULED_EXECUTION_TIME_TAG: scheduled.astimezone(UTC).isoformat()}
+    record = SimpleNamespace(
+        create_timestamp=regular.replace(hour=5, minute=0), dagster_run=SimpleNamespace(tags=tags),
+    )
+    context = SimpleNamespace(
+        instance=SimpleNamespace(get_run_record_by_id=lambda _: record), run_id="root",
+        run=SimpleNamespace(run_id="root", root_run_id=None),
+    )
+    key = "kma_short_forecast"
+    slot = _kma_rotation_slot(context, key)
+    assert slot == int((regular.timestamp() - 2 * 3600) // (3 * 3600))
+    context.run = SimpleNamespace(run_id="retry", root_run_id="root")
+    assert _kma_rotation_slot(context, key) == slot
+    tags[SCHEDULED_EXECUTION_TIME_TAG] = regular.replace(hour=5).isoformat()
+    record.create_timestamp = regular.replace(hour=8, minute=1)
+    assert _kma_rotation_slot(context, key) == slot + 1
+    tags[KMA_ROTATION_SLOT_TAG] = "123"
+    assert _kma_rotation_slot(context, key) == 123
+
+
 def test_station_fill_never_pushes_the_total_past_the_run_ceiling() -> None:
     explicit = [
         WeatherLocation(location_id="seoul", name="서울", latitude=37.5665, longitude=126.978),

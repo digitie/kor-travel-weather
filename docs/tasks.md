@@ -1,3 +1,13 @@
+## 2026-12-12 — 단기예보 승인 만료(W9), PR 리뷰 대기
+
+- [ ] `W-KMA-GRID-PARTIAL-DEPLOY-20261212` — API·CS 재빌드 → 0062 적용 확인 → 두 서비스 교체 순서다.
+  부분 완료 시 `status='partial'`과 경보가 유지되는지,
+  `allow_partial_grid_export`가 켜진 실행에서 정상 격자만 공개되는지 확인한다. 배포 24시간 뒤 단기예보 승인이
+  24시간 이상 지난 위치 수를 기준값(2026-12-12 12시Z 288곳·220격자)과 비교한다.
+- [ ] `W-KMA-FLAKY-GRID-20261212`(관찰): 격자 (59,125)(`krforest-dust-0051`)가 단기예보에서 KMA NO_DATA를 자주 받는다
+  (12-04 이후 방문 14번 중 10번). 앱 재시도는 두지 않는 정책이다. 계속되면 KMA 문의나 라이브러리 차원의 NO_DATA 재시도
+  (python-kma-api, ADR-004)를 검토한다.
+
 ## 2026-12-12 — H1 healthcheck 인터프리터 제거
 
 - [ ] H1-REPIN: kor-travel-common 핀 py-v0.1.0.dev7(`088fa94`)은 H1 2단계 PR #350이 올린다 — Manager compose가 weather code server를

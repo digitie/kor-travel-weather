@@ -39,6 +39,7 @@ def test_one_grid_failure_keeps_later_healthy_grids_and_exact_counts(kind, code,
     )
     assert calls == list(range(50, 56))  # 실패 격자의 추가 앱 재시도는 없다.
     assert result["status"] == repository.runs[-1].status == "partial"
+    assert repository.runs[-1].error == f'KMA_GRID_DEFERRED {{"{code}":1}}'
     assert result["values_loaded"] == len(repository.values) == 10
     assert result["planned_grids"] == 6
     assert result["completed_grids"] == result["grids_fetched"] == 5
@@ -48,6 +49,31 @@ def test_one_grid_failure_keeps_later_healthy_grids_and_exact_counts(kind, code,
     assert result["previous_data_preserved"] is True
     assert all(value.location_id != f"g{failed_grid - 50:02d}-0" for value in repository.values)
     assert "private" not in repository.runs[-1].error
+
+
+def test_only_one_of_300_grids_succeeds_and_collection_remains_partial():
+    from kortravelweather.models import WeatherLocation
+
+    class Client(_Client):
+        async def now(self, **kwargs):
+            if (kwargs["nx"], kwargs["ny"]) != (60, 127):
+                return SimpleNamespace(raw={"items": []})
+            return await super().now(**kwargs)
+
+    repository = Repository()
+    targets = [
+        kma_weather.WeatherTarget(WeatherLocation(
+            location_id=f"{x}-{y}", name=f"{x}-{y}", latitude=37.5, longitude=127, nx=x, ny=y,
+        ))
+        for x in range(50, 70) for y in range(120, 135)
+    ]
+    result = kma_weather.run_weather_sync(
+        repository=repository, client=Client(), targets=targets,
+        base_datasets=frozenset({kma_weather.KMA_ULTRA_SHORT_NOWCAST}),
+    )
+    assert result["status"] == repository.runs[-1].status == "partial"
+    assert result["completed_grids"] == 1 and result["failed_grids"] == 299
+    assert result["values_loaded"] == 1
 
 
 def test_all_grids_failed_is_real_failed_not_zero_value_success():
@@ -119,6 +145,7 @@ def test_schema_drift_on_one_grid_is_isolated_and_counted():
         base_datasets=frozenset({kma_weather.KMA_ULTRA_SHORT_NOWCAST}),
     )
     assert result["status"] == "partial"
+    assert repository.runs[-1].status == "partial"
     assert result["grid_failure_counts"] == {"PROVIDER_SCHEMA_DRIFT": 1}
     assert result["deferred_grid_ids"] == ["grid:52:127"]
 
