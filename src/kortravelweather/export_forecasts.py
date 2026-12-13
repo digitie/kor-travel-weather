@@ -700,6 +700,7 @@ class FrozenForecastExports(FrozenCurrentExports):
             )
         )
 
+    @measured_stage("metadata")
     def _inventory_forecast_health(self, manifest, frozen, now):
         from .export_artifacts import ExportArtifactError, ExportGuardTimeout
         from .export_inventory_selection import counts_for_freshness, source_max_age

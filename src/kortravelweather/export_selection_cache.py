@@ -52,7 +52,10 @@ class ExportSelectionCache:
     실패는 기억하지 않는다. 캐시 만료/갱신 실패 때 이전 정상 상태로 연장하지 않는다.
     """
 
-    def __init__(self, *, clock: Callable[[], float] = monotonic) -> None:
+    def __init__(
+        self, *, clock: Callable[[], float] = monotonic, serial_traversal: bool = False,
+    ) -> None:
+        self.serial_traversal = serial_traversal
         self.clock = clock
         self.entries: OrderedDict[Hashable, _Entry] = OrderedDict()
         self.bytes = 0
@@ -178,7 +181,10 @@ class ExportSelectionCache:
             )
         if found is not None:
             try:
-                if validate is not None:
+                # 직렬 writer 전용 캐시는 항상 이전 RR의 결과다. 현재 RR에서 확인한
+                # plan·세대·head 삭제 epoch가 같으면(usable) 불변 PK를 다시 찾지 않는다.
+                # 동시 요청 캐시는 미래 RR의 값을 볼 수도 있어 기존 존재 검사를 유지한다.
+                if validate is not None and not (self.serial_traversal and token is not None):
                     validate(found[0])  # DB 무결성 조회도 LRU 잠금 밖이다.
                 self.require_current(found[1])
                 return found[0], found[1]
