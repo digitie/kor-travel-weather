@@ -55,6 +55,7 @@ from kortravelweather.models import WeatherKind, WeatherLocation, kst_now
 from kortravelweather.repository import WeatherRepository
 
 from .db_errors import driver_error_name, sqlstate
+from .public_response import read_scope
 from .read_limits import PublicReadTimeout, public_read_deadline
 
 logger = logging.getLogger(__name__)
@@ -511,7 +512,7 @@ class ApiPrewarm:
         # 위치 PK 조회는 자기 transaction, 값 읽기는 공유 읽기 묶음으로 라우터와 같게 나눈다.
         locations = self.repository.get_locations_by_ids(ids, enabled_only=True)
         by_id = {location.location_id: location for location in locations}
-        with self.repository.read_scope():
+        with read_scope(self.repository):
             self.repository.marker_values_many(
                 [location_id for location_id in ids if location_id in by_id],
                 limit_per_location=MARKER_ROWS_PER_LOCATION,

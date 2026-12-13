@@ -9,13 +9,19 @@
 파티션 DDL 같은 lock 대기열 뒤에서 마감 15초를 다 쓰지 않고 55P03으로 끝나 503(재시도)이 된다.
 """
 
+from __future__ import annotations
+
 import re
+from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from threading import Event
 from time import monotonic
+from typing import Any
 
+from psycopg import Cursor
 from sqlalchemy import event
+from sqlalchemy.engine import Connection, Engine, ExceptionContext, ExecutionContext
 from sqlalchemy.exc import SQLAlchemyError
 
 from kortravelweather.read_deadline import PUBLIC_READ_DEADLINE
@@ -59,7 +65,9 @@ class PublicReadBusy(RuntimeError):
 
 
 @contextmanager
-def public_read_deadline(seconds, *, statement_seconds=None, cancelled=None):
+def public_read_deadline(
+    seconds: float, *, statement_seconds: float | None = None, cancelled: Event | None = None,
+) -> Iterator[None]:
     """``seconds`` 뒤를 마감으로 둔다.
 
     ``statement_seconds``는 문장마다 따로 거는 상한, ``cancelled``는 켜지면 다음 문장을 막는
@@ -82,18 +90,18 @@ def _needs_arm(armed: float | None, wanted: float) -> bool:
     return abs(armed - wanted) > min(_REARM_SLACK_SECONDS, armed * _REARM_SLACK_RATIO)
 
 
-def install_public_read_limits(engine):
-    if getattr(engine, "_weather_public_read_limits", False):
-        return
-    engine._weather_public_read_limits = True
+def _begin(connection: Connection) -> None:
+    # set_config(..., true)의 수명은 transaction이다. 새 transaction에는 아직 상한이 없다.
+    connection.info.pop(_ARMED, None)
 
-    @event.listens_for(engine, "begin")
-    def begin(connection):
-        # set_config(..., true)의 수명은 transaction이다. 새 transaction에는 아직 상한이 없다.
-        connection.info.pop(_ARMED, None)
+
+def install_public_read_limits(engine: Engine) -> None:
+    if event.contains(engine, "begin", _begin):
+        return
+    event.listen(engine, "begin", _begin)
 
     @event.listens_for(engine, "rollback_savepoint")
-    def rollback_savepoint(connection, name, context):
+    def rollback_savepoint(connection: Connection, name: str, context: object) -> None:
         # savepoint 안에서 건 설정은 그 rollback으로 되돌아간다. 이 event는 ``ROLLBACK TO
         # SAVEPOINT`` 문장보다 먼저 오고 그 문장 앞에서는 걸지 않으므로(``_SKIP_ARM``) 기록을
         # 지우면 rollback 뒤 첫 문장에서 다시 건다.
@@ -101,7 +109,10 @@ def install_public_read_limits(engine):
             connection.info.pop(_ARMED, None)
 
     @event.listens_for(engine, "before_cursor_execute")
-    def before(connection, cursor, statement, parameters, context, executemany):
+    def before(
+        connection: Connection, cursor: Cursor[Any], statement: str, parameters: object,
+        context: ExecutionContext, executemany: bool,
+    ) -> None:
         deadline = _DEADLINE.get()
         if deadline is not None:
             remaining = deadline - monotonic()
@@ -122,20 +133,23 @@ def install_public_read_limits(engine):
                 with cursor.connection.cursor() as settings_cursor:
                     settings_cursor.execute(_ARM_SQL, (f"{timeout_ms}ms", f"{lock_ms}ms"))
                 connection.info[_ARMED] = timeout_ms / 1000
-        context._weather_read_stage = read_stage("sql")
-        context._weather_read_stage.__enter__()
+        stage = read_stage("sql")
+        stage.__enter__()
+        vars(context)["_weather_read_stage"] = stage
 
-    def finish(context):
-        stage = getattr(context, "_weather_read_stage", None)
+    def finish(context: ExecutionContext) -> None:
+        stage = vars(context).pop("_weather_read_stage", None)
         if stage is not None:
-            context._weather_read_stage = None
             stage.__exit__(None, None, None)
 
     @event.listens_for(engine, "after_cursor_execute")
-    def after(connection, cursor, statement, parameters, context, executemany):
+    def after(
+        connection: Connection, cursor: Cursor[Any], statement: str, parameters: object,
+        context: ExecutionContext, executemany: bool,
+    ) -> None:
         finish(context)
 
     @event.listens_for(engine, "handle_error")
-    def error(context):
+    def error(context: ExceptionContext) -> None:
         if context.execution_context is not None:
             finish(context.execution_context)

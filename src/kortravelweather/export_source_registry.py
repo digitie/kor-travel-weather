@@ -1,5 +1,6 @@
 """Map에 공개할 실제 dataset 범위. 활성 위치와 provider의 곱을 만들지 않는다."""
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from .export_artifacts import ExportArtifactError
@@ -36,23 +37,26 @@ class ExportSourceSelection:
     optional: tuple[tuple[str, str], ...]
 
 
-def select_export_sources(enabled, *, resource, style=None, provider=None):
+def select_export_sources(
+    enabled: Iterable[str], *, resource: str, style: str | None = None, provider: str | None = None,
+) -> ExportSourceSelection:
     """명시 비활성화만 범위에서 뺀다. 지원하지 않는 활성 source는503으로 드러낸다.
 
     KMA 전용 예보 style(ultra_short·short·mid)은 그 style을 공급할 수 없는 활성
     provider를 먼저 제외한다. current·external·daily-summaries는 export 경로가 없는
     활성 provider가 있으면 계속 fail-closed다.
     """
-    enabled = set(enabled)
-    requested = {provider} if provider else enabled
-    if not provider and resource == "forecasts" and style in KMA_FORECAST_STYLES:
+    active = set(enabled)
+    requested = {provider} if provider else active
+    if not provider and resource == "forecasts" and style and style in KMA_FORECAST_STYLES:
         requested &= set(FORECASTS[style])
     if not requested or not requested.issubset(KNOWN):
         raise ExportArtifactError("요청 provider의 전체 source 계약이 준비되지 않았습니다.")
-    if provider and provider not in enabled:
+    if provider and provider not in active:
         raise ExportArtifactError("비활성 provider를 정상 빈 집합으로 제공하지 않습니다.")
+    mapping: Mapping[str, tuple[str, ...]]
     if resource == "forecasts":
-        mapping = FORECASTS.get(style, {})
+        mapping = FORECASTS.get(style or "", {})
     else:
         mapping = {"current": CURRENT, "daily-summaries": DAILY}.get(resource, {})
     providers = requested.intersection(mapping)
