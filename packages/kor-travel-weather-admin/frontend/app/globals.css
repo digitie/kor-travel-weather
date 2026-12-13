@@ -33,6 +33,7 @@
 @import "@kor-travel/tokens/radix.css";
 @import "./tokens.css";
 @import "@kor-travel/ui/map-controls.css";
+@import "@kor-travel/ui/ops-log-console.css";
 @source "../node_modules/@kor-travel/ui/dist";
 
 @custom-variant data-checked {

@@ -49,7 +49,7 @@ function logFixture(page: Page) {
         json: envelope({ capabilities: ["logs", "live"], topics: ["log.tail"], actions: [] }),
       }));
       await page.route("**/api/ops/logs?*", (route) => route.fulfill({
-        json: envelope({ items: [{ log_id: seq, at: STAMP, level: "INFO", source: "system", message: "snapshot " + seq }] }, seq, ledger),
+        json: envelope({ first_cursor: "start", items: [{ log_id: seq, at: STAMP, level: "INFO", source: "system", message: "snapshot " + seq }] }, seq, ledger),
       }));
     },
     reset(nextSeq: string) { seq = nextSeq; ledger = NEW_LEDGER; },
@@ -265,13 +265,16 @@ test("공통 메뉴 순서와 카탈로그·스케줄 분리, 요청 추적 딥�
   await expect(page.locator('[data-slot="dagster-catalog"]')).toHaveCount(0);
   expect(schedules).toBe(1);
 
-  await page.route("**/api/ops/logs?*", (route) => route.fulfill({ json: envelope({ items: [] }) }));
+  await page.route("**/api/ops/logs?*", (route) => route.fulfill({ json: envelope({ items: [], first_cursor: "start" }) }));
   await nav.getByRole("link", { name: "로그·요청 타임라인" }).click();
+  await page.getByRole("link", { name: "요청 ID 별도 조회" }).click();
   await page.getByLabel("요청 ID", { exact: true }).fill(RUN);
   await page.getByRole("button", { name: "타임라인 보기" }).click();
   await expect(page).toHaveURL(new RegExp("/admin/ops/timeline/" + RUN + "$"));
   await expect(current).toHaveText("로그·요청 타임라인");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("날씨 - 요청 타임라인");
+  await page.goBack();
+  await expect(page).toHaveURL(/\/admin\/ops\/timeline$/);
   await page.goBack();
   await expect(page).toHaveURL(/\/admin\/ops\/logs$/);
   await expect(current).toHaveText("로그·요청 타임라인");
@@ -391,6 +394,7 @@ test("live ticket, reconnect resume, and changed ledger reset", async ({ page })
     hello(ws, sockets.length < 3 ? LEDGER : NEW_LEDGER);
   });
   await login(page, "/admin/ops/logs");
+  await page.getByRole("button", { name: "실시간 로그 보기" }).click();
   await expect(groupLinks(opsNavigation(page), "모니터링")).toHaveText(["로그·요청 타임라인"]);
   await expect.poll(() => subs[0]?.since).toBe("10");
   expect(subs[0]?.filter).toEqual({ source: "system" });
@@ -428,6 +432,7 @@ test("WebSocket failure falls back to scoped polling", async ({ page }) => {
     }) });
   });
   await login(page, "/admin/ops/logs");
+  await page.getByRole("button", { name: "실시간 로그 보기" }).click();
   await expect(page.locator('[data-slot="ops-live-badge"]')).toHaveAttribute("data-state", "polling", { timeout: 20_000 });
   await expect(page.getByText("polled weather log", { exact: true })).toBeVisible();
 });
@@ -488,4 +493,143 @@ test("tier 3 confirms once and resolves an unknown result by requery", async ({ 
   expect(reads).toBeGreaterThan(readsBefore);
   expect(checked).toBe(1);
   expect(requests).toBe(1);
+});
+
+for (const width of [320, 390, 768, 1099, 1100, 1440]) {
+  test("기간별 로그 선택·상세·복귀 " + width, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const seen: URLSearchParams[] = [];
+    let timelines = 0;
+    await page.route("**/api/ops/capabilities", (route) => route.fulfill({
+      json: envelope({ capabilities: ["logs"], topics: [], actions: [] }),
+    }));
+    await page.route("**/api/ops/logs?*", async (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      seen.push(params);
+      const later = params.get("cursor") === "next";
+      const items = later ? [] : [
+        { log_id: "l_second", at: STAMP, source: "system", app: "weather", level: "INFO",
+          message: "로컬 진단", run_id: "r".repeat(300), detail: { session: "fixture-only" } },
+        { log_id: "r_first", at: STAMP, source: "request", app: "weather", level: "INFO",
+          message: "요청 확인 " + "가".repeat(300), request_id: RUN },
+      ];
+      const response = envelope({ first_cursor: "start", items });
+      await route.fulfill({ json: {
+        ...response,
+        meta: { ...response.meta, page: { page_size: 9, next_cursor: later ? null : "next" } },
+      } });
+    });
+    await page.route("**/api/ops/timeline/" + RUN, async (route) => {
+      timelines++;
+      await route.fulfill({ json: envelope({ items: [
+        { at: STAMP, app: "weather", kind: "request", summary: "기상 요청 시작", ref: "r_first" },
+      ] }) });
+    });
+    await login(page, "/admin/ops/logs");
+    const ui = page.locator('[data-slot="ops-log-console"]');
+    await expect(ui.getByRole("heading", { level: 2 })).toHaveText("로그·요청 타임라인");
+    const localRow = ui.locator('[data-slot="ops-log-row"]').filter({ hasText: "로컬 진단" });
+    const requestRow = ui.locator('[data-slot="ops-log-row"]').filter({ hasText: "요청 확인" });
+    await expect(localRow).toBeVisible();
+    expect(Object.fromEntries(seen[0])).toEqual({ source: "all", minutes: "60", page_size: "9" });
+    const narrow = width < 1100;
+    const details = narrow ? ui.getByRole("dialog", { name: "선택 로그 상세" })
+      : ui.getByRole("region", { name: "선택 로그" });
+    if (narrow) await expect(details).toHaveCount(0);
+    await localRow.focus();
+    await localRow.press("Enter");
+    await expect(details.getByText("로그 상세 JSON")).toBeVisible();
+    await expect(details.locator("pre")).not.toContainText("fixture-only");
+    await expect(details.locator("pre")).toContainText("[REDACTED]");
+    expect(timelines).toBe(0);
+    expect(await details.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    if (narrow) {
+      await page.keyboard.press("Escape");
+      await expect(details).toHaveCount(0);
+      await expect(localRow).toBeFocused();
+      await expect.poll(() => page.evaluate(() => Boolean(history.state?.opsLogSheet))).toBe(false);
+    }
+    await requestRow.focus();
+    await requestRow.press("Enter");
+    await expect(details.getByText("기상 요청 시작")).toBeVisible();
+    await expect(details.getByText("선택한 로그", { exact: true })).toBeVisible();
+    await expect(details.getByText(RUN, { exact: true }).first()).toBeVisible();
+    if (narrow) {
+      await page.goBack();
+      await expect(details).toHaveCount(0);
+      await expect(requestRow).toBeFocused();
+      await expect(page).toHaveURL(/\/admin\/ops\/logs$/);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+    await ui.getByRole("button", { name: "다음 페이지" }).click();
+    await expect(ui.getByText("조건에 맞는 기록이 없습니다.")).toBeVisible();
+    expect(seen.at(-1)?.get("cursor")).toBe("next");
+    await ui.getByRole("button", { name: "이전 페이지" }).click();
+    await expect(localRow).toBeVisible();
+    expect(seen.at(-1)?.get("cursor")).toBe("start");
+    await ui.getByLabel("조회 기간").selectOption("15");
+    await expect.poll(() => seen.at(-1)?.get("minutes")).toBe("15");
+    expect(seen.at(-1)?.has("cursor")).toBe(false);
+  });
+}
+
+test("logs 권한 없이 로그와 타임라인을 직접 열어도 조회하지 않는다", async ({ page }) => {
+  const reads: string[] = [];
+  await page.route("**/api/ops/capabilities", (route) => route.fulfill({
+    json: envelope({ capabilities: ["calls", "timeline", "live"], topics: ["log.tail"] }),
+  }));
+  await page.route(/\/api\/ops\/(logs(?:\?.*)?|timeline\/.*|live\/(ticket|events).*)$/, (route) => {
+    reads.push(new URL(route.request().url()).pathname);
+    return route.fulfill({ status: 403 });
+  });
+  await login(page, "/admin/ops/logs");
+  const denied = page.getByText("이 환경에서 제공하지 않는 운영 화면입니다.");
+  await expect(denied).toBeVisible();
+  await page.goto("/admin/ops/timeline/" + RUN);
+  await expect(denied).toBeVisible();
+  expect(reads).toEqual([]);
+});
+
+test.describe("터치로 요청 첫 행 열기", () => {
+  test.use({ hasTouch: true });
+  for (const width of [320, 390]) {
+    test("명시적 열기 전 상세 조회 금지 및 닫기 " + width, async ({ page }) => {
+      await page.setViewportSize({ width, height: 740 });
+      let timelines = 0;
+      await page.route("**/api/ops/capabilities", (route) => route.fulfill({
+        json: envelope({ capabilities: ["logs"], topics: [], actions: [] }),
+      }));
+      await page.route("**/api/ops/logs?*", (route) => route.fulfill({
+        json: envelope({ first_cursor: "first", items: [{
+          at: STAMP, log_id: "r_primary", request_id: RUN, source: "request",
+          app: "weather", level: "INFO", message: "터치 열기 " + "x".repeat(300),
+        }] }),
+      }));
+      await page.route("**/api/ops/timeline/" + RUN, (route) => {
+        timelines++;
+        const response = envelope({ items: [
+          { at: STAMP, kind: "request", app: "weather", ref: "r_primary", summary: "터치 상세" },
+        ] });
+        return route.fulfill({ json: {
+          ...response, meta: { ...response.meta, request_id: NEW_LEDGER },
+        } });
+      });
+      await login(page, "/admin/ops/logs");
+      const row = page.locator('[data-slot="ops-log-row"]').filter({ hasText: "터치 열기" });
+      const dialog = page.getByRole("dialog", { name: "선택 로그 상세" });
+      await expect(row).toBeVisible();
+      await expect(dialog).toHaveCount(0);
+      expect(timelines).toBe(0);
+      await row.tap();
+      await expect(dialog.getByText("터치 상세")).toBeVisible();
+      await expect(dialog.getByText("선택한 로그", { exact: true })).toBeVisible();
+      await expect(dialog.getByText(RUN, { exact: true }).first()).toBeVisible();
+      await expect(dialog).not.toContainText(NEW_LEDGER);
+      expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      await dialog.getByRole("button", { name: "상세 닫기" }).tap();
+      await expect(dialog).toHaveCount(0);
+      await expect(row).toBeVisible();
+      await expect(page).toHaveURL(/\/admin\/ops\/logs$/);
+    });
+  }
 });

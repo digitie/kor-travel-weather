@@ -15,7 +15,8 @@ import { AddressRefresh } from "@/components/address-refresh";
 import { AdminShell } from "@/components/admin-shell";
 import { WeatherDashboard } from "@/components/weather-dashboard";
 import { useWeatherOpsCapabilities } from "@/lib/ops-menu";
-import { WeatherCalls, WeatherLogs, WeatherRequestSearch, WeatherTimeline } from "@/components/weather-ops-explorers";
+import { WeatherLogPanel } from "@/components/weather-log-panel";
+import { WeatherCalls, WeatherRequestSearch, WeatherTimeline } from "@/components/weather-ops-explorers";
 import { useWeatherLive, type WeatherLive } from "@/components/weather-ops-live";
 import { checkOpsAction, opsHref, opsPath, opsQuery, readOps, submitOpsAction } from "@/lib/ops-client";
 import {
@@ -263,7 +264,7 @@ function view(route: string[], props: ViewProps) {
     case "resources": return <Resources />;
     case "calls": return <WeatherCalls enabled={props.enabled} />;
     case "timeline": return <WeatherRequestSearch />;
-    case "logs": return <><WeatherRequestSearch /><WeatherLogs live={props.live} enabled={props.enabled} /></>;
+    case "logs": return <WeatherLogPanel live={props.live} enabled={props.enabled} />;
     default: return <p>운영 화면을 찾을 수 없습니다.</p>;
   }
 }
