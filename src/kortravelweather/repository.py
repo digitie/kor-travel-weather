@@ -1846,8 +1846,13 @@ class WeatherRepository:
             ]
             return {"ready": True, "calculated_at": state["calculated_at"], "items": items}
 
-    def __init__(self, database_url: str, *, export_status_enabled: bool = False) -> None:
+    def __init__(
+        self, database_url: str, *, export_status_enabled: bool = False,
+        application_name: str | None = None,
+        ops_sync_events: bool = False,
+    ) -> None:
         self.orchestrator_run_id: str | None = None
+        self._ops_sync_events = ops_sync_events
         self.export_status_enabled = export_status_enabled
         if not database_url.startswith(("postgresql://", "postgresql+psycopg://")):
             raise ValueError("WeatherRepository는 PostgreSQL DSN만 지원합니다.")
@@ -1871,6 +1876,7 @@ class WeatherRepository:
             connect_args={
                 "connect_timeout": 10,
                 **guc.startup_options(normalized_url, guc.APP_STARTUP_OPTIONS),
+                **({"application_name": application_name} if application_name else {}),
             },
         )
 
@@ -1905,6 +1911,11 @@ class WeatherRepository:
                 start=today - timedelta(days=SCHEMA_PARTITION_PAST_DAYS),
                 end=today + timedelta(days=SCHEMA_PARTITION_FUTURE_DAYS),
             )
+        # 공용 운영 콘솔 원장·저장 표(alembic 0059와 같은 현재 DDL). import는 여기서 — 이 모듈을
+        # 읽는 모든 프로세스가 DDL 상수를 들고 다닐 이유가 없다.
+        from .ops_console import ensure_ops_console_schema
+
+        ensure_ops_console_schema(self.engine)
 
     def _location_model(self, row: WeatherLocationRow) -> WeatherLocation:
         return WeatherLocation(
@@ -6625,6 +6636,22 @@ class WeatherRepository:
                 raise KeyError(run_id)
             if transitioned:
                 self._project_export_terminal(session, row)
+                if self._ops_sync_events:
+                    # Fact batches committed separately. Publish only the terminal sync transition.
+                    from .ops_console import SYNC_CONSOLE_TOPIC
+
+                    session.execute(
+                        text("""SELECT ops_console.emit_event(
+                            :topic, :run_id, 'sync.finished', CAST(:payload AS jsonb), :dedupe
+                        )"""),
+                        {"topic": SYNC_CONSOLE_TOPIC, "run_id": run_id,
+                         "dedupe": f"weather:sync.finished:{run_id}",
+                         "payload": json.dumps({
+                             "sync_run_id": run_id, "run_id": row.orchestrator_run_id,
+                             "provider": row.provider, "dataset_key": row.dataset_key,
+                             "status": row.status, "values_loaded": row.values_loaded,
+                         })},
+                    )
             # Conditional UPDATE is the ownership/CAS boundary. If another
             # worker reconciled this run first, return its terminal row intact.
             finished = self._sync_model(row)

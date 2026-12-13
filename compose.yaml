@@ -5,6 +5,7 @@
 # three were split out of one `dagster dev` process in the first place).
 x-dagster-environment: &dagster-environment
   DAGSTER_HOME: /opt/dagster/home
+  KOR_TRAVEL_WEATHER_OPS_BRIDGE_ENABLED: ${KOR_TRAVEL_WEATHER_OPS_BRIDGE_ENABLED:-false}
   KOR_TRAVEL_WEATHER_ENV: production
   KOR_TRAVEL_WEATHER_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-weather}@db:5432/${POSTGRES_DB:-weather}
   # A separate database, not a schema in ${POSTGRES_DB} -- see
@@ -71,6 +72,7 @@ x-dagster-environment: &dagster-environment
   KOR_TRAVEL_WEATHER_RETENTION_AHEAD_DAYS: ${KOR_TRAVEL_WEATHER_RETENTION_AHEAD_DAYS:-7}
   # ADR-107 상세 상태 writer. 비우면 writer schedule이 run을 만들지 않는다
   # (docs/runbooks/detail-state-valkey.md).
+  KOR_TRAVEL_WEATHER_OPS_TELEMETRY_ACTIVE: ${KOR_TRAVEL_WEATHER_OPS_TELEMETRY_ACTIVE:-false}
   KOR_TRAVEL_WEATHER_VALKEY_URL: ${KOR_TRAVEL_WEATHER_VALKEY_URL:-}
   KOR_TRAVEL_WEATHER_VALKEY_PASSWORD: ${KOR_TRAVEL_WEATHER_VALKEY_PASSWORD:-}
 
@@ -125,6 +127,8 @@ services:
       KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY: ${KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY:-}
       # ADR-107 상세 읽기 token과 Valkey. 비우면 /v1/service/weather/*는 404, 상세는 DB에서 읽는다.
       KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN: ${KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN:-}
+      KOR_TRAVEL_WEATHER_OPS_TELEMETRY_ACTIVE: ${KOR_TRAVEL_WEATHER_OPS_TELEMETRY_ACTIVE:-false}
+      KOR_TRAVEL_WEATHER_OPS_REQUEST_ID_PEER_CIDRS: ${KOR_TRAVEL_WEATHER_OPS_REQUEST_ID_PEER_CIDRS:-}
       KOR_TRAVEL_WEATHER_VALKEY_URL: ${KOR_TRAVEL_WEATHER_VALKEY_URL:-}
       KOR_TRAVEL_WEATHER_VALKEY_PASSWORD: ${KOR_TRAVEL_WEATHER_VALKEY_PASSWORD:-}
       KOR_TRAVEL_WEATHER_CORS_ORIGINS: '${KOR_TRAVEL_WEATHER_CORS_ORIGINS:-["https://weather.digitie.mywire.org","http://127.0.0.1:14105"]}'
@@ -160,13 +164,37 @@ services:
       # 진행 상태는 GET /ready가 보인다. 코드 기본값도 production에서 켜짐이지만 명시해 둔다.
       # 끄려면 .env에 false를 둔다.
       KOR_TRAVEL_WEATHER_API_PREWARM_ENABLED: ${KOR_TRAVEL_WEATHER_API_PREWARM_ENABLED:-true}
+      KOR_TRAVEL_WEATHER_OPS_BRIDGE_ENABLED: ${KOR_TRAVEL_WEATHER_OPS_BRIDGE_ENABLED:-false}
+      KOR_TRAVEL_WEATHER_OPS_DAGSTER_ORIGIN: ${KOR_TRAVEL_WEATHER_OPS_DAGSTER_ORIGIN:-http://dagster-webserver:14102}
+      KOR_TRAVEL_WEATHER_OPS_TELEGRAM_ENABLED: ${KOR_TRAVEL_WEATHER_OPS_TELEGRAM_ENABLED:-false}
+      KT_OPS_TELEGRAM_BOT_TOKEN: ${KT_OPS_TELEGRAM_BOT_TOKEN:-}
+      KT_OPS_TELEGRAM_CHAT_ID: ${KT_OPS_TELEGRAM_CHAT_ID:-}
+      KT_OPS_APP: ${KT_OPS_APP:-weather}
+      KT_OPS_LIVE_ALLOWED_ORIGINS: ${KT_OPS_LIVE_ALLOWED_ORIGINS:-}
+      KT_OPS_LIVE_TICKET_SECRET: ${KT_OPS_LIVE_TICKET_SECRET:-}
     volumes:
       - type: volume
         source: weather-export-artifacts
         target: /var/lib/kor-travel-weather
     ports:
       - "127.0.0.1:14101:14101"
-    command: ["uvicorn", "kortravelweather_api.app:app", "--host", "0.0.0.0", "--port", "14101"]
+    command:
+      - uvicorn
+      - kortravelweather_api.app:app
+      - --host
+      - 0.0.0.0
+      - --ws
+      - websockets
+      - --ws-ping-interval
+      - "20"
+      - --ws-ping-timeout
+      - "20"
+      - --ws-max-size
+      - "16384"
+      - --ws-per-message-deflate
+      - "false"
+      - --port
+      - "14101"
     working_dir: /app
     healthcheck:
       # 점검마다 Python을 띄우지 않는다(H1) — 이미지의 curl을 셸 없이 부른다. strict 2xx(`--max-redirs 0`이면
@@ -478,6 +506,10 @@ services:
     environment:
       WEATHER_API_INTERNAL_URL: http://api:14101
       DAGSTER_UI_INTERNAL_URL: http://dagster-webserver:14102
+      WEATHER_OPS_PUBLIC_API_ORIGIN: ${WEATHER_OPS_PUBLIC_API_ORIGIN:-}
+      KT_OPS_APP: ${KT_OPS_APP:-weather}
+      KT_OPS_LIVE_ALLOWED_ORIGINS: ${KT_OPS_LIVE_ALLOWED_ORIGINS:-}
+      KT_OPS_LIVE_TICKET_SECRET: ${KT_OPS_LIVE_TICKET_SECRET:-}
       NEXT_PUBLIC_DAGSTER_URL: ${NEXT_PUBLIC_DAGSTER_URL:-https://weather-dagster.digitie.mywire.org}
       # The VWorld browser key is public and is embedded at Next build time.
       NEXT_PUBLIC_VWORLD_API_KEY: ${NEXT_PUBLIC_VWORLD_API_KEY:-}

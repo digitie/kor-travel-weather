@@ -24,6 +24,7 @@ from khoa import BeachIndexPlace, KhoaClient
 
 from kortravelweather.export_artifacts import ExportArtifactError
 from kortravelweather.models import KST, ForecastStyle, WeatherLocation, WeatherValue
+from kortravelweather.ops_calllog import provider_client
 from kortravelweather.providers.base import (
     jsonable,
     make_source_record,
@@ -220,7 +221,11 @@ async def _fetch_beach_index(
     # client, it is not a deadline on this coroutine (see krforest.py for the
     # same rationale, where ruff's ASYNC109 first flagged it).
     collected: list[BeachIndexPlace] = []
-    async with KhoaClient(
+    async with provider_client(
+        KhoaClient,
+        "python-khoa-api",
+        follow_redirects=True,
+        user_agent="python-khoa-api/0.1 (+https://www.khoa.go.kr/oceandata/openapi/odmi)",
         service_key=api_key,
         timeout=client_timeout or 10.0,
         retries=retries,

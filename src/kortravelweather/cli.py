@@ -51,13 +51,32 @@ def _init_db() -> int:
     return 0
 
 
+def _ops_console_reset() -> int:
+    """DB 복원 뒤 운영 콘솔 원장 ``ledger_id``를 새로 뽑고 singleton·ACL을 다시 건다."""
+    from .ops_console import reset_ops_console_after_restore
+
+    engine = repository_from_settings().engine
+    try:
+        reset = reset_ops_console_after_restore(engine)
+    finally:
+        engine.dispose()
+    print(json.dumps({"ops_console_reset": reset}))
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ktwctl")
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("init-db", help="schema를 생성하고 env target을 등록")
+    subparsers.add_parser(
+        "ops-console-reset",
+        help="DB 복원 뒤 운영 콘솔 원장 ledger_id 재발급(구독자가 스냅샷부터 다시 읽는다)",
+    )
     args = parser.parse_args(argv)
     if args.command == "init-db":
         return _init_db()
+    if args.command == "ops-console-reset":
+        return _ops_console_reset()
     parser.error(f"알 수 없는 명령: {args.command}")
     return 2
 

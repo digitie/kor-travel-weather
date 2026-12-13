@@ -63,7 +63,7 @@ def request_id(request: Request) -> str:
     value = getattr(request.state, "request_id", None)
     if isinstance(value, str) and value:
         return value
-    value = request.headers.get("x-request-id") or str(uuid4())
+    value = str(uuid4())
     request.state.request_id = value
     return value
 

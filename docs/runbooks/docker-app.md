@@ -56,13 +56,13 @@
    http://127.0.0.1:14101/metrics`와 `curl http://127.0.0.1:14104/-/ready`로 scrape를
    확인하고 public gateway에는 14104를 연결하지 않는다.
 
-현재 migration head는 `0008_admin_login_rate_limits`다. 장시간 KMA 실행은 그룹마다
+현재 migration head는 `0060_ops_console_bridge`다. 장시간 KMA 실행은 그룹마다
 heartbeat를 갱신하므로, 180분 동안 heartbeat가 없는 running row만 자동으로 failed
 회수된다.
 
 Next.js admin은 내부 네트워크에서만 노출한다. Dagster 14102는
-`dagster-gateway` Basic Auth 뒤에 있으며, web의 server-side GraphQL proxy만
-내부 `dagster-webserver:14102`에 직접 접근한다. Web UI 자체는 kor-travel-geo와 같이
+`dagster-gateway` Basic Auth 뒤에 있으며, web의 server-side GraphQL proxy와
+활성화한 API Dagster 브리지가 내부 `dagster-webserver:14102`에 직접 접근한다. Web UI 자체는 kor-travel-geo와 같이
 로그인 form에서 발급한 signed session만 사용하고 Basic Auth를 허용하지 않는다.
 n150 reverse proxy에서 외부 접근을 허용할 때는 조직 SSO 또는 TLS로 보호된
 세션 로그인 경계를 사용한다. `WEATHER_API_INTERNAL_URL`과 `WEATHER_ADMIN_TOKEN`은
@@ -101,3 +101,71 @@ immutable facts를 삭제하거나 부분 publish하지 않는다. MVP는 durabl
   전에는 7 유지.
   `KOR_TRAVEL_WEATHER_RETENTION_DAYS`는 운영 7(2026-10-13 결정, `deploy/n150.md`)을 odroid root
   `.env`에도 명시한다.
+
+## 운영 콘솔 실시간 채널 (PR③)
+
+- 원장 migration `0059_ops_console_ledger`와 telemetry(PR②)를 먼저 배포한다. 이 단계는
+  Weather API만 재생성한다. 브라우저는 Weather 공개 **API** origin의
+  `wss://<weather-api-origin>/v1/ops/live`에 직접 연결한다. Next와 Dagster gateway를 경유하지
+  않는다.
+- Manager의 `ktdctl ops-console env weather` 결과에서 `KT_OPS_APP=weather`와
+  `KT_OPS_LIVE_ALLOWED_ORIGINS`(관리 UI origin의 쉼표 구분 목록)를 API 서비스에 주입한다.
+  `log.tail` 생산에는 PR②의 `KOR_TRAVEL_WEATHER_OPS_TELEMETRY_ACTIVE=true`가 필요하다.
+  allowlist에는 API origin이나 wildcard를 넣지 않는다. `KT_OPS_LIVE_TICKET_SECRET`은 배포
+  secret에서 32바이트 이상의 전용 값을 주입한다. API admin token, 세션 키와 공유하지 않는다. 키나 origin이 비어 있으면 capabilities에서 live가 빠지고,
+  polling은 404, WebSocket은 연결 수락 전에 403이다.
+- Manager 운영 Compose의 Weather API command가 Uvicorn을 직접 시작하므로 standalone Compose와
+  같은 옵션을 추가한다.
+  `--ws websockets --ws-ping-interval 20 --ws-ping-timeout 20 --ws-max-size 16384 --ws-per-message-deflate false`.
+  OPNsense HAProxy의 **Weather API** backend는 WebSocket HTTP/1.1 upgrade를 허용하고
+  `timeout tunnel`을 60초 이상으로 둔다. `Origin`과 `Sec-WebSocket-Protocol`을 upstream에
+  전달하고 protocol 요청 헤더는 access log에 저장하지 않는다.
+- 확인은 서버 측 admin token으로 `GET /v1/ops/capabilities`를 호출하여 `live`와
+  `log.tail`을 확인한다. disposable 환경에서는 Common ticket 발급기로 만든 30초 ticket을
+  `Sec-WebSocket-Protocol`의 두 번째 값으로 전달하여 HTTP 101, 선택된 `kt-ops-live.v1`,
+  첫 `hello`의 `ledger_id`를 확인한다. ticket을 URL에 넣지 않는다. Next의 세션 기반 발급
+  endpoint는 PR⑥이 연결한다. PR③의 Weather API는 검증을 담당한다.
+- 되돌리기는 이전 Weather API 이미지/command로 재생성한다. live만 끌 때는 allowlist를 비운다.
+
+## 운영 콘솔 Dagster 브리지 (PR④)
+
+- `0059_ops_console_ledger`에서 `0060_ops_console_bridge`로 migration 한다. `alembic heads`는
+  head 하나를 반환해야 한다. API를 켜기 전에 API와 Dagster code-server가 같은 Weather DB를
+  가리키고 새 표 4개(run 요약, 실패 서명·발생, 경보 전달)를 읽을 수 있는지 확인한다.
+- Manager API 환경에 `KOR_TRAVEL_WEATHER_OPS_DAGSTER_ORIGIN`으로 공용 내부 Dagster 웹서버
+  origin을 넣는다. Manager의 web 서비스가 사용하는 내부 origin과 같다. standalone Compose는
+  `http://dagster-webserver:14102`를 사용한다. 브라우저 공개 gateway 주소는 사용하지 않는다.
+  브리지의 PostgreSQL DSN은 세션 advisory lock을 유지하는 직접 연결이어야 한다.
+- `KOR_TRAVEL_WEATHER_OPS_BRIDGE_ENABLED=true`는 API와 Dagster code-server에 주입한다.
+  API의 한 leader가 Weather 저장소의 run·step과 실패 서명을 기록하고, code-server는 기존
+  retention job의 별도 예산에서 완료 기록을 정리한다. WebSocket에는 `dagster.run`,
+  `dagster.step`, `failure.signature`가 추가된다. 실패 원문과 exception stack은 저장하지 않는다.
+- Telegram은 기본 꺼짐이다. 실제 경보를 승인한 뒤에만 API에
+  `KOR_TRAVEL_WEATHER_OPS_TELEGRAM_ENABLED=true`와 Manager의
+  `KT_OPS_TELEGRAM_BOT_TOKEN`·`KT_OPS_TELEGRAM_CHAT_ID`를 주입한다. 전송 승인 전에는
+  이 옵션을 켜지 않는다. 경보는 run 종료 transaction이 commit된 뒤에만 전달된다.
+- 브리지·경보를 중단하려면 먼저 API와 code-server의 해당 옵션을 끄고 재생성한다. 새 표까지
+  제거해야 한다면 `alembic downgrade 0059_ops_console_ledger`를 실행한다. 이 downgrade는
+  0060의 run 요약·실패·전달 기록을 삭제한다.
+
+## 운영 콘솔 REST와 동작 (PR⑤)
+
+- PR①~④ 및 `0060_ops_console_bridge` 적용 후 API와 Dagster code-server/worker 이미지를
+  함께 갱신한다. 새 migration은 없다. Common Python은 `0.1.0.dev8`을 유지한다.
+- 기존 서버 측 관리자 token(`KOR_TRAVEL_WEATHER_ADMIN_TOKEN`)과 내부
+  `KOR_TRAVEL_WEATHER_OPS_DAGSTER_ORIGIN`을 사용한다. Run 제출은 기존 native
+  `launchIdempotentRun`을 제공하는 Dagster webserver가 필요하다. 새 REST cursor와 요청 지문은
+  관리자 token에서 각각 파생하므로 token을 교체하기 전 진행 중인 동작을 정리한다.
+- 서버 측 token으로 `GET /v1/ops/capabilities`, `/v1/ops/dagster/catalog`,
+  `/v1/ops/datasets`를 확인한다. 카탈로그는 Weather 코드 위치·저장소만 포함한다. 조회 원천이
+  응답하지 않으면 envelope의 `meta.sources`를 확인한다. Freshness는 반영 행 수가 있는
+  완료 기록을 근거로 삼고 부분 수집과 건너뜀을 표시한다.
+- 상태 변경은 `POST /v1/ops/actions`에 UUID `Idempotency-Key`를 보낸다. 같은 사용자 동작은
+  같은 키를 재사용한다. `unknown`은 상태 조회 후 recover로 확인한다. Dagster에서 결과를
+  확인할 수 없는 취소·스케줄/센서 동작은 자동으로 재전송하지 않는다. 확인 사유는 감사에
+  가려서 저장한다.
+- 수집 건별 종료 topic `x.weather.sync`는 기존 브리지 옵션을 켠 code-server/worker에서
+  사용한다. 상태 transition마다 한 건이며 fact COPY·partition·보존 경로에는 연결하지 않는다.
+  WS에서 받으려면 API의 브리지와 실시간 채널도 켜야 한다.
+- 기존 Next Dagster 경로에서 공용 REST로 전환하는 작업은 PR⑥에서 한다. 이 단계의 확인은
+  격리 환경에서 수행한다. 되돌릴 때는 이전 API와 code-server/worker 이미지로 재생성한다.

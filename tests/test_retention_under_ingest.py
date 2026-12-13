@@ -59,6 +59,7 @@ def repository(monkeypatch: pytest.MonkeyPatch):
     get_settings.cache_clear()
     repo = WeatherRepository(TEST_DATABASE_URL)
     with repo.engine.begin() as connection:
+        connection.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
         connection.exec_driver_sql("DROP SCHEMA public CASCADE")
         connection.exec_driver_sql("CREATE SCHEMA public")
     command.upgrade(Config("alembic.ini"), "head")

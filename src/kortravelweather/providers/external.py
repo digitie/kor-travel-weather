@@ -204,7 +204,7 @@ class HttpWeatherProvider:
         if max_payload_bytes <= 0:
             raise ValueError("provider max_payload_bytes는 양수여야 합니다.")
         self.api_key = api_key.strip() if api_key and api_key.strip() else None
-        self.transport = transport or httpx_transport()
+        self.transport = transport or httpx_transport(self.provider_key)
         self.base_url = (base_url or self.default_base_url).rstrip("/")
         self.timeout = timeout
         self.retries = retries

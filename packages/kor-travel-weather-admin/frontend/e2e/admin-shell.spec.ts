@@ -9,7 +9,7 @@ const ADMIN_PAGES = [
   ["/locations", "위치 카탈로그"],
   ["/datasets", "데이터셋"],
   ["/sync-runs", "수집 실행"],
-  ["/admin/dagster", "Dagster 운영"],
+  ["/admin/ops/dagster", "Dagster 운영"],
   ["/settings/providers", "제공처 API 키"],
   ["/api-test", "API 테스트"],
 ] as const;

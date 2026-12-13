@@ -108,7 +108,8 @@ def test_production_health_intervals_tripled_without_probe_budget_changes() -> N
         assert (check["interval"], check["timeout"], check["retries"],
                 check.get("start_period")) == (interval, timeout, retries, start)
     assert compose["api"]["healthcheck"]["test"] == HTTP
-    assert compose["api"]["command"][-2:] == ["--port", "14101"]
+    api_command = compose["api"]["command"]
+    assert api_command[api_command.index("--port") + 1] == "14101"
     assert compose["dagster-daemon"]["healthcheck"]["test"] == [
         "CMD", "dagster-daemon", "liveness-check",
     ]

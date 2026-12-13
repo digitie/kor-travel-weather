@@ -129,3 +129,25 @@ Codex의 `apply-when-ready.sh`·`rollout.py`(와 `codex-*` systemd unit)는 **�
 - **schedule을 멈추지 않고 location reload만**: 이미지가 바뀌는 배포는 컨테이너 교체라 reload로 대신할 수 없다. 이미지가 같고
   정의만 바뀌는 경우는 이 저장소 배포 경로에 없다.
 - **긴 run 취소**: 2시간 단기예보 sweep을 버리고 다시 돌리면 CPU를 두 번 쓴다. 기다리는 동안 특보가 돌면 기다리는 비용이 없다.
+
+
+## 운영 관측(원장 migration 0059 이후)
+
+Odroid Weather는 `/opt/kor-travel-odroid/compose.yml`을 사용한다. 관측을 켜는 배포에서
+호스트 Compose의 `kor-travel-weather-api`와 `kor-travel-weather-dagster-code-server`의
+`environment`에 아래 매핑을 넣는다. 프로젝트 `.env`에만 추가하면 컨테이너에는 전달되지 않는다.
+
+```yaml
+KOR_TRAVEL_WEATHER_OPS_TELEMETRY_ACTIVE: ${KOR_TRAVEL_WEATHER_OPS_TELEMETRY_ACTIVE:-false}
+```
+
+신뢰할 BFF의 IP 대역을 확인한 경우 API에만 아래 매핑을 추가한다. 공개 게이트웨이의 공용
+대역 전체를 신뢰하지 않는다. 주소가 확인되기 전까지 빈 값을 사용한다.
+
+```yaml
+KOR_TRAVEL_WEATHER_OPS_REQUEST_ID_PEER_CIDRS: ${KOR_TRAVEL_WEATHER_OPS_REQUEST_ID_PEER_CIDRS:-}
+```
+
+migration 0059와 `ktdctl ops-monitor verify`를 확인한 뒤 호스트 프로젝트 `.env`에서
+관측을 켜고 위 두 서비스만 교체한다. 배포 후 API 500 응답의 `X-Request-ID`가 운영 로그에
+남는지 확인한다. 환경을 검증할 때는 두 키만 조회한다.

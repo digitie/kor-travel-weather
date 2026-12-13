@@ -2,13 +2,26 @@
 
 from __future__ import annotations
 
-from typing import Any
+from contextlib import contextmanager
+from importlib.metadata import PackageNotFoundError, version
+from typing import TYPE_CHECKING, Any
 
-from dagster import ConfigurableResource
+from dagster import (
+    ConfigurableResource,
+    DagsterInvariantViolationError,
+    InitResourceContext,
+    OpExecutionContext,
+)
+from kortravelcommon.ops.context import bind_call_context, run_id_var
+from kortravelcommon.ops.request_id import is_valid_request_id
 
+from kortravelweather.ops_calllog import collection_call_log, provider_client
 from kortravelweather.providers import create_configured_provider
 from kortravelweather.repository import WeatherRepository
 from kortravelweather.settings import WeatherSettings
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
 
 
 class KmaClientResource(ConfigurableResource):
@@ -34,8 +47,10 @@ class KmaClientResource(ConfigurableResource):
         key = database_key or configured_key or ""
         if not key:
             raise RuntimeError("KOR_TRAVEL_WEATHER_DATA_GO_KR_SERVICE_KEY가 필요합니다.")
-        return KmaClient(
+        return provider_client(
+            KmaClient, "python-kma-api",
             key,
+            follow_redirects=True,
             timeout=runtime.provider_http_timeout_seconds,
             retries=runtime.provider_retries,
             max_rps=runtime.kma_max_rps,
@@ -62,8 +77,10 @@ class KmaClientResource(ConfigurableResource):
         key = database_key or configured_key or ""
         if not key:
             raise RuntimeError("KOR_TRAVEL_WEATHER_DATA_GO_KR_SERVICE_KEY가 필요합니다.")
-        return DataGoKrClient(
+        return provider_client(
+            DataGoKrClient, "python-kma-api",
             key,
+            follow_redirects=True,
             timeout=runtime.provider_http_timeout_seconds,
             retries=runtime.provider_retries,
             max_rps=runtime.kma_max_rps,
@@ -71,18 +88,53 @@ class KmaClientResource(ConfigurableResource):
         )
 
 
+def _current_step_key() -> str | None:
+    try:
+        return OpExecutionContext.get().get_step_execution_context().step.key
+    except DagsterInvariantViolationError:
+        return None
+
+
 class WeatherRepositoryResource(ConfigurableResource):
     database_url: str = ""
 
-    def create_repository(self) -> WeatherRepository:
-        settings = (
+    @contextmanager
+    def yield_for_execution(
+        self, context: InitResourceContext
+    ) -> Generator[WeatherRepositoryResource, None, None]:
+        settings = self._settings()
+        run = context.run
+        if run is None:
+            yield self
+            return
+        tagged_request = run.tags.get("kortravel/request_id")
+        request_id = tagged_request if is_valid_request_id(tagged_request) else None
+        if settings.ops_telemetry_active:
+            with collection_call_log(
+                settings.database_url, run_id=run.run_id, request_id=request_id,
+                resolve_step=_current_step_key,
+            ):
+                yield self
+        else:
+            with bind_call_context(run_id=run.run_id, request_id=request_id):
+                yield self
+
+    def _settings(self) -> WeatherSettings:
+        return (
             WeatherSettings(database_url=self.database_url)
             if self.database_url
             else WeatherSettings()
         )
+
+    def create_repository(self) -> WeatherRepository:
+        settings = self._settings()
+        run_id = run_id_var.get()
         repository = WeatherRepository(
             settings.database_url, export_status_enabled=settings.service_exports_enabled,
+            application_name=f"dagster-run:{run_id[:8]}" if run_id else None,
+            ops_sync_events=settings.ops_bridge_enabled,
         )
+        repository.orchestrator_run_id = run_id
         if not settings.is_production:
             try:
                 repository.create_schema()
@@ -115,7 +167,8 @@ class AirKoreaResource(ConfigurableResource):
         key = database_key or runtime.provider_api_key("python-airkorea-api") or ""
         if not key:
             raise RuntimeError("KOR_TRAVEL_WEATHER_AIRKOREA_API_KEY가 필요합니다.")
-        return AirKoreaClient(
+        return provider_client(
+            AirKoreaClient, "python-airkorea-api",
             service_key=key,
             timeout=runtime.provider_http_timeout_seconds,
             # The shared provider_retries knob is tuned for a per-location
@@ -181,7 +234,15 @@ class KrexResource(ConfigurableResource):
         from krex import KrexClient
 
         runtime = settings or WeatherSettings()
-        return KrexClient(
+        try:
+            user_agent = f"python-krex-api/{version('python-krex-api')}"
+        except PackageNotFoundError:
+            user_agent = "python-krex-api"
+        return provider_client(
+            KrexClient,
+            "python-krex-api",
+            follow_redirects=True,
+            user_agent=user_agent,
             ex_api_key=_provider_key(
                 "python-krex-api", settings=runtime, repository=repository
             ),

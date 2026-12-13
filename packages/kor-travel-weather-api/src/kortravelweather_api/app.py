@@ -5,9 +5,8 @@ from __future__ import annotations
 import hmac
 import logging
 from collections.abc import AsyncIterator, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from time import perf_counter
-from uuid import uuid4
 
 from anyio import CapacityLimiter, to_thread
 from fastapi import FastAPI, HTTPException, Request
@@ -15,10 +14,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse, Response
+from kortravelcommon.ops.context import bind_call_context
+from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.concurrency import run_in_threadpool
-from starlette.datastructures import Headers, MutableHeaders
+from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from kortravelweather.detail_store import DetailStateStore, DetailStoreError
@@ -47,6 +48,11 @@ from kortravelweather.sync_freshness import scheduled_datasets
 from . import __version__
 from .auth import SERVICE_READ_TOKEN_HEADER
 from .db_errors import driver_error_name, is_connection_loss, sqlstate
+from .ops_actions import ACTION_SPECS
+from .ops_bridge import ops_bridge_lifespan
+from .ops_live import OPS_PREFIX, OpsHttpError, install_ops_live, ops_problem
+from .ops_rest import CAPABILITIES, install_ops_rest
+from .ops_telemetry import WeatherApiOps
 from .prewarm import ApiPrewarm, PrewarmState, ReadinessOut, RequestActivity, stop_prewarm
 from .read_limits import (
     PublicReadBusy,
@@ -96,18 +102,18 @@ class RequestContextMiddleware:
         app: ASGIApp,
         public_read_timeout_seconds: float = 15,
         activity: RequestActivity | None = None,
+        ops: WeatherApiOps | None = None,
     ) -> None:
         self.app = app
         self.public_read_timeout_seconds = public_read_timeout_seconds
         # 시작 warmup이 사용자 요청과 겹치면 물러나도록 ``/v1/*`` 처리 중 수를 센다.
         self.activity = activity
+        self.ops = ops
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        request_id = Headers(scope=scope).get("x-request-id") or str(uuid4())
-        scope.setdefault("state", {})["request_id"] = request_id
         started = perf_counter()
         method = scope["method"]
         status_code = 500
@@ -118,7 +124,6 @@ class RequestContextMiddleware:
             if message["type"] == "http.response.start":
                 status_code = message["status"]
                 headers = MutableHeaders(scope=message)
-                headers["x-request-id"] = request_id
                 headers["x-duration-ms"] = str(max(0, int((perf_counter() - started) * 1000)))
             await send(message)
 
@@ -130,11 +135,15 @@ class RequestContextMiddleware:
         if counted is not None:
             counted.active += 1
         try:
-            if public:
-                with public_read_deadline(self.public_read_timeout_seconds), read_trace(trace):
+            with self.ops.bind_calls() if self.ops is not None else nullcontext():
+                if public:
+                    with public_read_deadline(self.public_read_timeout_seconds), read_trace(trace):
+                        await self.app(scope, receive, send_with_context)
+                else:
                     await self.app(scope, receive, send_with_context)
-            else:
-                await self.app(scope, receive, send_with_context)
+        except Exception:
+            scope.setdefault("state", {}).setdefault("ops_error_code", "INTERNAL_ERROR")
+            raise
         finally:
             if counted is not None:
                 counted.active -= 1
@@ -163,6 +172,7 @@ def _problem(
     *,
     errors: list[dict[str, object]] | None = None,
 ) -> JSONResponse:
+    request.state.ops_error_code = code
     body = Problem(
         title=title,
         status=status,
@@ -210,6 +220,20 @@ def create_app(
         runtime_repository, WeatherRepository
     )
 
+    ops = WeatherApiOps(
+        runtime_settings,
+        persist=(
+            runtime_settings.ops_telemetry_active
+            and isinstance(runtime_repository, WeatherRepository)
+        ),
+    )
+
+    bridge_enabled = runtime_settings.ops_bridge_enabled and isinstance(
+        runtime_repository, WeatherRepository
+    )
+    if bridge_enabled and not runtime_settings.ops_dagster_origin:
+        raise ValueError("KOR_TRAVEL_WEATHER_OPS_DAGSTER_ORIGIN is required for the bridge")
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # 포트 열기를 막지 않는다. warmup은 별도 task로 돌고 /ready가 그 상태를 보인다.
@@ -223,7 +247,13 @@ def create_app(
                 auth_limiter=app.state.auth_limiter,
             ).start()
         try:
-            yield
+            async with (
+                ops.lifespan(),
+                live.lifespan(),
+                rest.lifespan(),
+                ops_bridge_lifespan(runtime_settings, enabled=bridge_enabled),
+            ):
+                yield
         finally:
             if task is not None:
                 await stop_prewarm(task)
@@ -276,12 +306,38 @@ def create_app(
         RequestContextMiddleware,
         public_read_timeout_seconds=runtime_settings.public_read_timeout_seconds,
         activity=request_activity,
+        ops=ops,
     )
+
+    ops.install(api)
+    live = install_ops_live(
+        api, runtime_settings, rest_capabilities=CAPABILITIES, actions=tuple(ACTION_SPECS),
+    )
+
+    @api.exception_handler(Exception)
+    async def unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+        rid = request_id(request)
+        with bind_call_context(request_id=rid):
+            logger.error("weather HTTP error request_id=%s type=%s", rid, type(exc).__name__)
+        response = _problem(
+            request, 500, "요청 처리 실패", "잠시 후 다시 요청하세요.", "INTERNAL_ERROR"
+        )
+        response.headers["x-request-id"] = rid
+        return response
+
+    @api.exception_handler(DagsterUnavailable)
+    async def dagster_unavailable(request: Request, _exc: DagsterUnavailable) -> JSONResponse:
+        return ops_problem(
+            request, OpsHttpError(503, "DAGSTER_UNAVAILABLE", "Dagster unavailable"),
+        )
 
     @api.exception_handler(PublicReadTimeout)
     @api.exception_handler(PublicReadBusy)
     @api.exception_handler(SQLAlchemyError)
     async def public_read_error(request: Request, exc: Exception) -> JSONResponse:
+        if request.url.path.startswith(f"{OPS_PREFIX}/") and isinstance(exc, SQLAlchemyError):
+            logger.warning("weather ops database unavailable type=%s", type(exc).__name__)
+            return ops_problem(request, OpsHttpError(503, "UNAVAILABLE", "Service Unavailable"))
         if not request.url.path.startswith("/v1/weather/"):
             raise exc
         if isinstance(exc, PublicReadBusy):
@@ -326,6 +382,12 @@ def create_app(
 
     @api.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        if request.url.path.startswith(f"{OPS_PREFIX}/"):
+            action = request.url.path.startswith(f"{OPS_PREFIX}/actions")
+            return ops_problem(request, OpsHttpError(
+                422, "VALIDATION_ERROR", "Request validation failed",
+                result="rejected" if action else None,
+            ))
         return _problem(
             request,
             422,
@@ -468,6 +530,7 @@ def create_app(
     api.include_router(service_export_router)
     api.include_router(service_weather_router)
     api.include_router(alert_event_router)
+    rest = install_ops_rest(api, runtime_settings)
 
     def custom_openapi() -> dict[str, object]:
         if api.openapi_schema:
@@ -516,6 +579,31 @@ def create_app(
                 if not isinstance(operation, dict):
                     continue
                 responses = operation.setdefault("responses", {})
+                if path.startswith(f"{OPS_PREFIX}/"):
+                    operation["security"] = [{"AdminToken": []}]
+                    descriptions = {"403": "Admin authentication required"}
+                    if path != f"{OPS_PREFIX}/capabilities":
+                        descriptions |= {
+                            "404": "Requested resource unavailable or not found",
+                            "422": "Invalid request",
+                            "503": "Operations source unavailable",
+                        }
+                    if path.startswith(f"{OPS_PREFIX}/actions"):
+                        descriptions["409"] = "Action blocked or idempotency conflict"
+                    if path == f"{OPS_PREFIX}/live/events":
+                        descriptions |= {
+                            "404": "Live transport is disabled",
+                            "422": "Invalid subscription request",
+                            "503": "Live ledger unavailable",
+                        }
+                    for code, description in descriptions.items():
+                        responses[code] = {
+                            "description": description,
+                            "content": {"application/problem+json": {
+                                "schema": {"$ref": "#/components/schemas/OpsProblem"},
+                            }},
+                        }
+                    continue
                 responses["422"] = problem_response("Request validation failed")
                 detail_read = path.startswith("/v1/service/weather/")
                 if detail_read:

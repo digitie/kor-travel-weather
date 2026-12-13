@@ -104,3 +104,76 @@ Dagster 도메인도 같은 gateway Basic Auth로 보호하며, web의 `/admin/d
 기존 볼륨을 복구한 경우에는 `docker compose -f compose.yaml run --rm migrate`를
 실행해 상태를 확인한다. `db` 볼륨은 `weather-postgres`에 유지되며,
 삭제/초기화는 운영 백업 확인 후에만 수행한다.
+
+## PostgreSQL 논리 백업 복구와 운영 콘솔 원장
+
+Manager는 실제 복원을 각 앱에 위임한다
+([Manager 백업·복원 정책](https://github.com/digitie/kor-travel-docker-manager/blob/2679386/docs/docker-management.md#L1930-L1933)).
+공용 PostgreSQL의 복원 대상 준비·소유권 매핑은
+[Manager 공용 PostgreSQL 복원 절차](https://github.com/digitie/kor-travel-docker-manager/blob/main/docs/shared-postgres-onboarding.md#7-cutover-절차)를
+따른다. Manager 소유의 모니터링 스키마를 별도로 복원하는 경우에는
+[Manager 운영 콘솔 선행 작업 §3.5](https://github.com/digitie/kor-travel-docker-manager/blob/main/docs/ops-console-prerequisites.md#35-백업복원과의-관계)를
+따른다.
+
+### Weather 소유 역할로 원자적으로 복원
+
+API와 Dagster 쓰기를 멈춘 상태에서 **새 빈 DB**를 준비한다. 아래에서 `weather_restore_owner`
+libpq 서비스는 새 DB와 Weather migration 소유 역할(`kor_travel_weather_app`)을 가리킨다.
+`WEATHER_DUMP`에는 복원할 PostgreSQL archive 파일 경로를 지정한다.
+
+PostgreSQL 18 클라이언트로 Manager의 두 스키마와 `pg_stat_statements`를 복원 목록에서 제외한다.
+`--exclude-schema`만으로는 TOC의 스키마 정의·메타데이터와 확장 선언이 남을 수 있다.
+필터가 실패하거나 restore 오류가 발생하면 쓰기를 재개하지 않는다.
+
+```bash
+set -euo pipefail
+weather_restore_toc=$(mktemp)
+trap 'rm -f "$weather_restore_toc"' EXIT
+
+pg_restore --list --exclude-schema=ops_monitor --exclude-schema=ops_monitor_ext "$WEATHER_DUMP" |
+  awk '
+    function manager_schema(name) { return name == "ops_monitor" || name == "ops_monitor_ext" }
+    $4 == "SCHEMA" && $5 == "-" && manager_schema($6) { next }
+    $4 == "EXTENSION" && $5 == "-" && $6 == "pg_stat_statements" { next }
+    ($4 == "COMMENT" || $4 == "ACL") && $5 == "-" &&
+      (($6 == "SCHEMA" && manager_schema($7)) ||
+        ($6 == "EXTENSION" && $7 == "pg_stat_statements")) { next }
+    $4 == "SECURITY" && $5 == "LABEL" && $6 == "-" &&
+      (($7 == "SCHEMA" && manager_schema($8)) ||
+        ($7 == "EXTENSION" && $8 == "pg_stat_statements")) { next }
+    { print }
+  ' > "$weather_restore_toc"
+
+pg_restore --single-transaction --exit-on-error --no-owner --no-privileges \
+  --exclude-schema=ops_monitor --exclude-schema=ops_monitor_ext \
+  --use-list="$weather_restore_toc" --dbname='service=weather_restore_owner' "$WEATHER_DUMP"
+```
+
+### 원장 초기화와 모니터 복구
+
+1. 앱의 `KOR_TRAVEL_WEATHER_DATABASE_URL`을 새 DB의 migration 소유 역할 DSN으로 설정하고
+   `alembic upgrade head`를 실행한다. 0059 이전 백업이면 여기서 원장이 생긴다.
+   0059 이후 백업이면 복원된 원장의 `ledger_id`를 기록한다. 소스 체크아웃에서는
+   uv **0.11.21**로 `uv run --locked alembic upgrade head`를 실행한다.
+2. 같은 소유 역할과 DSN으로 `ktwctl ops-console-reset`을 실행한다. 소스 체크아웃에서는
+   uv **0.11.21**로 `uv run --locked ktwctl ops-console-reset`을 실행한다.
+   종료 코드가 0이며 JSON의 `ops_console_reset`이 `true`인지 확인한다.
+3. SQL로 새 `ledger_id`가 한 행에 있고 기존 값이 있었다면 달라졌는지 확인한다.
+   `public_can_emit`은 `false`여야 한다.
+4. Manager의 Weather registry 대상이 복원한 DB를 가리키는지 확인한다. Manager 운영자가
+   해당 DB 호스트에서 `sudo ktdctl ops-monitor provision --target weather`를 실행해
+   Manager 소유 스키마와 확장을 다시 구성한다. 이어서
+   `sudo ktdctl ops-monitor verify --target weather --json`으로 Weather DB와 권한 상태를
+   확인한다. 종료 코드 0은 `unavailable`도 포함하므로 Weather 결과가 `ok`인지 확인한
+   뒤 새 DB로 연결을 전환하고 쓰기를 재개한다.
+
+```sql
+SELECT ledger_id FROM ops_console.ops_event_watermark WHERE id = 1;
+SELECT has_function_privilege(
+    'public', 'ops_console.emit_event(text,text,text,jsonb,text,text)', 'EXECUTE'
+) AS public_can_emit;
+```
+
+Weather의 앱 역할은 `ops_console`의 소유자이므로 원장과 감사 테이블을 직접 변경할 권한이
+있다. 복구 명령은 PUBLIC 권한을 제거하며, 앱 코드의 SQL guard는 실수로 원장을 우회하는
+문장을 검사한다. 앱 런타임을 별도 DB 역할로 제한하려면 Manager가 역할을 준비해야 한다.

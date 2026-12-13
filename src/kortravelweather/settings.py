@@ -13,9 +13,25 @@ import math
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+def _ops_origin(raw: str) -> str:
+    if any(char.isspace() or char in "*?@#\\" for char in raw):
+        raise ValueError("ops live origin은 http(s)://host[:port] 형식이어야 합니다.")
+    origin = urlsplit(raw)
+    host = origin.hostname
+    if origin.scheme not in {"http", "https"} or not host or origin.path not in {"", "/"}:
+        raise ValueError("ops live origin은 http(s)://host[:port] 형식이어야 합니다.")
+    if ":" in host:
+        host = f"[{host}]"
+    port = origin.port
+    default = 443 if origin.scheme == "https" else 80
+    return f"{origin.scheme}://{host}" + ("" if port in (None, default) else f":{port}")
+
 
 ROOT_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 #: Duplicates the keys in ``providers.catalog.PROVIDER_CATALOG``, which cannot
@@ -523,6 +539,58 @@ class WeatherSettings(BaseSettings):
     cors_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=list, validation_alias="KOR_TRAVEL_WEATHER_CORS_ORIGINS"
     )
+    ops_telemetry_active: bool = Field(
+        default=False, validation_alias="KOR_TRAVEL_WEATHER_OPS_TELEMETRY_ACTIVE"
+    )
+    ops_request_id_peer_cidrs: Annotated[list[str], NoDecode] = Field(
+        default_factory=list, validation_alias="KOR_TRAVEL_WEATHER_OPS_REQUEST_ID_PEER_CIDRS"
+    )
+
+    ops_app: str = Field(
+        default="weather", pattern=r"^[a-z][a-z0-9-]{0,31}$", validation_alias="KT_OPS_APP"
+    )
+    ops_live_allowed_origins: Annotated[tuple[str, ...], NoDecode] = Field(
+        default=(), validation_alias="KT_OPS_LIVE_ALLOWED_ORIGINS"
+    )
+    ops_live_ticket_secret: SecretStr | None = Field(
+        default=None, validation_alias="KT_OPS_LIVE_TICKET_SECRET"
+    )
+
+    ops_bridge_enabled: bool = Field(
+        default=False, validation_alias="KOR_TRAVEL_WEATHER_OPS_BRIDGE_ENABLED"
+    )
+    ops_dagster_origin: str | None = Field(
+        default=None, validation_alias="KOR_TRAVEL_WEATHER_OPS_DAGSTER_ORIGIN"
+    )
+    ops_telegram_enabled: bool = Field(
+        default=False, validation_alias="KOR_TRAVEL_WEATHER_OPS_TELEGRAM_ENABLED"
+    )
+    ops_telegram_bot_token: SecretStr | None = Field(
+        default=None, validation_alias="KT_OPS_TELEGRAM_BOT_TOKEN"
+    )
+    ops_telegram_chat_id: str | None = Field(
+        default=None, validation_alias="KT_OPS_TELEGRAM_CHAT_ID"
+    )
+
+    @field_validator("ops_dagster_origin", mode="before")
+    @classmethod
+    def _parse_ops_dagster_origin(cls, value: str | None) -> str | None:
+        return _ops_origin(value.strip()) if value and value.strip() else None
+
+    @field_validator("ops_live_allowed_origins", mode="before")
+    @classmethod
+    def _parse_ops_live_origins(cls, value: str | list[str] | tuple[str, ...]) -> tuple[str, ...]:
+        origins = value.split(",") if isinstance(value, str) else value
+        return tuple(dict.fromkeys(_ops_origin(item.strip()) for item in origins if item.strip()))
+
+    @field_validator("ops_request_id_peer_cidrs", mode="before")
+    @classmethod
+    def _parse_ops_request_id_peer_cidrs(cls, value: Any) -> Any:
+        from ipaddress import ip_network
+
+        candidates = value.split(",") if isinstance(value, str) else value
+        return [str(ip_network(cidr.strip(), strict=False)) for cidr in candidates if cidr.strip()]
+
     api_base_url: str = Field(
         default="http://127.0.0.1:14101",
         validation_alias="KOR_TRAVEL_WEATHER_API_BASE_URL",

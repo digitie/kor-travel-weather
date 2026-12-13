@@ -218,6 +218,7 @@ def test_downgrade_restores_the_exact_0050_definitions(weather_test_database_url
 
     try:
         with repo.engine.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
             connection.exec_driver_sql("DROP SCHEMA public CASCADE")
             connection.exec_driver_sql("CREATE SCHEMA public")
         config = Config("alembic.ini")

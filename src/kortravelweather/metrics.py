@@ -341,6 +341,13 @@ HTTP_IN_FLIGHT = Gauge(
     registry=_INSTRUMENTATION_REGISTRY,
 )
 
+OPS_CALL_RECORDS_DROPPED = Counter(
+    "ktw_ops_call_records_dropped_total",
+    "Provider call records discarded by the operational telemetry queue.",
+    ("process",),
+    registry=_INSTRUMENTATION_REGISTRY,
+)
+
 PROVIDER_REQUESTS = Counter(
     "ktw_provider_requests_total",
     "Logical provider requests performed by a sync worker.",
@@ -651,6 +658,10 @@ def route_label(route: object) -> str:
 
 def status_class(status_code: int) -> str:
     return f"{status_code // 100}xx" if 100 <= status_code <= 599 else "other"
+
+
+def note_ops_call_records_dropped(process: str, count: int) -> None:
+    _safe("ops_call_records_dropped", lambda: OPS_CALL_RECORDS_DROPPED.labels(process).inc(count))
 
 
 def _safe(operation: str, callback: Callable[[], None]) -> None:

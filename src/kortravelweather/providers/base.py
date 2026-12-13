@@ -709,10 +709,10 @@ def _enforce_response_size(response: ProviderResponseLike, max_bytes: int) -> No
 class _HttpxTransport:
     """httpx transport with a streaming body limit."""
 
-    def __init__(self) -> None:
-        import httpx
+    def __init__(self, target: str) -> None:
+        from kortravelweather.ops_calllog import provider_http_client
 
-        self._client = httpx.Client(follow_redirects=True)
+        self._client = provider_http_client(target, follow_redirects=True)
 
     def request(
         self,
@@ -759,5 +759,5 @@ class _HttpxTransport:
         self._client.close()
 
 
-def httpx_transport() -> HttpTransport:
-    return _HttpxTransport()
+def httpx_transport(target: str = "weather-provider") -> HttpTransport:
+    return _HttpxTransport(target)
