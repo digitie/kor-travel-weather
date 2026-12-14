@@ -81,7 +81,7 @@ describe("Weather 호출 조회", () => {
     respond({ items });
     expect((await fetchInbound(params, signal)).items).toEqual(items);
     respond({ items: [{ ...call, method: "x.v2+test" }] });
-    expect((await fetchCalls(params, signal)).items[0].method).toBe("x.v2+test");
+    expect((await fetchCalls({ ...params, filters: { target: null } }, signal)).items[0].method).toBe("x.v2+test");
   });
 
   it("빈 메서드와 HTTP 토큰에 허용되지 않는 문자는 거부한다", async () => {
