@@ -1,4 +1,5 @@
 import type { OpsResources } from "@kor-travel/ui/ops";
+import { captureLogSearchPosition, expectLogControls, expectMobileLogDetail } from "@kor-travel/ui/ops-browser-test";
 import { expect, test, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
 
 const WS_URL = "ws://127.0.0.1:29710/v1/ops/live";
@@ -544,7 +545,7 @@ for (const width of [320, 390, 414, 768, 1099, 1100, 1440]) {
     const requestRow = ui.locator('[data-slot="ops-log-row"]').filter({ hasText: "요청 확인" });
     await expect(localRow).toBeVisible();
     const sources = page.getByRole("group", { name: "로그 원천" }).getByRole("button");
-    await expect(sources).toHaveCount(5);
+    await expectLogControls(page);
     const targets = await sources.evaluateAll((buttons) =>
       buttons.map((button) => {
         const { width, height } = button.getBoundingClientRect();
@@ -651,7 +652,7 @@ test.describe("터치로 요청 첫 행 열기", () => {
       await expect(dialog.getByText(RUN, { exact: true }).first()).toBeVisible();
       await expect(dialog).not.toContainText(NEW_LEDGER);
       await expect(dialog.getByText(/^응답 시간/)).toContainText("—");
-      expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      await expectMobileLogDetail(page);
       await dialog.getByRole("button", { name: "상세 닫기" }).tap();
       await expect(dialog).toHaveCount(0);
       await expect(row).toBeVisible();
@@ -674,6 +675,9 @@ test("로그 원천·기간·수준·검색을 함께 보내고 실패와 부분
     latest = Object.fromEntries(new URL(route.request().url()).searchParams);
     if (latest.q === search && ++attempts === 1) return route.fulfill({ status: 503 });
     const response = envelope({ first_cursor: "first", items: [] });
+    if (latest.q === "원천 장애") {
+      return route.fulfill({ json: { ...response, meta: { ...response.meta, sources: [unavailable] } } });
+    }
     if (latest.q === search && !latest.cursor) {
       return route.fulfill({ json: { ...response, meta: {
         ...response.meta, page: { page_size: 9, next_cursor: "continue" },
@@ -702,12 +706,17 @@ test("로그 원천·기간·수준·검색을 함께 보내고 실패와 부분
   await ui.getByLabel("조회 기간").selectOption("1440");
   await ui.getByLabel("최소 로그 수준").selectOption("WARNING");
   const input = ui.getByLabel("로그 검색", { exact: true });
+  await input.fill("원천 장애");
+  await expect(ui.getByText("현재 받은 기록에서 일치하는 항목을 찾지 못했습니다.")).toBeVisible();
+  await expect(ui.getByText("일부 원천에서 최신 기록을 받지 못했습니다.")).toBeVisible();
+  await expect(ui.getByText("조건에 맞는 기록이 없습니다.")).toHaveCount(0);
   await input.fill(search);
   await expect(ui.getByRole("alert")).toContainText("로그를 불러오지 못했습니다.");
   expect(latest).toEqual({ source: "system", minutes: "1440", min_level: "WARNING", q: search, page_size: "9" });
   await ui.getByRole("button", { name: "다시 조회" }).click();
-  await expect(ui.getByText("현재 받은 기록에서 일치하는 항목을 찾지 못했습니다.")).toBeVisible();
-  await expect(ui.getByText("일부 원천에서 최신 기록을 받지 못했습니다.")).toBeVisible();
+  await expect(ui.getByText("현재 페이지에서 일치하는 항목을 찾지 못했습니다.")).toBeVisible();
+  await expect(ui.getByText("검색 한도에 도달했습니다. 다음 페이지에서 검색을 이어갈 수 있습니다.")).toBeVisible();
+  await expect(ui.getByText("일부 원천에서 최신 기록을 받지 못했습니다.")).toHaveCount(0);
   await ui.getByRole("button", { name: "다음 페이지" }).click();
   await expect(ui.getByText("조건에 맞는 기록이 없습니다.")).toBeVisible();
   expect(latest).toMatchObject({ cursor: "continue", q: search, source: "system", min_level: "WARNING" });
@@ -798,14 +807,16 @@ test("다른 탭 로그아웃은 상세를 즉시 지우고 같은 권한으로 
   await expect(other).toHaveURL(/\/login$/);
   await expect(previous).toHaveCount(0);
   await expect(input).toHaveCount(0);
-  await expect(page.getByText(/로그 조회 권한을 다시 확인/)).toBeVisible();
+  await expect(page.getByText(/세션 또는 권한을 확인할 수 없습니다/)).toBeVisible();
 
   await login(other, "/admin/ops/timeline");
   const before = reads;
   hold = true;
+  const checking = page.waitForRequest("**/api/ops/capabilities");
   await page.bringToFront();
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(page.getByText("로그 조회 권한 확인 중…")).toBeVisible();
+  await checking;
+  await expect(page.getByText(/세션과 권한을 확인하고 있습니다|세션 또는 권한을 확인할 수 없습니다/)).toBeVisible();
   await expect(previous).toHaveCount(0);
   await expect(input).toHaveCount(0);
   expect(reads).toBe(before);
@@ -836,7 +847,228 @@ test("페이지를 떠나면 실시간 구독을 닫고 BFCache 복귀 인증 �
   const failed = page.waitForResponse((response) => response.url().endsWith("/api/ops/capabilities") && response.status() === 401);
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
   await failed;
-  await expect(page.getByText(/로그 조회 권한을 다시 확인/)).toBeVisible();
+  await expect(page.getByText("운영 정보를 읽지 못했습니다.")).toBeVisible();
   await expect(page.getByRole("button", { name: "실시간 로그 보기" })).toHaveCount(0);
   expect(sockets).toBe(1);
+});
+
+const CALL = {
+  call_id: "weather-out-1", target: "provider-" + "w".repeat(64), operation: "getForecast",
+  method: "GET", status: 200, duration_ms: 15, started_at: STAMP, ended_at: STAMP,
+  request_id: RUN, run_id: NEW_LEDGER, url: "https://private.invalid/hidden-path?query=private-value",
+  body: "private-value",
+};
+const INBOUND = {
+  at: STAMP, request_log_id: "weather-in-1", request_id: RUN, method: "GET",
+  route: "/v1/weather/" + "r".repeat(70) + "?query=private-value#private-fragment", status: 200, duration_ms: 5,
+  actor: "private-value", client: "private-value", body: "private-value",
+};
+const OUTBOUND = {
+  items: [{ target: CALL.target, calls: 21, errors: 1, p95_ms: 42, last_call_at: STAMP }],
+};
+
+async function callFixture(page: Page, capabilities = ["calls", "logs", "dagster"]) {
+  await page.route("**/api/ops/capabilities", (route) => route.fulfill({
+    json: envelope({ capabilities, topics: [], actions: [] }),
+  }));
+  await page.route("**/api/ops/dependencies", (route) => route.fulfill({
+    json: envelope({ items: [{ name: CALL.target, status: "ok", ended_at: STAMP }] }),
+  }));
+  await page.route("**/api/ops/calls/outbound?hours=24", (route) => route.fulfill({ json: envelope(OUTBOUND) }));
+  await page.route("**/api/ops/calls?*", (route) => route.fulfill({ json: envelope({ items: [CALL] }) }));
+  await page.route("**/api/ops/calls/" + CALL.call_id, (route) => route.fulfill({ json: envelope(CALL) }));
+  await page.route("**/api/ops/calls/inbound?*", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const later = params.get("cursor") === "after+/=";
+    const response = envelope({ items: later ? [] : [INBOUND] });
+    return route.fulfill({ json: {
+      ...response, meta: { ...response.meta, page: { page_size: 50, next_cursor: later ? null : "after+/=" } },
+    } });
+  });
+}
+
+async function checkCallWidth(page: Page, table: Locator) {
+  await expect(table).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+  expect(await table.evaluate((el) => {
+    const box = el.parentElement!;
+    return box.scrollWidth - box.clientWidth;
+  })).toBeLessThanOrEqual(1);
+}
+
+async function inspectCallJson(page: Page, table: Locator) {
+  await table.getByRole("button", { name: /JSON 보기/ }).click();
+  const json = page.locator('[data-slot="json-viewer"]');
+  await expect(json).toContainText(RUN);
+  await expect(json).not.toContainText(/private-|private\.invalid|hidden-path/);
+  await page.keyboard.press("Escape");
+  await expect(json).toHaveCount(0);
+}
+
+for (const width of [320, 390, 768, 1024, 1440]) {
+  test("API 호출 집계·표본·커서·상세 " + width, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await callFixture(page);
+    const inbound: URLSearchParams[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (url.pathname.endsWith("/calls/inbound")) inbound.push(url.searchParams);
+    });
+    await login(page, "/admin/ops/calls");
+    const explorer = page.locator('[data-slot="ops-call-explorer"]');
+    await expect(page.getByText(/저장된 표본/)).toBeVisible();
+    const target = explorer.getByRole("button", { name: CALL.target });
+    await expect(target).toBeVisible();
+    const aggregate = explorer.getByRole("table", { name: "상위 API별 아웃바운드 집계" });
+    await checkCallWidth(page, aggregate);
+    expect(await aggregate.locator('[data-call-field="target"]').evaluate((el) =>
+      getComputedStyle(el, "::before").content)).toBe(width < 1440 ? '"대상"' : "none");
+    expect(inbound).toHaveLength(0);
+    await explorer.getByRole("tab", { name: "의존성 상태" }).click();
+    await expect(explorer.getByRole("list", { name: "의존 서비스 상태" })).toContainText(CALL.target);
+    await explorer.getByRole("tab", { name: "인바운드 요청" }).click();
+    const requests = explorer.getByRole("table", { name: "인바운드 요청" });
+    await expect(requests.getByRole("link", { name: RUN })).toHaveAttribute("href", "/admin/ops/timeline/" + RUN);
+    await expect(requests).not.toContainText("private-");
+    await checkCallWidth(page, requests);
+    await inspectCallJson(page, requests);
+    await explorer.getByRole("button", { name: "다음", exact: true }).click();
+    await expect(requests).toContainText("기록된 인바운드 요청이 없습니다.");
+    expect(inbound.at(-1)?.get("cursor")).toBe("after+/=");
+    await explorer.getByRole("button", { name: "처음", exact: true }).click();
+    await expect(requests.getByRole("link", { name: RUN })).toBeVisible();
+    await explorer.getByRole("tab", { name: "상위 API별" }).click();
+    const filtered = page.waitForRequest("**/api/ops/calls?*");
+    await target.click();
+    expect(new URL((await filtered).url()).searchParams.get("target")).toBe(CALL.target);
+    const calls = explorer.getByRole("table", { name: "아웃바운드 호출" });
+    await expect(calls.getByRole("link", { name: NEW_LEDGER })).toHaveAttribute("href", "/admin/ops/dagster/runs/" + NEW_LEDGER);
+    await checkCallWidth(page, calls);
+    await inspectCallJson(page, calls);
+    await calls.getByRole("button", { name: /호출 .* 상세/ }).click();
+    await expect(page).toHaveURL(/\/admin\/ops\/calls\/weather-out-1$/);
+    const detail = page.getByRole("table", { name: "아웃바운드 호출" });
+    await expect(detail).toContainText(CALL.target);
+    await checkCallWidth(page, detail);
+    await inspectCallJson(page, detail);
+  });
+}
+
+test("API 호출 조회 실패는 빈 집계·요청·호출과 구분하고 다시 시도한다", async ({ page }) => {
+  await callFixture(page, ["calls", "logs"]);
+  for (const pattern of ["calls/outbound?*", "calls/inbound?*", "calls?*"]) {
+    await page.route("**/api/ops/" + pattern, (route) => route.fulfill({ status: 503 }), { times: 1 });
+  }
+  await login(page, "/admin/ops/calls");
+  const ui = page.locator('[data-slot="ops-call-explorer"]');
+  for (const [tab, empty] of [
+    ["상위 API별", "집계할 아웃바운드 호출이 없습니다."],
+    ["인바운드 요청", "기록된 인바운드 요청이 없습니다."],
+    ["아웃바운드 호출", "조건에 맞는 호출이 없습니다."],
+  ]) {
+    await ui.getByRole("tab", { name: tab }).click();
+    await expect(ui.getByRole("alert")).toContainText("불러오지 못했습니다.");
+    await expect(ui.getByText(empty)).not.toBeVisible();
+    await ui.getByRole("button", { name: "다시 시도" }).click();
+    await expect(ui.getByRole("alert")).toHaveCount(0);
+    await expect(ui.getByRole("table")).toContainText(tab === "상위 API별" ? CALL.target : RUN);
+    await expect(ui.getByRole("link", { name: NEW_LEDGER })).toHaveCount(0);
+  }
+});
+
+test("API 호출 권한만 주어지면 집계와 의존성만 조회한다", async ({ page }) => {
+  await callFixture(page, ["calls"]);
+  const reads: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith("/api/ops/calls") && !path.endsWith("/outbound")) reads.push(path);
+  });
+  await login(page, "/admin/ops/calls");
+  const ui = page.locator('[data-slot="ops-call-explorer"]');
+  await expect(ui.getByText(CALL.target, { exact: true })).toBeVisible();
+  await expect(ui.getByRole("tab")).toHaveText(["상위 API별", "의존성 상태"]);
+  await expect(ui.getByRole("button", { name: CALL.target })).toHaveCount(0);
+  await expect(page.getByRole("search", { name: "요청 탐색" })).toHaveCount(0);
+  await page.goto("/admin/ops/calls/" + CALL.call_id);
+  await expect(page.getByText("이 환경에서 제공하지 않는 운영 화면입니다.")).toBeVisible();
+  expect(reads).toEqual([]);
+});
+
+test("API 호출 권한이 없으면 목록과 상세 URL에서 조회하지 않는다", async ({ page }) => {
+  await callFixture(page, ["logs"]);
+  let reads = 0;
+  page.on("request", (request) => {
+    if (/\/api\/ops\/(calls|dependencies)/.test(request.url())) reads++;
+  });
+  await login(page, "/admin/ops/calls");
+  const denied = page.getByText("이 환경에서 제공하지 않는 운영 화면입니다.");
+  await expect(denied).toBeVisible();
+  await page.goto("/admin/ops/calls/" + CALL.call_id);
+  await expect(denied).toBeVisible();
+  expect(reads).toBe(0);
+});
+
+test("API 호출 403은 이미 읽은 집계와 검색을 지운다", async ({ page }) => {
+  await callFixture(page);
+  await page.route("**/api/ops/calls/inbound?*", (route) => route.fulfill({ status: 403 }));
+  await login(page, "/admin/ops/calls");
+  await expect(page.getByRole("button", { name: CALL.target })).toBeVisible();
+  await page.getByRole("tab", { name: "인바운드 요청" }).click();
+  await expect(page.getByText(/세션 또는 권한을 확인할 수 없습니다/)).toBeVisible();
+  await expect(page.locator('[data-slot="ops-call-explorer"]')).toHaveCount(0);
+  await expect(page.getByRole("search", { name: "요청 탐색" })).toHaveCount(0);
+});
+
+test("실시간 로그 구독 거절은 서버 원문 없이 코드로 안내한다", async ({ page }) => {
+  await logFixture(page).install();
+  let subscriptions = 0;
+  await page.routeWebSocket(WS_URL, (ws) => {
+    ws.onMessage((message) => {
+      const frame = JSON.parse(String(message));
+      if (frame.type !== "subscribe") return;
+      subscriptions++;
+      ws.send(JSON.stringify({ type: "error", id: frame.id, code: "SCOPE_DENIED" }));
+    });
+    hello(ws, LEDGER);
+  });
+  await login(page, "/admin/ops/logs");
+  await page.getByRole("button", { name: "실시간 로그 보기" }).click();
+  await expect(page.locator('[data-slot="ops-live-rejected"]')).toContainText("SCOPE_DENIED");
+  await page.getByRole("button", { name: "기간별 로그 검색으로 돌아가기" }).click();
+  await expect(page.locator('[data-slot="ops-live-rejected"]')).toHaveCount(0);
+  expect(subscriptions).toBe(1);
+});
+
+test.describe("모바일 로그 검색", () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 660 } });
+  test("검색 응답 대기와 필터 초기화 중 스크롤·검색 위치 유지", async ({ page }) => {
+    await page.route("**/api/ops/capabilities", (route) => route.fulfill({
+      json: envelope({ capabilities: ["logs"], topics: [], actions: [] }),
+    }));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    await page.route("**/api/ops/logs?*", async (route) => {
+      if (new URL(route.request().url()).searchParams.has("q")) await gate;
+      const items = Array.from({ length: 9 }, (_, index) => ({
+        at: STAMP, log_id: String(index), source: "system", app: "weather", level: "INFO", message: "진단 " + index,
+      }));
+      await route.fulfill({ json: envelope({ first_cursor: "first", items }) });
+    });
+    await login(page, "/admin/ops/logs");
+    await expect(page.getByText("진단 0", { exact: true })).toBeVisible();
+    const field = page.getByRole("textbox", { name: "로그 검색" });
+    const stable = await captureLogSearchPosition(page, 52);
+    const requested = page.waitForRequest((request) => new URL(request.url()).searchParams.get("q") === "진단");
+    try {
+      await field.fill("진단");
+      await requested;
+      await stable();
+      await page.getByRole("button", { name: "필터 초기화" }).tap();
+      await expect(field).toHaveValue("");
+      await expect(page.getByText("진단 0", { exact: true })).toBeVisible();
+      await stable();
+    } finally {
+      release();
+    }
+  });
 });

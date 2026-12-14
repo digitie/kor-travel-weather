@@ -34,6 +34,7 @@
 @import "./tokens.css";
 @import "@kor-travel/ui/map-controls.css";
 @import "@kor-travel/ui/ops-log-console.css";
+@import "@kor-travel/ui/ops-call-explorer.css";
 @source "../node_modules/@kor-travel/ui/dist";
 
 @custom-variant data-checked {
@@ -2615,4 +2616,82 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
 
 @media (height < 30rem) and (orientation: landscape) {
 .weather-inspector .weather-current-hero > strong { font-size: 2rem; }
+}
+
+/* Weather는 Common의 집계·요청 외에 개별 아웃바운드 호출과 상세도 제공한다. */
+[data-slot="ops-request-explorer"] > div {
+  min-width: min(100%, 18rem);
+}
+
+.weather-calls {
+  container: weather-calls / inline-size;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+
+  & [data-slot="tabs-content"] > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  & [data-slot="ops-source"],
+  & [data-slot="ops-calls-target"] {
+    flex-wrap: wrap;
+  }
+  & :is([data-slot="ops-dependency-health"], [data-slot="ops-calls-target"]) {
+    padding: 12px;
+  }
+  & [data-slot="ops-outbound-call-table"] {
+    table-layout: fixed;
+
+    & :is(th, td, [data-slot="ops-ref"]) {
+      white-space: normal;
+      overflow-wrap: anywhere;
+      max-width: 100%;
+    }
+    & td > span {
+      flex-wrap: wrap;
+    }
+    & :is(a, button) {
+      min-height: 32px;
+    }
+  }
+
+  /* Common 0.2.24의 개별 호출 목록은 실패 시에도 빈 표를 함께 그린다. */
+  & [data-slot="ops-list-error"] + div:has([data-slot="ops-outbound-call-table"] [data-slot="empty-title"]) {
+    display: none;
+  }
+}
+
+@container weather-calls (max-width: 879px) {
+  [data-slot="ops-outbound-call-table"] {
+    & thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+    & tbody tr:has([data-slot="ops-json-button"]) {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      padding: 12px;
+
+      & td {
+        min-width: 0;
+        padding: 0;
+        text-align: left;
+      }
+      & td::before {
+        display: block;
+        color: var(--kt-text-secondary);
+        font-size: 12px;
+      }
+      & td:nth-child(1)::before { content: "시작"; }
+      & td:nth-child(2)::before { content: "대상·operation"; }
+      & td:nth-child(3)::before { content: "결과"; }
+      & td:nth-child(4)::before { content: "소요"; }
+      & td:nth-child(5)::before { content: "시도"; }
+      & td:nth-child(6)::before { content: "요청"; }
+      & td:nth-child(7)::before { content: "실행"; }
+    }
+  }
 }
