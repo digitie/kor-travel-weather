@@ -51,6 +51,8 @@ test("only known same-origin admin operations can reach Weather", async () => {
   expect(badOrigin.status).toBe(403);
   vi.mocked(checkDurableSession).mockResolvedValueOnce("revoked");
   expect((await handleOps(request("capabilities"), ["capabilities"])).status).toBe(401);
+  // 탭 복귀 때는 GET 읽기 캐시를 재사용하지 않고 폐기 여부를 확인한다.
+  expect(checkDurableSession).toHaveBeenCalledWith("valid", process.env, { fresh: true });
   expect(upstream).not.toHaveBeenCalled();
 });
 

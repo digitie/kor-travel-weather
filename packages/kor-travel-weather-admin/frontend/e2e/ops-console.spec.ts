@@ -749,3 +749,82 @@ test("로그 권한 회수 시 열려 있던 상세와 검색을 비우고 재�
   expect(queries).toBeGreaterThan(before);
   await expect(page.getByText("권한 변경 전 상세")).toHaveCount(0);
 });
+
+test("다른 탭 로그아웃은 상세를 즉시 지우고 같은 권한으로 재로그인해도 복귀 검사를 기다린다", async ({ page, context }) => {
+  let reads = 0;
+  let release!: () => void;
+  const resume = new Promise<void>((resolve) => { release = resolve; });
+  let hold = false;
+  await page.route("**/api/ops/capabilities", async (route) => {
+    if (hold) await resume;
+    await route.fulfill({ json: envelope({ capabilities: ["logs"], topics: [], actions: [] }) });
+  });
+  await page.route("**/api/ops/logs?*", (route) => {
+    reads++;
+    return route.fulfill({ json: envelope({ first_cursor: "first", items: [] }) });
+  });
+  await page.route("**/api/ops/timeline/" + RUN, (route) => route.fulfill({
+    json: envelope({ request_id: RUN, items: [
+      { at: STAMP, kind: "request", ref: RUN, app: "weather", summary: "이전 로그인 상세" },
+    ] }),
+  }));
+  await login(page, "/admin/ops/logs");
+  const input = page.getByLabel("로그 검색", { exact: true });
+  await input.fill(RUN);
+  await input.press("Enter");
+  const previous = page.getByText("이전 로그인 상세");
+  await expect(previous).toBeVisible();
+  await expect(page.getByText("조건에 맞는 기록이 없습니다.")).toBeVisible();
+
+  const other = await context.newPage();
+  await other.route("**/api/ops/capabilities", (route) => route.fulfill({
+    json: envelope({ capabilities: ["logs"], topics: [], actions: [] }),
+  }));
+  await other.goto("/admin/ops/timeline");
+  await expect(other.getByRole("button", { name: "타임라인 보기" })).toBeVisible();
+  await other.getByRole("button", { name: "로그아웃" }).click();
+  await expect(other).toHaveURL(/\/login$/);
+  await expect(previous).toHaveCount(0);
+  await expect(input).toHaveCount(0);
+  await expect(page.getByText(/로그 조회 권한을 다시 확인/)).toBeVisible();
+
+  await login(other, "/admin/ops/timeline");
+  const before = reads;
+  hold = true;
+  await page.bringToFront();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.getByText("로그 조회 권한 확인 중…")).toBeVisible();
+  await expect(previous).toHaveCount(0);
+  await expect(input).toHaveCount(0);
+  expect(reads).toBe(before);
+  release();
+  await expect(input).toHaveValue("");
+  await expect(page.getByText("조건에 맞는 기록이 없습니다.")).toBeVisible();
+  expect(reads).toBeGreaterThan(before);
+  await expect(previous).toHaveCount(0);
+});
+
+test("페이지를 떠나면 실시간 구독을 닫고 BFCache 복귀 인증 실패 시 다시 열지 않는다", async ({ page }) => {
+  await logFixture(page).install();
+  let closed = false;
+  let sockets = 0;
+  await page.routeWebSocket(WS_URL, (ws) => {
+    sockets++;
+    ws.onClose(() => { closed = true; });
+    hello(ws, LEDGER);
+  });
+  await login(page, "/admin/ops/logs");
+  await page.getByRole("button", { name: "실시간 로그 보기" }).click();
+  await expect.poll(() => sockets).toBe(1);
+  await expect(page.getByText("snapshot 10", { exact: true })).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+  await expect.poll(() => closed).toBe(true);
+  await expect(page.getByText("snapshot 10", { exact: true })).toHaveCount(0);
+  await page.route("**/api/ops/capabilities", (route) => route.fulfill({ status: 401 }));
+  const failed = page.waitForResponse((response) => response.url().endsWith("/api/ops/capabilities") && response.status() === 401);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  await failed;
+  await expect(page.getByText(/로그 조회 권한을 다시 확인/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "실시간 로그 보기" })).toHaveCount(0);
+  expect(sockets).toBe(1);
+});
