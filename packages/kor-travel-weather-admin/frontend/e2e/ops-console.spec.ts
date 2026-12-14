@@ -1,5 +1,5 @@
 import type { OpsResources } from "@kor-travel/ui/ops";
-import { captureLogSearchPosition, expectLogControls, expectMobileLogDetail } from "@kor-travel/ui/ops-browser-test";
+import { expectCallTimeline, expectInboundCall, captureLogSearchPosition, expectLogControls, expectMobileLogDetail } from "@kor-travel/ui/ops-browser-test";
 import { expect, test, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
 
 const WS_URL = "ws://127.0.0.1:29710/v1/ops/live";
@@ -968,15 +968,22 @@ for (const width of [320, 390, 768, 1024, 1440]) {
     await expect(explorer.getByRole("list", { name: "의존 서비스 상태" })).toContainText(CALL.target);
     await explorer.getByRole("tab", { name: "인바운드 요청" }).click();
     const requests = explorer.getByRole("table", { name: "인바운드 요청" });
-    await expect(requests.getByRole("link", { name: RUN })).toHaveAttribute("href", "/admin/ops/timeline/" + RUN);
-    await expect(requests).not.toContainText("private-");
-    await checkCallWidth(page, requests);
-    await inspectCallJson(page, requests);
+    const href = "/admin/ops/timeline/" + RUN;
+    const request = await expectInboundCall(page, {
+      requestId: RUN, href, expected: "weather-in-1", forbidden: /private-|private\.invalid|hidden-path/,
+    });
     await explorer.getByRole("button", { name: "다음", exact: true }).click();
     await expect(requests).toContainText("기록된 인바운드 요청이 없습니다.");
     expect(inbound.at(-1)?.get("cursor")).toBe("after+/=");
     await explorer.getByRole("button", { name: "처음", exact: true }).click();
     await expect(requests.getByRole("link", { name: RUN })).toBeVisible();
+    await page.route("**/api/ops/timeline/" + RUN, route => route.fulfill({
+      json: envelope({ request_id: RUN, items: [
+        { at: STAMP, kind: "request", ref: RUN, app: "weather", summary: "호출 표본 상세" },
+      ] }),
+    }));
+    await expectCallTimeline(page, request, href, "호출 표본 상세");
+    await page.goto("/admin/ops/calls");
     await explorer.getByRole("tab", { name: "상위 API별" }).click();
     const filtered = page.waitForRequest("**/api/ops/calls?*");
     await target.click();
@@ -1062,24 +1069,49 @@ test("API 호출 403은 이미 읽은 집계와 검색을 지운다", async ({ p
   await expect(page.getByRole("search", { name: "요청 탐색" })).toHaveCount(0);
 });
 
-test("실시간 로그 구독 거절은 서버 원문 없이 코드로 안내한다", async ({ page }) => {
+async function rejectLogSubscription(page: Page, code: "UNAVAILABLE" | "SCOPE_DENIED") {
   await logFixture(page).install();
   let subscriptions = 0;
+  let closed = false;
+  let reject!: () => void;
   await page.routeWebSocket(WS_URL, (ws) => {
+    ws.onClose(() => { closed = true; });
     ws.onMessage((message) => {
       const frame = JSON.parse(String(message));
       if (frame.type !== "subscribe") return;
       subscriptions++;
-      ws.send(JSON.stringify({ type: "error", id: frame.id, code: "SCOPE_DENIED" }));
+      reject = () => ws.send(JSON.stringify({
+        type: "error", id: frame.id, code, message: "private-server-detail",
+      }));
     });
     hello(ws, LEDGER);
   });
   await login(page, "/admin/ops/logs");
   await page.getByRole("button", { name: "실시간 로그 보기" }).click();
-  await expect(page.locator('[data-slot="ops-live-rejected"]')).toContainText("SCOPE_DENIED");
+  await expect.poll(() => subscriptions).toBe(1);
+  await expect(page.getByText("snapshot 10", { exact: true })).toBeVisible();
+  reject();
+  return { subscriptions: () => subscriptions, closed: () => closed };
+}
+
+test("실시간 로그 구독 거절은 서버 원문 없이 코드로 안내한다", async ({ page }) => {
+  const live = await rejectLogSubscription(page, "UNAVAILABLE");
+  await expect(page.locator('[data-slot="ops-live-rejected"]')).toContainText("UNAVAILABLE");
+  await expect(page.locator("body")).not.toContainText("private-server-detail");
   await page.getByRole("button", { name: "기간별 로그 검색으로 돌아가기" }).click();
   await expect(page.locator('[data-slot="ops-live-rejected"]')).toHaveCount(0);
-  expect(subscriptions).toBe(1);
+  expect(live.subscriptions()).toBe(1);
+});
+
+test("실시간 로그 구독 권한이 거부되면 연결을 닫고 조회한 로그를 지운다", async ({ page }) => {
+  const live = await rejectLogSubscription(page, "SCOPE_DENIED");
+  await expect(page.getByText("세션 또는 권한을 확인할 수 없습니다.")).toBeVisible();
+  await expect.poll(live.closed).toBe(true);
+  await expect(page.getByText("snapshot 10", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "기간별 로그 검색으로 돌아가기" })).toHaveCount(0);
+  await expect(page.locator('[data-slot="ops-live-rejected"]')).toHaveCount(0);
+  await expect(page.locator("body")).not.toContainText("private-server-detail");
+  expect(live.subscriptions()).toBe(1);
 });
 
 test.describe("모바일 로그 검색", () => {
