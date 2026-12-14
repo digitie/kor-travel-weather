@@ -111,6 +111,7 @@ test("ticket requires same-origin fetch metadata, fresh session and a distinct k
   const { ticket } = await response.json();
   const claim = JSON.parse(Buffer.from(ticket.split(".")[1], "base64url").toString());
   expect(claim).toMatchObject({ aud: "weather-ops-live", origin: ORIGIN, sub: "weather-admin" });
+  expect(claim.scopes).toEqual(["ops:read", "ops:logs"]);
   expect(claim.exp - claim.iat).toBe(30);
   expect(checkDurableSession).toHaveBeenCalledWith("valid", process.env, { fresh: true });
   vi.stubEnv("WEATHER_UI_SESSION_SECRET", KEY);

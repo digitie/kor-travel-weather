@@ -517,9 +517,10 @@ def test_console_validates_filters_and_log_scope(ops_client, monkeypatch):
     legacy = client.get(path, headers=AUTH, params={"source": "run"}).json()
     assert "first_cursor" not in legacy["data"]
     assert legacy["meta"]["ledger_id"] and "live_cursor" in legacy["meta"]
-    monkeypatch.setattr(ops_live, "ADMIN_OPS_SCOPES", frozenset({"ops:read", "ops:metrics"}))
-    for url in (path, path + "?minutes=60&source=all", detail):
-        assert client.get(url, headers=AUTH).status_code == 403
+    for scopes in ({"ops:read", "ops:metrics"}, {"ops:logs"}):
+        monkeypatch.setattr(ops_live, "ADMIN_OPS_SCOPES", frozenset(scopes))
+        for url in (path, path + "?minutes=60&source=all", detail):
+            assert client.get(url, headers=AUTH).status_code == 403
 
 
 def test_console_searches_safe_fields_and_restricts_sources(ops_client, repository):
@@ -760,6 +761,21 @@ def test_console_search_metadata_ignores_hidden_matches(ops_client, repository, 
         assert [item["message"] for item in resumed["data"]["items"]] == expected
 
 
+    # 첫 검사 영역 맨 끝과 바로 다음 두 행만 일치한다. 첫 쪽으로 돌아갈 때
+    # 앞쪽의 불일치 행도 다시 검사해야 9번째 후보가 1쪽으로 밀려오지 않는다.
+    with repository.engine.begin() as conn:
+        conn.execute(text("""
+            UPDATE ops_console.ops_log SET message = :visible
+            WHERE log_id IN (:a, :b)
+        """), {"visible": needle + "visible", "a": needle + "-8", "b": needle + "-9"})
+    first = fetch("visible", page_size=3)
+    assert len(first["data"]["items"]) == 1
+    second = fetch("visible", page_size=3, cursor=first["meta"]["page"]["next_cursor"])
+    assert len(second["data"]["items"]) == 2
+    again = fetch("visible", page_size=3, cursor=second["data"]["first_cursor"])
+    assert again["data"] == first["data"]
+
+
 def test_console_run_cursor_excludes_late_ledger_commit(ops_client, repository, monkeypatch):
     from datetime import timedelta
 
@@ -817,9 +833,10 @@ def test_calls_scopes_and_revocation(ops_client, monkeypatch):
         assert client.get(PREFIX + path, headers=AUTH).status_code == 200
     for path in records:
         assert client.get(PREFIX + path, headers=AUTH).status_code == 403
-    monkeypatch.setattr(ops_live, "ADMIN_OPS_SCOPES", frozenset())
-    for path in aggregates:
-        assert client.get(PREFIX + path, headers=AUTH).status_code == 403
+    for scopes in ({"ops:logs"}, set()):
+        monkeypatch.setattr(ops_live, "ADMIN_OPS_SCOPES", frozenset(scopes))
+        for path in (*aggregates, *records):
+            assert client.get(PREFIX + path, headers=AUTH).status_code == 403
 
     session = {"session": uuid4().hex}
     check = "/v1/admin/session-revocations/check"

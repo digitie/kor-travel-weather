@@ -75,6 +75,22 @@ describe("Weather 호출 조회", () => {
     });
   });
 
+  it("확장 HTTP 메서드가 섞인 요청 페이지와 호출의 메서드를 보존한다", async () => {
+    const row = { request_log_id: "r_1", request_id: "rid", at: end, route: "/", status: 200, duration_ms: 3 };
+    const items = [{ ...row, method: "GET" }, { ...row, request_log_id: "r_2", method: "M-SEARCH" }];
+    respond({ items });
+    expect((await fetchInbound(params, signal)).items).toEqual(items);
+    respond({ items: [{ ...call, method: "x.v2+test" }] });
+    expect((await fetchCalls(params, signal)).items[0].method).toBe("x.v2+test");
+  });
+
+  it("빈 메서드와 HTTP 토큰에 허용되지 않는 문자는 거부한다", async () => {
+    for (const method of ["", "BAD METHOD", "GET/POST", "GET\n"]) {
+      respond({ ...call, method });
+      await expect(loadWeatherCall(call.call_id, signal)).rejects.toThrow();
+    }
+  });
+
   it("원천 장애와 잘못된 페이지를 빈 요청 목록으로 바꾸지 않는다", async () => {
     respond({ items: [] }, { page, sources: [{ ...sources[0], status: "unavailable" }] });
     await expect(fetchInbound(params, signal)).rejects.toThrow();

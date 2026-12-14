@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
@@ -171,8 +172,11 @@ class _LogCursor(CursorCodec):
         self.seq = int(query.meta.live_cursor or "0")
         self.legacy = False
         self.first: dict[str, Any] = {}
+        self.search_top: dict[str, str] | None = None
+        self.initial = True
 
     def decode(self, cursor: str, *, kind: str, fingerprint: str) -> dict[str, Any]:
+        self.initial = False
         key = self.query.decode(_KIND, self.filters, cursor)
         if isinstance(key, list):
             anchor, seq, *boundary = key
@@ -188,6 +192,10 @@ class _LogCursor(CursorCodec):
         return cast(dict[str, Any], key["position"])
 
     def encode(self, *, kind: str, fingerprint: str, key: Any) -> str:
+        # 검색 재개 지점은 검사한 후보 수로 정해진다. 첫 일치 행부터 다시 읽으면
+        # 앞의 불일치 행이 빠져 첫 쪽의 검사 범위가 달라진다.
+        if self.search_top is not None:
+            key = {**key, "top": self.search_top}
         if "at" not in key:
             self.first = key
             self.query.meta.generated_at = datetime.fromisoformat(key["anchor"])
@@ -208,6 +216,7 @@ class _Snapshot:
     conn: AsyncConnection
     cursor: _LogCursor | None = None
     resume: dict[str, Any] | None = None
+    project: Callable[[Any], OpsLogRecord] | None = None
 
     def connect(self) -> nullcontext[_Snapshot]:
         return nullcontext(self)
@@ -228,15 +237,32 @@ class _Snapshot:
             yield self._bounded(result)
 
     async def _bounded(self, result: AsyncIterator[Any]) -> AsyncIterator[Any]:
+        project = self.project
+        assert project is not None and self.cursor is not None
+        batch: list[Any] = []
         last = None
         count = 0
+        resume = None
         async for row in result:
             if count == _SEARCH_LIMIT and last is not None:
-                self.resume = {"at": last.at.isoformat(), "log_id": last.log_id}
+                resume = {"at": last.at.isoformat(), "log_id": last.log_id}
                 break
+            if count == 0 and self.cursor.initial:
+                self.cursor.search_top = {
+                    "at": row.at.isoformat().replace("+00:00", "Z"), "log_id": row.log_id,
+                }
             count += 1
             last = row
-            yield row
+            batch.append(row)
+            if len(batch) == 32:
+                # DB 연결·커서는 이벤트 루프에 둔다. 표시값 변환만 묶어서 처리한다.
+                for item in await asyncio.to_thread(list, map(project, batch)):
+                    yield item
+                batch = []
+        if batch:
+            for item in await asyncio.to_thread(list, map(project, batch)):
+                yield item
+        self.resume = resume
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -245,6 +271,8 @@ class _WeatherLogs(LogQueryEngine):
     display_ids: dict[str, str] = field(default_factory=dict)
 
     def _record(self, row: Any, app: str) -> OpsLogRecord:
+        if isinstance(row, OpsLogRecord):
+            return row
         # 가린 요청·실행 ID만 공용 검색에 넘긴다. 정렬 키는 커서 발급 뒤 표시 ID로 복원한다.
         item = _project(dict(row._mapping), app, self.display_message)
         self.display_ids[row.log_id] = self.display_message(
@@ -284,11 +312,11 @@ async def read_console_logs(
     except ValidationError as exc:
         raise OpsHttpError(422, "INVALID_QUERY", "Invalid search string") from exc
     codec = _LogCursor(query, filters)
-    snapshot = _Snapshot(conn, codec)
     reader = _WeatherLogs(
         rows_sql=_ROWS, timeline_sql=TIMELINE, include_totals=False,
         search_window=_SEARCH_LIMIT, display_message=display_message,
     )
+    snapshot = _Snapshot(conn, codec, project=lambda row: reader._record(row, app_name))
     try:
         data, page = await reader.read_logs(cast(AsyncEngine, snapshot), app_name, codec, params)
     except CursorTampered as exc:

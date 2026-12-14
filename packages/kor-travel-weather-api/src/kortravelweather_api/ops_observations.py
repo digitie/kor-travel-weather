@@ -122,7 +122,7 @@ async def _require_read(principal: Annotated[Principal, Depends(require_ops_admi
 
 
 async def _require_logs(principal: Annotated[Principal, Depends(require_ops_admin)]) -> None:
-    if "ops:logs" not in principal.scopes:
+    if not {"ops:read", "ops:logs"}.issubset(principal.scopes):
         raise OpsHttpError(403, "FORBIDDEN", "Forbidden")
 
 

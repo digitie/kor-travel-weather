@@ -8,7 +8,7 @@ const identifier = z.string().regex(/^[A-Za-z0-9_:.~-]{1,200}$/).refine((id) => 
 const callId = identifier.refine((id) => id !== "inbound" && id !== "outbound");
 const count = z.int().nonnegative();
 const target = z.union([z.string().regex(/^[A-Za-z0-9_.-]{1,200}$/), z.literal("[REDACTED]")]);
-const method = z.string().regex(/^[A-Z]+$/);
+const method = z.string().regex(/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/);
 const status = z.int().min(100).max(599);
 
 const targets = z.array(z.object({
