@@ -1,5 +1,6 @@
-const ADMIN_LOGOUT_EVENT = "ktm:admin-logout";
-const ADMIN_AUTH_CHANNEL = "ktm-admin-auth";
+import { createOpsSessionEvents } from "@kor-travel/ui/ops";
+
+const adminLogout = createOpsSessionEvents("ktm:admin-logout");
 const ADMIN_LOGOUT_PENDING_MS = 15_000;
 let adminLogoutStartedAt: number | null = null;
 
@@ -40,71 +41,20 @@ export function isAdminLogoutPending(): boolean {
 }
 
 export function publishAdminLogout(): void {
-  if (typeof window === "undefined") {
-    return;
-  }
   try {
-    window.dispatchEvent(new Event(ADMIN_LOGOUT_EVENT));
+    adminLogout.logout();
   } catch {
-    // logout 요청·redirect를 local listener 오류가 막지 않게 한다.
-  }
-  if ("BroadcastChannel" in window) {
-    let channel: BroadcastChannel | null = null;
-    try {
-      channel = new BroadcastChannel(ADMIN_AUTH_CHANNEL);
-      channel.postMessage({ type: "logout" });
-    } catch {
-      // 다른 탭 알림은 best effort다. 현재 탭 event는 위에서 이미 전달했다.
-    } finally {
-      try {
-        channel?.close();
-      } catch {
-        // close 실패도 logout 흐름을 막지 않는다.
-      }
-    }
+    // 알림 실패로 로그인 화면 이동이 중단되지 않게 한다.
   }
 }
 
 export function subscribeAdminLogout(listener: () => void): () => void {
-  if (typeof window === "undefined") {
-    return () => undefined;
-  }
-  window.addEventListener(ADMIN_LOGOUT_EVENT, listener);
-  let channel: BroadcastChannel | null = null;
-  if ("BroadcastChannel" in window) {
-    try {
-      channel = new BroadcastChannel(ADMIN_AUTH_CHANNEL);
-    } catch {
-      // 현재 탭 window event 구독은 유지한다.
-    }
-  }
-  const onMessage = (event: MessageEvent<unknown>) => {
-    if (
-      event.data &&
-      typeof event.data === "object" &&
-      "type" in event.data &&
-      event.data.type === "logout"
-    ) {
-      listener();
-    }
-  };
-  try {
-    channel?.addEventListener("message", onMessage);
-  } catch {
-    try {
-      channel?.close();
-    } catch {
-      // best effort cleanup
-    }
-    channel = null;
-  }
+  const unsubscribe = adminLogout.subscribe(listener);
   return () => {
-    window.removeEventListener(ADMIN_LOGOUT_EVENT, listener);
     try {
-      channel?.removeEventListener("message", onMessage);
-      channel?.close();
+      unsubscribe();
     } catch {
-      // effect cleanup은 idempotent best effort다.
+      // 채널을 닫지 못해도 나머지 세션 구독은 정리한다.
     }
   };
 }

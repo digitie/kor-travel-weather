@@ -68,7 +68,7 @@ type Watch = Pick<OpsLiveSubscription, "topic" | "filter">;
 
 function useWeatherLive<T>(path: string, query: ReturnType<typeof useSnapshot<T>>, live: WeatherLive, watches: Watch[], refresh?: () => void) {
   const client = useQueryClient();
-  const topics = watches.filter(watch => live.topics.includes(watch.topic)).map(watch => ({ ...watch, name: watch.topic }));
+  const topics = watches.filter(watch => live.topics.has(watch.topic)).map(watch => ({ ...watch, name: watch.topic }));
   const connection = weatherConnection(live);
   return useOpsScreenLive(connection, {
     onDenied: connection.onDenied,
@@ -316,7 +316,7 @@ export function WeatherOpsConsole({ route, websocketUrl }: { route: string[]; we
     ? <OpsScreenFallback slot="weather-ops" error="세션 또는 권한을 확인할 수 없습니다." onRetry={() => void refetch()} />
     : !advertised ? <OpsScreenFallback {...screenProps(capabilities)} slot="weather-ops" />
     : allowed ? view(route, {
-      enabled, live: { enabled: enabled.has("live"), topics: advertised.topics ?? [], url: websocketUrl },
+      enabled, live: { enabled: enabled.has("live"), topics: new Set(advertised.topics), url: websocketUrl },
       grants: new Set(advertised.actions),
     }) : <p>이 환경에서 제공하지 않는 운영 화면입니다.</p>;
   return <OpsStatusProvider registry={weatherStatusRegistry}><AdminShell title={title} description={description}>

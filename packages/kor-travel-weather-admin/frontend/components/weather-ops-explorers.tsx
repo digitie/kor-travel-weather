@@ -1,32 +1,19 @@
 "use client";
 
 import {
-  CallExplorer, isValidRequestId, OpsRequestTimelineScreen, OpsScreenFallback,
+  CallExplorer, OpsRequestTimelineScreen, OpsScreenFallback,
   OpsSourcesStrip, OutboundCallTable, RequestExplorer, type OpsDependencyStatus,
 } from "@kor-travel/ui/ops";
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 
 import { fetchCalls, fetchInbound, fetchOutbound, loadWeatherCall } from "@/lib/ops-call-adapter";
-import { opsHref, readOps } from "@/lib/ops-client";
+import { readOps } from "@/lib/ops-client";
+import { links, visibleLinks } from "@/lib/ops-links";
 import { loadWeatherTimeline } from "@/lib/ops-log-adapter";
 import type { WeatherItems } from "@/lib/ops-weather-view";
 
-const links = {
-  requestHref: (id: string) => opsHref("timeline", id),
-  runHref: (id: string) => opsHref("dagster", "runs", id),
-  callHref: (id: string) => opsHref("calls", id),
-};
-
 type Permissions = { enabled: ReadonlySet<string> };
-
-export function visibleLinks(enabled: ReadonlySet<string>) {
-  return {
-    requestHref: enabled.has("logs") ? (id: string) => isValidRequestId(id) ? links.requestHref(id) : null : undefined,
-    runHref: enabled.has("dagster") ? links.runHref : undefined,
-    callHref: enabled.has("calls") && enabled.has("logs") ? links.callHref : undefined,
-  };
-}
 
 function Detail({ id, enabled }: Permissions & { id: string }) {
   const call = useQuery({

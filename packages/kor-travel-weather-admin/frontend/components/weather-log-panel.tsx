@@ -3,9 +3,9 @@
 import { OpsLogWorkspace } from "@kor-travel/ui/ops";
 import Link from "next/link";
 
-import { visibleLinks } from "@/components/weather-ops-explorers";
 import { weatherConnection, type WeatherLive } from "@/components/weather-ops-live";
 import { opsHref } from "@/lib/ops-client";
+import { visibleLinks } from "@/lib/ops-links";
 import { fetchWeatherSystemLogs, loadWeatherLogs, loadWeatherTimeline } from "@/lib/ops-log-adapter";
 
 const columns = ["actor", "detail"] as const;
@@ -13,7 +13,7 @@ const columns = ["actor", "detail"] as const;
 type Props = { live: WeatherLive; enabled: ReadonlySet<string> };
 
 export function WeatherLogPanel({ live, enabled }: Props) {
-  const canTail = live.enabled && live.topics.includes("log.tail");
+  const canTail = live.enabled && live.topics.has("log.tail");
   const { requestHref, runHref } = visibleLinks(enabled);
   return <OpsLogWorkspace loadLogs={loadWeatherLogs} loadTimeline={loadWeatherTimeline}
     include={columns}

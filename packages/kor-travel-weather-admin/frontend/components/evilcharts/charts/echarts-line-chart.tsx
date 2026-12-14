@@ -10,7 +10,6 @@ import {
   buildChartCss,
   flattenColor,
   getColorsCount,
-  seriesPaint,
   withAlpha,
   type ChartConfig,
   type EChartsRenderer,
@@ -451,10 +450,16 @@ function collectConfig(children: ReactNode): CollectedConfig {
 }
 
 // Color plumbing (ChartConfig, getColorsCount, distributeColors, buildChartCss,
-// normalizeColor, withAlpha, ResolvedColors, resolveColors, seriesPaint) now
+// normalizeColor, withAlpha, ResolvedColors, resolveColors) now
 // lives in @/components/evilcharts/ui/echarts-chart and is imported at the top of this file.
 // Dot helpers (DotVariant, DotItemStyleOption, DotStyle, DOT_SIZES, dotItemStyle,
 // dotStyle, sampleGradient) live in @/components/evilcharts/ui/echarts-dot.
+
+function seriesPaint(slots: string[]): string | echarts.graphic.LinearGradient {
+  if (slots.length <= 1) return slots[0] ?? "rgba(120, 120, 120, 1)";
+  const stops = slots.map((color, i) => ({ offset: i / (slots.length - 1), color }));
+  return new echarts.graphic.LinearGradient(0, 0, 1, 0, stops);
+}
 
 // Builds the stacked glow overlay series for one <Line glowing> (see
 // GLOW_LAYERS). Each copy is silent, tooltip-less, and z-ordered beneath the real
@@ -1257,7 +1262,9 @@ export function EChartsLineChart<TData extends Record<string, unknown>>({
   const mountRef = useRef<HTMLDivElement>(null);
   const echartsRef = useRef<EChartsInstance | null>(null);
 
-  const live = useRef(createLineState<BrushOverlayElements>()).current;
+  const liveRef = useRef<ReturnType<typeof createLineState<BrushOverlayElements>> | null>(null);
+  if (liveRef.current === null) liveRef.current = createLineState<BrushOverlayElements>();
+  const live = liveRef.current;
 
   // Skeleton rows roll lazily on first use — an impure useRef initializer would
   // re-roll Math.random() on every render.

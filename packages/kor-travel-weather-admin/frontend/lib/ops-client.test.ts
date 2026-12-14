@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 
+import { visibleLinks } from "./ops-links";
 import { weatherConnection } from "@/components/weather-ops-live";
 import { checkOpsAction, getOpsTicket, pollOps, submitOpsAction, subscribeOpsSession } from "./ops-client";
 
@@ -76,9 +77,24 @@ it.each([401, 403])("동작 제출·조회 %i와 소켓 구독 거부가 각각 
     expect(invalidate).toHaveBeenCalledTimes(1);
     await expect(checkOpsAction("key")).resolves.toMatchObject({ result: "rejected" });
     expect(invalidate).toHaveBeenCalledTimes(2);
-    weatherConnection({ url: null, enabled: true, topics: ["log.tail"] }).onDenied();
+    weatherConnection({ url: null, enabled: true, topics: new Set(["log.tail"]) }).onDenied();
     expect(invalidate).toHaveBeenCalledTimes(3);
   } finally {
     unsubscribe();
   }
+});
+
+it("로그·호출·실행 권한에 따라 상세 링크를 구분하고 요청 ID를 검증한다", () => {
+  const id = "8f3a91c2-36bc-4ac6-8cd3-3a1c9989dd02";
+  const calls = visibleLinks(new Set(["calls"]));
+  expect(calls.requestHref).toBeUndefined();
+  expect(calls.callHref).toBeUndefined();
+  expect(calls.runHref).toBeUndefined();
+  const logs = visibleLinks(new Set(["logs"]));
+  expect(logs.callHref).toBeUndefined();
+  expect(logs.requestHref?.("../invalid")).toBeNull();
+  expect(logs.requestHref?.(id)).toBe("/admin/ops/timeline/" + id);
+  const all = visibleLinks(new Set(["calls", "logs", "dagster"]));
+  expect(all.callHref?.("a/b")).toBe("/admin/ops/calls/a%2Fb");
+  expect(all.runHref?.("a/b")).toBe("/admin/ops/dagster/runs/a%2Fb");
 });
