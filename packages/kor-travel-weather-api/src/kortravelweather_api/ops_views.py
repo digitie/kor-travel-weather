@@ -13,6 +13,7 @@ from .ops_actions import instigation, instigation_block, tags
 from .ops_dagster import LOCATION, REPOSITORY
 from .ops_models import OpsCatalogJob, OpsFailureSignature, OpsJobStats, OpsRunItem, OpsSchedule
 from .ops_query import instant, iso
+from .ops_redaction import WeatherRedaction
 
 LOAD_STATES = {"LOADING", "LOADED"}
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
@@ -66,7 +67,7 @@ def stalled(row: dict[str, Any]) -> bool:
     )
 
 
-def safe_tags(node: dict[str, Any]) -> dict[str, str]:
+def safe_tags(node: dict[str, Any], redaction: WeatherRedaction) -> dict[str, str]:
     # Omit application tag values that have no display contract, including raw run inputs.
     allowed = {
         "dagster/partition",
@@ -74,9 +75,13 @@ def safe_tags(node: dict[str, Any]) -> dict[str, str]:
         "dagster/sensor_name",
         "dagster/max_runtime",
         "kortravel/action_id",
-        "kortravel/request_id",
     }
-    return {key: redact_text(value)[:200] for key, value in tags(node).items() if key in allowed}
+    values = tags(node)
+    result = {key: redaction.message(value, 200) for key, value in values.items() if key in allowed}
+    if (rid := values.get("kortravel/request_id")) is not None:
+        safe = redaction.observation({"request_id": rid})
+        result["kortravel/request_id"] = safe["request_id"][:200]
+    return result
 
 
 def schedule_items(repo: dict[str, Any], access: ActionAccess) -> list[OpsSchedule]:

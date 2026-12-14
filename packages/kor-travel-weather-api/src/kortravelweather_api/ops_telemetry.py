@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from collections.abc import Mapping
 from contextlib import asynccontextmanager, nullcontext, suppress
 from ipaddress import ip_address, ip_network
@@ -22,6 +21,8 @@ from sqlalchemy.exc import StatementError
 from kortravelweather.ops_calllog import WeatherCallSink, bind_sink
 from kortravelweather.ops_telemetry import LEDGER, telemetry_engine
 
+from .ops_redaction import SQL_DIAGNOSTIC, WeatherRedaction
+
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
     from contextlib import AbstractContextManager
@@ -30,33 +31,6 @@ if TYPE_CHECKING:
     from starlette.types import Scope
 
     from kortravelweather.settings import WeatherSettings
-
-_SQL_CONTEXT = re.compile(
-    r"\[(?:SQL|parameters):|^\s*(?:DETAIL|HINT|CONTEXT|STATEMENT|QUERY):",
-    re.IGNORECASE | re.MULTILINE,
-)
-
-
-_HTTP_URL = re.compile(r"""https?://[^\s"'<>]+""", re.IGNORECASE)
-
-
-def _strip_url_credentials(value: str) -> str:
-    def clean(match: re.Match[str]) -> str:
-        scheme, _, rest = match[0].partition("://")
-        authority, slash, path = rest.partition("?")[0].partition("#")[0].partition("/")
-        return f"{scheme}://{authority.rsplit('@', 1)[-1]}{slash}{path}"
-
-    return _HTTP_URL.sub(clean, value)
-
-
-def _strip_detail_urls(value: Any) -> Any:
-    if isinstance(value, str):
-        return _strip_url_credentials(value)
-    if isinstance(value, dict):
-        return {key: _strip_detail_urls(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_strip_detail_urls(item) for item in value]
-    return value
 
 
 def _database_error(record: logging.LogRecord) -> BaseException | None:
@@ -95,6 +69,10 @@ def trusted_request_id_peers(cidrs: list[str]) -> Callable[[Scope], bool]:
 
 
 class WeatherOpsLogHandler(OpsLogHandler):
+    def __init__(self, settings: WeatherSettings | None = None) -> None:
+        super().__init__()
+        self._redaction = WeatherRedaction(settings)
+
     def build_record(self, record: logging.LogRecord) -> dict[str, Any]:
         error = _database_error(record)
         try:
@@ -102,7 +80,7 @@ class WeatherOpsLogHandler(OpsLogHandler):
         except Exception:
             message = str(record.msg)
         detail = getattr(record, "ops_detail", None)
-        if error is not None or _SQL_CONTEXT.search(message):
+        if error is not None or SQL_DIAGNOSTIC.search(message):
             safe = type(error).__name__ if error is not None else "SQL diagnostic"
             message = f"Database operation failed ({safe})"
             detail = {}
@@ -115,15 +93,17 @@ class WeatherOpsLogHandler(OpsLogHandler):
         safe_record = logging.makeLogRecord(
             {
                 **record.__dict__,
-                "msg": _strip_url_credentials(message),
+                "msg": self._redaction.protect(message),
                 "args": (),
                 "exc_info": None,
                 "exc_text": None,
-                "ops_detail": detail,
+                "ops_detail": self._redaction.detail(detail),
             }
         )
         output = super().build_record(safe_record)
-        output["detail"] = _strip_detail_urls(output["detail"])
+        for key in ("request_id", "run_id", "logger", "event", "actor"):
+            if isinstance(output[key], str):
+                output[key] = self._redaction.protect(output[key])
         return output
 
 
@@ -177,7 +157,7 @@ class WeatherApiOps:
         fallback = logging.lastResort if not root.handlers else None
         self._requests.start()
         self._calls.start()
-        logs = WeatherOpsLogHandler()
+        logs = WeatherOpsLogHandler(self._settings)
         logs.start(ops_log_writer(self._engine, LEDGER))
         if fallback is not None:
             root.addHandler(fallback)
