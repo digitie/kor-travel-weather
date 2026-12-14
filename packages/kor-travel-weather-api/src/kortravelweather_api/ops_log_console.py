@@ -2,20 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, cast
 
 from kortravelcommon.ops.cursor import CursorCodec, CursorTampered, query_fingerprint
 from kortravelcommon.ops.log_query import LogQuery, LogQueryEngine, LogReadStatus
 from kortravelcommon.ops.models import OpsLogListData, OpsLogRecord, OpsPageMeta, OpsTimelineData
-from kortravelcommon.ops.redaction import redact_value
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from .ops_live import OpsHttpError
 from .ops_query import CALL_TARGET, REQUEST_ROUTE, ReadQuery
-from .ops_telemetry import _strip_url_credentials
+from .ops_redaction import WeatherRedaction, first_line
 
 
 class ConsoleLogs(OpsLogListData):
@@ -132,18 +130,11 @@ _ROWS = " UNION ALL ".join(_branch(name) for name in _BRANCHES)
 def _project(
     record: dict[str, Any],
     app_name: str,
-    display_message: Callable[[str, int], str],
+    redaction: WeatherRedaction,
 ) -> OpsLogRecord:
     # 원문 JSON이나 자유 기재 사유를 내보내지 않는다. 허용한 키도 중첩 값은 제외한다.
-    def clean(value: Any) -> Any:
-        return (
-            display_message(_strip_url_credentials(value), 4096)
-            if isinstance(value, str)
-            else value
-        )
-
     detail = {
-        key: clean(value)
+        key: value
         for key, value in record["detail"].items()
         if isinstance(value, (str, int, float, bool))
     }
@@ -155,9 +146,14 @@ def _project(
         "at": record["at"],
         "level": record["level"],
         "detail": detail,
-        **{key: clean(record[key]) for key in fields},
+        **{key: record[key] for key in fields},
     }
-    return OpsLogRecord.model_validate(redact_value(item))
+    safe = redaction.observation(item)
+    safe["detail"] = {
+        key: first_line(value, 4096) if isinstance(value, str) else value
+        for key, value in safe["detail"].items()
+    }
+    return OpsLogRecord.model_validate(safe)
 
 
 class _LogCursor(CursorCodec):
@@ -197,15 +193,17 @@ class _LogCursor(CursorCodec):
 
 @dataclass(frozen=True, kw_only=True)
 class _WeatherLogs(LogQueryEngine):
-    display_message: Callable[[str, int], str]
+    redaction: WeatherRedaction
     display_ids: dict[str, str] = field(default_factory=dict)
+
+    def _safe(self, value: str) -> str:
+        # 공용 PII 가림으로 설정값 일부가 바뀌기 전에 원문에서 자격 증명을 검사한다.
+        return self.redaction.message(value, 500)
 
     def _record(self, row: Any, app: str) -> OpsLogRecord:
         # 가린 요청·실행 ID만 공용 검색에 넘긴다. 정렬 키는 커서 발급 뒤 표시 ID로 복원한다.
-        item = _project(dict(row._mapping), app, self.display_message)
-        self.display_ids[row.log_id] = self.display_message(
-            _strip_url_credentials(row.display_id), 4096
-        )
+        item = _project({**row._mapping, "log_id": row.display_id}, app, self.redaction)
+        self.display_ids[row.log_id] = item.log_id
         item.log_id = row.log_id
         return item
 
@@ -221,7 +219,7 @@ async def read_console_logs(
     q: str | None,
     page_size: int,
     cursor: str | None,
-    display_message: Callable[[str, int], str],
+    redaction: WeatherRedaction,
 ) -> ConsoleLogs:
     needle = (q or "").strip() or None
     filters = dict(
@@ -242,7 +240,7 @@ async def read_console_logs(
     codec = _LogCursor(query, filters)
     reader = _WeatherLogs(
         rows_sql=_ROWS, timeline_sql=TIMELINE, include_totals=False,
-        search_window=_SEARCH_LIMIT, search_batch_size=32, display_message=display_message,
+        search_window=_SEARCH_LIMIT, search_batch_size=32, redaction=redaction,
     )
     status = LogReadStatus()
     try:
@@ -268,16 +266,16 @@ async def read_timeline(
     conn: AsyncConnection,
     request_id: str,
     app_name: str,
-    display_message: Callable[[str, int], str],
+    redaction: WeatherRedaction,
 ) -> OpsTimelineData:
-    reader = LogQueryEngine(
+    reader = _WeatherLogs(
         rows_sql=_ROWS, timeline_sql=TIMELINE, timeline_limit=5 * 101,
-        redact_extra=lambda value: display_message(_strip_url_credentials(value), 500),
+        redaction=redaction,
     )
     data, _ = await reader.read_timeline(
         conn, app_name, request_id, latest_per_kind=100, include_http=False,
         on_kind_limit=lambda kind: query.add_source(f"timeline.{kind}", "TIMELINE_TRUNCATED"),
     )
     for item in data.items:
-        item.ref = display_message(_strip_url_credentials(item.ref), 500)
+        item.ref = redaction.observation({"ref": item.ref})["ref"][:500]
     return OpsTimelineData(request_id=request_id, items=data.items)

@@ -27,9 +27,10 @@ async function login(page: Page, to: string) {
   await expect.poll(() => new URL(page.url()).pathname, { timeout: 30_000 }).toBe(to);
 }
 
-function hello(ws: WebSocketRoute, ledger: string) {
+function hello(ws: WebSocketRoute, ledger: string, supportsDisconnect = false) {
   ws.send(JSON.stringify({
     type: "hello", conn_id: RUN, server_time: STAMP, hb_interval_ms: 10_000,
+    ...(supportsDisconnect ? { disconnect_supported: true } : {}),
     ledger_id: ledger, topics_allowed: ["log.tail"], replay: {}, max_frame_bytes: 8192,
   }));
 }
@@ -429,6 +430,40 @@ test("live ticket, reconnect resume, and changed ledger reset", async ({ page })
   await expect(page.getByText("조건에 맞는 기록이 없습니다.")).toBeVisible();
   await expect(page.locator('[data-slot="ops-live-badge"]')).toHaveCount(0);
 });
+
+for (const supported of [false, true]) {
+  test(`실시간 보기 종료와 서버 협상 지원 여부 ${supported}`, async ({ page }) => {
+    await logFixture(page).install();
+    const frames: string[] = [];
+    const codes: Array<number | undefined> = [];
+    let connections = 0;
+    await page.routeWebSocket(WS_URL, (ws) => {
+      connections += 1;
+      ws.onMessage((message) => {
+        const frame = JSON.parse(String(message));
+        frames.push(frame.type);
+        if (frame.type === "disconnect") {
+          expect(frame.id).toEqual(expect.stringMatching(/\S/));
+          ws.send(JSON.stringify({ type: "bye", code: 1000, reason: "client" }));
+          void ws.close({ code: 1000 });
+        }
+      });
+      ws.onClose((code) => codes.push(code));
+      hello(ws, LEDGER, supported);
+    });
+    await login(page, "/admin/ops/logs");
+    await page.getByRole("button", { name: "실시간 로그 보기" }).click();
+    await expect.poll(() => frames).toContain("subscribe");
+    expect(frames).not.toContain("disconnect");
+    expect(codes).toHaveLength(0);
+    await page.getByRole("button", { name: "기간별 로그 검색으로 돌아가기" }).click();
+    await expect(page.getByText("조건에 맞는 기록이 없습니다.")).toBeVisible();
+    if (supported) await expect.poll(() => frames).toContain("disconnect");
+    else await expect.poll(() => codes).toEqual([1000]);
+    expect(frames.filter((type) => type === "disconnect")).toHaveLength(supported ? 1 : 0);
+    expect(connections).toBe(1);
+  });
+}
 
 test("WebSocket failure falls back to scoped polling", async ({ page }) => {
   const fixture = logFixture(page);

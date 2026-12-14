@@ -601,14 +601,14 @@ def test_timeline_identity_partial_limits_and_request_samples(ops_client, reposi
             conn.execute(text("""
                 INSERT INTO ops_console.ops_request_log
                 (request_log_id,request_id,at,method,route,status,duration_ms,client)
-                VALUES (:id,:rid,now(),'GET','/weather?part=omit-me',200,0,'omit-me')
+                VALUES (:id,:rid,now(),'GET','/forecast?part=omit-me',200,0,'omit-me')
                 """), {"rid": rid, "id": "r_" + uuid4().hex})
 
     add_request()
     result = fetch()
     assert "http" not in result["data"]
     assert result["data"]["items"][0]["ref"] == rid
-    assert result["data"]["items"][0]["summary"] == "GET /weather 200"
+    assert result["data"]["items"][0]["summary"] == "GET /forecast 200"
     logs = client.get(f"{PREFIX}/logs", headers=AUTH,
                       params={"minutes": 60, "q": rid, "source": "request"})
     assert "omit-me" not in logs.text and logs.json()["data"]["items"][0]["level"] == "INFO"
@@ -848,23 +848,68 @@ def test_calls_scopes_and_revocation(ops_client, monkeypatch):
     assert client.post(check, json=session, headers=AUTH).json() == {"revoked": True}
 
 
+def test_timeline_checks_the_full_secret_without_corrupting_request_ids(
+    repository, weather_test_database_url,
+):
+    secret = "abcdef02-1234-4567-89ab-abcdef123456"
+    settings = WeatherSettings(
+        environment="development", database_url=weather_test_database_url,
+        admin_token=AUTH["x-admin-token"], metrics_token="1234", service_read_token=secret,
+    )
+    with TestClient(create_app(settings, repository)) as client:
+        for rid in ("abcdef02-1234-7567-89ab-abcdef123456", "01arz3ndektsv4ra0101234567"):
+            response = client.get(f"{PREFIX}/timeline/{rid}", headers=AUTH)
+            assert response.status_code == 200 and response.json()["data"]["request_id"] == rid
+        denied = client.get(f"{PREFIX}/timeline/{secret}", headers=AUTH)
+        assert denied.status_code == 422 and secret not in denied.text
+
+
+def test_rest_masks_bracketed_aliases_in_stored_messages_and_nested_detail(
+    repository, weather_test_database_url,
+):
+    settings = WeatherSettings(
+        environment="development", database_url=weather_test_database_url,
+        admin_token=AUTH["x-admin-token"], metrics_token="abc123", service_read_token="abc",
+    )
+    log_id = "l_" + uuid4().hex
+    with repository.engine.begin() as conn:
+        conn.execute(text("""
+            INSERT INTO ops_console.ops_log(log_id,at,level,logger,message,detail)
+            VALUES (:id,now(),'INFO','fixture','[alias=abc123] alias=abc.',
+                    '{"status":"{abc123}","nested":[{"request_id":"[abc] alias=abc]"}]}')
+        """), {"id": log_id})
+    with TestClient(create_app(settings, repository)) as client:
+        for params in ({"q": "alias"}, {"minutes": 15, "q": "alias"}):
+            response = client.get(f"{PREFIX}/logs", headers=AUTH, params=params)
+            assert response.status_code == 200
+            row = next(r for r in response.json()["data"]["items"] if r["log_id"] == log_id)
+            assert row["message"] == "[alias=[REDACTED]] alias=[REDACTED]."
+            assert row["detail"]["status"] == "{[REDACTED]}"
+            if "minutes" not in params:
+                assert row["detail"]["nested"] == [{"request_id": "[[REDACTED]] alias=[REDACTED]]"}]
+
+
 def test_calls_samples_and_private_history(ops_client, repository):
     client, *_ = ops_client
-    rid = str(uuid4())
+    # 요청 ID에는 유선번호, 각 행 키에는 휴대전화 번호로 오인할 숫자가 있다.
+    rid = "abcdef02-1234-4567-89ab-" + uuid4().hex[-12:]
+    stem = uuid4().hex[:20]
+    row1, row2 = ("r_" + stem + suffix + "01012345678" for suffix in ("a", "b"))
+    call_id = "c_" + stem + "a01012345678"
     with repository.engine.begin() as conn:
         conn.execute(text("""
             INSERT INTO ops_console.ops_request_log
               (request_log_id,request_id,at,method,route,status,duration_ms,actor,client)
-            VALUES (:rid || 'a',:rid,now(),'GET','/weather?x=hidden#hidden',200,1,'x','hidden'),
-                   (:rid || 'b',:rid,now(),'GET','https://hidden.test/path',500,2,'hidden','hidden')
-            """), {"rid": rid})
+            VALUES (:row1,:rid,now(),'GET','/forecast?x=hidden#hidden',200,1,'x','hidden'),
+                   (:row2,:rid,now(),'GET','https://hidden.test/path',500,2,'hidden','hidden')
+            """), {"rid": rid, "row1": row1, "row2": row2})
         conn.execute(text("""
             INSERT INTO ops_console.ops_call_log
               (call_id,direction,request_id,target,method,url,status,
                duration_ms,started_at,ended_at)
-            VALUES (:rid,'outbound',:rid,'https://hidden.test/?x=hidden','GET',
+            VALUES (:call,'outbound',:rid,'https://hidden.test/?x=hidden','GET',
                     'https://hidden:hidden@fixture.test/a?x=hidden#hidden',200,1,now(),now())
-            """), {"rid": rid})
+            """), {"rid": rid, "call": call_id})
 
     def get(path, **params):
         response = client.get(PREFIX + path, params=params, headers=AUTH)
@@ -882,16 +927,27 @@ def test_calls_samples_and_private_history(ops_client, repository):
         row for row in get("/calls/inbound", page_size=200)["data"]["items"]
         if row["request_id"] == rid
     ]
-    assert {row["route"] for row in rows} == {"/weather", "<unmatched>"}
+    assert {row["route"] for row in rows} == {"/forecast", "<unmatched>"}
+    assert {row["request_log_id"] for row in rows} == {row1, row2}
+    assert all(row["ref"] == row["request_log_id"] for row in rows)
     assert all("client" not in row and "actor" not in row for row in rows)
     for path, size, value in (
         ("/calls/inbound", 2, cursor), ("/calls", 1, cursor), ("/calls/inbound", 1, cursor + "x"),
     ):
         bad = client.get(PREFIX + path, headers=AUTH, params={"page_size": size, "cursor": value})
         assert bad.status_code == 422 and bad.json()["code"] == "CURSOR_TAMPERED"
-    for path in ("/calls/outbound", "/dependencies", "/calls", "/timeline/" + rid):
+    for path in ("/calls/outbound", "/dependencies"):
         get(path)
-    assert get("/calls/" + rid)["data"]["url"] == "https://fixture.test/a"
+    calls = get("/calls", page_size=200)["data"]["items"]
+    assert any(row["call_id"] == call_id and row["request_id"] == rid for row in calls)
+    call = get("/calls/" + call_id)["data"]
+    assert call["url"] == "https://fixture.test/a" and call["call_id"] == call_id
+    for params in ({}, {"minutes": 15, "q": rid}):
+        logs = get("/logs", source="request", page_size=200, **params)["data"]["items"]
+        assert {row["log_id"] for row in logs if row["request_id"] == rid} == {row1, row2}
+    timeline = get("/timeline/" + rid)["data"]
+    assert timeline["request_id"] == rid
+    assert sorted(row["ref"] for row in timeline["items"]) == sorted([rid, rid, call_id])
     assert get("/logs", source="request", q="hidden")["data"]["items"] == []
     assert get("/logs", source="request", minutes=15, q="hidden")["data"]["items"] == []
 

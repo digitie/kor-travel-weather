@@ -204,6 +204,33 @@ def _cursor(repository: WeatherRepository) -> str:
         """)))
 
 
+def test_subscribed_client_disconnect_closes_stream_and_allows_fresh_subscription(
+    live_settings, repository: WeatherRepository,
+) -> None:
+    def subscribe(ws) -> str:
+        assert ws.accepted_subprotocol == LIVE_SUBPROTOCOL
+        hello = ws.receive_json()
+        assert hello["type"] == "hello"
+        assert hello["disconnect_supported"] is True
+        ws.send_json({"type": "subscribe", "id": "tail", "subs": _subscribe(_cursor(repository))})
+        ack = ws.receive_json()
+        assert (ack["type"], ack["id"]) == ("subscribed", "tail")
+        assert [(sub["sub_id"], sub["topic"]) for sub in ack["subs"]] == [("logs", "log.tail")]
+        return hello["conn_id"]
+
+    with TestClient(create_app(live_settings, repository)) as client:
+        with _connect(client, _ticket()) as ws:
+            previous = subscribe(ws)
+            ws.send_json({"type": "disconnect", "id": "r1"})
+            assert ws.receive_json() == {"type": "bye", "code": 1000, "reason": "client"}
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_json()
+            assert closed.value.code == 1000
+
+        with _connect(client, _ticket()) as fresh:
+            assert subscribe(fresh) != previous
+
+
 def test_telemetry_commit_stream_reconnect_then_poll(live_settings, repository: WeatherRepository):
     since = _cursor(repository)
     marker = f"ops-live {uuid4().hex}"

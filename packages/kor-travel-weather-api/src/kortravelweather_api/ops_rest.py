@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import hmac
-import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Annotated, Any, Literal
-from urllib.parse import quote, quote_plus
 
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
@@ -17,11 +15,10 @@ from kortravelcommon.ops.cursor import CursorCodec
 from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
 from kortravelcommon.ops.live import can_read_audit
 from kortravelcommon.ops.models import OpsEnvelope, OpsResources
-from kortravelcommon.ops.redaction import redact_text
 from kortravelcommon.ops.resource_router import can_read_resources
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kortravelweather.settings import SUPPORTED_PROVIDER_KEYS, WeatherSettings
+from kortravelweather.settings import WeatherSettings
 
 from .ops_actions import WeatherActions, install_actions, run_allowed
 from .ops_dagster import LOCATION
@@ -48,6 +45,7 @@ from .ops_models import (
 )
 from .ops_observations import install_observations
 from .ops_query import ReadQuery, datasets, instant, iso, ops_read_engine, rows
+from .ops_redaction import WeatherRedaction
 from .ops_resources import WeatherResources
 from .ops_views import (
     LOAD_STATES,
@@ -67,7 +65,6 @@ from .ops_views import (
 CAPABILITIES = ("overview", "dagster", "failures", "datasets", "calls", "logs", "resources")
 Cursor = Annotated[str | None, Query(max_length=2048)]
 Limit = Annotated[int, Query(ge=1, le=200)]
-_DB_DIAGNOSTIC = re.compile(r"sqlalchemy\.|\[(?:SQL|parameters):|psycopg\.errors", re.IGNORECASE)
 _RUN = """
 SELECT run_id,job_key,status,trigger_kind,trigger_name,started_at,ended_at,
        duration_ms,signature
@@ -163,23 +160,7 @@ class WeatherOpsRest:
             hmac.digest(secret, b"weather/ops/action-fingerprint/v1", "sha256"),
         )
 
-        # 이 REST 인스턴스와 서명 키는 동일한 설정 수명을 갖는다.
-        secrets = {self.settings.provider_api_key(provider) for provider in SUPPORTED_PROVIDER_KEYS}
-        secrets.add(self.settings.require_admin_token())
-        forms = {
-            form
-            for secret in secrets
-            if secret and len(secret) >= 8
-            for form in (secret, quote(secret, safe=""), quote_plus(secret))
-        }
-        self._display_secrets = tuple(sorted(forms, key=len, reverse=True))
-
-    def display_message(self, message: str, limit: int) -> str:
-        if _DB_DIAGNOSTIC.search(message):
-            return "Database statement failed"
-        for secret in self._display_secrets:
-            message = message.replace(secret, "[REDACTED]")
-        return redact_text(message).splitlines()[0][:limit] if message.splitlines() else ""
+        self.redaction = WeatherRedaction(settings)
 
     @asynccontextmanager
     async def lifespan(self) -> AsyncIterator[None]:
@@ -522,10 +503,10 @@ def install_runs(router: APIRouter, ops: WeatherOpsRest) -> None:
             OpsRunDetail(
                 run=run_item(node, summary),
                 parent_run_id=node.get("parentRunId"),
-                tags=safe_tags(node),
+                tags=safe_tags(node, ops.redaction),
                 signature=summary.get("signature"),
                 failure_reason=failure_code,
-                failure_message=ops.display_message(message, 300) if message else None,
+                failure_message=ops.redaction.message(message, 300) if message else None,
                 same_signature_count_30d=summary.get("count_30d")
                 if summary.get("signature")
                 else None,
@@ -600,7 +581,7 @@ def install_runs(router: APIRouter, ops: WeatherOpsRest) -> None:
                     level=level,
                     step_key=step,
                     event_type=line.get("eventType"),
-                    message=ops.display_message(line.get("message", ""), 1000),
+                    message=ops.redaction.message(line.get("message", ""), 1000),
                 )
             )
             if step:
@@ -735,7 +716,7 @@ def install_ops_rest(app: FastAPI, settings: WeatherSettings) -> WeatherOpsRest:
         ops.engine,
         ops.query,
         app_name=settings.ops_app,
-        display_message=ops.display_message,
+        redaction=ops.redaction,
     )
     install_actions(router, ops.actions)
     app.include_router(router)

@@ -4,20 +4,19 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
 from kortravelcommon.ops.live import Principal
 from kortravelcommon.ops.log_query import read_log_rows
 from kortravelcommon.ops.models import OpsEnvelope, OpsTimelineData
-from kortravelcommon.ops.redaction import redact_value
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from .ops_live import OpsHttpError, require_ops_admin
 from .ops_log_console import ConsoleLogs, read_console_logs, read_timeline
 from .ops_query import CALL_TARGET, REQUEST_ROUTE, ReadQuery, iso, rows, safe_call_url
-from .ops_telemetry import _strip_url_credentials
+from .ops_redaction import WeatherRedaction
 
 _LOG_LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 Limit = Annotated[int, Query(ge=1, le=200)]
@@ -63,17 +62,16 @@ class ObservationItems(BaseModel):
 
 
 def _safe_row(
-    row: dict[str, Any], display_message: Callable[[str, int], str],
+    row: dict[str, Any], redaction: WeatherRedaction,
 ) -> dict[str, Any]:
     output = {}
     for name, value in row.items():
         if isinstance(value, datetime):
             value = iso(value)
-        elif isinstance(value, str):
-            cleaned = safe_call_url(value) if name == "url" else _strip_url_credentials(value)
-            value = display_message(cleaned, 4096)
+        elif name == "url" and isinstance(value, str):
+            value = safe_call_url(redaction.protect(value))
         output[name] = value
-    return cast(dict[str, Any], redact_value(output))
+    return redaction.observation(output)
 
 
 def _targets(
@@ -125,7 +123,7 @@ def install_observations(
     query_for: Callable[[Request], ReadQuery],
     *,
     app_name: str,
-    display_message: Callable[[str, int], str],
+    redaction: WeatherRedaction,
 ) -> None:
     @router.get(
         "/calls/outbound", dependencies=[Depends(_require_read)],
@@ -154,7 +152,7 @@ def install_observations(
             )
         targets = _targets(query, "calls.outbound", data)
         return query.response({
-            "items": [_safe_row(row, display_message) | {"quota": None} for row in targets]
+            "items": [_safe_row(row, redaction) | {"quota": None} for row in targets]
         })
 
     @router.get(
@@ -180,7 +178,7 @@ def install_observations(
                 cursor=cursor,
             )
         query.add_source("calls.inbound")
-        return query.response({"items": [_safe_row(row, display_message) for row in data]})
+        return query.response({"items": [_safe_row(row, redaction) for row in data]})
 
     @router.get(
         "/calls", dependencies=[Depends(_require_logs)],
@@ -209,7 +207,7 @@ def install_observations(
                 cursor=cursor,
             )
         query.add_source("calls.outbound")
-        return query.response({"items": [_safe_row(row, display_message) for row in data]})
+        return query.response({"items": [_safe_row(row, redaction) for row in data]})
 
     @router.get(
         "/calls/{call_id}", dependencies=[Depends(_require_logs)],
@@ -227,7 +225,7 @@ def install_observations(
             )
         if not result:
             raise OpsHttpError(404, "CALL_NOT_FOUND", "Call not found")
-        return query.response(_safe_row(result[0], display_message))
+        return query.response(_safe_row(result[0], redaction))
 
     @router.get(
         "/dependencies", dependencies=[Depends(_require_read)],
@@ -252,7 +250,7 @@ def install_observations(
         return query.response(
             {
                 "items": [
-                    _safe_row(row | {"name": row["target"]}, display_message)
+                    _safe_row(row | {"name": row["target"]}, redaction)
                     | {
                         "status": "ok"
                         if not row["error_class"] and 200 <= (row["http_status"] or 0) < 400
@@ -311,7 +309,7 @@ def install_observations(
                     q=q,
                     page_size=page_size,
                     cursor=cursor,
-                    display_message=display_message,
+                    redaction=redaction,
                 )
             return query.response(result)
         if source == "all" or (min_level and source != "system") or (run_id and source != "run"):
@@ -329,7 +327,7 @@ def install_observations(
         return query.response(
             {
                 "items": [
-                    _safe_row(row | {"log_id": row["ref"]}, display_message)
+                    _safe_row(row | {"log_id": row["ref"]}, redaction)
                     | {"source": source, "app": app_name}
                     for row in data
                 ]
@@ -348,9 +346,12 @@ def install_observations(
         """
         from kortravelcommon.ops.request_id import is_valid_request_id
 
-        if not is_valid_request_id(request_id):
+        if (
+            not is_valid_request_id(request_id)
+            or redaction.protect(request_id, field="request_id") != request_id
+        ):
             raise OpsHttpError(422, "INVALID_REQUEST_ID", "Invalid request ID")
         query = query_for(request)
         async with query.snapshot(engine) as conn:
-            timeline_data = await read_timeline(query, conn, request_id, app_name, display_message)
+            timeline_data = await read_timeline(query, conn, request_id, app_name, redaction)
         return query.response(timeline_data)

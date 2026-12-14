@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from kortravelcommon.ops.calllog import bind_call_context
 from kortravelcommon.ops.log_handler import ops_log_writer
 from kortravelweather_api.app import create_app
 from kortravelweather_api.ops_telemetry import WeatherOpsLogHandler
@@ -179,24 +180,27 @@ async def test_system_log_strips_provider_urls_before_persisting(
 
     engine = telemetry_engine(weather_test_database_url)
     handler = WeatherOpsLogHandler()
+    request_id = "abcdef02-1234-4567-89ab-abcdef123456"
     try:
         handler.start(ops_log_writer(engine, LEDGER))
-        handler.handle(record)
+        with bind_call_context(request_id=request_id):
+            handler.handle(record)
         await handler.stop()
         async with engine.connect() as connection:
             row = (await connection.execute(
                 text("SELECT log_id, message, detail FROM ops_console.ops_log WHERE logger=:name"),
                 {"name": logger_name},
             )).one()
-            event_message = (await connection.execute(
-                text("SELECT data->>'message' FROM ops_console.ops_event "
+            event = (await connection.execute(
+                text("SELECT data FROM ops_console.ops_event "
                      "WHERE topic='log.tail' AND data->>'log_id'=:id"),
                 {"id": row.log_id},
             )).scalar_one()
     finally:
         await engine.dispose()
 
-    assert row.message == event_message
+    assert row.message == event["message"]
+    assert event["request_id"] == request_id
     assert "provider fetch failed" in row.message
     assert "httpx.HTTPStatusError" in row.message and "401 Unauthorized" in row.message
     assert endpoint in row.message
@@ -258,3 +262,41 @@ async def test_failed_call_writer_counts_drops_without_breaking_collection(monke
     await sink.flush()
     await sink.flush()
     assert drops == [("dagster", 1)]
+
+
+def test_secret_guard_runs_before_log_storage_and_preserves_generic_masking():
+    settings = WeatherSettings(
+        environment="development", database_url="postgresql://user:p@db/test",
+        ops_live_ticket_secret="sample-ticket-secret", metrics_token="sample-metrics-secret",
+        service_read_token="sample-read-secret",
+    )
+    record = logging.LogRecord(
+        "weather.test", logging.ERROR, "test", 1, "password=hidden", (), None,
+    )
+    record.ops_detail = {"values": [
+        "sample-ticket-secret", "other=sample-metrics-secret", "sample-read-secret",
+        "password=hidden", "DETAIL: private", {"pwd": "hidden"},
+    ]}
+    output = WeatherOpsLogHandler(settings).build_record(record)
+    assert output["message"] == "password=[REDACTED]"
+    assert output["detail"]["values"][:3] == ["[REDACTED]"] * 3
+    assert "hidden" not in str(output) and "private" not in str(output)
+
+
+def test_log_storage_masks_punctuation_but_preserves_valid_context_ids():
+    settings = WeatherSettings(
+        environment="development", database_url="postgresql://user:abc123@db/test",
+        metrics_token="abc", service_read_token="1234",
+    )
+    rid = "abcdef12-1234-4567-89ab-abcdef123456"
+    record = logging.LogRecord(
+        "fixture", logging.ERROR, "test", 1, "[alias=abc123] alias=abc. [abc]", (), None,
+    )
+    record.ops_detail = {"nested": [{"alias": "{abc123}", "request_id": rid}]}
+    with bind_call_context(request_id=rid, run_id=rid):
+        output = WeatherOpsLogHandler(settings).build_record(record)
+    assert output["request_id"] == output["run_id"] == rid
+    assert output["message"] == "[alias=[REDACTED]] alias=[REDACTED]. [[REDACTED]]"
+    nested = output["detail"]["nested"][0]
+    assert nested["alias"] == "{[REDACTED]}"
+    assert nested["request_id"] == rid.replace("1234-", "[REDACTED]-", 1)

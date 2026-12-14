@@ -12,7 +12,10 @@ from kortravelweather_api import ops_log_console
 from kortravelweather_api.ops_live import OpsHttpError
 from kortravelweather_api.ops_log_console import _KIND, _branch, _LogCursor, _project
 from kortravelweather_api.ops_query import ReadQuery, safe_call_url
+from kortravelweather_api.ops_redaction import WeatherRedaction
 from sqlalchemy.ext.asyncio import AsyncConnection
+
+from kortravelweather.settings import WeatherSettings
 
 
 def test_project_only_displayed_text():
@@ -27,10 +30,18 @@ def test_project_only_displayed_text():
         "event": "started",
         "logger": "service",
         "actor": "operator",
-        "detail": {"status": "complete", "step_key": ["hidden"]},
+        "detail": {
+            "status": "complete\nhidden",
+            "step_key": ["hidden"],
+            "error_code": "password=hidden " + "x" * 5000 + "\nhidden",
+            "attempt": 2,
+        },
     }
-    item = _project(record, "weather", lambda value, limit: value[:limit])
-    assert item.detail == {"status": "complete"}
+    item = _project(record, "weather", WeatherRedaction())
+    assert item.detail == {
+        "status": "complete", "attempt": 2,
+        "error_code": ("password=[REDACTED] " + "x" * 5000)[:4096],
+    }
     assert item.request_id is None and item.run_id is None
     assert item.message == "한글 Weather%_ https://fixture.test/a"
     assert item.actor == "operator"
@@ -100,7 +111,7 @@ async def test_resume_uses_snapshot_and_signed_sequence_before_binding(monkeypat
         query.meta.live_cursor = seq
         data = await ops_log_console.read_console_logs(
             query, conn, app_name="weather", source="system", minutes=15, levels=["INFO"],
-            q="hit", page_size=2, cursor=cursor, display_message=lambda value, limit: value[:limit],
+            q="hit", page_size=2, cursor=cursor, redaction=WeatherRedaction(),
         )
         return data, query.meta
 
@@ -112,3 +123,84 @@ async def test_resume_uses_snapshot_and_signed_sequence_before_binding(monkeypat
     assert bindings[1]["event_seq"] == 17 and bindings[1]["log_id"] == "b"
     assert first.first_cursor == second.first_cursor
     conn.close.assert_not_called()
+
+
+@pytest.mark.parametrize("rid", [
+    "abcdef02-1234-4567-89ab-abcdef123456",
+    "abcdef02-1234-7567-89ab-abcdef123456",
+    "01arz3ndektsv4ra0101234567",
+])
+def test_short_secrets_do_not_break_ids_or_secret_assignments(rid):
+    redaction = WeatherRedaction(WeatherSettings(
+        environment="development", admin_token="a", metrics_token="Bearer",
+        database_url="postgresql://user:p@db/test",
+    ))
+    row = redaction.observation({
+        "source": "audit", "request_id": rid, "run_id": rid, "ref": rid,
+        "message": "password=hidden", "detail": [{"note": "password=hidden", "pwd": "hidden"}],
+    })
+    assert row["source"] == "audit"
+    assert redaction.protect(rid) == row["request_id"] == row["run_id"] == row["ref"] == rid
+    assert "hidden" not in str(row)
+    assert redaction.message("password=hidden", 4096) == "password=[REDACTED]"
+    assert redaction.message("alias=p", 4096) == "alias=[REDACTED]"
+    assert redaction.message("p error", 4096) == "[REDACTED] error"
+    assert "hidden" not in redaction.message("Bearer hidden", 4096)
+
+
+def test_only_top_level_observation_ids_get_the_pii_exception():
+    rid = "abcdef02-1234-4567-89ab-abcdef123456"
+    row_id = "l_aaaaaaaabbbb4abc9aaaa01012345678"
+    redaction = WeatherRedaction()
+    row = redaction.observation({
+        "request_id": rid, "log_id": row_id, "message": rid,
+        "detail": [{"request_id": rid, "log_id": row_id, "note": "[SQL: private]",
+                    "url": "https://user:private@fixture.test/a?x=private#private"}],
+    })
+    assert row["request_id"] == rid and row["log_id"] == row_id
+    assert "[REDACTED:pii]" in row["message"]
+    assert "[REDACTED:pii]" in row["detail"][0]["request_id"]
+    assert "[REDACTED:pii]" in row["detail"][0]["log_id"]
+    assert "private" not in str(row)
+    assert row["detail"][0]["url"] == "https://fixture.test/a"
+
+
+def test_explicit_secrets_win_even_for_valid_ids_and_nested_aliases():
+    rid = "abcdef02-1234-4567-89ab-abcdef123456"
+    redaction = WeatherRedaction(WeatherSettings(
+        environment="development", database_url="postgresql+psycopg://user:db%40pa%20ss@db/test",
+        metrics_token=rid, service_read_token="sample-read-secret",
+        ops_live_ticket_secret="sample-ticket-secret", valkey_url="redis://:cache-pass@host/0",
+        data_go_kr_service_key="sample-provider-secret", admin_token="sample-admin-secret",
+    ))
+    for secret in (
+        rid, "sample-read-secret", "sample-ticket-secret", "sample-provider-secret",
+        "sample-admin-secret", "db@pa ss", "db%40pa%20ss", "db%40pa+ss", "cache-pass",
+    ):
+        for value in (secret, f"other={secret}"):
+            row = redaction.observation({
+                "request_id": value, "ref": value, "message": value,
+                "detail": [{"other": value, "list": [value]}],
+            })
+            assert row["message"] == row["request_id"] == row["ref"] == "[REDACTED]"
+            assert row["detail"] == [{"other": "[REDACTED]", "list": ["[REDACTED]"]}]
+            assert redaction.message(value, 4096) == "[REDACTED]"
+
+
+def test_short_secrets_inside_id_fields_only_survive_in_valid_top_level_ids():
+    redaction = WeatherRedaction(WeatherSettings(
+        environment="development", database_url="postgresql://user:abcd@db/test",
+        metrics_token="r",
+    ))
+    rid = "00000000-abcd-4567-89ab-abcdef123456"
+    key = "r_aaaaaaaabbbb4abc9aaaa01012345678"
+    row = redaction.observation({
+        "request_id": rid, "ref": rid, "run_id": rid, "request_log_id": key,
+        "call_id": "alias-abcd", "message": "xabcd abcd4 _abcd_",
+        "detail": {"request_id": rid},
+    })
+    assert row["request_id"] == row["run_id"] == row["ref"] == rid
+    assert row["request_log_id"] == key
+    assert row["call_id"] == "alias-[REDACTED]"
+    assert row["message"] == "xabcd abcd4 _[REDACTED]_"
+    assert row["detail"]["request_id"] == rid.replace("-abcd-", "-[REDACTED]-")

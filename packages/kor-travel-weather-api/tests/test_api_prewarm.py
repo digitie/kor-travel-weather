@@ -636,14 +636,22 @@ def test_marker_slot_wait_ends_with_the_marker_share_and_detail_still_runs(
 ):
     """사용자 마커 묶음이 두 자리를 모두 쥐면 warmup은 같은 limiter에서 마커 몫까지만 기다린다.
 
-    문장 마감은 전체 예산(3초)에서 마감 여유(0.25초)를 뺀 2.75초다. 마커 몫은 거기서 상세 몫(문장
-    상한 0.5초와 마감 여유)을 빼고, 새 묶음을 시작할 여유(문장 상한 하나)를 남긴 1.5초까지다. 그 뒤
-    상세 단계는 남긴 몫으로 실행된다.
+    문장 마감은 전체 예산(6초)에서 마감 여유(0.5초)를 뺀 5.5초다. 상세 몫(문장 상한
+    1.5초와 마감 여유)과 새 마커 묶음 몫(문장 상한 하나)을 빼면 대기 마감은 시작 후
+    2초다. 느린 CI에서도 상세 읽기 시간이 남도록 하고 실제 limiter에 전달한 마감을 검증한다.
     """
     _seed(repository, 2)
-    monkeypatch.setattr(prewarm, "PREWARM_BUDGET_SECONDS", 3.0)
-    monkeypatch.setattr(prewarm, "PREWARM_STATEMENT_SECONDS", 0.5)
-    monkeypatch.setattr(prewarm, "PREWARM_FINISH_MARGIN_SECONDS", 0.25)
+    monkeypatch.setattr(prewarm, "PREWARM_BUDGET_SECONDS", 6.0)
+    monkeypatch.setattr(prewarm, "PREWARM_STATEMENT_SECONDS", 1.5)
+    monkeypatch.setattr(prewarm, "PREWARM_FINISH_MARGIN_SECONDS", 0.5)
+    acquire = ApiPrewarm._acquire_marker_slot
+    waits = []
+
+    async def observe_wait(self, until):
+        waits.append(until - self.state.started_at)
+        return await acquire(self, until)
+
+    monkeypatch.setattr(ApiPrewarm, "_acquire_marker_slot", observe_wait)
     entered, release = _gate_regions(repository)
     app = create_app(_settings(weather_test_database_url), repository)
     limiter = app.state.marker_limiter
@@ -659,10 +667,11 @@ def test_marker_slot_wait_ends_with_the_marker_share_and_detail_still_runs(
             client.portal.call(limiter.release_on_behalf_of, user)
     assert body["warm"] == "done"
     assert body["reason"] is None
-    # 사용자가 자리를 돌려줄 때까지가 아니라 마커 몫(1.5초)까지만 기다리고 예산 안에 끝났다.
+    # CI 스케줄링 지연과 무관하게 마커 대기에 배정한 시각은 정확히 검증한다.
+    assert waits == pytest.approx([2.0])
     markers = next(step for step in body["steps"] if step["name"] == "markers")
     assert markers["elapsed_ms"] >= 1000
-    assert 1500 <= body["elapsed_ms"] < 3000
+    assert 2000 <= body["elapsed_ms"] < 6000
     assert (markers["warmed"], markers["planned"]) == (0, 2)
     assert _outcomes(body) == {
         "connections": "ok", "session_check": "ok", "regions": "ok", "locations": "ok",
