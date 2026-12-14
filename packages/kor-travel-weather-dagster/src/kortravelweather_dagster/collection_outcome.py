@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Youn-sok Choi (digitie)
-# Origin: kor-travel-weather@49547bc3 packages/kor-travel-weather-dagster/src/kortravelweather_dagster/definitions.py
+# Origin: kor-travel-weather@49547bc3
+# Source: packages/kor-travel-weather-dagster/src/kortravelweather_dagster/definitions.py
 # Derived-From: _record_collection_outcome
 # Modified: 2026-12-14 — 공통 실행 태그 상향 도우미를 사용한다.
 """수집 결과 경고를 자기 실행에만 기록한다."""

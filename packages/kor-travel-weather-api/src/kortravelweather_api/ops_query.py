@@ -97,7 +97,9 @@ class ReadQuery:
                 isolation_level="REPEATABLE READ", postgresql_readonly=True
             )
             async with conn.begin():
-                self.meta.live_cursor, self.meta.ledger_id = await read_live_position(conn, LEDGER.schema)
+                self.meta.live_cursor, self.meta.ledger_id = await read_live_position(
+                    conn, LEDGER.schema
+                )
                 self.add_source("postgres")
                 yield conn
 

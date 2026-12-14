@@ -28,7 +28,6 @@ from dagster import (
     op,
 )
 from kortravelcommon.dagster import RecoveryPolicy
-from kortravelweather_dagster.location_schedules import weather_schedule
 from kortravelcommon.dagster_jobs import JobFactory
 
 from kortravelweather.detail_builder import (
@@ -38,6 +37,7 @@ from kortravelweather.detail_builder import (
 )
 from kortravelweather.detail_state import DetailDataset
 from kortravelweather.settings import WeatherSettings
+from kortravelweather_dagster.location_schedules import weather_schedule
 
 from .capacity import capacity_tags
 

@@ -32,13 +32,13 @@ from typing import Any
 from dagster import ScheduleDefinition
 from kortravelcommon.backoff import exponential_delay
 from kortravelcommon.deadline import call_with_deadline
-from kortravelweather_dagster.location_schedules import weather_schedule
 
 from kortravelweather.alert_events import ALERT_DATASET, ALERT_PROVIDER, ALERT_SAFE_ERROR_CODES
 from kortravelweather.metrics import set_alert_collection_breaker
 from kortravelweather.models import SyncRun, kst_now
 from kortravelweather.repository import WeatherRepository
 from kortravelweather.settings import WeatherSettings
+from kortravelweather_dagster.location_schedules import weather_schedule
 
 SCHEDULE_NAME = "regional_alert_events_every_five_minutes"
 CRON = "*/5 * * * *"
