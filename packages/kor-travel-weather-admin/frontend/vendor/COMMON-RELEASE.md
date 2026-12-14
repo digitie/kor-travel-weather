@@ -1,5 +1,13 @@
 # Common 1.0.0 운영 콘솔
 
+## 현재 후보와 종료 처리
+
+- [Common #195](https://github.com/digitie/kor-travel-common/pull/195)의 UI 제작 커밋은 `fbd3a3fad16520a5db4648a6e9c3e157a7a6951e`이다. [제작 실행 49315139941](https://github.com/digitie/kor-travel-common/actions/runs/49315139941)의 산출물과 잠금 파일 무결성을 대조했다.
+- Python은 동일한 패키지 트리를 가진 `c0001652f24c51ab06c81183c116f28db0c7470e`를 유지한다. [카탈로그와 CI 정책](https://github.com/digitie/kor-travel-common/blob/ff120b4dbf9433ae94acddeb7addd4742db3d6fe/docs/evidence/releases/ops-console-ui-1.0.0-catalog.md)은 `ff120b4dbf9433ae94acddeb7addd4742db3d6fe`이다.
+- 공용 실시간 클라이언트는 서버가 이미 종료를 시작한 연결에 중복 종료를 요청하지 않는다. 열린 연결에서 응답을 받지 못하면 기존 시간 제한을 적용한다.
+
+## 이전 후보 기록
+
 - [프런트 패키지 세 개의 main 제작본](https://github.com/digitie/kor-travel-common/actions/runs/49301033805)은 `c0001652f24c51ab06c81183c116f28db0c7470e`에서 생성했다.
 - [무결성 기록](https://github.com/digitie/kor-travel-common/blob/2a2fbb8cab5ab21e5c19d117e9d9deba3d56d746/docs/evidence/releases/ops-console-ui-1.0.0-catalog.md)과 CI 정책 고정 커밋은 `2a2fbb8cab5ab21e5c19d117e9d9deba3d56d746`이다.
 - Python 소스는 `c0001652f24c51ab06c81183c116f28db0c7470e`이다. 별도 CI checkout의 고정값과 세 패키지의 원장·잠금·실물을 확인했다.
