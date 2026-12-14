@@ -450,6 +450,47 @@ test("WebSocket failure falls back to scoped polling", async ({ page }) => {
   await expect(page.getByText("polled weather log", { exact: true })).toBeVisible();
 });
 
+function forceRun(status: string) {
+  return envelope({
+    run: { run_id: RUN, job_key: JOB, status, started_at: STAMP, ended_at: null,
+      duration_ms: null, trigger_kind: null, trigger_name: null },
+    tags: {}, parent_run_id: null, steps: [], failure_reason: null, failure_message: null,
+    signature: null, same_signature_count_30d: null,
+    allowed_actions: [{ action: "run.force_terminate", tier: 3, confirm_phrase: CONFIRM }],
+  });
+}
+
+test("권한 수가 같아도 포커스 복귀 시 회수한 동작과 확인창을 폐기한다", async ({ page }) => {
+  let grant = "run.force_terminate";
+  let reads = 0;
+  await page.route("**/api/ops/capabilities", (route) => route.fulfill({
+    json: envelope({ capabilities: ["dagster"], topics: [], actions: [grant] }),
+  }));
+  await page.route("**/api/ops/dagster/runs/**", (route) => {
+    if (route.request().url().endsWith("/stall")) {
+      return route.fulfill({ json: envelope({ suspected: false, estimate: null, confidence: null, evidence: [] }) });
+    }
+    reads++;
+    // 갱신된 응답에 이전 동작이 남아 있어도 현재 허용 목록을 우선한다.
+    return route.fulfill({ json: forceRun("STARTED") });
+  });
+  await login(page, RUN_PATH);
+  const force = page.getByRole("button", { name: "강제 종료", exact: true });
+  await force.click();
+  const dialog = page.getByRole("alertdialog");
+  await dialog.locator("input, textarea").first().fill("이전 초안");
+  const before = reads;
+  grant = "run.cancel";
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(() => reads).toBeGreaterThan(before);
+  await expect(dialog).toHaveCount(0);
+  await expect(force).toHaveCount(0);
+  grant = "run.force_terminate";
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await force.click();
+  await expect(dialog.locator("input, textarea").first()).toHaveValue("");
+});
+
 test("tier 3 confirms once and resolves an unknown result by requery", async ({ page }) => {
   let reads = 0;
   let submittedKey = "";
@@ -467,13 +508,7 @@ test("tier 3 confirms once and resolves an unknown result by requery", async ({ 
     }
     if (path.endsWith("/stall")) return route.fulfill({ json: envelope({ suspected: false, estimate: null, confidence: null, evidence: [] }) });
     reads += 1;
-    return route.fulfill({ json: envelope({
-      run: { run_id: RUN, job_key: JOB, status: checked ? "CANCELED" : "NEW_ENUM_FROM_SERVER", started_at: STAMP, ended_at: null,
-        duration_ms: null, trigger_kind: null, trigger_name: null },
-      tags: {}, parent_run_id: null, steps: [], failure_reason: null, failure_message: null,
-      signature: null, same_signature_count_30d: null,
-      allowed_actions: [{ action: "run.force_terminate", tier: 3, confirm_phrase: CONFIRM }],
-    }) });
+    return route.fulfill({ json: forceRun(checked ? "CANCELED" : "NEW_ENUM_FROM_SERVER") });
   });
   await page.route("**/api/ops/actions", (route) => {
     requests += 1;
@@ -852,7 +887,7 @@ test("페이지를 떠나면 실시간 구독을 닫고 BFCache 복귀 인증 �
   const failed = page.waitForResponse((response) => response.url().endsWith("/api/ops/capabilities") && response.status() === 401);
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
   await failed;
-  await expect(page.getByText("운영 정보를 읽지 못했습니다.")).toBeVisible();
+  await expect(page.getByText("세션 또는 권한을 확인할 수 없습니다.")).toBeVisible();
   await expect(page.getByRole("button", { name: "실시간 로그 보기" })).toHaveCount(0);
   expect(sockets).toBe(1);
 });

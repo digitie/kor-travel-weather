@@ -8,6 +8,8 @@ import { subscribeAdminLogout } from "@/lib/admin-auth-events";
 // 조회 거부는 현재 화면만 잠근다. 다른 탭에 로그아웃을 전파하지 않는다.
 const denied = createOpsSessionEvents("ktm:weather-ops-denied");
 
+export const invalidateOpsSession = denied.invalidate;
+
 export function subscribeOpsSession(invalidate: () => void) {
   const unsubscribe = subscribeAdminLogout(invalidate);
   const unsubscribeDenied = denied.subscribe(invalidate);
@@ -44,8 +46,10 @@ export function readOps<T>(path: string, signal = new AbortController().signal):
 }
 
 const actions = createOpsActionAdapter({
+  failureTargetKind: "signature",
   async request(path, init) {
     const response = await fetch("/api/ops" + path, init);
+    if (isOpsAccessDenied(response)) invalidateOpsSession();
     if (!response.ok && ![400, 401, 403, 404, 409, 413, 415, 422].includes(response.status)) {
       throw new Error("동작 결과를 확인하지 못했습니다.");
     }

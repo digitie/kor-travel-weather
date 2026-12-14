@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 
+import { weatherConnection } from "@/components/weather-ops-live";
 import { checkOpsAction, getOpsTicket, pollOps, submitOpsAction, subscribeOpsSession } from "./ops-client";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -46,4 +47,38 @@ it("실시간 폴링은 중단 신호와 권한 거부 상태를 보존한다", 
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({}, { status: 403 })));
   await expect(pollOps("sub+/=", signal)).rejects.toMatchObject({ status: 403 });
   expect(fetch).toHaveBeenCalledWith("/api/ops/live/events?subs=sub%2B%2F%3D", { signal, cache: "no-store" });
+});
+
+it.each(["failure.ack", "failure.mute", "failure.unmute"])("%s의 API 대상만 signature로 보낸다", async (action) => {
+  const calls = vi.fn().mockResolvedValue(Response.json({ data: { result: "accepted" } }));
+  vi.stubGlobal("fetch", calls);
+  const target = { kind: "failure_signature", id: "hash" };
+  const intent = { action, actionId: "same-key", target, reason: "확인", dry_run: false };
+  await submitOpsAction(intent);
+  const [url, init] = calls.mock.calls[0];
+  expect(url).toBe("/api/ops/actions");
+  expect(new Headers(init.headers).get("idempotency-key")).toBe(intent.actionId);
+  expect(JSON.parse(init.body)).toEqual({
+    action, target: { kind: "signature", id: "hash" }, reason: intent.reason, dry_run: false,
+  });
+  expect(target.kind).toBe("failure_signature");
+});
+
+it.each([401, 403])("동작 제출·조회 %i와 소켓 구독 거부가 각각 세션을 잠근다", async (status) => {
+  vi.stubGlobal("window", new EventTarget());
+  vi.stubGlobal("fetch", vi.fn()
+    .mockResolvedValueOnce(Response.json({ result: "rejected" }, { status }))
+    .mockResolvedValueOnce(Response.json({ code: "DENIED" }, { status })));
+  const invalidate = vi.fn();
+  const unsubscribe = subscribeOpsSession(invalidate);
+  try {
+    await submitOpsAction({ action: "failure.ack", actionId: "key", target: { kind: "failure_signature", id: "hash" } });
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    await expect(checkOpsAction("key")).resolves.toMatchObject({ result: "rejected" });
+    expect(invalidate).toHaveBeenCalledTimes(2);
+    weatherConnection({ url: null, enabled: true, topics: ["log.tail"] }).onDenied();
+    expect(invalidate).toHaveBeenCalledTimes(3);
+  } finally {
+    unsubscribe();
+  }
 });
