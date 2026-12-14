@@ -22,6 +22,7 @@ from threading import Lock
 from time import perf_counter
 from typing import Any, Protocol
 
+from kortravelcommon.prometheus_http import metric_method
 from kortravelcommon.prometheus_multiprocess import (
     SingleFlightRegistry,
     compact_dead_multiprocess_files,
@@ -609,7 +610,6 @@ _KNOWN_DATASETS = frozenset(
     }
 )
 _SAFE_LABEL = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-_KNOWN_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
 _FIXED_ROUTES = frozenset(
     {
         "/health",
@@ -697,8 +697,7 @@ def observe_alert_cleanup_failure(stage: str) -> None:
 def observe_http_request(
     *, method: str, route: object, status_code: int, duration_seconds: float
 ) -> None:
-    candidate = str(method).upper()
-    safe_method = candidate if candidate in _KNOWN_METHODS else "other"
+    safe_method = metric_method(str(method))
     safe_route = route_label(route)
     def observe() -> None:
         HTTP_REQUESTS.labels(
@@ -727,8 +726,7 @@ def observe_export_guard_hold(holder: str, seconds: float) -> None:
 
 
 def change_http_in_flight(method: str, delta: float) -> None:
-    candidate = str(method).upper()
-    safe_method = candidate if candidate in _KNOWN_METHODS else "other"
+    safe_method = metric_method(str(method))
     _safe("http_in_flight", lambda: HTTP_IN_FLIGHT.labels(method=safe_method).inc(delta))
 
 

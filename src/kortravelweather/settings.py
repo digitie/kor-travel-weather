@@ -549,6 +549,8 @@ class WeatherSettings(BaseSettings):
     ops_app: str = Field(
         default="weather", pattern=r"^[a-z][a-z0-9-]{0,31}$", validation_alias="KT_OPS_APP"
     )
+    # 미설정은 기존 단일 관리자 권한 유지, 명시한 빈 목록은 모든 운영 동작 회수다.
+    ops_action_grants: Annotated[frozenset[str] | None, NoDecode] = None
     ops_live_allowed_origins: Annotated[tuple[str, ...], NoDecode] = Field(
         default=(), validation_alias="KT_OPS_LIVE_ALLOWED_ORIGINS"
     )
@@ -588,6 +590,13 @@ class WeatherSettings(BaseSettings):
     @classmethod
     def _parse_ops_dagster_origin(cls, value: str | None) -> str | None:
         return _ops_origin(value.strip()) if value and value.strip() else None
+
+    @field_validator("ops_action_grants", mode="before")
+    @classmethod
+    def _parse_ops_action_grants(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return [name.strip() for name in value.split(",") if name.strip()]
+        return value
 
     @field_validator("ops_live_allowed_origins", mode="before")
     @classmethod

@@ -1,12 +1,15 @@
 "use client";
 
 import {
+  createLineState, getLoadingData, legendPosition, lineBrushOverlay, sliceFrom, sliceToNull,
+  toggleLineSelection, useLineDrawing,
+} from "@kor-travel/ui/chart-runtime";
+
+import {
   DEFAULT_ECHARTS_RENDERER,
   buildChartCss,
   flattenColor,
   getColorsCount,
-  resolveColors,
-  seriesPaint,
   withAlpha,
   type ChartConfig,
   type EChartsRenderer,
@@ -26,7 +29,6 @@ import {
   Brush,
   buildBrushDataZoom,
   syncBrushOverlay,
-  type BrushGeometry,
   type BrushOverlayElements,
   type BrushProps,
   type BrushRange,
@@ -43,13 +45,10 @@ import {
   Children,
   isValidElement,
   useCallback,
-  useEffect,
-  useEffectEvent,
   useId,
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type FC,
   type ReactNode,
 } from "react";
@@ -108,11 +107,6 @@ type YAxisOption = ArrayItem<NonNullable<EChartsOption["yAxis"]>>;
 // ─────────────────────────────────────────────────────────────────────────────
 
 const STROKE_WIDTH = 0.8; // default series stroke — <Line strokeWidth> overrides it
-const LOADING_ANIMATION_DURATION = 2000; // shimmer loop, in milliseconds
-const REVEAL_DURATION = 1000; // intro draw-in length, in milliseconds
-// NOTE: the intro draw-in runs ECharts' RAW default entrance animation. Custom
-// easing was tried and abandoned in the area twin — ECharts hardcodes the
-// line-entrance clip to linear and ignores animationEasing at every level.
 const LOADING_DEFAULT_POINTS = 14;
 // Buffer line: the last segment renders as this dash while the rest stays solid,
 // echoing the Recharts twin's 4px dash / 3px gap forecast tail.
@@ -154,12 +148,6 @@ const GLOW_LAYERS: { width: number; opacity: number; blur: number; symbolPad: nu
 // the same apparent brightness.
 const GRID_LINE_OPACITY = 1; // dashed y-axis split lines, × border alpha
 const AXIS_POINTER_OPACITY = 1; // tooltip cursor line, × border alpha
-// The skeleton is CLIPPED to a small sweeping window — only the stroke section
-// inside it exists, everything outside is fully transparent, like a clip-path
-// sliding across the chart.
-const LOADING_STROKE_OPACITY = 0.5; // outline inside the window, × foreground alpha
-const LOADING_SHIMMER_BAND = 0.2; // window half-width, fraction of chart width
-const LOADING_SHIMMER_FEATHER = 0.2; // eased edge softening of the clip window
 const BRUSH_STROKE_OPACITY = 0.5; // mini-chart series stroke (evil-brush "line" variant)
 const BRUSH_FILLER_OPACITY = 0; // selected-range wash — evil-brush draws none
 
@@ -462,10 +450,16 @@ function collectConfig(children: ReactNode): CollectedConfig {
 }
 
 // Color plumbing (ChartConfig, getColorsCount, distributeColors, buildChartCss,
-// normalizeColor, withAlpha, ResolvedColors, resolveColors, seriesPaint) now
+// normalizeColor, withAlpha, ResolvedColors, resolveColors) now
 // lives in @/components/evilcharts/ui/echarts-chart and is imported at the top of this file.
 // Dot helpers (DotVariant, DotItemStyleOption, DotStyle, DOT_SIZES, dotItemStyle,
 // dotStyle, sampleGradient) live in @/components/evilcharts/ui/echarts-dot.
+
+function seriesPaint(slots: string[]): string | echarts.graphic.LinearGradient {
+  if (slots.length <= 1) return slots[0] ?? "rgba(120, 120, 120, 1)";
+  const stops = slots.map((color, i) => ({ offset: i / (slots.length - 1), color }));
+  return new echarts.graphic.LinearGradient(0, 0, 1, 0, stops);
+}
 
 // Builds the stacked glow overlay series for one <Line glowing> (see
 // GLOW_LAYERS). Each copy is silent, tooltip-less, and z-ordered beneath the real
@@ -577,58 +571,6 @@ function curveConfig(curveType: CurveType): { smooth: boolean; step: "middle" | 
 function getOpacity(selected: string | null, key: string) {
   if (selected === null || selected === key) return { stroke: 1, dot: 1 };
   return { stroke: 0.3, dot: 0.3 };
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Loading skeleton helpers
-// ─────────────────────────────────────────────────────────────────────────────
-
-// Skeleton data as a smooth random walk in a comfortable band — reads like a
-// resting chart instead of raw noise spikes.
-function getLoadingData(points: number): number[] {
-  const rows: number[] = [];
-  let value = 30 + Math.random() * 20;
-  for (let i = 0; i < points; i++) {
-    value = Math.min(58, Math.max(16, value + (Math.random() - 0.5) * 16));
-    rows.push(Math.round(value));
-  }
-  return rows;
-}
-
-// Gradient stops forming a hard clip window around `center`: full `peak` alpha
-// inside, zero outside, with a small feather so the edge isn't aliased.
-// `center` may run outside [0, 1] so the window fully enters and exits the frame.
-function shimmerWindowStops(center: number, color: string, peak: number) {
-  const half = LOADING_SHIMMER_BAND;
-  const feather = LOADING_SHIMMER_FEATHER;
-
-  const alphaAt = (x: number) => {
-    const dist = Math.abs(x - center);
-    if (dist <= half - feather) return peak;
-    if (dist >= half) return 0;
-    // Sine-eased falloff — a linear ramp still reads as a hard cut.
-    return peak * Math.sin(((1 - (dist - (half - feather)) / feather) * Math.PI) / 2);
-  };
-
-  const offsets = [
-    0,
-    center - half,
-    center - half + feather,
-    center,
-    center + half - feather,
-    center + half,
-    1,
-  ]
-    .filter((x) => x >= 0 && x <= 1)
-    .sort((a, b) => a - b);
-
-  const stops: { offset: number; color: string }[] = [];
-  for (const offset of offsets) {
-    if (stops.length === 0 || offset - stops[stops.length - 1].offset > 1e-4) {
-      stops.push({ offset, color: withAlpha(color, alphaAt(offset)) });
-    }
-  }
-  return stops;
 }
 
 // Tooltip HTML primitives (roundnessClass, tooltipVariantClass,
@@ -1276,71 +1218,13 @@ function buildLineSeries(ctx: OptionBuildContext): LineSeriesOption[] {
   });
 }
 
-// Copy a value list with everything AFTER `idx` nulled — the hover-reveal cut:
-// the colored real line keeps its data up to the cursor and drops the rest, so
-// (with connectNulls false) its stroke stops dead at the pointer.
-function sliceToNull<T>(vals: readonly T[], idx: number): (T | null)[] {
-  return vals.map((v, i) => (i > idx ? null : v));
+function createChart(mount: HTMLElement, renderer: EChartsRenderer) {
+  return echarts.init(mount, null, { renderer });
 }
 
-// Copy a value list with everything BEFORE `idx` nulled — the reveal's gray tail.
-// The muted base keeps only the region from the cursor onward, so it never sits
-// under the colored part; both include `idx` so they meet at the pointer.
-// Generic so it preserves per-datum point objects (multi-color dot itemStyle).
-function sliceFrom<T>(vals: readonly T[], idx: number): (T | null)[] {
-  return vals.map((v, i) => (i < idx ? null : v));
+function loadingGradient(width: number, stops: { offset: number; color: string }[]) {
+  return new echarts.graphic.LinearGradient(0, 0, width, width, stops, true);
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Live imperative state — everything the ECharts event handlers, rAF loops, and
-// theme/resize repushes read or write OUTSIDE the React render cycle, grouped in
-// one ref-stable object so the whole imperative surface is visible at a glance.
-// None of it is render output, which is exactly why it is not React state.
-// ─────────────────────────────────────────────────────────────────────────────
-
-type LiveState = {
-  resolved: ResolvedColors | null; // colors read off the live DOM — feeds builds and rAF loops
-  hoveredKey: string | null; // tooltip's view of hover — the legend's twin lives in React state
-  hasRevealed: boolean; // the intro draw-in already played on this chart instance
-  revealEndsAt: number; // performance.now() timestamp when the entrance settles
-  loadingRows: number[] | null; // skeleton data, lazily rolled and re-rolled per shimmer sweep
-  categories: string[]; // x labels of the last build, for the brush label pills
-  dataLength: number; // row count, for the datazoom index math
-  brushRange: BrushRange; // live zoom window — carried through every rebuild
-  brushGeom: BrushGeometry | null; // brush footer layout of the last build
-  brushOverlay: BrushOverlayElements | null; // zrender elements, owned by syncBrushOverlay
-  brushHover: { inside: boolean; left: boolean; right: boolean };
-  // seriesIndex → clickable key for the last build, `undefined` for internal
-  // series. A line-body click (triggerEvent) reports only a seriesIndex, and
-  // buffer lines add a second (`__buffer-`) series per key — so the index no
-  // longer equals the key's position in seriesKeys and must be mapped explicitly.
-  seriesKeyByIndex: (string | undefined)[];
-  // key → its silent companion series ids (glow overlays + buffer tail) in the
-  // main grid. Under enableHoverHighlight the root highlights/downplays these
-  // together with the hovered parent, so focus:"series" can't strand a line's own
-  // glow or forecast tail apart from it.
-  companionIdsByKey: Map<string, string[]>;
-  revealIndex: number | null; // hover-reveal pointer x-index (null = idle); read by builds and the reveal hover handler
-  revealValues: Record<string, unknown[]>; // per-line FULL per-datum points (with dot itemStyle), sliced to the cursor on hover without a rebuild
-  // Latest callbacks/flags for the imperative ECharts event handlers.
-  handlers: {
-    onBrushChange?: (range: { startIndex: number; endIndex: number }) => void;
-    onSelectionChange?: (key: string | null) => void;
-    clickableKeys: Set<string>;
-    selectedDataKey: string | null;
-    brushFormatLabel?: (value: string, index: number) => string;
-    seriesKeys: string[];
-    enableHoverHighlight: boolean;
-    enableHoverReveal: boolean;
-  };
-  // Update-style re-push for paths that bypass React entirely (theme flips,
-  // resizes) — set by the sync effect.
-  repush: () => void;
-};
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Component
-// ─────────────────────────────────────────────────────────────────────────────
 
 /**
  * Apache ECharts port of the EvilCharts line chart, exposing a compound-as-config
@@ -1349,8 +1233,7 @@ type LiveState = {
  * brush; every visual part — `<Line>`, `<XAxis>`, `<YAxis>`, `<Grid>`,
  * `<Tooltip>`, `<Legend>` — is composed as a declarative child that renders
  * nothing. The root walks those children by reference and drives a single
- * imperative ECharts instance. Fully self-contained: its only dependencies are
- * `react`, `echarts`, and `motion`.
+ * imperative ECharts instance through the shared chart runtime.
  */
 // 공식 compound API가 하나의 renderer 수명과 선언 슬롯을 공유한다. 임의 분해 대신 고정 upstream 구조를 보존한다.
 // react-doctor-disable-next-line react-doctor/no-giant-component
@@ -1379,39 +1262,9 @@ export function EChartsLineChart<TData extends Record<string, unknown>>({
   const mountRef = useRef<HTMLDivElement>(null);
   const echartsRef = useRef<EChartsInstance | null>(null);
 
-  // The single imperative surface (see LiveState). `resolved` lives here rather
-  // than in state: as state it forced an extra render pass and an effect whose
-  // only job was to trigger the option push — the "chain of computations"
-  // react.dev/learn/you-might-not-need-an-effect warns about. The object
-  // identity is stable for the component's lifetime.
-  const live = useRef<LiveState>({
-    resolved: null,
-    hoveredKey: null,
-    hasRevealed: false,
-    revealEndsAt: 0,
-    loadingRows: null,
-    categories: [],
-    dataLength: 0,
-    brushRange: { start: 0, end: 100 },
-    brushGeom: null,
-    brushOverlay: null,
-    brushHover: { inside: false, left: false, right: false },
-    seriesKeyByIndex: [],
-    companionIdsByKey: new Map(),
-    revealIndex: null,
-    revealValues: {},
-    handlers: {
-      onBrushChange: undefined, // set per-render from the <Brush> child's onChange
-      onSelectionChange,
-      clickableKeys: new Set<string>(),
-      selectedDataKey: defaultSelectedDataKey,
-      brushFormatLabel: undefined, // set per-render from the <Brush> child's formatLabel
-      seriesKeys: [],
-      enableHoverHighlight,
-      enableHoverReveal,
-    },
-    repush: () => {},
-  }).current;
+  const liveRef = useRef<ReturnType<typeof createLineState<BrushOverlayElements>> | null>(null);
+  if (liveRef.current === null) liveRef.current = createLineState<BrushOverlayElements>();
+  const live = liveRef.current;
 
   // Skeleton rows roll lazily on first use — an impure useRef initializer would
   // re-roll Math.random() on every render.
@@ -1486,67 +1339,13 @@ export function EChartsLineChart<TData extends Record<string, unknown>>({
   live.dataLength = data.length;
 
   const toggleSelection = useCallback(
-    (key: string) => {
-      // A new click selection takes over the canvas dim, so any live hover
-      // highlight is torn down at this moment — the mouseover guard then keeps it
-      // from re-arming while the selection stands. Hover is only ever active
-      // while NO selection exists (see that guard), so a hovered key here always
-      // means this click is establishing a selection.
-      if (live.hoveredKey !== null) {
-        const chart = echartsRef.current;
-        const companions = chart ? live.companionIdsByKey.get(live.hoveredKey) : undefined;
-        if (chart && companions) {
-          for (const seriesId of companions) chart.dispatchAction({ type: "downplay", seriesId });
-        }
-        live.hoveredKey = null;
-        setHoveredDataKey(null);
-      }
-      // 사용자 callback은 StrictMode가 재실행하는 state updater 안에서 호출하지 않는다.
-      // 같은 React batch의 연속 클릭도 즉시 다음 선택을 보도록 event snapshot을 갱신한다.
-      const next = live.handlers.selectedDataKey === key ? null : key;
-      live.handlers.selectedDataKey = next;
-      setSelectedDataKey(next);
-      live.handlers.onSelectionChange?.(next);
-    },
+    (key: string) => toggleLineSelection(live, key, echartsRef.current, setSelectedDataKey, setHoveredDataKey),
     [live],
   );
 
-  // Reposition the brush overlays from the live refs — safe to call from drag
-  // events, hover tracking, and pushes alike, since it never touches setOption.
   const syncBrushOverlayNow = useCallback(() => {
     const chart = echartsRef.current;
-    if (!chart) return;
-
-    const geom = live.brushGeom;
-    const tokens = live.resolved?.tokens;
-    if (!geom || !tokens) {
-      syncBrushOverlay(chart, live, null);
-      return;
-    }
-
-    const range = live.brushRange;
-    const categories = live.categories;
-    const format = live.handlers.brushFormatLabel;
-    const lastIndex = Math.max(categories.length - 1, 0);
-    const startIndex = Math.round((range.start / 100) * lastIndex);
-    const endIndex = Math.round((range.end / 100) * lastIndex);
-    const labels =
-      format && categories.length
-        ? {
-            start: format(categories[startIndex] ?? "", startIndex),
-            end: format(categories[endIndex] ?? "", endIndex),
-          }
-        : null;
-
-    syncBrushOverlay(chart, live, {
-      range,
-      geom,
-      size: { width: chart.getWidth(), height: chart.getHeight() },
-      tokens,
-      labels,
-      showLabels: live.brushHover.inside,
-      hover: live.brushHover,
-    });
+    if (chart) syncBrushOverlay(chart, live, lineBrushOverlay(chart, live));
   }, [live]);
 
   // ── Option builder ─────────────────────────────────────────────────────────
@@ -1660,407 +1459,14 @@ export function EChartsLineChart<TData extends Record<string, unknown>>({
     enableHoverReveal,
   ]);
 
-  // ── Init + resize + theme observer (per renderer instance) ──────────────────
-  useEffect(() => {
-    const mount = mountRef.current;
-    const container = containerRef.current;
-    if (!mount || !container) return;
+  useLineDrawing({
+    mountRef, containerRef, echartsRef, renderer, create: createChart, gradient: loadingGradient,
+    live, toggleSelection, setHoveredDataKey, syncBrushOverlayNow, config, seriesKeys,
+    buildOption, chartOptions, isLoading, lines, hasSelection, loadingData, loadingPoints,
+    animation: animation && effectiveAnimation !== "none" && !shouldReduceMotion,
+  });
 
-    // Pointer state belongs to the renderer instance. A renderer switch disposes
-    // that surface without emitting mouseout/globalout, so do not carry a hover,
-    // reveal slice, or brush-hover treatment into the replacement instance.
-    // Keep brushRange: the selected zoom window should survive the switch.
-    live.hoveredKey = null;
-    live.revealIndex = null;
-    live.brushHover = { inside: false, left: false, right: false };
-    setHoveredDataKey(null);
-
-    const chart = echarts.init(mount, null, { renderer });
-    echartsRef.current = chart;
-
-    const resizeObserver = new ResizeObserver(() => {
-      // Observers always fire once right after observe(). Repushing on that
-      // no-op fire would land one frame into the intro and stomp the line's
-      // reveal clip — only react when the renderer size actually changed.
-      if (mount.clientWidth === chart.getWidth() && mount.clientHeight === chart.getHeight()) {
-        return;
-      }
-      chart.resize();
-      live.repush();
-    });
-    resizeObserver.observe(mount);
-
-    // Light/dark flips change no React state — re-resolve and push directly.
-    const themeObserver = new MutationObserver(() => {
-      live.repush();
-    });
-    themeObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["class"],
-    });
-
-    chart.on("click", (params) => {
-      const { clickableKeys: clickable } = live.handlers;
-      const p = params as { seriesId?: string; seriesIndex?: number };
-      // Symbol clicks carry seriesId; line clicks (triggerEvent) only carry
-      // seriesIndex — recover the key from the last build's index map, which
-      // accounts for the extra `__buffer-`/`__mini-` series interleaved between
-      // the main ones (a raw seriesKeys lookup would land on the wrong key).
-      const id =
-        p.seriesId ??
-        (typeof p.seriesIndex === "number" ? live.seriesKeyByIndex[p.seriesIndex] : undefined);
-      if (typeof id === "string" && clickable.has(id)) toggleSelection(id);
-    });
-
-    // Hover-highlight bookkeeping — the canvas blur is ECharts-native
-    // (emphasis.focus:"series" + blur), but the HTML legend and tooltip need to
-    // know which series is hovered, and the silent glow/buffer overlays must be
-    // focus-linked to their parent (they are separate series, so focus:"series"
-    // would otherwise blur a line's own glow or forecast tail).
-    chart.on("mouseover", (params) => {
-      const { enableHoverHighlight: hoverOn, enableHoverReveal: revealOn } = live.handlers;
-      // Reveal owns the hover visual, so native highlight stands down while it is on.
-      if (!hoverOn || revealOn) return;
-      // While a series is click-selected, hover highlighting is disabled — the
-      // selection dim owns the canvas, so never arm hover emphasis/blur (or the
-      // legend/tooltip hover dimming) until the selection clears.
-      if (live.handlers.selectedDataKey !== null) return;
-      const p = params as { seriesId?: string; seriesIndex?: number; componentType?: string };
-      if (p.componentType !== "series") return;
-      const id =
-        p.seriesId ??
-        (typeof p.seriesIndex === "number" ? live.seriesKeyByIndex[p.seriesIndex] : undefined);
-      if (typeof id !== "string" || id.startsWith("__")) return;
-      live.hoveredKey = id;
-      setHoveredDataKey(id);
-      const companions = live.companionIdsByKey.get(id);
-      if (companions) {
-        for (const seriesId of companions) chart.dispatchAction({ type: "highlight", seriesId });
-      }
-    });
-    chart.on("mouseout", () => {
-      const prev = live.hoveredKey;
-      if (prev === null) return;
-      live.hoveredKey = null;
-      setHoveredDataKey(null);
-      const companions = live.companionIdsByKey.get(prev);
-      if (companions) {
-        for (const seriesId of companions) chart.dispatchAction({ type: "downplay", seriesId });
-      }
-    });
-
-    // Hover-reveal: color each line up to the pointer's x-index, mute the rest.
-    // Purely TARGETED series updates (real series data + muted base opacity) — we
-    // NEVER rebuild the whole option on mousemove, which would replay transitions
-    // and fight the tooltip's axis pointer.
-    const zrReveal = chart.getZr();
-    const pushReveal = (idx: number | null) => {
-      const keys = live.handlers.seriesKeys;
-      const on = idx !== null;
-      chart.setOption(
-        {
-          series: keys.flatMap((key) => [
-            {
-              id: key,
-              data: on
-                ? sliceToNull(live.revealValues[key] ?? [], idx)
-                : (live.revealValues[key] ?? []),
-            },
-            {
-              id: `${REVEAL_PREFIX}${key}`,
-              // Gray tail keeps only the region from the cursor onward.
-              data: on
-                ? sliceFrom(live.revealValues[key] ?? [], idx)
-                : (live.revealValues[key] ?? []),
-              lineStyle: { opacity: on ? 0.3 : 0 },
-            },
-          ]),
-        },
-        // NOT lazy: the highlight dispatched just below re-draws the active dot
-        // the setOption wipes, so the option must be committed first — a queued
-        // (lazy) update would land after the dispatch and erase the dot again.
-        { silent: true },
-      );
-      // The per-frame setOption above cancels the axis tooltip's transient hover
-      // symbol, so the <ActiveDot> never lands at the cursor. Re-assert it:
-      // highlighting a real series at the cursor index draws its emphasis symbol
-      // (the active dot) even with showSymbol:false; downplay clears it on exit.
-      for (const key of keys) {
-        chart.dispatchAction(
-          on
-            ? { type: "highlight", seriesId: key, dataIndex: idx as number }
-            : { type: "downplay", seriesId: key },
-        );
-      }
-    };
-    const clearReveal = () => {
-      if (live.revealIndex === null) return;
-      live.revealIndex = null;
-      pushReveal(null);
-    };
-    const applyReveal = (event: { offsetX?: number; offsetY?: number }) => {
-      const len = live.dataLength;
-      if (len < 1) return;
-      const x = event.offsetX ?? -1;
-      const y = event.offsetY ?? -1;
-      if (!chart.containPixel({ gridIndex: 0 }, [x, y])) {
-        clearReveal();
-        return;
-      }
-      const raw = chart.convertFromPixel({ gridIndex: 0 }, [x, y])[0];
-      const idx = Math.max(0, Math.min(len - 1, Math.round(raw)));
-      if (idx === live.revealIndex) return;
-      live.revealIndex = idx;
-      pushReveal(idx);
-    };
-    const onZrRevealMove = (event: { offsetX?: number; offsetY?: number }) => {
-      if (!live.handlers.enableHoverReveal) return;
-      applyReveal(event);
-    };
-    const onZrRevealOut = () => {
-      if (live.handlers.enableHoverReveal) clearReveal();
-    };
-    zrReveal.on("mousemove", onZrRevealMove);
-    zrReveal.on("globalout", onZrRevealOut);
-
-    chart.on("datazoom", () => {
-      const option = chart.getOption() as { dataZoom?: { start?: number; end?: number }[] };
-      const zoom = option.dataZoom?.[0];
-      if (!zoom) return;
-
-      // Ride the selection — pure zrender updates, so the drag stays 1:1.
-      live.brushRange = { start: zoom.start ?? 0, end: zoom.end ?? 100 };
-      syncBrushOverlayNow();
-
-      const { onBrushChange: onChange } = live.handlers;
-      if (!onChange) return;
-      const len = live.dataLength;
-      const startIndex = Math.round(((zoom.start ?? 0) / 100) * (len - 1));
-      const endIndex = Math.round(((zoom.end ?? 100) / 100) * (len - 1));
-      onChange({ startIndex, endIndex });
-    });
-
-    // Hover tracking for the overlay: labels show while the pointer is over the
-    // brush, and each pill brightens when the pointer is near its edge.
-    const zr = chart.getZr();
-    const applyHover = (next: { inside: boolean; left: boolean; right: boolean }) => {
-      const prev = live.brushHover;
-      if (prev.inside === next.inside && prev.left === next.left && prev.right === next.right) {
-        return;
-      }
-      live.brushHover = next;
-      syncBrushOverlayNow();
-    };
-    const onZrMove = (event: { offsetX?: number; offsetY?: number }) => {
-      const geom = live.brushGeom;
-      if (!geom) return;
-      const x = event.offsetX ?? -1;
-      const y = event.offsetY ?? -1;
-      const top = chart.getHeight() - geom.bottom - geom.height;
-      const inside = y >= top - 4 && y <= top + geom.height + 4;
-      const trackLeft = 8;
-      const trackWidth = Math.max(chart.getWidth() - 16, 1);
-      const { start, end } = live.brushRange;
-      const selectionLeft = trackLeft + (trackWidth * start) / 100;
-      const selectionRight = trackLeft + (trackWidth * end) / 100;
-      applyHover({
-        inside,
-        left: inside && Math.abs(x - selectionLeft) <= 8,
-        right: inside && Math.abs(x - selectionRight) <= 8,
-      });
-    };
-    const onZrOut = () => applyHover({ inside: false, left: false, right: false });
-    zr.on("mousemove", onZrMove);
-    zr.on("globalout", onZrOut);
-
-    return () => {
-      zrReveal.off("mousemove", onZrRevealMove);
-      zrReveal.off("globalout", onZrRevealOut);
-      zr.off("mousemove", onZrMove);
-      zr.off("globalout", onZrOut);
-      resizeObserver.disconnect();
-      themeObserver.disconnect();
-      chart.dispose();
-      echartsRef.current = null;
-      // The overlay elements died with the zrender instance.
-      live.brushOverlay = null;
-      // The reveal guard belongs to the chart instance it guarded. Without this
-      // reset, StrictMode's dev-only mount→unmount→remount plays the entrance on
-      // the throwaway instance and the surviving one renders without it.
-      live.hasRevealed = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [renderer]);
-
-  // ── Sync ECharts with props/theme/selection — resolve, build, push ────────────
-  useEffect(() => {
-    const chart = echartsRef.current;
-    const container = containerRef.current;
-    if (!chart || !container) return;
-
-    // Colors come from the <style> committed just before this effect ran — read
-    // them here, right before the push, rather than round-tripping through state.
-    live.resolved = resolveColors(container, config, seriesKeys);
-
-    const push = (withEntrance: boolean) => {
-      const option = buildOption();
-      const merged = chartOptions ? { ...option, ...chartOptions } : option;
-      Object.assign(merged, {
-        animation: withEntrance,
-        animationDuration: REVEAL_DURATION,
-        animationDurationUpdate: 0,
-      });
-      // chartOptions is an untyped escape hatch — the spread erases the option's
-      // shape, so re-assert it. The only cast in the file.
-      chart.setOption(merged as EChartsOption, { notMerge: true });
-      // Overlays live outside the option — reposition them after every push.
-      syncBrushOverlayNow();
-    };
-
-    // Intro reveal — ECharts' native progressive draw, enabled only for the first
-    // real render: the line traces in, dots pop up as its front passes. Every
-    // later push (selection, theme, zoom) applies instantly, since notMerge would
-    // otherwise replay the entrance on each of them. A loading cycle re-arms it:
-    // the Recharts twin unmounts its <Line>s while loading and replays the intro
-    // on remount, so data → loading → data draws in again here too.
-    if (isLoading) live.hasRevealed = false;
-    const shouldReveal = !live.hasRevealed && !isLoading;
-    if (shouldReveal) live.hasRevealed = true;
-    const revealEnabled =
-      animation && shouldReveal && effectiveAnimation !== "none" && !shouldReduceMotion;
-    if (revealEnabled) live.revealEndsAt = performance.now() + REVEAL_DURATION;
-    push(revealEnabled);
-
-    // Theme flips and resizes re-enter here without touching React: re-read the
-    // tokens (the .dark class changed, or the renderer resized) and push an
-    // update-style option.
-    live.repush = () => {
-      live.resolved = resolveColors(container, config, seriesKeys);
-      push(false);
-    };
-  }, [
-    renderer,
-    live,
-    buildOption,
-    chartOptions,
-    isLoading,
-    animation,
-    effectiveAnimation,
-    shouldReduceMotion,
-    config,
-    seriesKeys,
-    syncBrushOverlayNow,
-  ]);
-
-  // ── Animated dashed stroke — rAF sweeps the dash offset while unselected ─────
-  useEffect(() => {
-    const chart = echartsRef.current;
-    if (!chart || isLoading) return;
-    const animatedKeys = lines
-      // A buffer line's body is solid (only its tail dashes), so the sweep skips it.
-      .filter((line) => line.strokeVariant === "animated-dashed" && !line.enableBufferLine)
-      .map((line) => line.dataKey);
-    if (animatedKeys.length === 0 || hasSelection) return;
-
-    let raf = 0;
-    let delayTimer: ReturnType<typeof setTimeout> | undefined;
-    const begin = () => {
-      const loopStart = performance.now();
-      const tick = (now: number) => {
-        const offset = -(((now - loopStart) / 1000) % 1) * 6; // 0 → -6 per second
-        chart.setOption(
-          { series: animatedKeys.map((id) => ({ id, lineStyle: { dashOffset: offset } })) },
-          { silent: true, lazyUpdate: true },
-        );
-        raf = requestAnimationFrame(tick);
-      };
-      raf = requestAnimationFrame(tick);
-    };
-
-    // Per-frame setOption churn fights the intro draw-in (each update pass
-    // recomputes the reveal clip, crawling it to a standstill) — hold the dash
-    // sweep until the entrance has finished.
-    const delay = Math.max(0, live.revealEndsAt - performance.now());
-    if (delay > 0) delayTimer = setTimeout(begin, delay + 50);
-    else begin();
-
-    return () => {
-      if (delayTimer !== undefined) clearTimeout(delayTimer);
-      cancelAnimationFrame(raf);
-    };
-  }, [renderer, live, lines, hasSelection, isLoading]);
-
-  // ── Loading shimmer — rAF sweeps a bright band, regenerating data off-screen ─
-  const loadingFrameData = useEffectEvent(loadingData);
-  useEffect(() => {
-    const chart = echartsRef.current;
-    if (!chart || !isLoading) return;
-
-    let raf = 0;
-    let lastPhase = 0;
-    const start = performance.now();
-    const tick = (now: number) => {
-      const phase = ((((now - start) / LOADING_ANIMATION_DURATION) % 1) + 1) % 1;
-      // Wrapped past 1 → the band is off-screen; swap in fresh random data.
-      if (phase < lastPhase) live.loadingRows = getLoadingData(loadingPoints);
-      lastPhase = phase;
-
-      // Read tokens per frame, so a theme flip mid-loading retints the shimmer.
-      const foreground = live.resolved?.tokens.foreground ?? "rgba(120, 120, 120, 1)";
-      // Sweep the clip window from fully off-screen left to fully off-screen
-      // right, leaned 45°. The gradient uses ABSOLUTE pixel coordinates so the
-      // window lands at the same place along the stroke regardless of the wave's
-      // bounding box.
-      const w = chart.getWidth();
-      const h = chart.getHeight();
-      if (!w || !h) {
-        raf = requestAnimationFrame(tick);
-        return;
-      }
-      // Farthest plot corner projected onto the 45° axis — keeps the sweep
-      // tight instead of dawdling off-plot at the end of each loop.
-      const maxT = (w + h) / (2 * w);
-      const center = phase * (maxT + 2 * LOADING_SHIMMER_BAND) - LOADING_SHIMMER_BAND;
-      const clip = (peak: number) =>
-        new echarts.graphic.LinearGradient(
-          0,
-          0,
-          w,
-          w,
-          shimmerWindowStops(center, foreground, peak),
-          true,
-        );
-      chart.setOption(
-        {
-          series: [
-            {
-              id: "__loading",
-              data: loadingFrameData(),
-              lineStyle: { color: clip(LOADING_STROKE_OPACITY), width: 1 },
-            },
-          ],
-        },
-        { silent: true, lazyUpdate: true },
-      );
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [renderer, live, isLoading, loadingPoints]);
-
-  // ── Legend overlay position ──────────────────────────────────────────────────
-  // Insets match the Recharts legend's breathing room inside the plot frame.
-  const legendStyle: CSSProperties = {
-    position: "absolute",
-    left: 16,
-    right: 16,
-    pointerEvents: "auto",
-    ...(legendSlot.verticalAlign === "top"
-      ? { top: 12 }
-      : legendSlot.verticalAlign === "bottom"
-        ? { bottom: showBrush ? brushHeight + 16 : 12 }
-        : { top: "50%", transform: "translateY(-50%)" }),
-  };
+  const legendStyle = legendPosition(legendSlot.verticalAlign, showBrush ? brushHeight + 16 : 12);
 
   return (
     <div

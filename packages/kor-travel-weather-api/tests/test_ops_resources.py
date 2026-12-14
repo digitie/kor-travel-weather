@@ -11,7 +11,7 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from kortravelcommon.ops import resource_snapshot
+from kortravelcommon.ops import resource_reader, resource_snapshot
 from kortravelcommon.ops.live import Principal
 from kortravelcommon.ops.models import OpsDatabase
 from kortravelweather_api import ops_resources
@@ -75,6 +75,8 @@ def test_only_metrics_admin_can_read_resources(settings, repository, monkeypatch
             sub="viewer", scopes=frozenset({"ops:read"})
         )
         assert client.get(PATH, headers=AUTH).status_code == 403
+        caps = client.get("/v1/ops/capabilities", headers=AUTH).json()["data"]
+        assert "resources" not in caps["capabilities"]
     read.assert_not_awaited()
     operation = app.openapi()["paths"][PATH]["get"]
     assert operation["security"] == [{"AdminToken": []}]
@@ -109,7 +111,7 @@ def test_without_prometheus_keeps_dagster_and_db_and_caches_only_snapshot(
     )
     monkeypatch.setattr(resource_snapshot, "read_database", database)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
-    monkeypatch.setattr(ops_resources, "monotonic", lambda: 10.0)
+    monkeypatch.setattr(resource_reader, "monotonic", lambda: 10.0)
     with TestClient(create_app(settings, repository)) as client:
         capabilities = client.get("/v1/ops/capabilities", headers=AUTH)
         assert "resources" in capabilities.json()["data"]["capabilities"]
@@ -133,7 +135,7 @@ def test_without_prometheus_keeps_dagster_and_db_and_caches_only_snapshot(
         assert first["data"]["hosts"] is first["data"]["valkey"] is None
         assert first["data"]["db"]["size_bytes"] == 123
         assert first["data"]["run_queue"]["queued"] == 2
-        monkeypatch.setattr(ops_resources, "monotonic", lambda: 15.0)
+        monkeypatch.setattr(resource_reader, "monotonic", lambda: 15.0)
         assert client.get(PATH, headers=AUTH).status_code == 200
         assert database.await_count == 2
 

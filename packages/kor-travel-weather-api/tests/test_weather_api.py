@@ -8,6 +8,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from cryptography.fernet import Fernet
@@ -1428,3 +1429,30 @@ def test_markers_and_nearby_agree_about_a_long_lived_warning(
     assert resolve_alerts == marker_alerts, (
         f"/markers says {marker_alerts} but /resolve says {resolve_alerts}"
     )
+
+
+def test_validation_and_prewarm_keep_public_contract() -> None:
+    settings = WeatherSettings(
+        _env_file=None, environment="development", database_url=TEST_DATABASE_URL
+    )
+    app = create_app(settings, repository=Mock())
+    api_client = TestClient(app)
+
+    @app.post("/validation-check")
+    async def check(items: list[int]) -> list[int]:
+        return items
+
+    response = api_client.post("/validation-check", json=["private-marker"])
+    assert response.status_code == 422
+    assert response.json()["code"] == "VALIDATION_ERROR"
+    error = response.json()["errors"][0]
+    assert error["loc"] == ["body", "0"]
+    assert set(error) == {"loc", "msg", "type"}
+    assert "private-marker" not in response.text
+
+    app.state.prewarm.status = "running"
+    assert api_client.get("/health").json()["service"] == "kor-travel-weather"
+    ready = api_client.get("/ready")
+    assert ready.status_code == 503
+    assert ready.headers["retry-after"] == "1"
+    assert ready.headers["cache-control"] == "no-store"

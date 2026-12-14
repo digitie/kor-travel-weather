@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import httpx
-from kortravelcommon.http import bounded_request
+from kortravelcommon.backoff import bridge_backoff
+from kortravelcommon.ops.alert_delivery import TelegramPolicy, telegram_request
 from kortravelcommon.ops.dagster_bridge import DagsterBridge, Fenced
+from kortravelcommon.ops.failure_processor import DeliveryResult, process_alerts
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
@@ -22,7 +24,7 @@ from .ops_failures import RunRecorder
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-    from sqlalchemy.ext.asyncio import AsyncEngine
+    from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
     from kortravelweather.settings import WeatherSettings
 
@@ -61,14 +63,16 @@ class TelegramDelivery:
         self.app = app
 
     async def send_due(self, engine: AsyncEngine, *, epoch: int) -> None:
-        async with engine.begin() as db:
+        async def claim(db: AsyncConnection) -> list[Any]:
             row = (await db.execute(_CLAIM, {"epoch": epoch})).one_or_none()
-        if row is None:
-            return
-        # 보낼 행을 먼저 commit한다. 결과를 받기 전에 죽으면 backoff 뒤 다시 시도한다.
-        error = await self._send(f"[{self.app}] {row.job_key} · {row.signature}\nrun {row.run_id}")
-        async with engine.begin() as db:
-            await db.execute(
+            return [] if row is None else [row]
+
+        async def send(row: Any) -> str | None:
+            message = f"[{self.app}] {row.job_key} · {row.signature}\nrun {row.run_id}"
+            return await self._send(message)
+
+        async def finish(db: AsyncConnection, row: Any, result: DeliveryResult) -> bool:
+            update = await db.execute(
                 text("""
                 UPDATE ops_console.ops_alert_delivery
                 SET status = :status, error_code = :error,
@@ -76,31 +80,24 @@ class TelegramDelivery:
                 WHERE delivery_id = :id AND attempts = :attempt
             """),
                 {
-                    "status": "sent" if error is None else "failed",
-                    "error": error,
+                    "status": result.status,
+                    "error": result.error,
                     "id": row.delivery_id,
                     "attempt": row.attempts,
                 },
             )
+            return update.rowcount == 1
+
+        await process_alerts(engine, claim, send, finish)
 
     async def _send(self, message: str) -> str | None:
-        try:
-            response = await bounded_request(
-                self.client,
-                "POST",
-                f"https://api.telegram.org/bot{self.token}/sendMessage",
-                json={"chat_id": self.chat_id, "text": message, "disable_web_page_preview": True},
-                max_response_bytes=64 * 1024,
-                total_timeout_seconds=5,
-            )
-            if response.status_code != 200:
-                return f"HTTP_{response.status_code}"
-            body = response.json()
-            return (
-                None if isinstance(body, dict) and body.get("ok") is True else "TELEGRAM_REJECTED"
-            )
-        except (httpx.HTTPError, TimeoutError, ValueError):
-            return "TELEGRAM_UNAVAILABLE"
+        return await telegram_request(
+            self.client, token=self.token, chat_id=self.chat_id, message=message,
+            policy=TelegramPolicy(
+                timeout=5, size=64 * 1024, network="TELEGRAM_UNAVAILABLE",
+                bad_json="TELEGRAM_UNAVAILABLE",
+            ),
+        )
 
 
 async def _poll(bridge: DagsterBridge, delivery: TelegramDelivery | None) -> None:
@@ -123,7 +120,7 @@ async def _poll(bridge: DagsterBridge, delivery: TelegramDelivery | None) -> Non
         except Exception as error:
             # Never log URL, transport exception text, GraphQL response, or SQL parameters.
             _LOGGER.warning("weather Dagster bridge poll failed (%s)", type(error).__name__)
-            delay, backoff = backoff, min(backoff * 2, 60.0)
+            delay, backoff = bridge_backoff(backoff)
         await asyncio.sleep(delay)
 
 

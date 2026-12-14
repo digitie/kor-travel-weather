@@ -294,3 +294,15 @@ def test_unreadable_or_clean_cursors_do_not_raise_the_gauge(harness, cursor):
     harness.repository.stuck = [_stuck(5)]
     harness.tick()
     assert _stalled() == 0
+
+
+def test_terminal_worker_distinguishes_missing_from_metadata_failure():
+    instance = SimpleNamespace(get_run_by_id=lambda _: None)
+    assert sync_recovery.terminal_worker(instance, "run") is None
+
+    def unavailable(_run_id):
+        raise ConnectionError("unavailable")
+
+    instance.get_run_by_id = unavailable
+    with pytest.raises(ConnectionError, match="unavailable"):
+        sync_recovery.terminal_worker(instance, "run")

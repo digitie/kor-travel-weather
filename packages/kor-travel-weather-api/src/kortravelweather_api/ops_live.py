@@ -5,10 +5,11 @@ from __future__ import annotations
 import hmac
 from contextlib import asynccontextmanager
 from time import monotonic
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
+from kortravelcommon.ops.action_handler import ActionAccess
 from kortravelcommon.ops.live import (
     DEFAULT_TOPICS,
     LiveHub,
@@ -16,13 +17,16 @@ from kortravelcommon.ops.live import (
     Principal,
     app_topic,
     build_live_router,
+    can_read_audit,
 )
 from kortravelcommon.ops.models import OpsCapabilities, OpsEnvelope, OpsMeta, OpsProblem
+from kortravelcommon.ops.resource_router import can_read_resources
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from kortravelweather.ops_console import OPS_CONSOLE_SCHEMA, SYNC_CONSOLE_TOPIC
 
+from .ops_access import ACTION_SCOPES, ADMIN_ACTOR, action_access
 from .response import request_id
 
 if TYPE_CHECKING:
@@ -33,8 +37,7 @@ if TYPE_CHECKING:
     from kortravelweather.settings import WeatherSettings
 
 OPS_PREFIX = "/v1/ops"
-ADMIN_ACTOR = "weather-admin"
-ADMIN_OPS_SCOPES = frozenset({"ops:read", "ops:logs", "ops:metrics"})
+ADMIN_OPS_SCOPES = frozenset({"ops:read", "ops:logs", "ops:metrics", *ACTION_SCOPES.values()})
 _BRIDGE_TOPICS = {"dagster.run", "dagster.step", "failure.signature"}
 
 
@@ -93,6 +96,18 @@ async def require_ops_admin(request: Request) -> Principal:
             result="rejected" if request.url.path.startswith(f"{OPS_PREFIX}/actions") else None,
         )
     return Principal(sub=ADMIN_ACTOR, scopes=ADMIN_OPS_SCOPES)
+
+
+async def require_ops_access(
+    request: Request,
+    principal: Annotated[Principal, Depends(require_ops_admin)],
+) -> ActionAccess:
+    if not principal.sub.strip() or "ops:read" not in principal.scopes:
+        raise OpsHttpError(403, "FORBIDDEN", "Forbidden")
+    return action_access(principal, request.app.state.settings.ops_action_grants)
+
+
+OpsAccess = Annotated[ActionAccess, Depends(require_ops_access)]
 
 
 def install_ops_live(
@@ -164,16 +179,25 @@ def install_ops_live(
         "/capabilities",
         response_model=OpsEnvelope[OpsCapabilities],
         responses={403: {"model": OpsProblem}},
-        dependencies=[Depends(require_ops_admin)],
     )
-    async def capabilities(request: Request, response: Response) -> OpsEnvelope[OpsCapabilities]:
+    async def capabilities(
+        request: Request,
+        response: Response,
+        access: OpsAccess,
+    ) -> OpsEnvelope[OpsCapabilities]:
         start = monotonic()
         response.headers["Cache-Control"] = "no-store"
         return OpsEnvelope[OpsCapabilities](
             data=OpsCapabilities(
-                capabilities=[*rest_capabilities, *(["live"] if enabled else [])],
-                topics=list(hub.topics) if enabled else [],
-                actions=list(actions),
+                capabilities=[
+                    name for name in rest_capabilities
+                    if (name != "resources" or can_read_resources(access.scopes))
+                    and (name != "logs" or can_read_audit(access.scopes))
+                ] + (["live"] if enabled else []),
+                topics=[
+                    topic.name for topic in hub.topics.values() if topic.permits(access.scopes)
+                ] if enabled else [],
+                actions=access.visible(actions),
             ),
             meta=OpsMeta(
                 request_id=request_id(request),

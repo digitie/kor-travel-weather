@@ -8,6 +8,8 @@ from kortravelcommon.reverse_address import address_engine
 from kortravelweather.address_refresh import address_source, configured, run_address_refresh
 from kortravelweather.settings import get_settings
 
+from .location_schedules import LOCATION_NAME
+
 
 def _run(force):
     settings = get_settings()
@@ -39,7 +41,7 @@ def _pending():
 
 address_refresh_job, address_refresh_sensor = address_refresh_definitions(
     project="weather",
-    location_name="kortravelweather_dagster.definitions",
+    location_name=LOCATION_NAME,
     run=_run,
     pending=_pending,
 )

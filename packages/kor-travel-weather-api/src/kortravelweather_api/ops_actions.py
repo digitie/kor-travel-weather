@@ -5,22 +5,26 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
-from uuid import NAMESPACE_URL, UUID, uuid5
+from typing import Any
+from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse
 from kortravelcommon.dagster_ops import supports_full_reexecution
+from kortravelcommon.ops.action_handler import ActionAccess, ActionDecision
 from kortravelcommon.ops.action_store import REPLAY_HEADERS, ActionRecord, ActionStore
 from kortravelcommon.ops.actions import (
     check_confirmation,
     dagster_submission_key,
     force_terminate_phrase,
     parse_idempotency_key,
+    result_http_status,
     run_tags,
 )
+from kortravelcommon.ops.dagster_actions import DAGSTER_TARGETS, validate_dagster_action
 from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
 from kortravelcommon.ops.events import emit_event
+from kortravelcommon.ops.failure_actions import FAILURE_TARGETS, validate_failure_action
 from kortravelcommon.ops.models import (
     OpsActionOutcome,
     OpsActionRequest,
@@ -34,24 +38,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from kortravelweather.ops_telemetry import LEDGER
 
+from .ops_access import ACTION_SPECS
 from .ops_dagster import LOCATION
 from .ops_graphql import ACTIVE, REPOSITORY_TAG, SELECTOR, TERMINAL, OpsDagster
-from .ops_live import ADMIN_ACTOR, OpsHttpError, ops_problem
+from .ops_live import OpsAccess, OpsHttpError, ops_problem
 from .response import request_id
 
-ACTION_SPECS: dict[str, tuple[str, Literal[0, 1, 2, 3]]] = {
-    "job.launch": ("job", 2),
-    "run.cancel": ("run", 2),
-    "run.force_terminate": ("run", 3),
-    "run.reexecute": ("run", 1),
-    "schedule.start": ("schedule", 1),
-    "schedule.stop": ("schedule", 1),
-    "sensor.start": ("sensor", 1),
-    "sensor.stop": ("sensor", 1),
-    "failure.ack": ("signature", 0),
-    "failure.mute": ("signature", 2),
-    "failure.unmute": ("signature", 0),
-}
 _LAUNCH = {"job.launch", "run.reexecute"}
 _SOURCE_TAG = "kortravel/operator-source-run"
 _LEGACY_SOURCE_TAG = "kortravel/admin-retry-of"
@@ -69,29 +61,10 @@ class RecoveryConfirmation(BaseModel):
 
 
 @dataclass(frozen=True)
-class Decision:
-    result: Literal["accepted", "unchanged", "blocked", "unknown"]
-    code: str | None = None
-    effect: dict[str, Any] | None = None
-    asynchronous: bool = False
-
+class Decision(ActionDecision):
     @property
     def status(self) -> int:
-        if self.result == "blocked":
-            return 409
-        if self.result == "unknown" or self.asynchronous:
-            return 202
-        return 200
-
-
-def allowed_action(action: str, reason: str | None = None, *, run_id: str = "") -> OpsAllowedAction:
-    tier = ACTION_SPECS[action][1]
-    return OpsAllowedAction(
-        action=action,
-        tier=tier,
-        disabled_reason=reason,
-        confirm_phrase=force_terminate_phrase(run_id) if tier == 3 else None,
-    )
+        return result_http_status(self.result, asynchronous=self.asynchronous)
 
 
 def tags(run: dict[str, Any]) -> dict[str, str]:
@@ -123,11 +96,15 @@ def cancel_block(run: dict[str, Any], *, force: bool) -> str | None:
     return None
 
 
-def run_allowed(run: dict[str, Any]) -> list[OpsAllowedAction]:
+def run_allowed(access: ActionAccess, run: dict[str, Any]) -> list[OpsAllowedAction]:
+    # 앱 상태·Dagster 권한·강제 종료 문구는 Weather 실행기와 같은 조건을 사용한다.
+    force = access.allowed("run.force_terminate", cancel_block(run, force=True))
+    for item in force:
+        item.confirm_phrase = force_terminate_phrase(run["runId"])
     return [
-        allowed_action("run.cancel", cancel_block(run, force=False)),
-        allowed_action("run.force_terminate", cancel_block(run, force=True), run_id=run["runId"]),
-        allowed_action("run.reexecute", replay_block(run)),
+        *access.allowed("run.cancel", cancel_block(run, force=False)),
+        *force,
+        *access.allowed("run.reexecute", replay_block(run)),
     ]
 
 
@@ -161,12 +138,22 @@ def validate(body: OpsActionRequest, action_id: str) -> None:
         raise reject("INVALID_ACTION_TARGET", action_id)
     if spec[0] == "job" and ":" in target.removeprefix(f"{LOCATION}:"):
         raise reject("INVALID_ACTION_TARGET", action_id)
-    if spec[0] == "run":
-        try:
-            if str(UUID(target)) != target:
-                raise ValueError
-        except ValueError as exc:
-            raise reject("INVALID_ACTION_TARGET", action_id) from exc
+    error = None
+    if body.action in DAGSTER_TARGETS:
+        error = validate_dagster_action(body)
+        if error in {"BAD_TARGET", "UNKNOWN_ACTION"}:
+            raise reject("INVALID_ACTION_TARGET", action_id)
+    elif body.action in FAILURE_TARGETS:
+        # 원장과 외부 계약은 signature, 검증용 사본만 공용 대상명으로 변환한다.
+        params = body.params
+        if body.action == "failure.ack" and params == {"memo": None}:
+            params = {}
+        error = validate_failure_action(body.model_copy(update={
+            "target": OpsActionTarget(kind=FAILURE_TARGETS[body.action], id=target),
+            "params": params,
+        }))
+    elif body.params:
+        error = "BAD_PARAMS"
     code = check_confirmation(
         spec[1],
         reason=body.reason,
@@ -176,17 +163,7 @@ def validate(body: OpsActionRequest, action_id: str) -> None:
     )
     if code:
         raise reject(code, action_id)
-    if body.action == "failure.mute":
-        hours = body.params.get("hours", 24)
-        if set(body.params) - {"hours"} or type(hours) is not int or not 1 <= hours <= 168:
-            raise reject("INVALID_ACTION_PARAMETERS", action_id)
-    elif body.action == "failure.ack":
-        memo = body.params.get("memo")
-        if set(body.params) - {"memo"} or (
-            memo is not None and (not isinstance(memo, str) or len(memo) > 500)
-        ):
-            raise reject("INVALID_ACTION_PARAMETERS", action_id)
-    elif body.params:
+    if error:
         raise reject("INVALID_ACTION_PARAMETERS", action_id)
 
 
@@ -605,7 +582,7 @@ async def _complete(
     decision = await service.decide(before, recover=recover)
     needs_operator = recover and decision.code == "RECOVERY_NEEDS_OPERATOR"
     record = await service.store.complete(
-        actor=ADMIN_ACTOR,
+        actor=before.actor,
         action_id=before.action_id,
         token=token,
         result="unknown" if needs_operator else decision.result,
@@ -625,6 +602,14 @@ def _key(value: str | None) -> str:
         raise reject("IDEMPOTENCY_KEY_INVALID", None) from exc
 
 
+def _authorized(access: ActionAccess, row: ActionRecord | None) -> ActionRecord:
+    if row is None or not access.can_read(row):
+        raise OpsHttpError(404, "ACTION_NOT_FOUND", "Action not found")
+    if ACTION_SPECS.get(row.action) != (row.target_kind, row.tier) or row.dry_run:
+        raise reject("ACTION_POLICY_CHANGED", row.action_id, 403)
+    return row
+
+
 def install_actions(router: APIRouter, service: WeatherActions) -> None:
     @router.post(
         "/actions",
@@ -634,38 +619,43 @@ def install_actions(router: APIRouter, service: WeatherActions) -> None:
     async def post_action(
         request: Request,
         body: WeatherActionRequest,
+        access: OpsAccess,
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> JSONResponse:
+        if not access.actions:
+            raise reject("FORBIDDEN", None, 403)
         key = _key(idempotency_key)
+        if body.action in ACTION_SPECS and not access.permits(body.action):
+            raise reject("FORBIDDEN", key, 403)
         validate(body, key)
         begun = await service.store.begin(
-            actor=ADMIN_ACTOR,
+            actor=access.actor,
             action_id=key,
             body=body.model_dump(mode="json"),
             tier=ACTION_SPECS[body.action][1],
             request_id=request_id(request),
         )
         if begun.kind == "replay" and begun.record is not None:
-            return _respond(request, begun.record, replay=True)
+            return _respond(request, _authorized(access, begun.record), replay=True)
         if begun.kind == "mismatch":
             raise OpsHttpError(
                 409, "IDEMPOTENCY_KEY_MISMATCH", "Idempotency key mismatch", action_id=key
             )
         if begun.kind != "new" or begun.token is None:
             raise _in_progress(key)
-        row = await service.store.get(ADMIN_ACTOR, key)
-        assert row is not None
+        row = await get_record(access, key)
         return await _complete(service, request, row, begun.token, recover=False)
 
-    async def get_record(action_id: str) -> ActionRecord:
-        row = await service.store.get(ADMIN_ACTOR, _key(action_id))
-        if row is None:
-            raise OpsHttpError(404, "ACTION_NOT_FOUND", "Action not found")
-        return row
+    async def get_record(access: ActionAccess, action_id: str) -> ActionRecord:
+        if not access.actions:
+            raise reject("FORBIDDEN", None, 403)
+        key = _key(action_id)
+        row = await service.store.get(access.actor, key, allowed_actions=access.actions)
+        return _authorized(access, row)
 
     @router.get("/actions/{action_id}", response_model=OpsEnvelope[OpsActionOutcome])
-    async def get_action(request: Request, action_id: str) -> JSONResponse:
-        row = await get_record(action_id)
+    async def get_action(request: Request, action_id: str, access: OpsAccess) -> JSONResponse:
+        row = await get_record(access, action_id)
         observed = None
         if row.result == "unknown":
             try:
@@ -675,7 +665,7 @@ def install_actions(router: APIRouter, service: WeatherActions) -> None:
                 pass
         if observed is not None and observed.result in {"accepted", "unchanged", "blocked"}:
             resolved = await service.store.resolve_unknown(
-                ADMIN_ACTOR,
+                access.actor,
                 row.action_id,
                 result=observed.result,
                 http_status=observed.status,
@@ -683,7 +673,7 @@ def install_actions(router: APIRouter, service: WeatherActions) -> None:
                 reason_code=observed.code,
                 request_id=request_id(request),
             )
-            row = resolved if resolved is not None else await get_record(action_id)
+            row = _authorized(access, resolved) if resolved else await get_record(access, action_id)
         return _respond(request, row, state_only=True)
 
     @router.post(
@@ -694,19 +684,16 @@ def install_actions(router: APIRouter, service: WeatherActions) -> None:
     async def recover_action(
         request: Request,
         action_id: str,
+        access: OpsAccess,
         confirmation: RecoveryConfirmation | None = None,
     ) -> JSONResponse:
-        row = await get_record(action_id)
+        row = await get_record(access, action_id)
         if row.result != "unknown":
             return _respond(request, row)
         key = row.action_id
-        spec = ACTION_SPECS.get(row.action)
-        # The router checks the current administrator token on every request.
-        if spec is None or spec != (row.target_kind, row.tier):
-            raise reject("ACTION_POLICY_CHANGED", key, 403)
         supplied = confirmation or RecoveryConfirmation()
         code = check_confirmation(
-            spec[1],
+            row.tier,
             reason=supplied.reason,
             confirm_text=supplied.confirm_text,
             confirm_phrase=force_terminate_phrase(row.target_id),
@@ -714,7 +701,7 @@ def install_actions(router: APIRouter, service: WeatherActions) -> None:
         if code:
             raise reject(code, key)
         token = await service.store.reopen_for_recover(
-            ADMIN_ACTOR, key, request_id=request_id(request)
+            access.actor, key, request_id=request_id(request)
         )
         if token is None:
             raise _in_progress(key)

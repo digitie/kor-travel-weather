@@ -12,11 +12,13 @@ from urllib.parse import quote, quote_plus
 
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
+from kortravelcommon.ops.action_handler import ActionAccess
 from kortravelcommon.ops.cursor import CursorCodec
 from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
-from kortravelcommon.ops.live import Principal
+from kortravelcommon.ops.live import can_read_audit
 from kortravelcommon.ops.models import OpsEnvelope, OpsResources
 from kortravelcommon.ops.redaction import redact_text
+from kortravelcommon.ops.resource_router import can_read_resources
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kortravelweather.settings import SUPPORTED_PROVIDER_KEYS, WeatherSettings
@@ -24,7 +26,7 @@ from kortravelweather.settings import SUPPORTED_PROVIDER_KEYS, WeatherSettings
 from .ops_actions import WeatherActions, install_actions, run_allowed
 from .ops_dagster import LOCATION
 from .ops_graphql import ACTIVE, OpsDagster
-from .ops_live import OPS_PREFIX, OpsHttpError, require_ops_admin
+from .ops_live import OPS_PREFIX, OpsAccess, OpsHttpError, require_ops_access
 from .ops_models import (
     OpsAction,
     OpsCatalog,
@@ -88,6 +90,7 @@ async def _jobs(
     conn: AsyncConnection,
     jobs: list[dict[str, Any]],
     schedules: list[OpsSchedule],
+    access: ActionAccess,
 ) -> list[OpsCatalogJob]:
     keys = [job_key(job["name"]) for job in jobs]
     if not keys:
@@ -135,6 +138,7 @@ async def _jobs(
             [row for row in history if row["job_key"] == key],
             by_stats.get(key, {}),
             by_open.get(key, 0),
+            access,
         )
         for job, key in zip(jobs, keys, strict=True)
     ]
@@ -242,7 +246,9 @@ def _missing_catalog(query: ReadQuery) -> OpsHttpError:
 
 def install_catalog(router: APIRouter, ops: WeatherOpsRest) -> None:
     @router.get("/overview", response_model=OpsEnvelope[OpsOverview])
-    async def overview(request: Request) -> dict[str, Any]:
+    async def overview(
+        request: Request, access: OpsAccess
+    ) -> dict[str, Any]:
         query = ops.query(request)
         async with query.snapshot(ops.engine) as conn:
             failure_count = (
@@ -259,11 +265,13 @@ def install_catalog(router: APIRouter, ops: WeatherOpsRest) -> None:
             recent = await rows(
                 conn,
                 """
-                SELECT CASE WHEN actor='weather-admin' THEN action_id::text END AS action_id,
+                SELECT CASE WHEN actor=:actor THEN action_id::text END AS action_id,
                        action,target_kind,target_id,result,actor,created_at
-                FROM ops_console.ops_action ORDER BY created_at DESC,id DESC LIMIT 12
+                FROM ops_console.ops_action WHERE action=ANY(:actions)
+                ORDER BY created_at DESC,id DESC LIMIT 12
             """,
-            )
+                {"actor": access.actor, "actions": list(access.actions)},
+            ) if can_read_audit(access.scopes) and access.actions else []
         try:
             active, cursor = await ops.dagster.runs(filters={"statuses": list(ACTIVE)}, limit=200)
         except DagsterUnavailable:
@@ -300,15 +308,15 @@ def install_catalog(router: APIRouter, ops: WeatherOpsRest) -> None:
         )
 
     @router.get("/dagster/catalog", response_model=OpsEnvelope[OpsCatalog])
-    async def catalog(request: Request) -> dict[str, Any]:
+    async def catalog(request: Request, access: OpsAccess) -> dict[str, Any]:
         query = ops.query(request)
         await ops.watermark(query)
         entry, repo = await ops.catalog(query)
         jobs, schedule_count, sensor_count, asset_count = [], 0, 0, 0
         if repo:
-            schedules = schedule_items(repo)
+            schedules = schedule_items(repo, access)
             async with ops.engine.connect() as conn:
-                jobs = await _jobs(conn, _visible_jobs(repo), schedules)
+                jobs = await _jobs(conn, _visible_jobs(repo), schedules, access)
             schedule_count = len(repo.get("schedules", []))
             sensor_count = len(repo.get("sensors", []))
             asset_count = len(repo.get("assetNodes", []))
@@ -329,7 +337,7 @@ def install_catalog(router: APIRouter, ops: WeatherOpsRest) -> None:
         )
 
     @router.get("/dagster/jobs/{job_key}", response_model=OpsEnvelope[OpsJobDetail])
-    async def job_detail(request: Request, job_key: str) -> dict[str, Any]:
+    async def job_detail(request: Request, job_key: str, access: OpsAccess) -> dict[str, Any]:
         query = ops.query(request)
         name = _job_filter(job_key)
         await ops.watermark(query)
@@ -339,9 +347,9 @@ def install_catalog(router: APIRouter, ops: WeatherOpsRest) -> None:
         job = next((entry for entry in _visible_jobs(repo) if entry["name"] == name), None)
         if job is None:
             raise OpsHttpError(404, "JOB_NOT_FOUND", "Job not found")
-        schedules = schedule_items(repo)
+        schedules = schedule_items(repo, access)
         async with ops.engine.connect() as conn:
-            payload = (await _jobs(conn, [job], schedules))[0]
+            payload = (await _jobs(conn, [job], schedules, access))[0]
             aggregates = await rows(
                 conn,
                 """
@@ -373,11 +381,11 @@ def install_catalog(router: APIRouter, ops: WeatherOpsRest) -> None:
         )
 
     @router.get("/dagster/schedules", response_model=OpsEnvelope[OpsSchedules])
-    async def schedules(request: Request) -> dict[str, Any]:
+    async def schedules(request: Request, access: OpsAccess) -> dict[str, Any]:
         query = ops.query(request)
         await ops.watermark(query)
         _, repo = await ops.catalog(query)
-        return query.response(OpsSchedules(items=schedule_items(repo or {})))
+        return query.response(OpsSchedules(items=schedule_items(repo or {}, access)))
 
     @router.get("/datasets", response_model=OpsEnvelope[OpsDatasets])
     async def dataset_list(request: Request) -> dict[str, Any]:
@@ -480,7 +488,7 @@ def install_runs(router: APIRouter, ops: WeatherOpsRest) -> None:
         return query.response(OpsRuns(items=[run_item(row) for row in records]))
 
     @router.get("/dagster/runs/{run_id}", response_model=OpsEnvelope[OpsRunDetail])
-    async def detail(request: Request, run_id: str) -> dict[str, Any]:
+    async def detail(request: Request, run_id: str, access: OpsAccess) -> dict[str, Any]:
         query = ops.query(request)
         async with query.snapshot(ops.engine) as conn:
             summaries = await rows(
@@ -531,7 +539,7 @@ def install_runs(router: APIRouter, ops: WeatherOpsRest) -> None:
                     )
                     for step in node.get("stepStats") or []
                 ],
-                allowed_actions=run_allowed(node),
+                allowed_actions=run_allowed(access, node),
                 weather_sync_runs=[
                     {
                         **row,
@@ -626,6 +634,7 @@ def install_failures(router: APIRouter, ops: WeatherOpsRest) -> None:
     @router.get("/failures", response_model=OpsEnvelope[OpsFailures])
     async def failures(
         request: Request,
+        access: OpsAccess,
         include_canceled: bool = False,
         page_size: Limit = 50,
         state: Literal["open", "acked", "muted", "resolved"] | None = None,
@@ -660,10 +669,16 @@ def install_failures(router: APIRouter, ops: WeatherOpsRest) -> None:
             page_size,
             [last["last_seen_at"].isoformat(), last["signature"]] if last else None,
         )
-        return query.response(OpsFailures(items=[failure_item(row) for row in results[:page_size]]))
+        return query.response(
+            OpsFailures(items=[failure_item(row, access) for row in results[:page_size]])
+        )
 
     @router.get("/failures/{signature}", response_model=OpsEnvelope[OpsFailureDetail])
-    async def failure_detail(request: Request, signature: str) -> dict[str, Any]:
+    async def failure_detail(
+        request: Request,
+        signature: str,
+        access: OpsAccess,
+    ) -> dict[str, Any]:
         query = ops.query(request)
         async with query.snapshot(ops.engine) as conn:
             results = await rows(conn, f"{_FAILURE} WHERE f.signature=:id", {"id": signature})
@@ -679,7 +694,7 @@ def install_failures(router: APIRouter, ops: WeatherOpsRest) -> None:
             )
         return query.response(
             OpsFailureDetail(
-                signature=failure_item(results[0]),
+                signature=failure_item(results[0], access),
                 occurrences=[
                     OpsFailureOccurrence(**(row | {"at": iso(row["at"])})) for row in occurrences
                 ],
@@ -694,14 +709,14 @@ def install_ops_rest(app: FastAPI, settings: WeatherSettings) -> WeatherOpsRest:
         response.headers["Cache-Control"] = "no-store"
 
     router = APIRouter(
-        prefix=OPS_PREFIX, dependencies=[Depends(require_ops_admin), Depends(no_cache)]
+        prefix=OPS_PREFIX, dependencies=[Depends(require_ops_access), Depends(no_cache)]
     )
 
     @router.get("/resources", response_model=OpsEnvelope[OpsResources])
     async def resources(
-        request: Request, principal: Annotated[Principal, Depends(require_ops_admin)]
+        request: Request, access: OpsAccess
     ) -> dict[str, Any]:
-        if "ops:metrics" not in principal.scopes:
+        if not can_read_resources(access.scopes):
             raise OpsHttpError(403, "FORBIDDEN", "Forbidden")
         if request.url.query:
             raise OpsHttpError(422, "INVALID_QUERY", "Resources accept no query parameters")

@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import islice
 from typing import Any
 
+from kortravelcommon.pg_errors import original_sqlstate
 from sqlalchemy import select, text, tuple_
 from sqlalchemy.exc import DBAPIError
 
@@ -30,7 +31,7 @@ _STATEMENT_TIMEOUT = "57014"
 
 
 def _statement_timeout(exc: BaseException) -> bool:
-    return getattr(getattr(exc, "orig", None), "sqlstate", None) == _STATEMENT_TIMEOUT
+    return original_sqlstate(exc) == _STATEMENT_TIMEOUT
 
 
 class DatabaseArtifactGCScan:

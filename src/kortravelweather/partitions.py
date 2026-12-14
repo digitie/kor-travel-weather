@@ -24,6 +24,7 @@ from collections.abc import Iterable
 from datetime import date, datetime, timedelta
 from typing import NamedTuple
 
+from kortravelcommon.pg_errors import original_sqlstate
 from sqlalchemy import Connection, text
 from sqlalchemy.exc import OperationalError
 
@@ -365,7 +366,7 @@ def lock_table(connection: Connection, table: str, mode: str, *, brief: bool = F
             connection.execute(statement)
         return
     except OperationalError as exc:
-        if getattr(getattr(exc, "orig", None), "sqlstate", None) != "55P03":
+        if original_sqlstate(exc) != "55P03":
             raise
         after = conflicting_lock_holders(connection, table, mode)
         kinds = blocking_holder_kinds(before, after)
@@ -428,7 +429,7 @@ def lock_for_partition_ddl(
 
 def is_lock_conflict(exc: BaseException) -> bool:
     """A lock timeout or a deadlock: the DDL lost a race and can retry."""
-    sqlstate = getattr(getattr(exc, "orig", None), "sqlstate", None)
+    sqlstate = original_sqlstate(exc)
     return sqlstate in {"55P03", "40P01"}
 
 

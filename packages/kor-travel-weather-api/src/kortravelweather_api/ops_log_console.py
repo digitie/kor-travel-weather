@@ -2,19 +2,16 @@
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager, nullcontext
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Any, cast
 
 from kortravelcommon.ops.cursor import CursorCodec, CursorTampered, query_fingerprint
-from kortravelcommon.ops.log_query import LogQuery, LogQueryEngine
+from kortravelcommon.ops.log_query import LogQuery, LogQueryEngine, LogReadStatus
 from kortravelcommon.ops.models import OpsLogListData, OpsLogRecord, OpsPageMeta, OpsTimelineData
 from kortravelcommon.ops.redaction import redact_value
 from pydantic import ValidationError
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from .ops_live import OpsHttpError
 from .ops_query import CALL_TARGET, REQUEST_ROUTE, ReadQuery
@@ -171,12 +168,8 @@ class _LogCursor(CursorCodec):
         self.filters = filters
         self.seq = int(query.meta.live_cursor or "0")
         self.legacy = False
-        self.first: dict[str, Any] = {}
-        self.search_top: dict[str, str] | None = None
-        self.initial = True
 
     def decode(self, cursor: str, *, kind: str, fingerprint: str) -> dict[str, Any]:
-        self.initial = False
         key = self.query.decode(_KIND, self.filters, cursor)
         if isinstance(key, list):
             anchor, seq, *boundary = key
@@ -192,13 +185,6 @@ class _LogCursor(CursorCodec):
         return cast(dict[str, Any], key["position"])
 
     def encode(self, *, kind: str, fingerprint: str, key: Any) -> str:
-        # 검색 재개 지점은 검사한 후보 수로 정해진다. 첫 일치 행부터 다시 읽으면
-        # 앞의 불일치 행이 빠져 첫 쪽의 검사 범위가 달라진다.
-        if self.search_top is not None:
-            key = {**key, "top": self.search_top}
-        if "at" not in key:
-            self.first = key
-            self.query.meta.generated_at = datetime.fromisoformat(key["anchor"])
         return self.sign(key)
 
     def sign(self, position: dict[str, Any]) -> str:
@@ -209,70 +195,12 @@ class _LogCursor(CursorCodec):
         )
 
 
-@dataclass
-class _Snapshot:
-    """공용 조회가 열 연결을 기존 읽기 전용 스냅샷으로 한정한다."""
-
-    conn: AsyncConnection
-    cursor: _LogCursor | None = None
-    resume: dict[str, Any] | None = None
-    project: Callable[[Any], OpsLogRecord] | None = None
-
-    def connect(self) -> nullcontext[_Snapshot]:
-        return nullcontext(self)
-
-    def _params(self, params: dict[str, Any]) -> dict[str, Any]:
-        if self.cursor is None:
-            return params
-        return {**params, "event_seq": self.cursor.seq, "legacy": self.cursor.legacy}
-
-    async def execute(self, sql: Any, params: dict[str, Any]) -> Any:
-        return await self.conn.execute(sql, self._params(params))
-
-    @asynccontextmanager
-    async def stream(self, sql: Any, params: dict[str, Any]) -> AsyncIterator[AsyncIterator[Any]]:
-        # Common은 한도 초과를 오류로 처리한다. Weather는 한 건 더 확인하고
-        # 마지막 검사 위치를 반환해 빈 페이지에서도 이어서 탐색할 수 있다.
-        async with self.conn.stream(sql, self._params(params)) as result:
-            yield self._bounded(result)
-
-    async def _bounded(self, result: AsyncIterator[Any]) -> AsyncIterator[Any]:
-        project = self.project
-        assert project is not None and self.cursor is not None
-        batch: list[Any] = []
-        last = None
-        count = 0
-        resume = None
-        async for row in result:
-            if count == _SEARCH_LIMIT and last is not None:
-                resume = {"at": last.at.isoformat(), "log_id": last.log_id}
-                break
-            if count == 0 and self.cursor.initial:
-                self.cursor.search_top = {
-                    "at": row.at.isoformat().replace("+00:00", "Z"), "log_id": row.log_id,
-                }
-            count += 1
-            last = row
-            batch.append(row)
-            if len(batch) == 32:
-                # DB 연결·커서는 이벤트 루프에 둔다. 표시값 변환만 묶어서 처리한다.
-                for item in await asyncio.to_thread(list, map(project, batch)):
-                    yield item
-                batch = []
-        if batch:
-            for item in await asyncio.to_thread(list, map(project, batch)):
-                yield item
-        self.resume = resume
-
-
 @dataclass(frozen=True, kw_only=True)
 class _WeatherLogs(LogQueryEngine):
     display_message: Callable[[str, int], str]
     display_ids: dict[str, str] = field(default_factory=dict)
 
     def _record(self, row: Any, app: str) -> OpsLogRecord:
-        if isinstance(row, OpsLogRecord):
-            return row
         # 가린 요청·실행 ID만 공용 검색에 넘긴다. 정렬 키는 커서 발급 뒤 표시 ID로 복원한다.
         item = _project(dict(row._mapping), app, self.display_message)
         self.display_ids[row.log_id] = self.display_message(
@@ -314,17 +242,21 @@ async def read_console_logs(
     codec = _LogCursor(query, filters)
     reader = _WeatherLogs(
         rows_sql=_ROWS, timeline_sql=TIMELINE, include_totals=False,
-        search_window=_SEARCH_LIMIT, display_message=display_message,
+        search_window=_SEARCH_LIMIT, search_batch_size=32, display_message=display_message,
     )
-    snapshot = _Snapshot(conn, codec, project=lambda row: reader._record(row, app_name))
+    status = LogReadStatus()
     try:
-        data, page = await reader.read_logs(cast(AsyncEngine, snapshot), app_name, codec, params)
+        data, page = await reader.read_logs(
+            conn, app_name, codec, params, status=status, resume_search=True,
+            bindings=lambda: {"event_seq": codec.seq, "legacy": codec.legacy},
+        )
     except CursorTampered as exc:
         raise OpsHttpError(422, "CURSOR_TAMPERED", "Invalid cursor") from exc
     assert data.first_cursor is not None
-    if snapshot.resume is not None:
+    assert status.anchor is not None
+    query.meta.generated_at = status.anchor
+    if status.truncated:
         query.add_source("logs.search", "LOG_SEARCH_LIMIT")
-        page["next_cursor"] = codec.sign(codec.first | snapshot.resume)
     query.meta.page = OpsPageMeta(**page)
     for item in data.items:
         item.log_id = reader.display_ids[item.log_id]
@@ -342,15 +274,10 @@ async def read_timeline(
         rows_sql=_ROWS, timeline_sql=TIMELINE, timeline_limit=5 * 101,
         redact_extra=lambda value: display_message(_strip_url_credentials(value), 500),
     )
-    data, _ = await reader.read_timeline(cast(AsyncEngine, _Snapshot(conn)), app_name, request_id)
-    # 종류별 최신 100건을 유지한다. HTTP 요약은 Weather 응답에 포함하지 않는다.
-    counts: dict[str, int] = {}
-    items = []
-    for item in reversed(data.items):
-        counts[item.kind] = counts.get(item.kind, 0) + 1
-        if counts[item.kind] > 100:
-            query.add_source(f"timeline.{item.kind}", "TIMELINE_TRUNCATED")
-            continue
+    data, _ = await reader.read_timeline(
+        conn, app_name, request_id, latest_per_kind=100, include_http=False,
+        on_kind_limit=lambda kind: query.add_source(f"timeline.{kind}", "TIMELINE_TRUNCATED"),
+    )
+    for item in data.items:
         item.ref = display_message(_strip_url_credentials(item.ref), 500)
-        items.append(item)
-    return OpsTimelineData(request_id=request_id, items=items[::-1])
+    return OpsTimelineData(request_id=request_id, items=data.items)

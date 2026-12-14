@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, Literal, Protocol
 
+from kortravelcommon.dagster_deadline import remaining_run_seconds
+
 from kortravelweather.models import PurgeReport
 
 #: Same threshold as the KorTravelWeatherForwardPartitionsLow alert.
@@ -151,10 +153,12 @@ EXPORT_ATTEMPT_PRUNE_MARGIN_SECONDS = 600.0
 
 def export_attempt_prune_budget(*, max_runtime_seconds: float, elapsed_seconds: float) -> float:
     """``min(상한, max_runtime − 지금까지 − 여유)``. 남은 시간이 없으면 0(정리하지 않는다)."""
-    return max(0.0, min(
-        EXPORT_ATTEMPT_PRUNE_BUDGET_SECONDS,
-        max_runtime_seconds - elapsed_seconds - EXPORT_ATTEMPT_PRUNE_MARGIN_SECONDS,
-    ))
+    return remaining_run_seconds(
+        max_runtime_seconds,
+        elapsed_seconds=elapsed_seconds,
+        reserve_seconds=EXPORT_ATTEMPT_PRUNE_MARGIN_SECONDS,
+        cap_seconds=EXPORT_ATTEMPT_PRUNE_BUDGET_SECONDS,
+    )
 
 
 def run_export_attempt_prune(

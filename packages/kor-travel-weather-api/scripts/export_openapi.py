@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
+
+from kortravelcommon.openapi import openapi_cli
 
 # OpenAPI generation is a documentation build, not a production server
 # startup.  Force the explicit local profile before importing the module-level
@@ -15,13 +16,16 @@ os.environ["KOR_TRAVEL_WEATHER_ENV"] = "development"
 from kortravelweather_api.app import app
 
 
-def main() -> None:
-    target = Path(__file__).resolve().parents[1] / "openapi.json"
-    target.write_text(
-        json.dumps(app.openapi(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+def main(argv: list[str] | None = None) -> int:
+    return openapi_cli(
+        app.openapi,
+        Path(__file__).resolve().parents[1] / "openapi.json",
+        argv,
+        description=__doc__,
+        sort_keys=False,
+        write_prefix="",
     )
-    print(target)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

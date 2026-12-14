@@ -100,3 +100,11 @@ describe("Weather 호출 조회", () => {
     expect((await fetchInbound(params, signal)).items).toEqual([]);
   });
 });
+
+it("다음 커서가 반복되거나 같은 호출이 중복된 페이지는 거부한다", async () => {
+  const query = { ...params, filters: { target: call.target } };
+  respond({ items: [call] }, { sources, page: { ...page, next_cursor: params.cursor } });
+  await expect(fetchCalls(query, signal)).rejects.toThrow();
+  respond({ items: [call, call] });
+  await expect(fetchCalls(query, signal)).rejects.toThrow();
+});

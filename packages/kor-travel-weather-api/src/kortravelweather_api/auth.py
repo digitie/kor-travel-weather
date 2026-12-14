@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import secrets
-
 from fastapi import HTTPException, Request
+from kortravelcommon.auth import constant_time_equal
 
 #: ADR-107 상세 읽기 token header. admin token header(``x-admin-token``)와 다르다.
 SERVICE_READ_TOKEN_HEADER = "x-kor-travel-weather-service-token"
@@ -16,7 +15,7 @@ async def require_admin(request: Request) -> None:
     supplied = request.headers.get("x-admin-token") or ""
     # Development intentionally permits local UI without a token. Production
     # always fails closed through WeatherSettings.require_admin_token().
-    if expected is not None and not secrets.compare_digest(supplied, expected):
+    if expected is not None and not constant_time_equal(supplied, expected):
         raise HTTPException(status_code=401, detail="admin token이 필요합니다.")
 
 
@@ -34,5 +33,5 @@ async def require_service_reader(request: Request) -> None:
             raise HTTPException(status_code=404, detail="Not Found")
         return
     supplied = request.headers.get(SERVICE_READ_TOKEN_HEADER) or ""
-    if not secrets.compare_digest(supplied.encode(), expected.encode()):
+    if not constant_time_equal(supplied.encode(), expected.encode()):
         raise HTTPException(status_code=401, detail="service read token이 필요합니다.")

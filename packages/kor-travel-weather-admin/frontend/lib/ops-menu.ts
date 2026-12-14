@@ -2,14 +2,14 @@ import type { AppMenuGroup } from "@kor-travel/ui/app-menu";
 import {
   activeOpsMenuId, opsMenuGroups, type OpsCapabilities, type OpsNavView,
 } from "@kor-travel/ui/ops";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ActivityIcon, BellIcon, CalendarClockIcon, ChartNoAxesCombinedIcon, HeartPulseIcon,
   LayoutDashboardIcon, ListTreeIcon, NetworkIcon, WorkflowIcon,
 } from "lucide-react";
-import { createElement } from "react";
+import { createElement, useEffect } from "react";
 
-import { opsHref, readOps } from "@/lib/ops-client";
+import { opsHref, readOps, subscribeOpsSession } from "@/lib/ops-client";
 
 const routes = {
   overview: "/admin/ops",
@@ -43,12 +43,35 @@ export function activeWeatherMenuId(groups: readonly AppMenuGroup[], pathname: s
   });
 }
 
+const capabilitiesKey = ["weather-ops", "capabilities"] as const;
+
 export function useWeatherOpsCapabilities() {
+  const client = useQueryClient();
   const query = useQuery({
-    queryKey: ["weather-ops", "capabilities"],
+    queryKey: capabilitiesKey,
     queryFn: ({ signal }) => readOps<OpsCapabilities>("capabilities", signal),
-    retry: false, staleTime: 30_000, refetchInterval: 30_000,
+    retry: false, staleTime: 30_000,
+    refetchInterval: entry => entry.state.data === null ? false : 30_000,
+    refetchOnReconnect: false,
   });
+  const { refetch } = query;
+  useEffect(() => {
+    // 거절을 받은 탭은 이전 메뉴와 진행 중인 권한 조회까지 폐기한다.
+    const unsubscribe = subscribeOpsSession(() => {
+      void client.cancelQueries({ queryKey: capabilitiesKey });
+      client.setQueryData(capabilitiesKey, null);
+    });
+    function checkAfterDenial() {
+      if (client.getQueryData(capabilitiesKey) === null && document.visibilityState === "visible") {
+        void refetch({ cancelRefetch: false });
+      }
+    }
+    window.addEventListener("focus", checkAfterDenial);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("focus", checkAfterDenial);
+    };
+  }, [client, refetch]);
   const data = query.data?.data;
   const advertised = !query.isError && Array.isArray(data?.capabilities) ? data : undefined;
   return { query, advertised };

@@ -24,12 +24,11 @@ from __future__ import annotations
 from typing import Any
 
 from dagster import (
-    DefaultScheduleStatus,
     Failure,
     op,
 )
-from kortravelcommon.dagster import RecoveryPolicy, coalescing_schedule
-from kortravelcommon.dagster_runtime import single_process_job
+from kortravelcommon.dagster import RecoveryPolicy
+from kortravelcommon.dagster_jobs import JobFactory
 
 from kortravelweather.detail_builder import (
     CURRENT_GROUP,
@@ -38,10 +37,10 @@ from kortravelweather.detail_builder import (
 )
 from kortravelweather.detail_state import DetailDataset
 from kortravelweather.settings import WeatherSettings
+from kortravelweather_dagster.location_schedules import weather_schedule
 
 from .capacity import capacity_tags
 
-LOCATION_NAME = "kortravelweather_dagster.definitions"
 CURRENT_JOB_NAME = "weather_detail_state_current_job"
 FORECAST_JOB_NAME = "weather_detail_state_forecast_job"
 CURRENT_CRON = "26,41 * * * *"
@@ -130,23 +129,21 @@ def weather_detail_state_forecast(context) -> list[dict[str, Any]]:
     return run_detail_state(context, FORECAST_GROUP)
 
 
-def _tags(job_name: str, priority: str) -> dict[str, str]:
-    return {**_POLICY.tags(project="weather", job_name=job_name), "dagster/priority": priority,
-            **capacity_tags(job_name)}
+_jobs = JobFactory("weather", _POLICY, extra_tags=capacity_tags)
 
 
-@single_process_job(
+@_jobs.job(
     name=CURRENT_JOB_NAME,
-    tags=_tags(CURRENT_JOB_NAME, CURRENT_PRIORITY),
+    tags={"dagster/priority": CURRENT_PRIORITY},
     description="ADR-107: 위치·관측·세 구간 요약 export를 Valkey 상세 상태 세대로 교체한다.",
 )
 def weather_detail_state_current_job():
     weather_detail_state_current()
 
 
-@single_process_job(
+@_jobs.job(
     name=FORECAST_JOB_NAME,
-    tags=_tags(FORECAST_JOB_NAME, FORECAST_PRIORITY),
+    tags={"dagster/priority": FORECAST_PRIORITY},
     description="ADR-107: 예보 네 style export를 Valkey 상세 상태 세대로 교체한다.",
 )
 def weather_detail_state_forecast_job():
@@ -157,25 +154,17 @@ def _should_execute(context) -> bool:
     return detail_state_enabled(WeatherSettings())
 
 
-weather_detail_state_current_schedule = coalescing_schedule(
-    project="weather",
-    location_name=LOCATION_NAME,
+weather_detail_state_current_schedule = weather_schedule(
     job=weather_detail_state_current_job,
     should_execute=_should_execute,
     name="weather_detail_state_current",
     cron_schedule=CURRENT_CRON,
-    execution_timezone="Asia/Seoul",
-    default_status=DefaultScheduleStatus.RUNNING,
 )
-weather_detail_state_forecast_schedule = coalescing_schedule(
-    project="weather",
-    location_name=LOCATION_NAME,
+weather_detail_state_forecast_schedule = weather_schedule(
     job=weather_detail_state_forecast_job,
     should_execute=_should_execute,
     name="weather_detail_state_forecast",
     cron_schedule=FORECAST_CRON,
-    execution_timezone="Asia/Seoul",
-    default_status=DefaultScheduleStatus.RUNNING,
 )
 
 DETAIL_STATE_JOBS = (weather_detail_state_current_job, weather_detail_state_forecast_job)

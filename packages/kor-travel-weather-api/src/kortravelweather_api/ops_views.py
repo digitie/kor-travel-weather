@@ -5,9 +5,11 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
+from kortravelcommon.ops.action_handler import ActionAccess
+from kortravelcommon.ops.live import can_read_audit
 from kortravelcommon.ops.redaction import redact_text
 
-from .ops_actions import allowed_action, instigation, instigation_block, tags
+from .ops_actions import instigation, instigation_block, tags
 from .ops_dagster import LOCATION, REPOSITORY
 from .ops_models import OpsCatalogJob, OpsFailureSignature, OpsJobStats, OpsRunItem, OpsSchedule
 from .ops_query import instant, iso
@@ -77,7 +79,7 @@ def safe_tags(node: dict[str, Any]) -> dict[str, str]:
     return {key: redact_text(value)[:200] for key, value in tags(node).items() if key in allowed}
 
 
-def schedule_items(repo: dict[str, Any]) -> list[OpsSchedule]:
+def schedule_items(repo: dict[str, Any], access: ActionAccess) -> list[OpsSchedule]:
     output = []
     for kind in ("schedule", "sensor"):
         for item in repo.get(kind + "s", []):
@@ -120,8 +122,11 @@ def schedule_items(repo: dict[str, Any]) -> list[OpsSchedule]:
                     else None,
                     next_tick_at=instant(next_at.get("timestamp")),
                     allowed_actions=[
-                        allowed_action(f"{kind}.{op}", instigation_block(item, kind, start))
+                        action
                         for op, start in (("start", True), ("stop", False))
+                        for action in access.allowed(
+                            f"{kind}.{op}", instigation_block(item, kind, start)
+                        )
                     ],
                 )
             )
@@ -134,6 +139,7 @@ def catalog_job(
     history: list[dict[str, Any]],
     stats: dict[str, Any],
     signatures: int,
+    access: ActionAccess,
 ) -> OpsCatalogJob:
     key = job_key(job["name"])
     matching = [item for item in schedules if item.kind == "schedule" and item.job_key == key]
@@ -154,16 +160,15 @@ def catalog_job(
         ),
         schedule_names=[item.name for item in matching],
         open_signatures=signatures,
-        allowed_actions=[
-            allowed_action(
-                "job.launch",
-                None if job.get("hasLaunchExecutionPermission") is True else "JOB_NOT_LAUNCHABLE",
-            )
-        ],
+        allowed_actions=access.allowed(
+            "job.launch",
+            None if job.get("hasLaunchExecutionPermission") is True else "JOB_NOT_LAUNCHABLE",
+        ),
     )
 
 
-def failure_item(row: dict[str, Any]) -> OpsFailureSignature:
+def failure_item(row: dict[str, Any], access: ActionAccess) -> OpsFailureSignature:
+    audit = can_read_audit(access.scopes)
     mute = row["mute_until"]
     muted = mute is not None and mute > datetime.now(UTC) and row["state"] != "resolved"
     closed = "SIGNATURE_RESOLVED" if row["state"] == "resolved" else None
@@ -182,13 +187,14 @@ def failure_item(row: dict[str, Any]) -> OpsFailureSignature:
         count_24h=row.get("count_24h", 0),
         count_total=row["count_total"],
         last_run_id=row["last_run_id"],
-        sample_message=redact_text(row["sample_message"])[:300] if row["sample_message"] else None,
+        sample_message=redact_text(row["sample_message"])[:300]
+        if audit and row["sample_message"] else None,
         ack={
             "by": row["ack_by"],
             "at": iso(row["ack_at"]),
             "memo": redact_text(row["ack_memo"]) if row["ack_memo"] else None,
         }
-        if row["ack_at"]
+        if audit and row["ack_at"]
         else None,
         mute_until=instant(mute),
         delivery={
@@ -200,10 +206,10 @@ def failure_item(row: dict[str, Any]) -> OpsFailureSignature:
         if delivery_status in {"sent", "failed", "suppressed"}
         else None,
         allowed_actions=[
-            allowed_action(
+            *access.allowed(
                 "failure.ack", closed or ("ALREADY_ACKED" if row["state"] == "acked" else None)
             ),
-            allowed_action("failure.mute", closed),
-            allowed_action("failure.unmute", closed or (None if muted else "NOT_MUTED")),
+            *access.allowed("failure.mute", closed),
+            *access.allowed("failure.unmute", closed or (None if muted else "NOT_MUTED")),
         ],
     )

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
 from kortravelcommon.ops.cursor import CursorCodec, CursorTampered, query_fingerprint
-from kortravelcommon.ops.events import read_live_cursor, read_watermark
+from kortravelcommon.ops.events import read_live_position
 from kortravelcommon.ops.models import OpsMeta, OpsPageMeta, OpsSourceStatus, to_kst_iso
 from kortravelcommon.ops.redaction import redact_url
 from sqlalchemy import text
@@ -97,8 +97,9 @@ class ReadQuery:
                 isolation_level="REPEATABLE READ", postgresql_readonly=True
             )
             async with conn.begin():
-                _, self.meta.ledger_id = await read_watermark(conn, LEDGER.schema)
-                self.meta.live_cursor = await read_live_cursor(conn, LEDGER.schema)
+                self.meta.live_cursor, self.meta.ledger_id = await read_live_position(
+                    conn, LEDGER.schema
+                )
                 self.add_source("postgres")
                 yield conn
 

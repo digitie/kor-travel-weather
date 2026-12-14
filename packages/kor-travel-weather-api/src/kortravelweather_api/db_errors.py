@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from kortravelcommon.pg_errors import original_sqlstate
 from sqlalchemy.exc import DBAPIError, OperationalError, SQLAlchemyError
 
 #: 서버 종료·재시작·기동 중(admin_shutdown, crash_shutdown, cannot_connect_now).
@@ -29,7 +30,7 @@ PERMANENT_CONNECT_FAILURE_MARKERS = (
 
 def sqlstate(exc: BaseException) -> str | None:
     """SQLAlchemy가 감싼 DBAPI 예외의 SQLSTATE. 없으면 None."""
-    state = getattr(getattr(exc, "orig", None), "sqlstate", None)
+    state = original_sqlstate(exc)
     return state if isinstance(state, str) and state else None
 
 

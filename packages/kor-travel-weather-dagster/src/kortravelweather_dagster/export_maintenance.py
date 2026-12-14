@@ -41,12 +41,11 @@ from datetime import timedelta
 from typing import Any
 
 from dagster import (
-    DefaultScheduleStatus,
     Failure,
     op,
 )
-from kortravelcommon.dagster import RecoveryPolicy, coalescing_schedule
-from kortravelcommon.dagster_runtime import single_process_job
+from kortravelcommon.dagster import RecoveryPolicy
+from kortravelcommon.dagster_jobs import JobFactory
 
 from kortravelweather.export_collector import (
     RETIRE_BATCH,
@@ -59,10 +58,10 @@ from kortravelweather.metrics import observe_export_artifact_gc
 from kortravelweather.settings import WeatherSettings
 
 from .capacity import capacity_tags
+from .location_schedules import LOCATION_NAME, weather_schedule
 
 JOB_NAME = "weather_export_maintenance_job"
 SCHEDULE_NAME = "hourly_weather_export_maintenance"
-LOCATION_NAME = "kortravelweather_dagster.definitions"
 #: :52 — 매시 KMA(:00·:05·:20)·AirKorea(:35)·외부 provider phase(:07·:17·:27·:37·:47·:57)
 #: 어느 것과도 같은 분에 시작하지 않는다.
 CRON_SCHEDULE = "52 * * * *"
@@ -239,13 +238,12 @@ def maintenance_policy() -> RecoveryPolicy:
     return _POLICY
 
 
-@single_process_job(
+@JobFactory("weather", _POLICY).job(
     name=JOB_NAME,
     # dagster/priority 0: 매시지만 export 정리다(공용 queue 규칙). 분류의 정본은 definitions의
     # ``JOB_PRIORITIES``이고 tests/test_run_priority.py가 이 값과 대조한다(순환 import라
     # 상수로 둔다).
     tags={
-        **_POLICY.tags(project="weather", job_name=JOB_NAME),
         "dagster/priority": "0",
         **capacity_tags(JOB_NAME),
     },
@@ -279,16 +277,9 @@ def _should_execute(context) -> bool:
     return maintenance_enabled(WeatherSettings()) and publisher_sensor_running(context.instance)
 
 
-weather_export_maintenance_schedule = coalescing_schedule(
-    project="weather",
-    location_name=LOCATION_NAME,
+weather_export_maintenance_schedule = weather_schedule(
     job=weather_export_maintenance_job,
     should_execute=_should_execute,
     name=SCHEDULE_NAME,
     cron_schedule=CRON_SCHEDULE,
-    execution_timezone="Asia/Seoul",
-    # 기본 RUNNING이지만 publisher sensor가 RUNNING이고 export가 켜진 곳에서만 run을 만든다
-    # (``_should_execute``). 정리를 publisher 스위치 하나에 묶어 배포 직후 퇴역·GC 공백도,
-    # publisher를 멈춘 동안의 별도 writer도 생기지 않는다.
-    default_status=DefaultScheduleStatus.RUNNING,
 )
