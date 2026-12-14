@@ -1,5 +1,11 @@
 # Common 정본 산출물 채택
 
+## 2026-12-14 — 공통 UI 0.2.22·Tokens 0.1.23·Toast 0.1.22
+
+[Common #164](https://github.com/digitie/kor-travel-common/pull/164)의 로그 원천 버튼과 검색 입력 터치 영역 개선을 적용한다.
+[산출물 16709664295](https://github.com/digitie/kor-travel-common/actions/runs/49194536713/artifacts/16709664295)의
+제작 커밋은 `a781d0a9523eca69ffcb4568f791158e4dd521ae`다. SOURCE_SHA, ZIP 해시, SHA256SUMS와 각 패키지 SRI를 대조했다.
+
 ## 2026-12-14 — 공통 UI 0.2.21·Tokens 0.1.22·Toast 0.1.21
 
 [Common #162](https://github.com/digitie/kor-travel-common/pull/162)의 로그·요청 타임라인을 적용한다.

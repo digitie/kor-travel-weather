@@ -507,7 +507,7 @@ test("tier 3 confirms once and resolves an unknown result by requery", async ({ 
   expect(requests).toBe(1);
 });
 
-for (const width of [320, 390, 768, 1099, 1100, 1440]) {
+for (const width of [320, 390, 414, 768, 1099, 1100, 1440]) {
   test("기간별 로그 선택·상세·복귀 " + width, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
     const seen: URLSearchParams[] = [];
@@ -543,6 +543,18 @@ for (const width of [320, 390, 768, 1099, 1100, 1440]) {
     const localRow = ui.locator('[data-slot="ops-log-row"]').filter({ hasText: "로컬 진단" });
     const requestRow = ui.locator('[data-slot="ops-log-row"]').filter({ hasText: "요청 확인" });
     await expect(localRow).toBeVisible();
+    const sources = page.getByRole("group", { name: "로그 원천" }).getByRole("button");
+    await expect(sources).toHaveCount(5);
+    const targets = await sources.evaluateAll((buttons) =>
+      buttons.map((button) => {
+        const { width, height } = button.getBoundingClientRect();
+        return Math.min(width, height);
+      }),
+    );
+    expect(Math.min(...targets)).toBeGreaterThanOrEqual(44);
+    const searchBox = page.getByRole("textbox", { name: "로그 검색" });
+    await expect(searchBox).toBeVisible();
+    expect(await searchBox.evaluate((input) => input.getBoundingClientRect().height)).toBeGreaterThanOrEqual(36);
     expect(Object.fromEntries(seen[0])).toEqual({ source: "all", minutes: "60", page_size: "9" });
     const narrow = width < 1100;
     const details = narrow ? ui.getByRole("dialog", { name: "선택 로그 상세" })
