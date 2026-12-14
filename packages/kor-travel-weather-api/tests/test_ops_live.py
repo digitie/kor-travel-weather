@@ -72,6 +72,28 @@ def _subscribe(since: str) -> list[dict[str, object]]:
     return [{"sub_id": "logs", "topic": "log.tail", "since": since, "filter": {"source": "system"}}]
 
 
+def test_viewer_does_not_receive_action_or_logs(monkeypatch) -> None:
+    from fastapi import FastAPI
+    from kortravelweather_api import ops_live
+
+    settings = WeatherSettings(
+        environment="development", database_url="postgresql://localhost:1/isolated",
+        admin_token=ADMIN_TOKEN, ops_live_allowed_origins=(ORIGIN,),
+        ops_live_ticket_secret=SIGNING_KEY,
+    )
+    app = FastAPI()
+    app.state.settings = settings
+    ops_live.install_ops_live(
+        app, settings, rest_capabilities=CAPABILITIES, actions=tuple(ACTION_SPECS),
+    )
+    monkeypatch.setattr(ops_live, "ADMIN_OPS_SCOPES", frozenset({"ops:read"}))
+    with TestClient(app) as client:
+        data = client.get(f"{OPS}/capabilities", headers=AUTH).json()["data"]
+        assert "logs" not in data["capabilities"]
+        assert "failure.signature" in data["topics"]
+        assert {"action", "log.tail", "dagster.run_log"}.isdisjoint(data["topics"])
+
+
 def test_origin_settings_use_manager_names_and_browser_serialization(monkeypatch) -> None:
     monkeypatch.setenv("KT_OPS_APP", "weather-stage")
     monkeypatch.setenv(
@@ -158,7 +180,11 @@ def test_origin_ticket_binding_and_nonce_across_replicas(live_settings, reposito
                     ws.receive_json()
                 assert closed.value.code == code
         with _connect(client, _ticket(scopes=("ops:read",))) as ws:
-            assert ws.receive_json()["topics_allowed"] == ["action", "failure.signature"]
+            assert ws.receive_json()["topics_allowed"] == ["failure.signature"]
+            ws.send_json({"type": "subscribe", "id": "audit", "subs": [
+                {"topic": "action", "sub_id": "a", "since": "0"},
+            ]})
+            assert ws.receive_json()["code"] == "SCOPE_DENIED"
         with _connect(client, ticket) as ws:
             assert ws.accepted_subprotocol == LIVE_SUBPROTOCOL
             assert ws.receive_json()["topics_allowed"] == [
