@@ -163,7 +163,7 @@ def catalog_job(
     )
 
 
-def failure_item(row: dict[str, Any]) -> OpsFailureSignature:
+def failure_item(row: dict[str, Any], *, audit: bool = False) -> OpsFailureSignature:
     mute = row["mute_until"]
     muted = mute is not None and mute > datetime.now(UTC) and row["state"] != "resolved"
     closed = "SIGNATURE_RESOLVED" if row["state"] == "resolved" else None
@@ -182,13 +182,14 @@ def failure_item(row: dict[str, Any]) -> OpsFailureSignature:
         count_24h=row.get("count_24h", 0),
         count_total=row["count_total"],
         last_run_id=row["last_run_id"],
-        sample_message=redact_text(row["sample_message"])[:300] if row["sample_message"] else None,
+        sample_message=redact_text(row["sample_message"])[:300]
+        if audit and row["sample_message"] else None,
         ack={
             "by": row["ack_by"],
             "at": iso(row["ack_at"]),
             "memo": redact_text(row["ack_memo"]) if row["ack_memo"] else None,
         }
-        if row["ack_at"]
+        if audit and row["ack_at"]
         else None,
         mute_until=instant(mute),
         delivery={

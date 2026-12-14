@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from kortravelcommon.ops.events import emit_event
+from kortravelcommon.ops.failure_processor import transition
 from kortravelcommon.ops.models import to_kst_iso
 from kortravelcommon.ops.request_id import is_valid_request_id
 from kortravelcommon.ops.signature import classify_signature, failure_components
@@ -226,16 +227,15 @@ async def _record_failure(
     muted = bool(previous and previous.mute_until and previous.mute_until > now)
     due = (
         state == "open"
-        and not muted
         and not already_recovered
-        and not signature.startswith("CANCELED:manual:")
         and at >= now - _ALERT_COALESCE
-        and (
-            previous is None
-            or previous.state == "resolved"
-            or previous.last_alerted_at is None
-            or previous.last_alerted_at < now - _ALERT_COALESCE
-        )
+        and transition(
+            "open", now=now, manual=signature.startswith("CANCELED:manual:"),
+            mute_until=previous.mute_until if previous else None,
+            last_alert=previous.last_alerted_at if previous else None,
+            reopened=previous is not None and previous.state == "resolved",
+            coalesce=_ALERT_COALESCE, strict_window=True,
+        ).alert
     )
     delivery = "disabled"
     if due and (telegram_enabled or signature.startswith("infra:")):

@@ -47,6 +47,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from kortravelcommon.pg_errors import original_sqlstate
 from sqlalchemy import bindparam, text
 from sqlalchemy.exc import DBAPIError
 
@@ -139,7 +140,7 @@ LIMIT :page
 
 
 def _retryable(exc: BaseException) -> bool:
-    return getattr(getattr(exc, "orig", None), "sqlstate", None) in _RETRYABLE
+    return original_sqlstate(exc) in _RETRYABLE
 
 
 def _batch(session, runs, cutoff: datetime, limit: int) -> tuple[int, int]:

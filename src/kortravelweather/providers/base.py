@@ -25,6 +25,9 @@ from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
 from typing import Any, Protocol
 
+from kortravelcommon.backoff import exponential_delay
+from kortravelcommon.backoff import retry_after_seconds as parse_retry_after
+
 from kortravelweather.models import ForecastStyle, TimelineBucket, WeatherValue, kst_now
 
 logger = logging.getLogger(__name__)
@@ -67,15 +70,9 @@ def retry_after_seconds(
     if raw is None:
         return None
     text = str(raw).strip()
-    if text.isdigit():
+    if text.isdigit() and (not text.isascii() or len(text) > 9):
         return float(int(text))
-    try:
-        when = parsedate_to_datetime(text)
-    except (TypeError, ValueError, IndexError):
-        return None
-    if when.tzinfo is None:
-        when = when.replace(tzinfo=UTC)
-    return max(0.0, (when - (now or datetime.now(UTC))).total_seconds())
+    return parse_retry_after(text, now=now or datetime.now(UTC), assume_utc=True)
 
 
 class CredentialError(ProviderError):
@@ -592,7 +589,7 @@ def request_json(
                 )
             if status_code >= 500:
                 if attempt + 1 < attempts:
-                    time.sleep(min(0.5 * (2**attempt), 5.0))
+                    time.sleep(exponential_delay(0.5, attempt, cap=5.0))
                     continue
                 raise ProviderError(
                     "provider server 오류입니다.",
@@ -628,7 +625,7 @@ def request_json(
         except (TimeoutError, OSError) as exc:
             last_error = exc
             if attempt + 1 < attempts:
-                time.sleep(min(0.5 * (2**attempt), 5.0))
+                time.sleep(exponential_delay(0.5, attempt, cap=5.0))
                 continue
             raise ProviderError(
                 "provider 네트워크/timeout 오류입니다.", code="network", retryable=True
@@ -655,7 +652,7 @@ def request_json(
             except ImportError:
                 pass
             if retryable_transport and attempt + 1 < attempts:
-                time.sleep(min(0.5 * (2**attempt), 5.0))
+                time.sleep(exponential_delay(0.5, attempt, cap=5.0))
                 continue
             if retryable_transport:
                 raise ProviderError(

@@ -7,9 +7,10 @@ from dagster import JobDefinition, SensorDefinition
 from kortravelcommon.dagster import RecoveryPolicy, infrastructure_retry_sensor_for_jobs
 from kortravelcommon.dagster_recovery import native_incarnation_recovery_sensor
 
+from .location_schedules import LOCATION_NAME
+
 INFRA_RETRY_ENABLED_ENV = "KOR_TRAVEL_WEATHER_INFRA_RETRY_ENABLED"
 NATIVE_ORIGIN_ENV = "KOR_TRAVEL_WEATHER_NATIVE_RECOVERY_REPOSITORY_ORIGIN_ID"
-LOCATION_NAME = "kortravelweather_dagster.definitions"
 
 
 def optional_recovery_sensors(

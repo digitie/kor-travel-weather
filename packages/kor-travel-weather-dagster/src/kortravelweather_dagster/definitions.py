@@ -4,10 +4,8 @@ import logging
 import os
 import time
 from collections.abc import Mapping
-from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from functools import cache
 from types import MappingProxyType
 from typing import Any
 
@@ -19,10 +17,10 @@ from dagster import (
     Failure,
     MetadataValue,
     asset,
-    define_asset_job,
 )
 from kma.exceptions import KmaError
 from kortravelcommon.dagster import RecoveryPolicy
+from kortravelcommon.dagster_jobs import JobFactory, asset_job_resolver
 from kortravelcommon.dagster_runtime import SINGLE_PROCESS_EXECUTOR
 from kortravelcommon.deadline import DeadlineExceeded
 from kortravelcommon.process_role import is_code_server_process
@@ -53,6 +51,7 @@ from .airkorea_weather import run_airkorea_weather_sync
 from .alert_events import AlertCollectionError, run_alert_event_sync
 from .alert_schedule import build_regional_alert_events_schedule
 from .capacity import capacity_tags
+from .collection_outcome import record_collection_outcome as _record_collection_outcome
 from .detail_state import (
     DETAIL_STATE_JOBS,
     DETAIL_STATE_SCHEDULES,
@@ -82,6 +81,7 @@ from .kma_weather import (
     run_weather_sync,
     targets_from_settings,
 )
+from .location_schedules import LOCATION_NAME
 from .overlap import log_overlap_skip, overlap_skip_result, skips_live_overlap
 from .recovery import optional_recovery_sensors
 from .regional_sources import (
@@ -428,28 +428,6 @@ def _kma_alert_targets(
     }
     merged = _merge_env_targets(alert_rows, settings, disabled_ids)
     return targets_from_settings(merged.values(), disabled_location_ids=disabled_ids)
-
-
-def _record_collection_outcome(context, outcome: str) -> None:
-    """자기 실행의 관측 태그만 상향한다. 부가 기록 장애로 수집을 실패시키지 않는다."""
-    ranks = {"success": 0, "deferred": 1, "partial": 2}
-    if outcome not in {"partial", "deferred"}:
-        return
-    try:
-        instance = getattr(context, "instance", None)
-        run_id = getattr(context, "run_id", None)
-        if instance is None or not run_id:
-            return
-        run = instance.get_run_by_id(run_id)
-        if run is None:
-            return
-        previous = (getattr(run, "tags", None) or {}).get("kortravel/collection-outcome")
-        if previous in ranks and ranks[previous] >= ranks[outcome]:
-            return
-        instance.add_run_tags(run_id, {"kortravel/collection-outcome": outcome})
-    except Exception:
-        with suppress(Exception):
-            context.log.warning("COLLECTION_OUTCOME_TAG_DEFERRED")
 
 
 def _make_kma_dataset_asset(
@@ -1001,7 +979,7 @@ def _job_policy(job_name: str) -> RecoveryPolicy:
     return RecoveryPolicy(seconds, idempotent=True, infrastructure_retries=1)
 
 
-def _job_tags(job_name: str) -> dict[str, str]:
+def _extra_job_tags(job_name: str) -> dict[str, str]:
     try:
         priority = JOB_PRIORITIES[job_name]
     except KeyError:
@@ -1010,12 +988,14 @@ def _job_tags(job_name: str) -> dict[str, str]:
             f"{job_name}의 {RUN_PRIORITY_TAG} 분류가 없습니다. JOB_PRIORITIES에 추가합니다."
         ) from None
     return {
-        **_job_policy(job_name).tags(project="weather", job_name=job_name),
         RUN_PRIORITY_TAG: str(priority),
         # 예약 job(5분 특보 등)이 아니면 batch 상한을 받는다(capacity.py).
         **capacity_tags(job_name),
     }
 
+
+_jobs = JobFactory("weather", _job_policy, extra_tags=_extra_job_tags)
+_job_tags = _jobs.tags
 
 _KMA_STATUS_DATASETS = {
     "kma_ultra_short_nowcast_job": "kma_ultra_short_nowcast",
@@ -1065,7 +1045,7 @@ def _weather_schedule(**kwargs):
         return WeatherRepository(settings.database_url, export_status_enabled=True)
 
     return schedule_with_export_status(
-        project="weather", location_name="kortravelweather_dagster.definitions",
+        project="weather", location_name=LOCATION_NAME,
         source_keys=sources, repository_factory=repository_factory, **kwargs,
     )
 
@@ -1902,59 +1882,51 @@ _ASSETS = [
     weather_retention_purge,
 ]
 
-_unresolved_kma_ultra_short_nowcast_job = define_asset_job(
+_unresolved_kma_ultra_short_nowcast_job = _jobs.asset_job(
     "kma_ultra_short_nowcast_job",
     selection=[kma_ultra_short_nowcast_sync],
-    tags=_job_tags("kma_ultra_short_nowcast_job"),
 )
-_unresolved_kma_ultra_short_forecast_job = define_asset_job(
+_unresolved_kma_ultra_short_forecast_job = _jobs.asset_job(
     "kma_ultra_short_forecast_job",
     selection=[kma_ultra_short_forecast_sync],
-    tags=_job_tags("kma_ultra_short_forecast_job"),
 )
-_unresolved_kma_short_forecast_job = define_asset_job(
+_unresolved_kma_short_forecast_job = _jobs.asset_job(
     "kma_short_forecast_job",
     selection=[kma_short_forecast_sync],
-    tags=_job_tags("kma_short_forecast_job"),
 )
-_unresolved_kma_mid_forecast_job = define_asset_job(
+_unresolved_kma_mid_forecast_job = _jobs.asset_job(
     "kma_mid_forecast_job",
     selection=[kma_mid_forecast_sync],
-    tags=_job_tags("kma_mid_forecast_job"),
 )
-_unresolved_kma_weather_alerts_job = define_asset_job(
+_unresolved_kma_weather_alerts_job = _jobs.asset_job(
     "kma_weather_alerts_job",
     selection=[kma_weather_alerts_sync],
-    tags=_job_tags("kma_weather_alerts_job"),
 )
-_unresolved_kma_regional_alert_events_job = define_asset_job(
+_unresolved_kma_regional_alert_events_job = _jobs.asset_job(
     "kma_regional_alert_events_job",
     selection=[kma_regional_alert_events_sync],
-    tags=_job_tags("kma_regional_alert_events_job"),
 )
-_unresolved_airkorea_job = define_asset_job(
+_unresolved_airkorea_job = _jobs.asset_job(
     "airkorea_weather_job",
     selection=[airkorea_weather_sync],
-    tags=_job_tags("airkorea_weather_job"),
 )
 _unresolved_external_jobs = {
-    collection.slug: define_asset_job(
+    collection.slug: _jobs.asset_job(
         collection.job_name,
         selection=[asset_def],
-        tags={**_job_tags(collection.job_name), EXTERNAL_RUN_GROUP_TAG: collection.run_group},
+        tags={EXTERNAL_RUN_GROUP_TAG: collection.run_group},
     )
     for collection, asset_def in zip(EXTERNAL_COLLECTIONS, _EXTERNAL_PROVIDER_ASSETS, strict=True)
 }
-_unresolved_retention_job = define_asset_job(
+_unresolved_retention_job = _jobs.asset_job(
     "weather_retention_job",
     selection=[weather_retention_purge],
-    tags=_job_tags("weather_retention_job"),
 )
 _unresolved_regional_jobs = {
-    collection.job_name: define_asset_job(
+    collection.job_name: _jobs.asset_job(
         collection.job_name,
         selection=[collection.asset],
-        tags={**_job_tags(collection.job_name), EXTERNAL_RUN_GROUP_TAG: REGIONAL_RUN_GROUP},
+        tags={EXTERNAL_RUN_GROUP_TAG: REGIONAL_RUN_GROUP},
     )
     for collection in REGIONAL_COLLECTIONS
 }
@@ -1973,28 +1945,9 @@ _resources = {
 }
 
 
-@cache
-def _job_resolution_context():
-    """프로세스마다 전체 graph와 resource 정의를 한 번만 구성한다."""
-    asset_defs = Definitions(
-        assets=_ASSETS,
-        resources=_resources,
-        executor=SINGLE_PROCESS_EXECUTOR,
-    )
-    return (
-        asset_defs.resolve_asset_graph(),
-        asset_defs.get_repository_def().get_top_level_resources(),
-    )
-
-
-def _resolve_job(unresolved, *, executor_def=SINGLE_PROCESS_EXECUTOR):
-    """같은 graph에서 작업을 resolve하며 별도의 module Definitions는 노출하지 않는다."""
-    asset_graph, resource_defs = _job_resolution_context()
-    return unresolved.resolve(
-        asset_graph,
-        default_executor_def=executor_def,
-        resource_defs=resource_defs,
-    )
+_resolve_job = asset_job_resolver(
+    assets=_ASSETS, resources=_resources, executor_def=SINGLE_PROCESS_EXECUTOR
+)
 
 
 kma_ultra_short_nowcast_job = _resolve_job(_unresolved_kma_ultra_short_nowcast_job)
@@ -2203,7 +2156,7 @@ missed_tick_catch_up_schedules = [
         regular=schedule,
         catch_up=MISSED_TICK_CATCH_UPS[schedule.name],
         project="weather",
-        location_name="kortravelweather_dagster.definitions",
+        location_name=LOCATION_NAME,
         default_status=DefaultScheduleStatus.RUNNING,
     )
     for schedule in (

@@ -24,6 +24,8 @@ from typing import Any, Literal, TypeVar
 
 from cryptography.fernet import Fernet, InvalidToken
 from kma.exceptions import KmaError
+from kortravelcommon.backoff import exponential_delay
+from kortravelcommon.pg_errors import original_sqlstate
 from kortravelcommon.reverse_address import reverse_address_tables
 from psycopg.types.json import Json as PsycopgJson
 from sqlalchemy import (
@@ -1208,7 +1210,7 @@ def _ddl_loss_reason(error: BaseException | None) -> str:
     """
     if error is None:
         return "unknown"
-    sqlstate = getattr(getattr(error, "orig", None), "sqlstate", None) or "-"
+    sqlstate = original_sqlstate(error) or "-"
     statement = " ".join(str(getattr(error, "statement", "") or "").split())[:120]
     notes = "; ".join(getattr(error, "__notes__", ()) or ())
     return " | ".join(part for part in (sqlstate, statement, notes) if part)
@@ -5864,7 +5866,7 @@ class WeatherRepository:
                         outcome = batch(session, after)
                     break
                 except OperationalError as exc:
-                    sqlstate = getattr(getattr(exc, "orig", None), "sqlstate", None)
+                    sqlstate = original_sqlstate(exc)
                     if sqlstate not in _PURGE_DEFERRABLE:
                         raise
                     if attempt == HISTORY_PURGE_BATCH_ATTEMPTS:
@@ -5877,7 +5879,7 @@ class WeatherRepository:
                             deleted=deleted, scanned=scanned, complete=False, deferred=True,
                             resume_after=after,
                         )
-                    time.sleep(HISTORY_PURGE_RETRY_SECONDS * 2 ** (attempt - 1))
+                    time.sleep(exponential_delay(HISTORY_PURGE_RETRY_SECONDS, attempt - 1))
             assert outcome is not None
             matched, last, removed = outcome
             batches += 1
@@ -6259,7 +6261,7 @@ class WeatherRepository:
                     raise
             except ProgrammingError as exc:
                 # UndefinedTable: another run dropped the day meanwhile.
-                if getattr(getattr(exc, "orig", None), "sqlstate", None) != "42P01":
+                if original_sqlstate(exc) != "42P01":
                     raise
                 return marked_before, True
         return marked_before, False
@@ -6340,7 +6342,7 @@ class WeatherRepository:
                 connection, name, cap_ms=PARTITION_RECHECK_STATEMENT_TIMEOUT_MS
             )
         except OperationalError as exc:
-            if getattr(getattr(exc, "orig", None), "sqlstate", None) != "57014":
+            if original_sqlstate(exc) != "57014":
                 raise
             raise PartitionRecheckTimedOut(name, exc) from exc
 
@@ -6390,7 +6392,7 @@ class WeatherRepository:
             except OperationalError as exc:
                 # VALIDATE_STATEMENT_TIMEOUT: the key stays NOT VALID (new rows
                 # are still checked) and the next run validates it.
-                if getattr(getattr(exc, "orig", None), "sqlstate", None) == "57014":
+                if original_sqlstate(exc) == "57014":
                     return False
                 raise
         return False

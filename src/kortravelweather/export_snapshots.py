@@ -19,6 +19,7 @@ from time import monotonic
 from uuid import uuid4
 
 from kortravelcommon.address_providers import VworldKakaoAddressResolver
+from kortravelcommon.pg_errors import original_sqlstate
 from kortravelcommon.reverse_address import AddressTarget
 from sqlalchemy import (
     JSON,
@@ -991,7 +992,7 @@ class FrozenCurrentExports:
                     connection, self.refs, row["snapshot_id"], plan["generations"],
                 )
             except IntegrityError as exc:
-                if getattr(exc.orig, "sqlstate", None) != "23503":
+                if original_sqlstate(exc) != "23503":
                     raise
                 # 선택 RR 뒤에 참조 세대가 지워졌다(GC와 겹친 드문 경합). READ COMMITTED의 FK
                 # 검사는 이를 23503으로 알린다. 발급 TX를 되돌리고 ensure_snapshot_files가 새

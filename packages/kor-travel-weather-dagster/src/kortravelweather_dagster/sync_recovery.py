@@ -43,6 +43,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from kortravelcommon.dagster import reconciliation_sensor
+from kortravelcommon.dagster_deadline import probe_run
 from kortravelcommon.stall import StallClock
 
 from kortravelweather.metrics import set_sync_recovery_stalled
@@ -89,9 +90,8 @@ class SyncRecoveryStarved(RuntimeError):
 
 
 def terminal_worker(instance: Any, run_id: str) -> bool | None:
-    run = instance.get_run_by_id(run_id)
-    # metadata DB 누락/조회 장애를 worker 사망으로 해석하지 않는다.
-    return run.is_finished if run is not None else None
+    # 누락만 lease 만료 검사로 넘긴다. 조회 장애는 tick 실패로 전파한다.
+    return probe_run(lambda: instance.get_run_by_id(run_id)).terminal_or_none()
 
 
 @dataclass

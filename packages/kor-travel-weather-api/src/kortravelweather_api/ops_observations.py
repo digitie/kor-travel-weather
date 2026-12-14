@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Depends, Query, Request
 from kortravelcommon.ops.live import Principal
+from kortravelcommon.ops.log_query import read_log_rows
 from kortravelcommon.ops.models import OpsEnvelope, OpsTimelineData
 from kortravelcommon.ops.redaction import redact_value
 from pydantic import BaseModel
@@ -96,24 +97,16 @@ async def _page_rows(
     # 기존 두 필드 커서는 계속 받되 새 커서는 원장과 페이지 크기도 고정한다.
     if key and len(key) > 2 and key[2:] != [size, query.meta.ledger_id]:
         raise OpsHttpError(422, "CURSOR_TAMPERED", "Invalid cursor")
-    data = await rows(
-        conn,
-        f"""
-        SELECT * FROM ({sql}) page_rows
-        WHERE (CAST(:at AS timestamptz) IS NULL OR (at,ref)<(CAST(:at AS timestamptz),:ref))
-        ORDER BY at DESC,ref DESC LIMIT :max_rows
-        """,
-        {
-            **filters,
-            "at": key[0] if key else None,
-            "ref": key[1] if key else None,
-            "max_rows": size + 1,
-        },
+    page, more = await read_log_rows(
+        conn, f"SELECT * FROM ({sql}) page_rows WHERE TRUE", filters,
+        at_column="at", key_column="ref", page_size=size,
+        after=(datetime.fromisoformat(key[0]), key[1]) if key else None,
     )
-    last = data[size - 1] if len(data) > size else None
+    data = [dict(row._mapping) for row in page]
+    last = data[-1] if more else None
     boundary = [last["at"].isoformat(), last["ref"], size, query.meta.ledger_id] if last else None
     query.page(kind, filters, size, boundary)
-    return data[:size]
+    return data
 
 
 async def _require_read(principal: Annotated[Principal, Depends(require_ops_admin)]) -> None:

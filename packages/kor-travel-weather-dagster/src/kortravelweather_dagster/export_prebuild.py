@@ -20,12 +20,11 @@ from time import monotonic
 from typing import Any
 
 from dagster import (
-    DefaultScheduleStatus,
     Failure,
     op,
 )
-from kortravelcommon.dagster import RecoveryPolicy, coalescing_schedule
-from kortravelcommon.dagster_runtime import single_process_job
+from kortravelcommon.dagster import RecoveryPolicy
+from kortravelcommon.dagster_jobs import JobFactory
 
 from kortravelweather.export_prebuilt import (
     SUCCESS_OUTCOMES,
@@ -34,9 +33,11 @@ from kortravelweather.export_prebuilt import (
 )
 from kortravelweather.settings import WeatherSettings
 
+from .location_schedules import LOCATION_NAME as LOCATION_NAME
+from .location_schedules import weather_schedule
+
 JOB_NAME = "weather_export_prebuild_job"
 SCHEDULE_NAME = "weather_export_prebuild"
-LOCATION_NAME = "kortravelweather_dagster.definitions"
 #: Map W2(:25·:40) 2분 전. 매시 KMA(:00·:05·:20)·AirKorea(:35)와 같은 분에 시작하지 않는다.
 CRON_SCHEDULE = "23,38 * * * *"
 #: builder 예산(600초)에 마지막 저장 문장(30초)과 여유를 더한 run 상한.
@@ -107,11 +108,11 @@ def weather_export_prebuild(context) -> dict[str, Any]:
     return report
 
 
-@single_process_job(
+@JobFactory("weather", _POLICY).job(
     name=JOB_NAME,
     # dagster/priority는 ``RUN_PRIORITY``(소유자 결정 예외 10) 설명을 본다. job tags에 달아
     # schedule·Launchpad·재실행 run이 모두 같은 값을 받는다.
-    tags={**_POLICY.tags(project="weather", job_name=JOB_NAME), "dagster/priority": RUN_PRIORITY},
+    tags={"dagster/priority": RUN_PRIORITY},
     description="Map 표준 프로필(current limit 2000) export 페이지를 publisher 뒤 미리 만든다.",
 )
 def weather_export_prebuild_job():
@@ -125,14 +126,9 @@ def _should_execute(context) -> bool:
     return prebuild_enabled(WeatherSettings()) and publisher_sensor_running(context.instance)
 
 
-weather_export_prebuild_schedule = coalescing_schedule(
-    project="weather",
-    location_name=LOCATION_NAME,
+weather_export_prebuild_schedule = weather_schedule(
     job=weather_export_prebuild_job,
     should_execute=_should_execute,
     name=SCHEDULE_NAME,
     cron_schedule=CRON_SCHEDULE,
-    execution_timezone="Asia/Seoul",
-    # 기본 RUNNING이지만 publisher sensor가 RUNNING이고 export가 켜진 곳에서만 run을 만든다.
-    default_status=DefaultScheduleStatus.RUNNING,
 )

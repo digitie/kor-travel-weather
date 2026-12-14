@@ -29,9 +29,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from dagster import DefaultScheduleStatus, ScheduleDefinition
-from kortravelcommon.dagster import coalescing_schedule
+from dagster import ScheduleDefinition
+from kortravelcommon.backoff import exponential_delay
 from kortravelcommon.deadline import call_with_deadline
+from kortravelweather_dagster.location_schedules import weather_schedule
 
 from kortravelweather.alert_events import ALERT_DATASET, ALERT_PROVIDER, ALERT_SAFE_ERROR_CODES
 from kortravelweather.metrics import set_alert_collection_breaker
@@ -73,7 +74,10 @@ def required_gap(streak: int) -> timedelta:
     """연속 실패 수에 따른 다음 실행까지의 최소 간격."""
     if streak < BREAKER_THRESHOLD:
         return BASE_INTERVAL
-    return min(BASE_INTERVAL * 2 ** (streak - BREAKER_THRESHOLD + 1), MAX_INTERVAL)
+    return timedelta(seconds=exponential_delay(
+        BASE_INTERVAL.total_seconds(), streak - BREAKER_THRESHOLD + 1,
+        cap=MAX_INTERVAL.total_seconds(),
+    ))
 
 
 def failure_streak(runs: Sequence[SyncRun]) -> tuple[int, str | None, datetime | None]:
@@ -157,14 +161,10 @@ def breaker_allows(context: Any) -> bool:
 
 
 def build_regional_alert_events_schedule(job: Any) -> ScheduleDefinition:
-    return coalescing_schedule(
-        project="weather",
-        location_name="kortravelweather_dagster.definitions",
+    return weather_schedule(
         job=job,
         should_execute=breaker_allows,
         name=SCHEDULE_NAME,
         cron_schedule=CRON,
-        execution_timezone="Asia/Seoul",
-        default_status=DefaultScheduleStatus.RUNNING,
         required_resource_keys={"weather_repository"},
     )

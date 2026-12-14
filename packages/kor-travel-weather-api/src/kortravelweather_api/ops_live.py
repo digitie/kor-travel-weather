@@ -5,7 +5,7 @@ from __future__ import annotations
 import hmac
 from contextlib import asynccontextmanager
 from time import monotonic
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
@@ -18,6 +18,7 @@ from kortravelcommon.ops.live import (
     build_live_router,
 )
 from kortravelcommon.ops.models import OpsCapabilities, OpsEnvelope, OpsMeta, OpsProblem
+from kortravelcommon.ops.resource_router import can_read_resources
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -164,15 +165,24 @@ def install_ops_live(
         "/capabilities",
         response_model=OpsEnvelope[OpsCapabilities],
         responses={403: {"model": OpsProblem}},
-        dependencies=[Depends(require_ops_admin)],
     )
-    async def capabilities(request: Request, response: Response) -> OpsEnvelope[OpsCapabilities]:
+    async def capabilities(
+        request: Request,
+        response: Response,
+        principal: Annotated[Principal, Depends(require_ops_admin)],
+    ) -> OpsEnvelope[OpsCapabilities]:
         start = monotonic()
         response.headers["Cache-Control"] = "no-store"
         return OpsEnvelope[OpsCapabilities](
             data=OpsCapabilities(
-                capabilities=[*rest_capabilities, *(["live"] if enabled else [])],
-                topics=list(hub.topics) if enabled else [],
+                capabilities=[
+                    name for name in rest_capabilities
+                    if (name != "resources" or can_read_resources(principal.scopes))
+                    and (name != "logs" or "ops:logs" in principal.scopes)
+                ] + (["live"] if enabled else []),
+                topics=[
+                    topic.name for topic in hub.topics.values() if topic.permits(principal.scopes)
+                ] if enabled else [],
                 actions=list(actions),
             ),
             meta=OpsMeta(

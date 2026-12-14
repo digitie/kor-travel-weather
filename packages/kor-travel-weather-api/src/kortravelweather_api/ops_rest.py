@@ -14,9 +14,10 @@ import httpx
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from kortravelcommon.ops.cursor import CursorCodec
 from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
-from kortravelcommon.ops.live import Principal
+from kortravelcommon.ops.live import Principal, can_read_audit
 from kortravelcommon.ops.models import OpsEnvelope, OpsResources
 from kortravelcommon.ops.redaction import redact_text
+from kortravelcommon.ops.resource_router import can_read_resources
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kortravelweather.settings import SUPPORTED_PROVIDER_KEYS, WeatherSettings
@@ -242,7 +243,9 @@ def _missing_catalog(query: ReadQuery) -> OpsHttpError:
 
 def install_catalog(router: APIRouter, ops: WeatherOpsRest) -> None:
     @router.get("/overview", response_model=OpsEnvelope[OpsOverview])
-    async def overview(request: Request) -> dict[str, Any]:
+    async def overview(
+        request: Request, principal: Annotated[Principal, Depends(require_ops_admin)]
+    ) -> dict[str, Any]:
         query = ops.query(request)
         async with query.snapshot(ops.engine) as conn:
             failure_count = (
@@ -263,7 +266,7 @@ def install_catalog(router: APIRouter, ops: WeatherOpsRest) -> None:
                        action,target_kind,target_id,result,actor,created_at
                 FROM ops_console.ops_action ORDER BY created_at DESC,id DESC LIMIT 12
             """,
-            )
+            ) if can_read_audit(principal.scopes) else []
         try:
             active, cursor = await ops.dagster.runs(filters={"statuses": list(ACTIVE)}, limit=200)
         except DagsterUnavailable:
@@ -626,6 +629,7 @@ def install_failures(router: APIRouter, ops: WeatherOpsRest) -> None:
     @router.get("/failures", response_model=OpsEnvelope[OpsFailures])
     async def failures(
         request: Request,
+        principal: Annotated[Principal, Depends(require_ops_admin)],
         include_canceled: bool = False,
         page_size: Limit = 50,
         state: Literal["open", "acked", "muted", "resolved"] | None = None,
@@ -660,10 +664,15 @@ def install_failures(router: APIRouter, ops: WeatherOpsRest) -> None:
             page_size,
             [last["last_seen_at"].isoformat(), last["signature"]] if last else None,
         )
-        return query.response(OpsFailures(items=[failure_item(row) for row in results[:page_size]]))
+        audit = can_read_audit(principal.scopes)
+        return query.response(
+            OpsFailures(items=[failure_item(row, audit=audit) for row in results[:page_size]])
+        )
 
     @router.get("/failures/{signature}", response_model=OpsEnvelope[OpsFailureDetail])
-    async def failure_detail(request: Request, signature: str) -> dict[str, Any]:
+    async def failure_detail(
+        request: Request, signature: str, principal: Annotated[Principal, Depends(require_ops_admin)]
+    ) -> dict[str, Any]:
         query = ops.query(request)
         async with query.snapshot(ops.engine) as conn:
             results = await rows(conn, f"{_FAILURE} WHERE f.signature=:id", {"id": signature})
@@ -679,7 +688,7 @@ def install_failures(router: APIRouter, ops: WeatherOpsRest) -> None:
             )
         return query.response(
             OpsFailureDetail(
-                signature=failure_item(results[0]),
+                signature=failure_item(results[0], audit=can_read_audit(principal.scopes)),
                 occurrences=[
                     OpsFailureOccurrence(**(row | {"at": iso(row["at"])})) for row in occurrences
                 ],
@@ -701,7 +710,7 @@ def install_ops_rest(app: FastAPI, settings: WeatherSettings) -> WeatherOpsRest:
     async def resources(
         request: Request, principal: Annotated[Principal, Depends(require_ops_admin)]
     ) -> dict[str, Any]:
-        if "ops:metrics" not in principal.scopes:
+        if not can_read_resources(principal.scopes):
             raise OpsHttpError(403, "FORBIDDEN", "Forbidden")
         if request.url.query:
             raise OpsHttpError(422, "INVALID_QUERY", "Resources accept no query parameters")

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hmac
 import logging
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, nullcontext
 from time import perf_counter
 
@@ -14,8 +14,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse, Response
+from kortravelcommon.health import liveness, readiness_status_code
 from kortravelcommon.ops.context import bind_call_context
 from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
+from kortravelcommon.validation import safe_validation_errors
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.concurrency import run_in_threadpool
@@ -67,26 +69,6 @@ from .routers.service_weather import router as service_weather_router
 from .routers.weather import add_marker_compact_schema, admin_router, router
 
 logger = logging.getLogger(__name__)
-
-
-def _safe_errors(raw_errors: object) -> list[dict[str, object]]:
-    if not isinstance(raw_errors, list):
-        return []
-    safe: list[dict[str, object]] = []
-    for item in raw_errors:
-        if not isinstance(item, Mapping):
-            continue
-        location = item.get("loc", [])
-        safe.append(
-            {
-                "loc": (
-                    [str(part) for part in location] if isinstance(location, (list, tuple)) else []
-                ),
-                "msg": str(item.get("msg", "요청 값이 올바르지 않습니다.")),
-                "type": str(item.get("type", "value_error")),
-            }
-        )
-    return safe
 
 
 class RequestContextMiddleware:
@@ -370,7 +352,7 @@ def create_app(
     @api.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException) -> JSONResponse:
         detail = exc.detail if isinstance(exc.detail, str) else "요청 처리 실패"
-        errors = _safe_errors(exc.detail)
+        errors = safe_validation_errors(exc.detail, request=request, stringify_indices=True)
         return _problem(
             request,
             exc.status_code,
@@ -394,12 +376,14 @@ def create_app(
             "요청 검증 실패",
             "요청 값이 API 계약에 맞지 않습니다.",
             "VALIDATION_ERROR",
-            errors=_safe_errors(exc.errors()),
+            errors=safe_validation_errors(
+                exc.errors(), request=request, stringify_indices=True
+            ),
         )
 
     @api.get("/health", tags=["system"])
     async def health() -> dict[str, str]:
-        return {"status": "ok", "service": "kor-travel-weather", "version": __version__}
+        return {**liveness(service="kor-travel-weather"), "version": __version__}
 
     @api.get(
         "/ready",
@@ -417,7 +401,7 @@ def create_app(
         if not body.ready:
             headers["retry-after"] = "1"
         return JSONResponse(
-            status_code=200 if body.ready else 503,
+            status_code=readiness_status_code(body.ready),
             content=body.model_dump(mode="json"),
             headers=headers,
         )

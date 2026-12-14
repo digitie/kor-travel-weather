@@ -19,6 +19,8 @@ from urllib.parse import quote, unquote
 
 from kma import PaginationReceipt
 from kma.exceptions import KmaError
+from kortravelcommon.backoff import exponential_delay
+from kortravelcommon.pg_errors import original_sqlstate
 from pydantic import ValidationError
 from sqlalchemy.exc import OperationalError
 
@@ -1562,7 +1564,7 @@ async def _stage_and_publish_weather(
                             if any(response.values for response in responses):
                                 completed_grid_with_values = True
                     except OperationalError as exc:
-                        state = getattr(getattr(exc, "orig", None), "sqlstate", None)
+                        state = original_sqlstate(exc)
                         # 여러 격자가 섞인 staging batch는 격자 단위로
                         # 분리할 수 없다. export 직접 게시 경로의 잠금 재시도 소진만
                         # 격리하고 연결/디스크/권한/소유권 오류는 원래대로 실패한다.
@@ -2080,6 +2082,6 @@ async def _retry_call(call: Any, *, retries: int) -> Any:
             last_error = exc
             if attempt >= retries:
                 break
-            await asyncio.sleep(min(0.25 * (2**attempt), 5.0))
+            await asyncio.sleep(exponential_delay(0.25, attempt, cap=5.0))
     assert last_error is not None
     raise last_error

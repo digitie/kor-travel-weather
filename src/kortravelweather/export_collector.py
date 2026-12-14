@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from kortravelcommon.deadline import call_with_deadline
+from kortravelcommon.pg_errors import original_sqlstate
 from sqlalchemy import and_, func, literal_column, select, text, tuple_, update
 from sqlalchemy.exc import DBAPIError, OperationalError
 
@@ -49,7 +50,7 @@ EXPORT_LOCK_RUN_SECONDS = 120.0
 
 
 def _sqlstate(exc: BaseException) -> str | None:
-    sqlstate = getattr(getattr(exc, "orig", None), "sqlstate", None)
+    sqlstate = original_sqlstate(exc)
     if isinstance(sqlstate, str) and sqlstate.isalnum() and len(sqlstate) == 5:
         return sqlstate
     return None

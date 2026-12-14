@@ -1,13 +1,18 @@
 """기간 조회가 허용한 표시 값만 검색하는지 검증한다."""
 
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from fastapi import Request
 from kortravelcommon.ops.cursor import CursorCodec, query_fingerprint
+from kortravelweather_api import ops_log_console
 from kortravelweather_api.ops_live import OpsHttpError
 from kortravelweather_api.ops_log_console import _KIND, _branch, _LogCursor, _project
 from kortravelweather_api.ops_query import ReadQuery, safe_call_url
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 
 def test_project_only_displayed_text():
@@ -61,3 +66,49 @@ def test_legacy_log_position_is_signed_and_bound_to_ledger():
 ])
 def test_untrusted_call_url_is_hidden(url):
     assert safe_call_url(url) == "[REDACTED]"
+
+@pytest.mark.asyncio
+async def test_resume_uses_snapshot_and_signed_sequence_before_binding(monkeypatch):
+    monkeypatch.setattr(ops_log_console, "_SEARCH_LIMIT", 1)
+    codec = CursorCodec({"test": bytes(32)}, "test")
+    conn = Mock(spec=AsyncConnection)
+    at = datetime.now(UTC)
+    bindings = []
+
+    @asynccontextmanager
+    async def stream(sql, params):
+        bindings.append(params)
+
+        async def rows():
+            for key in ("b", "a"):
+                if key >= params.get("log_id", "z"):
+                    continue
+                fields = {
+                    "at": at, "source": "system", "level": "INFO", "detail": {},
+                    "log_id": key, "message": "hit" if key == "a" else "miss",
+                    "logger": None, "event": None, "actor": None, "request_id": None,
+                    "run_id": None,
+                }
+                yield SimpleNamespace(_mapping=fields, log_id=key, display_id=f"shown-{key}")
+
+        yield rows()
+
+    conn.stream = stream
+
+    async def read(seq, cursor=None):
+        query = ReadQuery(Request({"type": "http"}), codec)
+        query.meta.live_cursor = seq
+        data = await ops_log_console.read_console_logs(
+            query, conn, app_name="weather", source="system", minutes=15, levels=["INFO"],
+            q="hit", page_size=2, cursor=cursor, display_message=lambda value, limit: value[:limit],
+        )
+        return data, query.meta
+
+    first, meta = await read("17")
+    assert not first.items and meta.sources[-1].reason == "LOG_SEARCH_LIMIT"
+    second, later = await read("49", meta.page.next_cursor)
+    assert [item.log_id for item in second.items] == ["shown-a"]
+    assert later.generated_at == meta.generated_at and later.page.next_cursor is None
+    assert bindings[1]["event_seq"] == 17 and bindings[1]["log_id"] == "b"
+    assert first.first_cursor == second.first_cursor
+    conn.close.assert_not_called()
