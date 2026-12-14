@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { loadWeatherLogs, loadWeatherTimeline } from "./ops-log-adapter";
+import { createOpsLogAdapter } from "@kor-travel/ui/ops";
+import { fetchWeatherSystemLogs, loadWeatherLogs as loadLogs, loadWeatherTimeline as loadTimeline } from "./ops-log-adapter";
+
+// OpsLogWorkspace와 같은 검증 경계를 통과한 응답을 확인한다.
+const { loadLogs: loadWeatherLogs, loadTimeline: loadWeatherTimeline } = createOpsLogAdapter(
+  { loadLogs, loadTimeline }, { requireFirstCursor: true, include: ["actor", "detail"] },
+);
 
 const id = "ef134dd4-eab2-44e2-9961-1c3e7bf8765e";
 const at = "2026-12-14T08:00:00+09:00";
@@ -95,4 +101,23 @@ describe("Weather 요청 상세", () => {
     respond({ ...data, http }, metadata);
     expect(await loadWeatherTimeline(id, signal)).toEqual({ meta: metadata, data });
   });
+});
+
+
+it("실시간 첫 목록은 기간 커서 없이 시스템 검색 조건과 원장 위치를 전달한다", async () => {
+  respond({ items: [] }, { ...meta, live_cursor: "41", ledger_id: "log-ledger" });
+  const page = await fetchWeatherSystemLogs({
+    filters: { source: "system", min_level: "WARNING", q: "경로 +&" }, pageSize: 50, cursor: null,
+  }, signal);
+  expect(fetch).toHaveBeenCalledWith("/api/ops/logs?" + new URLSearchParams({
+    source: "system", min_level: "WARNING", q: "경로 +&", page_size: "50",
+  }), { signal, cache: "no-store" });
+  expect(page).toMatchObject({ liveCursor: "41", ledgerId: "log-ledger" });
+});
+
+it("Weather의 기간 조회는 허용된 작업자와 상세를 유지하고 다른 열은 전달하지 않는다", async () => {
+  const row = { log_id: "a1", source: "audit", at, level: "INFO", actor: "staff", detail: { status: "ok" }, message: "작업" };
+  respond({ items: [{ ...row, extra: "hidden" }], first_cursor: "first" });
+  const { data } = await loadWeatherLogs(query, signal);
+  expect(data.items).toEqual([row]);
 });

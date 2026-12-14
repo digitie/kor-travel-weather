@@ -453,6 +453,7 @@ test("WebSocket failure falls back to scoped polling", async ({ page }) => {
 test("tier 3 confirms once and resolves an unknown result by requery", async ({ page }) => {
   let reads = 0;
   let submittedKey = "";
+  let eventReads = 0;
   let requests = 0;
   let checked = 0;
   await page.route("**/api/ops/capabilities", (route) => route.fulfill({
@@ -460,7 +461,10 @@ test("tier 3 confirms once and resolves an unknown result by requery", async ({ 
   }));
   await page.route("**/api/ops/dagster/runs/**", (route) => {
     const path = new URL(route.request().url()).pathname;
-    if (path.endsWith("/events")) return route.fulfill({ json: envelope({ items: [] }) });
+    if (path.endsWith("/events")) {
+      eventReads += 1;
+      return route.fulfill({ json: envelope({ items: [] }) });
+    }
     if (path.endsWith("/stall")) return route.fulfill({ json: envelope({ suspected: false, estimate: null, confidence: null, evidence: [] }) });
     reads += 1;
     return route.fulfill({ json: envelope({
@@ -505,6 +509,7 @@ test("tier 3 confirms once and resolves an unknown result by requery", async ({ 
   await expect(page.getByText("취소됨", { exact: true }).first()).toBeVisible();
   expect(reads).toBeGreaterThan(readsBefore);
   expect(checked).toBe(1);
+  expect(eventReads).toBe(0);
   expect(requests).toBe(1);
 });
 

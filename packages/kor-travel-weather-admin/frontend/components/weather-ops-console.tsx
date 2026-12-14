@@ -2,14 +2,15 @@
 
 import {
   createOpsActionStateStore, DagsterCatalog, DatasetFreshness, FailureInbox, FailureSignatureDetail,
-  JobDetail, OPS_NAV_ITEMS, OpsLiveBadge, opsNavLabel, OpsScreenFallback,
+  JobDetail, OPS_NAV_ITEMS, OpsLiveBadge, OpsLiveRejection, opsNavLabel, OpsScreenFallback,
   OpsSessionBoundary, OpsStatusProvider, ResourceBoard, RunDetail, ScheduleBoard,
   type FailureInboxFilters, type OpsActionHandlers, type OpsCapabilities,
-  type OpsLiveResume, type OpsLiveSubscription, type OpsNavView, type OpsResources, type OpsStallEstimate,
+  isOpsAccessDenied, projectOpsRunDetail, useOpsRunEvents, useOpsScreenLive,
+  type OpsGet, type OpsLiveSubscription, type OpsNavView, type OpsResources, type OpsStallEstimate,
 } from "@kor-travel/ui/ops";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 
 import { AddressRefresh } from "@/components/address-refresh";
 import { AdminShell } from "@/components/admin-shell";
@@ -17,7 +18,7 @@ import { WeatherDashboard } from "@/components/weather-dashboard";
 import { useWeatherOpsCapabilities } from "@/lib/ops-menu";
 import { WeatherLogPanel } from "@/components/weather-log-panel";
 import { WeatherCalls, WeatherRequestSearch, WeatherTimeline } from "@/components/weather-ops-explorers";
-import { useWeatherLive, type WeatherLive } from "@/components/weather-ops-live";
+import { weatherConnection, type WeatherLive } from "@/components/weather-ops-live";
 import { checkOpsAction, opsHref, opsPath, opsQuery, readOps, submitOpsAction, subscribeOpsSession } from "@/lib/ops-client";
 import {
   catalogView, datasetView, eventView, failureView, jobView,
@@ -65,42 +66,34 @@ function screenProps<T>(snapshot: ReturnType<typeof useSnapshot<T>>) {
 
 type Watch = Pick<OpsLiveSubscription, "topic" | "filter">;
 
+function useWeatherLive<T>(path: string, query: ReturnType<typeof useSnapshot<T>>, live: WeatherLive, watches: Watch[], refresh?: () => void) {
+  const client = useQueryClient();
+  const topics = watches.filter(watch => live.topics.includes(watch.topic)).map(watch => ({ ...watch, name: watch.topic }));
+  return useOpsScreenLive(weatherConnection(live), {
+    enabled: live.enabled && topics.length > 0 && !isOpsAccessDenied(query.error),
+    topics, meta: query.data?.meta,
+    async refetch() {
+      refresh?.();
+      // 작업의 실행 목록과 정체 추정 등 같은 화면에서 읽은 보조 쿼리도 갱신한다.
+      void client.invalidateQueries({ queryKey: ["weather-ops"], predicate: entry =>
+        entry.queryKey[1] !== "capabilities" && entry.queryKey[1] !== path },
+      { cancelRefetch: false });
+      const next = await query.refetch({ cancelRefetch: true });
+      return next.isSuccess ? next.data.meta : null;
+    },
+  });
+}
+
 function useLiveSnapshot<T>(path: string, live: WeatherLive, watches: Watch[]) {
   const query = useSnapshot<T>(path);
-  const client = useQueryClient();
-  const meta = query.data?.meta;
-  const subs = watches.map((watch) => ({
-    ...watch, name: watch.topic, since: meta?.live_cursor, ledgerId: meta?.ledger_id,
-  }));
-  const pending = useRef(new Map<string, { path: string; resume: OpsLiveResume }>());
-  const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => {
-    if (refreshTimer.current !== null) clearTimeout(refreshTimer.current);
-  }, []);
-  useEffect(() => {
-    if (!meta?.live_cursor) return;
-    for (const [name, recovery] of pending.current) {
-      if (recovery.path === path) recovery.resume(meta.live_cursor, meta.ledger_id);
-      pending.current.delete(name);
-    }
-  }, [meta, path, query.dataUpdatedAt]);
-  const state = useWeatherLive(live, subs, () => {
-    if (refreshTimer.current !== null) return;
-    refreshTimer.current = setTimeout(() => {
-      refreshTimer.current = null;
-      void client.invalidateQueries({ queryKey: ["weather-ops"], predicate: (entry) => entry.queryKey[1] !== "capabilities" },
-        { cancelRefetch: false });
-    }, 1000);
-  }, (name, reason, resume) => {
-    if (reason.startsWith("error:") && reason !== "error:UNAVAILABLE") return;
-    pending.current.set(name, { path, resume });
-    void query.refetch({ cancelRefetch: false });
-  });
-  return { query, state };
+  return { query, state: useWeatherLive(path, query, live, watches) };
 }
 
 function LiveState({ live, state }: { live: WeatherLive; state: ReturnType<typeof useWeatherLive> }) {
-  return live.enabled ? <OpsLiveBadge state={state.state} lastUpdatedAt={state.lastEventAt} /> : null;
+  return live.enabled ? <>
+    <OpsLiveBadge state={state.state} lastUpdatedAt={state.lastEventAt} />
+    <OpsLiveRejection reason={state.rejected} retry={state.retry} />
+  </> : null;
 }
 
 function useOpsActions(enabled: boolean) {
@@ -126,8 +119,10 @@ function Overview({ live, enabled }: ViewProps) {
       { topic: "action" },
     ]);
   if (query.isError || !query.data) return <OpsScreenFallback {...screenProps(query)} slot="weather-overview" />;
-  return <WeatherDashboard overview={query.data} enabled={enabled}
-    live={state.state === "idle" ? "polling" : state.state} />;
+  return <>
+    <OpsLiveRejection reason={state.rejected} retry={state.retry} />
+    <WeatherDashboard overview={query.data} enabled={enabled} live={state.state === "idle" ? "polling" : state.state} />
+  </>;
 }
 
 function Catalog({ live, enabled }: ViewProps) {
@@ -221,29 +216,31 @@ function Job({ id, live, actionsEnabled, enabled }: ViewProps & { id: string }) 
   </>;
 }
 
+async function readRunEvents(path: string, params: Parameters<OpsGet>[1], signal?: AbortSignal) {
+  const { data, meta } = await readOps<WeatherItems<Parameters<typeof eventView>[0]>>(opsQuery(path.slice(1), params), signal);
+  const cursor = typeof params?.cursor === "string" ? params.cursor : null;
+  return { data: { items: data.items.flatMap((row, index) => eventView(row, index, cursor)) }, meta };
+}
+
 function Run({ id, live, actionsEnabled, enabled }: ViewProps & { id: string }) {
   const base = opsPath("dagster", "runs", id);
-  const { cursor, ...page } = useCursor();
-  const [errorsOnly, setErrorsOnly] = useState(false);
-  const [stepKey, setStepKey] = useState<string | null>(null);
-  const { query, state } = useLiveSnapshot<Parameters<typeof runView>[0]>(base, live,
-    [{ topic: "dagster.run", filter: { run_id: id } }, { topic: "dagster.step", filter: { run_id: id } }]);
-  const events = useSnapshot<WeatherItems<Parameters<typeof eventView>[0]>>(
-    opsQuery(base + "/events", { cursor, errors_only: errorsOnly, step_key: stepKey, page_size: page.pageSize }),
-  );
+  const query = useSnapshot<Parameters<typeof runView>[0]>(base);
+  const [revoked, setRevoked] = useState(false);
+  const allowed = enabled.has("logs") && !revoked && !isOpsAccessDenied(query.error);
+  const { events, denied, refresh } = useOpsRunEvents({
+    get: readRunEvents as OpsGet, runId: id, initialPageSize: 50, status: query.data?.data.run.status, allowed,
+  });
+  if (denied && !revoked) setRevoked(true);
+  const state = useWeatherLive(base, query, live,
+    [{ topic: "dagster.run", filter: { run_id: id } }, { topic: "dagster.step", filter: { run_id: id } }], refresh);
   const stall = useSnapshot<OpsStallEstimate>(base + "/stall");
   const actions = useOpsActions(actionsEnabled);
+  const detail = query.data && !isOpsAccessDenied(query.error) ? runView(query.data.data) : undefined;
   return <>
     <LiveState live={live} state={state} />
-    <RunDetail {...screenProps(query)} {...actions} data={query.data ? runView(query.data.data) : null} links={detailLinks(enabled)}
+    <RunDetail {...screenProps(query)} {...actions} data={projectOpsRunDetail(detail, allowed && !denied) ?? null} links={detailLinks(enabled)}
       stall={{ ...screenProps(stall), estimate: stall.data?.data ?? null, onRefresh: screenProps(stall).onRetry }}
-      events={{
-        ...screenProps(events), ...page,
-        items: events.data?.data.items.flatMap((row, index) => eventView(row, index, cursor)) ?? [],
-        nextCursor: events.data?.meta.page?.next_cursor,
-        errorsOnly, onErrorsOnlyChange: (value) => { setErrorsOnly(value); page.onFirst(); },
-        stepKey, onStepKeyChange: (value) => { setStepKey(value); page.onFirst(); },
-      }} />
+      events={events} />
   </>;
 }
 

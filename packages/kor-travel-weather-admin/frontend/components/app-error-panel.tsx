@@ -1,15 +1,11 @@
 "use client";
 // Hallmark · genre: editorial-utilitarian · macrostructure: Rail-Workbench(error page) · design-system: design.md · designed-as-app
 
+import { useErrorRecovery } from "@kor-travel/ui/error-recovery";
 import { ArrowLeftIcon, RefreshCwIcon } from "lucide-react";
-import { useEffect, useMemo } from "react";
 
 import { Button } from "@/components/ui/button";
-import {
-  errorRecoveryMessage,
-  errorReloadStorageKey,
-  isLikelyRecoverableNextRuntimeError,
-} from "@/lib/error-recovery";
+import { errorRecovery } from "@/lib/error-recovery";
 import { cn } from "@/lib/utils";
 
 type AppErrorPanelProps = {
@@ -18,53 +14,13 @@ type AppErrorPanelProps = {
   standalone?: boolean;
 };
 
-function goBack() {
-  if (typeof window === "undefined") {
-    return;
-  }
-  if (window.history.length > 1) {
-    window.history.back();
-    return;
-  }
-  window.location.assign("/");
-}
-
 /**
  * 런타임 오류 패널 — 3부(무엇이 · 왜 · 무엇을 할까 — M18) 구조는 그대로, chrome 만 재설계:
  * 그림자 카드 대신 단일 가운데 열 + hairline (design.md §Depth, M8). 상세 정보는 hairline
  * 아래 접힘 영역의 mono 블록 하나(containment 1층).
  */
 export function AppErrorPanel({ error, reset, standalone = false }: AppErrorPanelProps) {
-  const recoverable = useMemo(() => isLikelyRecoverableNextRuntimeError(error), [error]);
-  const details = useMemo(() => errorRecoveryMessage(error), [error]);
-
-  useEffect(() => {
-    if (!recoverable || typeof window === "undefined") {
-      return;
-    }
-
-    // chunk/RSC/network 계열은 같은 pathname에서 1회만 hard reload(무한 reload 방지).
-    const key = errorReloadStorageKey(window.location.pathname);
-    if (window.sessionStorage.getItem(key) === "1") {
-      return;
-    }
-
-    window.sessionStorage.setItem(key, "1");
-    window.location.reload();
-  }, [recoverable]);
-
-  const retry = () => {
-    if (typeof window !== "undefined") {
-      window.sessionStorage.removeItem(errorReloadStorageKey(window.location.pathname));
-    }
-    if (reset) {
-      reset();
-      return;
-    }
-    if (typeof window !== "undefined") {
-      window.location.reload();
-    }
-  };
+  const { recoverable, details, retry, goBack } = useErrorRecovery(error, reset, errorRecovery);
 
   return (
     <section
