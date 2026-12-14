@@ -422,3 +422,372 @@ def test_same_action_in_flight_does_not_submit_again(ops_client):
             release.set()
         assert first.result(timeout=10).status_code == 202
     assert sum(op == "KtOpsWeatherLaunch" for op, _ in calls) == 1
+
+
+def test_log_console_same_timestamp_source_cursor_and_literal_search(ops_client, repository):
+    client, *_ = ops_client
+    path = f"{PREFIX}/logs"
+    rid = str(uuid4())
+    with repository.engine.begin() as conn:
+        args = {"rid": rid, "log": "l_" + uuid4().hex, "row": "r_" + uuid4().hex}
+        args["message"] = "probe%_x" + rid
+        conn.execute(text("""
+            INSERT INTO ops_console.ops_log
+              (log_id,at,level,logger,event,message,request_id,run_id)
+            VALUES (:log,now(),'ERROR','weather.probe','probe.failed',:message,:rid,:rid)
+        """), args)
+        conn.execute(text("""
+            INSERT INTO ops_console.ops_request_log
+              (request_log_id,request_id,at,method,route,status,duration_ms)
+            VALUES (:row,:rid,now(),'GET','/v1/weather/probe',504,123)
+        """), args)
+        conn.execute(text("""
+            INSERT INTO ops_console.ops_log(log_id,at,level,logger,message,request_id)
+            VALUES (:old,now()-interval '2 hours','ERROR','weather.probe','too old',:rid)
+        """), {"old": "l_" + uuid4().hex, "rid": rid})
+
+    params = {"source": "all", "minutes": 60, "page_size": 1, "q": rid}
+
+    def fetch(**changes):
+        response = client.get(path, headers=AUTH, params={**params, **changes})
+        assert response.status_code == 200
+        return response.json()
+
+    first = fetch()
+    anchor = first["data"]["first_cursor"]
+    next_cursor = first["meta"]["page"]["next_cursor"]
+    assert anchor and next_cursor and anchor != next_cursor
+    with repository.engine.begin() as conn:
+        conn.execute(text("""
+            INSERT INTO ops_console.ops_log(log_id,at,level,logger,message,request_id)
+            VALUES (:id,now(),'DEBUG','weather.probe','newer',:rid)
+        """), {"id": "l_" + uuid4().hex, "rid": rid})
+    assert fetch()["data"]["items"][0]["message"] == "newer"
+    assert client.get(path, headers=AUTH, params={
+        **params, "cursor": next_cursor + "x",
+    }).json()["code"] == "CURSOR_TAMPERED"
+    assert "total" not in first["meta"]["page"]
+    assert first["data"].get("counts") is None
+    second = fetch(cursor=next_cursor)
+    assert second["meta"]["page"].get("next_cursor") is None
+    assert {page["data"]["items"][0]["source"] for page in (first, second)} == {
+        "system", "request",
+    }
+    assert fetch(cursor=anchor)["data"]["items"] == first["data"]["items"]
+    assert fetch(q="%_x" + rid)["data"]["items"][0]["log_id"] == args["log"]
+    assert fetch(source="system", min_level="INFO")["data"]["items"][0]["level"] == "ERROR"
+    assert fetch(min_level="CRITICAL")["data"]["items"] == []
+    assert fetch(q="probe%x" + rid)["data"]["items"] == []
+    assert fetch(q="prob_%_x" + rid)["data"]["items"] == []
+    assert fetch(min_level="WARNING")["data"]["items"][0]["source"] == "system"
+    assert fetch(source="request", min_level="ERROR")["data"]["items"] == []
+    for change in (
+        {"source": "system"}, {"minutes": 15}, {"min_level": "INFO"},
+        {"q": rid[:-1]}, {"page_size": 2},
+    ):
+        response = client.get(
+            path, headers=AUTH, params={**params, "cursor": next_cursor, **change},
+        )
+        assert response.status_code == 422
+        assert response.json()["code"] == "CURSOR_TAMPERED"
+    assert fetch(minutes=1440, page_size=9)["data"]["items"][-1]["message"] == "too old"
+    assert client.get(path, params=params).status_code == 403
+    legacy = client.get(path, headers=AUTH, params={"source": "run", "min_level": "INFO"})
+    assert legacy.status_code == 422
+
+
+def test_console_validates_filters_and_log_scope(ops_client, monkeypatch):
+    from kortravelweather_api import ops_live
+
+    client, *_ = ops_client
+    path = f"{PREFIX}/logs"
+    detail = f"{PREFIX}/timeline/{uuid4()}"
+    for filters in (
+        {"source": "all"},
+        {"source": "other", "minutes": 60},
+        {"source": "run", "minutes": 15, "run_id": str(uuid4())},
+        {"minutes": 61}, {"minutes": -15}, {"minutes": 0},
+        {"minutes": 60, "min_level": "TRACE"}, {"minutes": 60, "page_size": 201},
+        {"minutes": 60, "q": "a" * 201}, {"minutes": 60, "q": "test\0"},
+        {"minutes": 60, "cursor": "bogus"},
+    ):
+        assert client.get(path, params=filters, headers=AUTH).status_code == 422
+    assert client.get(f"{PREFIX}/timeline/bad-id", headers=AUTH).status_code == 422
+    assert client.get(detail).status_code == 403
+    legacy = client.get(path, headers=AUTH, params={"source": "run"}).json()
+    assert "first_cursor" not in legacy["data"]
+    assert legacy["meta"]["ledger_id"] and "live_cursor" in legacy["meta"]
+    monkeypatch.setattr(ops_live, "ADMIN_OPS_SCOPES", frozenset({"ops:read", "ops:metrics"}))
+    for url in (path, path + "?minutes=60&source=all", detail):
+        assert client.get(url, headers=AUTH).status_code == 403
+
+
+def test_console_searches_safe_fields_and_restricts_sources(ops_client, repository):
+    client, *_ = ops_client
+    rid, run, action = (str(uuid4()) for _ in range(3))
+    with repository.engine.begin() as conn:
+        conn.execute(
+            text("""
+            INSERT INTO ops_console.ops_log
+              (log_id,at,level,logger,event,message,request_id,actor,detail)
+            VALUES (:id,now(),'WARNING',:logger,:event,:message,:rid,'operator',
+                    '{"status":"ok","error_class":{"body":"omit-me"},"params":"omit-me"}')
+            """),
+            {"id": "l_" + rid, "logger": "LOG." + rid, "event": "EVENT." + rid,
+             "message": "한글 %_ +&?#/🙂 https://fixture.test/path?query=omit-me",
+             "rid": rid},
+        )
+        conn.execute(
+            text("""
+            INSERT INTO ops_console.ops_action
+              (actor,action_id,action,target_kind,target_id,tier,request_fingerprint,request_id,
+               state,result,params,reason,effect)
+            VALUES ('operator',:action,'rerun','run','omit-me',1,'omit-me',:rid,'done','accepted',
+                    '{"id":"omit-me"}','omit-me','{"value":"omit-me"}')
+            """),
+            {"action": action, "rid": rid},
+        )
+        for topic in ("dagster.step", "log.tail"):
+            conn.execute(
+                text("""
+                SELECT ops_console.emit_event(:topic,:key,'step.completed',
+                  jsonb_build_object('run_id',CAST(:run AS text),'step_key','fetch',
+                                     'request_id',CAST(:rid AS text),'raw','omit-me'))
+                """),
+                {"topic": topic, "key": run + ":fetch", "run": run, "rid": rid},
+            )
+
+    def search(q, source="all"):
+        response = client.get(f"{PREFIX}/logs", headers=AUTH,
+                              params={"source": source, "minutes": 15, "q": q})
+        assert response.status_code == 200 and "omit-me" not in response.text
+        assert response.headers["cache-control"] == "no-store"
+        return response.json()["data"]["items"]
+
+    rows = {item["source"]: item for item in search(rid)}
+    assert set(rows) == {"run", "audit", "system"}
+    assert rows["system"]["detail"] == {"status": "ok"}
+    assert rows["audit"]["log_id"] == action and rows["audit"]["actor"] == "operator"
+    assert rows["audit"]["detail"] == {"target_kind": "run", "result": "accepted"}
+    assert rows["run"]["run_id"] == run and rows["run"]["detail"] == {"step_key": "fetch"}
+    assert search(run.upper()) == [rows["run"]]
+    for q in (" log." + rid + " ", "event." + rid):
+        assert search(q, "system") == [rows["system"]]
+    assert rows["system"] in search("한글 %_ +&?#/🙂")
+    assert search("omit-me", "audit") == []
+    assert search("omit-me", "system") == []
+    assert search("' OR TRUE --") == []
+
+
+def test_timeline_identity_partial_limits_and_request_samples(ops_client, repository):
+    client, *_ = ops_client
+    rid = str(uuid4())
+    path = f"{PREFIX}/timeline/{rid}"
+
+    def fetch():
+        response = client.get(path, headers=AUTH)
+        assert response.status_code == 200 and "omit-me" not in response.text
+        result = response.json()
+        assert result["meta"]["request_id"] != rid
+        assert result["data"]["request_id"] == rid
+        return result
+
+    assert fetch()["data"] == {"request_id": rid, "items": []}
+
+    def add_request():
+        with repository.engine.begin() as conn:
+            conn.execute(text("""
+                INSERT INTO ops_console.ops_request_log
+                (request_log_id,request_id,at,method,route,status,duration_ms,client)
+                VALUES (:id,:rid,now(),'GET','/weather?part=omit-me',200,0,'omit-me')
+                """), {"rid": rid, "id": "r_" + uuid4().hex})
+
+    add_request()
+    result = fetch()
+    assert "http" not in result["data"]
+    assert result["data"]["items"][0]["ref"] == rid
+    assert result["data"]["items"][0]["summary"] == "GET /weather 200"
+    logs = client.get(f"{PREFIX}/logs", headers=AUTH,
+                      params={"minutes": 60, "q": rid, "source": "request"})
+    assert "omit-me" not in logs.text and logs.json()["data"]["items"][0]["level"] == "INFO"
+    with repository.engine.begin() as conn:
+        conn.execute(text("""
+            INSERT INTO ops_console.ops_log(log_id,at,level,logger,message,request_id)
+            SELECT :rid || '-' || i, now() + i * interval '1 ms', 'INFO', 'worker',
+                   'serviceKey=omit-me', :rid FROM generate_series(1,100) AS i
+            """), {"rid": rid})
+    full = fetch()
+    assert len(full["data"]["items"]) == 101 and "http" not in full["data"]
+    assert [s["status"] for s in full["meta"]["sources"]] == ["ok"]
+    add_request()
+    assert "http" not in fetch()["data"]
+    with repository.engine.begin() as conn:
+        conn.execute(text("""
+            INSERT INTO ops_console.ops_log(log_id,at,level,logger,message,request_id)
+            VALUES (:rid,now()-interval '1 hour','INFO','worker','too old',:rid)
+            """), {"rid": rid})
+    partial = fetch()
+    items = partial["data"]["items"]
+    assert len(items) == 102 and "http" not in partial["data"]
+    assert [x["at"] for x in items] == sorted(x["at"] for x in items)
+    assert all(x["summary"] != "too old" for x in items)
+    postgres, missing = partial["meta"]["sources"]
+    assert postgres["status"] == "ok" and missing["name"] == "timeline.log"
+    assert missing["status"] != "ok" and missing["reason"] == "TIMELINE_TRUNCATED"
+
+
+def test_console_database_failure_is_not_empty_success(ops_client, monkeypatch):
+    from kortravelweather_api import ops_log_console, ops_observations
+    from sqlalchemy.exc import SQLAlchemyError
+
+    async def fail(*args, **kwargs):
+        raise SQLAlchemyError("internal-database-diagnostic")
+
+    client, *_ = ops_client
+    monkeypatch.setattr(ops_log_console, "rows", fail)
+    monkeypatch.setattr(ops_observations, "rows", fail)
+    for endpoint in ("logs?source=all&minutes=60", f"timeline/{uuid4()}"):
+        response = client.get(f"{PREFIX}/{endpoint}", headers=AUTH)
+        assert response.status_code == 503
+        assert response.json()["code"] == "UNAVAILABLE"
+        assert "internal-database-diagnostic" not in response.text
+
+
+def test_console_anchor_and_late_request_refresh(ops_client, repository, monkeypatch):
+    from datetime import timedelta
+
+    from kortravelweather_api import ops_log_console, ops_query
+
+    client, *_ = ops_client
+    rid = str(uuid4())
+    start = datetime(2030, 1, 1, 1, tzinfo=UTC)
+    clock = start
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock.astimezone(tz)
+
+    monkeypatch.setattr(ops_log_console, "datetime", Clock)
+    monkeypatch.setattr(ops_query, "datetime", Clock)
+
+    def insert(age):
+        with repository.engine.begin() as conn:
+            conn.execute(
+                text("""
+                INSERT INTO ops_console.ops_request_log
+                  (request_log_id,request_id,at,method,route,status,duration_ms)
+                VALUES (:id,:rid,:at,'GET','/weather',200,1)
+                """),
+                {"id": f"r_{rid}_{age}", "rid": rid, "at": start - timedelta(minutes=age)},
+            )
+
+    def fetch(**changes):
+        params = {"source": "all", "minutes": 15, "page_size": 1, "q": rid}
+        response = client.get(f"{PREFIX}/logs", headers=AUTH, params=params | changes)
+        assert response.status_code == 200
+        return response.json()
+
+    insert(2)
+    insert(12)
+    first = fetch()
+    clock += timedelta(minutes=10)
+    second = fetch(cursor=first["meta"]["page"]["next_cursor"])
+    back = fetch(cursor=first["data"]["first_cursor"])
+    for page in (first, second, back):
+        assert page["meta"]["generated_at"] == "2030-01-01T10:00:00.000+09:00"
+        assert page["data"]["first_cursor"] == first["data"]["first_cursor"]
+    assert second["data"]["items"][0]["log_id"] == f"r_{rid}_12"
+    assert first["data"]["items"] == back["data"]["items"]
+    # 비동기 저장된 요청은 삽입 순번이 없다. 커서 없이 다시 조회하면 최신 표본을 읽는다.
+    insert(1)
+    refreshed = fetch()
+    assert refreshed["meta"]["generated_at"] == "2030-01-01T10:10:00.000+09:00"
+    assert refreshed["data"]["items"][0]["log_id"] == f"r_{rid}_1"
+
+
+def test_console_search_metadata_ignores_hidden_matches(ops_client, repository, monkeypatch):
+    from kortravelweather_api import ops_log_console
+
+    client, *_ = ops_client
+    needle = uuid4().hex
+    # 같은 10행에서 숨겨진 URL 인자가 0·7·8·9건 일치하는 검색어를 각각 고른다.
+    with repository.engine.begin() as conn:
+        conn.execute(
+            text("""
+            INSERT INTO ops_console.ops_log(log_id,at,level,logger,message)
+            SELECT :q || '-' || i, now() - i * interval '1 millisecond', 'CRITICAL', 'worker',
+                   CASE WHEN i = 10 THEN :q || 'visible'
+                        ELSE 'https://fixture.test/a?p=' || :q || 'nine'
+                          || CASE WHEN i <= 8 THEN :q || 'eight' ELSE '' END
+                          || CASE WHEN i <= 7 THEN :q || 'seven' ELSE '' END END
+            FROM generate_series(1,10) AS i
+            """),
+            {"q": needle},
+        )
+
+    def fetch(suffix, **changes):
+        params = {"minutes": 15, "source": "system", "min_level": "CRITICAL",
+                  "q": needle + suffix, "page_size": 1}
+        response = client.get(f"{PREFIX}/logs", headers=AUTH, params=params | changes)
+        assert response.status_code == 200
+        return response.json()
+
+    for suffix in ("zero", "seven", "eight", "nine"):
+        result = fetch(suffix)
+        assert result["data"]["items"] == []
+        assert result["meta"]["page"]["next_cursor"] is None
+        assert [source["status"] for source in result["meta"]["sources"]] == ["ok"]
+
+    monkeypatch.setattr(ops_log_console, "_SEARCH_LIMIT", 8)
+    for suffix in ("zero", "seven", "eight", "nine", "visible"):
+        page = fetch(suffix)
+        assert page["data"]["items"] == []
+        assert page["meta"]["sources"][-1]["reason"] == "LOG_SEARCH_LIMIT"
+        cursor = page["meta"]["page"]["next_cursor"]
+        assert cursor
+        resumed = fetch(suffix, cursor=cursor)
+        expected = [needle + "visible"] if suffix == "visible" else []
+        assert [item["message"] for item in resumed["data"]["items"]] == expected
+
+
+def test_console_run_cursor_excludes_late_ledger_commit(ops_client, repository, monkeypatch):
+    from datetime import timedelta
+
+    from kortravelweather_api import ops_log_console
+
+    client, *_ = ops_client
+    run = str(uuid4())
+    # 뒤늦게 커밋되는 행도 발생 시각은 첫 페이지 상한 안에 있게 한다.
+    anchor = datetime.now(UTC) + timedelta(minutes=1)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return anchor.astimezone(tz)
+
+    monkeypatch.setattr(ops_log_console, "datetime", Clock)
+
+    def emit(kind):
+        with repository.engine.begin() as conn:
+            conn.execute(
+                text("SELECT ops_console.emit_event('dagster.run',:run,:kind,'{}'::jsonb)"),
+                {"run": run, "kind": kind},
+            )
+
+    def fetch(**changes):
+        params = {"source": "run", "minutes": 15, "q": run, "page_size": 1}
+        response = client.get(f"{PREFIX}/logs", headers=AUTH, params=params | changes)
+        assert response.status_code == 200
+        return response.json()
+
+    emit("run.queued")
+    emit("run.started")
+    first = fetch()
+    assert first["data"]["items"][0]["message"] == "run.started"
+    emit("run.completed")
+    back = fetch(cursor=first["data"]["first_cursor"])
+    assert back["data"] == first["data"]
+    second = fetch(cursor=first["meta"]["page"]["next_cursor"])
+    assert second["data"]["items"][0]["message"] == "run.queued"
+    assert fetch()["data"]["items"][0]["message"] == "run.completed"

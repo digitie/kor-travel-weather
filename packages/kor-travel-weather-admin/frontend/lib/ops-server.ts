@@ -132,7 +132,8 @@ export async function handleOps(request: NextRequest, path: string[]) {
     return problem(403, "ORIGIN_DENIED");
   }
   if (path[0] === "resources" && request.nextUrl.search) return problem(400, "INVALID_QUERY");
-  const session = await opsSession(request, actionRead);
+  // 탭 복귀 시 권한 확인은 폐기 전의 GET 세션 캐시를 재사용하면 안 된다.
+  const session = await opsSession(request, actionRead || path[0] === "capabilities");
   if (session.status !== 200) return problem(session.status, "SESSION_REQUIRED");
   if (ticketRequest) return ticket(request, session.secret);
 

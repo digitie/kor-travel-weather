@@ -9,13 +9,14 @@ import {
 } from "@kor-travel/ui/ops";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { AddressRefresh } from "@/components/address-refresh";
 import { AdminShell } from "@/components/admin-shell";
 import { WeatherDashboard } from "@/components/weather-dashboard";
 import { useWeatherOpsCapabilities } from "@/lib/ops-menu";
-import { WeatherCalls, WeatherLogs, WeatherRequestSearch, WeatherTimeline } from "@/components/weather-ops-explorers";
+import { WeatherLogPanel, WeatherLogSession } from "@/components/weather-log-panel";
+import { WeatherCalls, WeatherRequestSearch, WeatherTimeline } from "@/components/weather-ops-explorers";
 import { useWeatherLive, type WeatherLive } from "@/components/weather-ops-live";
 import { checkOpsAction, opsHref, opsPath, opsQuery, readOps, submitOpsAction } from "@/lib/ops-client";
 import {
@@ -263,7 +264,7 @@ function view(route: string[], props: ViewProps) {
     case "resources": return <Resources />;
     case "calls": return <WeatherCalls enabled={props.enabled} />;
     case "timeline": return <WeatherRequestSearch />;
-    case "logs": return <><WeatherRequestSearch /><WeatherLogs live={props.live} enabled={props.enabled} /></>;
+    case "logs": return <WeatherLogPanel live={props.live} enabled={props.enabled} />;
     default: return <p>운영 화면을 찾을 수 없습니다.</p>;
   }
 }
@@ -283,17 +284,23 @@ function screenInfo(screen: string, detail?: string) {
 
 export function WeatherOpsConsole({ route, websocketUrl }: { route: string[]; websocketUrl: string | null }) {
   const { query: capabilities, advertised } = useWeatherOpsCapabilities();
+  const { refetch } = capabilities;
+  const verifyLogs = useCallback(async () => {
+    const result = await refetch({ cancelRefetch: true });
+    return result.isSuccess && result.data.data.capabilities.includes("logs");
+  }, [refetch]);
   const enabled = new Set(advertised?.capabilities);
   const [screen = "overview", detail] = route;
   const { capability, title, description } = screenInfo(screen, detail);
   const allowed = capability !== null && enabled.has(capability);
+  const content = !advertised ? <OpsScreenFallback {...screenProps(capabilities)} slot="weather-ops" />
+    : allowed ? view(route, {
+      enabled, live: { enabled: enabled.has("live"), topics: advertised.topics ?? [], url: websocketUrl },
+      actionsEnabled: (advertised.actions?.length ?? 0) > 0,
+    }) : <p>이 환경에서 제공하지 않는 운영 화면입니다.</p>;
   return <OpsStatusProvider registry={weatherStatusRegistry}><AdminShell title={title} description={description}>
     <div className="grid min-w-0 gap-5">
-      {!advertised ? <OpsScreenFallback {...screenProps(capabilities)} slot="weather-ops" />
-        : allowed ? view(route, {
-          enabled, live: { enabled: enabled.has("live"), topics: advertised.topics ?? [], url: websocketUrl },
-          actionsEnabled: (advertised.actions?.length ?? 0) > 0,
-        }) : <p>이 환경에서 제공하지 않는 운영 화면입니다.</p>}
+      {capability === "logs" ? <WeatherLogSession verify={verifyLogs}>{content}</WeatherLogSession> : content}
     </div>
   </AdminShell></OpsStatusProvider>;
 }

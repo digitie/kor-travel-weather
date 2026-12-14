@@ -712,7 +712,13 @@ def install_ops_rest(app: FastAPI, settings: WeatherSettings) -> WeatherOpsRest:
     install_catalog(router, ops)
     install_runs(router, ops)
     install_failures(router, ops)
-    install_observations(router, ops.engine, ops.query, app_name=settings.ops_app)
+    install_observations(
+        router,
+        ops.engine,
+        ops.query,
+        app_name=settings.ops_app,
+        display_message=ops.display_message,
+    )
     install_actions(router, ops.actions)
     app.include_router(router)
     return ops
