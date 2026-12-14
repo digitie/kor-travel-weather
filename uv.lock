@@ -974,8 +974,8 @@ wheels = [
 
 [[package]]
 name = "kor-travel-common"
-version = "0.1.0.dev14"
-source = { git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=b50b63a6ffc5add90d2226ce86f68ecc3ce9f650#b50b63a6ffc5add90d2226ce86f68ecc3ce9f650" }
+version = "0.1.0.dev16"
+source = { git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=e065093d218bbf7ebb59ae4e83d0f20b7c1a2b1a#e065093d218bbf7ebb59ae4e83d0f20b7c1a2b1a" }
 
 [package.optional-dependencies]
 dagster = [
@@ -1056,8 +1056,8 @@ requires-dist = [
     { name = "fastapi", specifier = "==0.165.0" },
     { name = "httpx", specifier = "==0.28.1" },
     { name = "httpx", marker = "extra == 'dev'", specifier = "==0.28.1" },
-    { name = "kor-travel-common", extras = ["dagster", "grpc-health", "ops", "prometheus", "reverse-address"], marker = "extra == 'dagster'", git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=b50b63a6ffc5add90d2226ce86f68ecc3ce9f650" },
-    { name = "kor-travel-common", extras = ["ops", "prometheus", "reverse-address"], git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=b50b63a6ffc5add90d2226ce86f68ecc3ce9f650" },
+    { name = "kor-travel-common", extras = ["dagster", "grpc-health", "ops", "prometheus", "reverse-address"], marker = "extra == 'dagster'", git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=e065093d218bbf7ebb59ae4e83d0f20b7c1a2b1a" },
+    { name = "kor-travel-common", extras = ["ops", "prometheus", "reverse-address"], git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=e065093d218bbf7ebb59ae4e83d0f20b7c1a2b1a" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.13" },
     { name = "prometheus-client", specifier = ">=0.20,<1" },
     { name = "psycopg", extras = ["binary"], specifier = "==3.3.9" },
