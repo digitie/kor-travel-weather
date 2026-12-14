@@ -1,5 +1,13 @@
 # Common 정본 산출물 채택
 
+## 2026-12-14 — UI 0.2.25·tokens 0.1.26·toast 0.1.25
+
+[Common #176 릴리스 안내](https://github.com/digitie/kor-travel-common/pull/176#issuecomment-7690411319)에 따라
+카탈로그와 CI 정책을 `a55eddf19a8640a244261c1919ddc775e2d89515`에 고정했다.
+[CI 산출물 16724326230](https://github.com/digitie/kor-travel-common/actions/runs/49228666984/artifacts/16724326230)의
+제작 커밋은 `0689ffcd3b2c98af6c7743b85529bf5722be0407`이다.
+ZIP SHA-256, SOURCE_SHA, 패키지별 SHA-256과 SHA-512 SRI, 설치 선언과 잠금 파일을 대조했다.
+
 ## 2026-12-14 — 공통 UI 0.2.24·Tokens 0.1.25·Toast 0.1.24
 
 [Common #170 적용 승인](https://github.com/digitie/kor-travel-common/pull/170#issuecomment-7688933954)에 따라

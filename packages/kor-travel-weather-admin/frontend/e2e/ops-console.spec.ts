@@ -969,6 +969,9 @@ test("API 호출 조회 실패는 빈 집계·요청·호출과 구분하고 다
     await ui.getByRole("tab", { name: tab }).click();
     await expect(ui.getByRole("alert")).toContainText("불러오지 못했습니다.");
     await expect(ui.getByText(empty)).not.toBeVisible();
+    if (tab === "아웃바운드 호출") {
+      await expect(ui.locator('[data-slot="ops-outbound-call-table"]')).toHaveCount(0);
+    }
     await ui.getByRole("button", { name: "다시 시도" }).click();
     await expect(ui.getByRole("alert")).toHaveCount(0);
     await expect(ui.getByRole("table")).toContainText(tab === "상위 API별" ? CALL.target : RUN);

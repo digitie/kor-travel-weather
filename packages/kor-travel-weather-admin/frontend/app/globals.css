@@ -2653,11 +2653,6 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
       min-height: 32px;
     }
   }
-
-  /* Common 0.2.24의 개별 호출 목록은 실패 시에도 빈 표를 함께 그린다. */
-  & [data-slot="ops-list-error"] + div:has([data-slot="ops-outbound-call-table"] [data-slot="empty-title"]) {
-    display: none;
-  }
 }
 
 @container weather-calls (max-width: 879px) {
