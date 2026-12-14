@@ -653,22 +653,141 @@ def test_console_database_failure_is_not_empty_success(ops_client, monkeypatch):
         assert "internal-database-diagnostic" not in response.text
 
 
-def test_console_redacted_candidates_have_bounded_continuation(ops_client, repository):
+def test_console_anchor_and_late_request_refresh(ops_client, repository, monkeypatch):
+    from datetime import timedelta
+
+    from kortravelweather_api import ops_log_console, ops_query
+
+    client, *_ = ops_client
+    rid = str(uuid4())
+    start = datetime(2030, 1, 1, 1, tzinfo=UTC)
+    clock = start
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock.astimezone(tz)
+
+    monkeypatch.setattr(ops_log_console, "datetime", Clock)
+    monkeypatch.setattr(ops_query, "datetime", Clock)
+
+    def insert(age):
+        with repository.engine.begin() as conn:
+            conn.execute(
+                text("""
+                INSERT INTO ops_console.ops_request_log
+                  (request_log_id,request_id,at,method,route,status,duration_ms)
+                VALUES (:id,:rid,:at,'GET','/weather',200,1)
+                """),
+                {"id": f"r_{rid}_{age}", "rid": rid, "at": start - timedelta(minutes=age)},
+            )
+
+    def fetch(**changes):
+        params = {"source": "all", "minutes": 15, "page_size": 1, "q": rid}
+        response = client.get(f"{PREFIX}/logs", headers=AUTH, params=params | changes)
+        assert response.status_code == 200
+        return response.json()
+
+    insert(2)
+    insert(12)
+    first = fetch()
+    clock += timedelta(minutes=10)
+    second = fetch(cursor=first["meta"]["page"]["next_cursor"])
+    back = fetch(cursor=first["data"]["first_cursor"])
+    for page in (first, second, back):
+        assert page["meta"]["generated_at"] == "2030-01-01T10:00:00.000+09:00"
+        assert page["data"]["first_cursor"] == first["data"]["first_cursor"]
+    assert second["data"]["items"][0]["log_id"] == f"r_{rid}_12"
+    assert first["data"]["items"] == back["data"]["items"]
+    # 비동기 저장된 요청은 삽입 순번이 없다. 커서 없이 다시 조회하면 최신 표본을 읽는다.
+    insert(1)
+    refreshed = fetch()
+    assert refreshed["meta"]["generated_at"] == "2030-01-01T10:10:00.000+09:00"
+    assert refreshed["data"]["items"][0]["log_id"] == f"r_{rid}_1"
+
+
+def test_console_search_metadata_ignores_hidden_matches(ops_client, repository, monkeypatch):
+    from kortravelweather_api import ops_log_console
+
     client, *_ = ops_client
     needle = uuid4().hex
+    # 같은 10행에서 숨겨진 URL 인자가 0·7·8·9건 일치하는 검색어를 각각 고른다.
     with repository.engine.begin() as conn:
-        conn.execute(text("""
+        conn.execute(
+            text("""
             INSERT INTO ops_console.ops_log(log_id,at,level,logger,message)
-            SELECT :q || '-' || i, now() - i * interval '1 second', 'INFO', 'worker',
-                   CASE WHEN i < 9 THEN 'https://fixture.test/a?p=' || :q ELSE :q END
-            FROM generate_series(1,9) AS i
-            """), {"q": needle})
-    path = f"{PREFIX}/logs"
-    params = {"minutes": 60, "source": "system", "q": needle, "page_size": 1}
-    page = client.get(path, headers=AUTH, params=params).json()
-    assert page["data"]["items"] == []
-    assert page["meta"]["sources"][-1]["reason"] == "LOG_SEARCH_LIMIT"
-    params["cursor"] = page["meta"]["page"]["next_cursor"]
-    resumed = client.get(path, headers=AUTH, params=params).json()
-    assert [item["message"] for item in resumed["data"]["items"]] == [needle]
-    assert resumed["meta"]["page"]["next_cursor"] is None
+            SELECT :q || '-' || i, now() - i * interval '1 millisecond', 'CRITICAL', 'worker',
+                   CASE WHEN i = 10 THEN :q || 'visible'
+                        ELSE 'https://fixture.test/a?p=' || :q || 'nine'
+                          || CASE WHEN i <= 8 THEN :q || 'eight' ELSE '' END
+                          || CASE WHEN i <= 7 THEN :q || 'seven' ELSE '' END END
+            FROM generate_series(1,10) AS i
+            """),
+            {"q": needle},
+        )
+
+    def fetch(suffix, **changes):
+        params = {"minutes": 15, "source": "system", "min_level": "CRITICAL",
+                  "q": needle + suffix, "page_size": 1}
+        response = client.get(f"{PREFIX}/logs", headers=AUTH, params=params | changes)
+        assert response.status_code == 200
+        return response.json()
+
+    for suffix in ("zero", "seven", "eight", "nine"):
+        result = fetch(suffix)
+        assert result["data"]["items"] == []
+        assert result["meta"]["page"]["next_cursor"] is None
+        assert [source["status"] for source in result["meta"]["sources"]] == ["ok"]
+
+    monkeypatch.setattr(ops_log_console, "_SEARCH_LIMIT", 8)
+    for suffix in ("zero", "seven", "eight", "nine", "visible"):
+        page = fetch(suffix)
+        assert page["data"]["items"] == []
+        assert page["meta"]["sources"][-1]["reason"] == "LOG_SEARCH_LIMIT"
+        cursor = page["meta"]["page"]["next_cursor"]
+        assert cursor
+        resumed = fetch(suffix, cursor=cursor)
+        expected = [needle + "visible"] if suffix == "visible" else []
+        assert [item["message"] for item in resumed["data"]["items"]] == expected
+
+
+def test_console_run_cursor_excludes_late_ledger_commit(ops_client, repository, monkeypatch):
+    from datetime import timedelta
+
+    from kortravelweather_api import ops_log_console
+
+    client, *_ = ops_client
+    run = str(uuid4())
+    # 뒤늦게 커밋되는 행도 발생 시각은 첫 페이지 상한 안에 있게 한다.
+    anchor = datetime.now(UTC) + timedelta(minutes=1)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return anchor.astimezone(tz)
+
+    monkeypatch.setattr(ops_log_console, "datetime", Clock)
+
+    def emit(kind):
+        with repository.engine.begin() as conn:
+            conn.execute(
+                text("SELECT ops_console.emit_event('dagster.run',:run,:kind,'{}'::jsonb)"),
+                {"run": run, "kind": kind},
+            )
+
+    def fetch(**changes):
+        params = {"source": "run", "minutes": 15, "q": run, "page_size": 1}
+        response = client.get(f"{PREFIX}/logs", headers=AUTH, params=params | changes)
+        assert response.status_code == 200
+        return response.json()
+
+    emit("run.queued")
+    emit("run.started")
+    first = fetch()
+    assert first["data"]["items"][0]["message"] == "run.started"
+    emit("run.completed")
+    back = fetch(cursor=first["data"]["first_cursor"])
+    assert back["data"] == first["data"]
+    second = fetch(cursor=first["meta"]["page"]["next_cursor"])
+    assert second["data"]["items"][0]["message"] == "run.queued"
+    assert fetch()["data"]["items"][0]["message"] == "run.completed"

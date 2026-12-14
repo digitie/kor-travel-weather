@@ -276,6 +276,12 @@ def install_observations(
 
         all은 기간 조회 전용이다. 기간 조회는 run_id 대신 q로 실행 ID를 검색한다.
         수준이 없는 실행·감사·요청은 INFO로 분류한다. 집계는 제공하지 않는다.
+        검색은 한 번에 최대 1,000건의 표시 가능한 문자열을 검사한다. 검색 한도에
+        도달하면 빈 페이지라도 LOG_SEARCH_LIMIT과 다음 커서로 이어서 조회할 수 있다.
+
+        meta.generated_at과 발생 시각 범위, 실행 원장의 순번 상한은 첫 조회에 고정한다.
+        시스템·요청·감사에는 커밋 순서를 보장하는 저장 순번이 없어 페이지 사이에
+        지연 저장된 행을 놓치거나 다시 볼 수 있다. 최신 기록은 커서 없이 새로 조회한다.
         """
         query = query_for(request)
         levels = _LOG_LEVELS[_LOG_LEVELS.index(min_level) :] if min_level else None
