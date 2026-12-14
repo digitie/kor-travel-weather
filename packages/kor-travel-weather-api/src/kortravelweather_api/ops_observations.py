@@ -14,15 +14,16 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from .ops_live import OpsHttpError, require_ops_admin
-from .ops_log_console import ConsoleLogs, read_console_logs
-from .ops_query import ReadQuery, iso, rows, safe_call_url
+from .ops_log_console import ConsoleLogs, read_console_logs, read_timeline
+from .ops_query import CALL_TARGET, REQUEST_ROUTE, ReadQuery, iso, rows, safe_call_url
 from .ops_telemetry import _strip_url_credentials
 
 _LOG_LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 Limit = Annotated[int, Query(ge=1, le=200)]
 Cursor = Annotated[str | None, Query(max_length=2048)]
-CALL_FIELDS = """
-call_id,direction,request_id,run_id,step_key,target,operation,method,url,
+_TARGET_LIMIT = 200
+CALL_FIELDS = f"""
+call_id,direction,request_id,run_id,step_key,{CALL_TARGET} AS target,operation,method,url,
 status,result_code,duration_ms,bytes_in,attempt,error_class,started_at,ended_at
 """
 
@@ -34,10 +35,11 @@ LOG_QUERIES = {
     WHERE (CAST(:q AS text) IS NULL OR strpos(lower(message),lower(:q)) > 0)
       AND (CAST(:levels AS text[]) IS NULL OR level=ANY(CAST(:levels AS text[])))
     """,
-    "request": """
-    SELECT at,request_log_id AS ref,request_id,method,route,status,duration_ms,error_code
+    "request": f"""
+    SELECT at,request_log_id AS ref,request_id,method,{REQUEST_ROUTE} AS route,
+           status,duration_ms,error_code
     FROM ops_console.ops_request_log
-    WHERE (CAST(:q AS text) IS NULL OR strpos(lower(route),lower(:q)) > 0)
+    WHERE (CAST(:q AS text) IS NULL OR strpos(lower({REQUEST_ROUTE}),lower(:q)) > 0)
     """,
     "audit": """
     SELECT created_at AS at,action_id::text AS ref,request_id,actor,action,target_kind,target_id,
@@ -54,51 +56,30 @@ LOG_QUERIES = {
     """,
 }
 
-# 종류마다 한 건 더 읽어 실제로 생략한 경우만 원천 상태에 표시한다.
-TIMELINE = """
-SELECT *, row_number() OVER (PARTITION BY kind ORDER BY at DESC, ref DESC) AS position FROM (
- (SELECT at, 'request' AS kind, request_log_id AS ref,
-         concat_ws(' ', method, split_part(split_part(route,'?',1),'#',1), status) AS summary,
-         NULL::text AS level
-  FROM ops_console.ops_request_log WHERE request_id=:id
-  ORDER BY at DESC, request_log_id DESC LIMIT 101)
- UNION ALL
- (SELECT started_at, 'call', call_id,
-         target || ' ' || method || COALESCE(' ' || status::text,''), NULL::text
-  FROM ops_console.ops_call_log WHERE request_id=:id
-  ORDER BY started_at DESC, call_id DESC LIMIT 101)
- UNION ALL
- (SELECT at, 'log', log_id, message, level
-  FROM ops_console.ops_log WHERE request_id=:id
-  ORDER BY at DESC, log_id DESC LIMIT 101)
- UNION ALL
- (SELECT created_at, 'action', action_id::text,
-         action || ' ' || COALESCE(result,state), NULL::text
-  FROM ops_console.ops_action
-  WHERE request_id=:id OR recovered_request_id=:id OR resolved_request_id=:id
-  ORDER BY created_at DESC, action_id DESC LIMIT 101)
- UNION ALL
- (SELECT coalesce(started_at,ended_at,recorded_at), 'run_event', run_id,
-         job_key || ' ' || status, NULL::text
-  FROM ops_console.ops_run_summary WHERE request_id=:id
-  ORDER BY 1 DESC, run_id DESC LIMIT 101)
-) timeline
-ORDER BY at ASC, kind, ref
-"""
-
 
 class ObservationItems(BaseModel):
     items: list[dict[str, Any]]
 
 
-def _safe_row(row: dict[str, Any]) -> dict[str, Any]:
-    output = {
-        name: iso(value) if isinstance(value, datetime) else value for name, value in row.items()
-    }
-    url = output.get("url")
-    if isinstance(url, str):
-        output["url"] = safe_call_url(url)
+def _safe_row(
+    row: dict[str, Any], display_message: Callable[[str, int], str],
+) -> dict[str, Any]:
+    output = {}
+    for name, value in row.items():
+        if isinstance(value, datetime):
+            value = iso(value)
+        elif isinstance(value, str):
+            cleaned = safe_call_url(value) if name == "url" else _strip_url_credentials(value)
+            value = display_message(cleaned, 4096)
+        output[name] = value
     return cast(dict[str, Any], redact_value(output))
+
+
+def _targets(
+    query: ReadQuery, source: str, data: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    query.add_source(source, "CALL_TARGET_LIMIT" if len(data) > _TARGET_LIMIT else None)
+    return data[:_TARGET_LIMIT]
 
 
 async def _page_rows(
@@ -112,6 +93,9 @@ async def _page_rows(
     cursor: str | None,
 ) -> list[dict[str, Any]]:
     key = query.decode(kind, filters, cursor)
+    # 기존 두 필드 커서는 계속 받되 새 커서는 원장과 페이지 크기도 고정한다.
+    if key and len(key) > 2 and key[2:] != [size, query.meta.ledger_id]:
+        raise OpsHttpError(422, "CURSOR_TAMPERED", "Invalid cursor")
     data = await rows(
         conn,
         f"""
@@ -127,12 +111,18 @@ async def _page_rows(
         },
     )
     last = data[size - 1] if len(data) > size else None
-    query.page(kind, filters, size, [last["at"].isoformat(), last["ref"]] if last else None)
+    boundary = [last["at"].isoformat(), last["ref"], size, query.meta.ledger_id] if last else None
+    query.page(kind, filters, size, boundary)
     return data[:size]
 
 
+async def _require_read(principal: Annotated[Principal, Depends(require_ops_admin)]) -> None:
+    if "ops:read" not in principal.scopes:
+        raise OpsHttpError(403, "FORBIDDEN", "Forbidden")
+
+
 async def _require_logs(principal: Annotated[Principal, Depends(require_ops_admin)]) -> None:
-    if "ops:logs" not in principal.scopes:
+    if not {"ops:read", "ops:logs"}.issubset(principal.scopes):
         raise OpsHttpError(403, "FORBIDDEN", "Forbidden")
 
 
@@ -144,7 +134,10 @@ def install_observations(
     app_name: str,
     display_message: Callable[[str, int], str],
 ) -> None:
-    @router.get("/calls/outbound", response_model=OpsEnvelope[ObservationItems])
+    @router.get(
+        "/calls/outbound", dependencies=[Depends(_require_read)],
+        response_model=OpsEnvelope[ObservationItems],
+    )
     async def outbound(
         request: Request, hours: Annotated[int, Query(ge=1, le=168)] = 24
     ) -> dict[str, Any]:
@@ -152,20 +145,29 @@ def install_observations(
         async with query.snapshot(engine) as conn:
             data = await rows(
                 conn,
-                """
-                SELECT target, count(*) AS calls,
-                  count(*) FILTER (WHERE status>=400 OR error_class IS NOT NULL) AS errors,
+                f"""
+                SELECT {CALL_TARGET} AS target, count(*) AS calls,
+                  count(*) FILTER (
+                    WHERE status IS NULL OR status>=400 OR error_class IS NOT NULL
+                  ) AS errors,
                   CAST(percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms) AS int) AS p95_ms,
                   max(ended_at) AS last_call_at
                 FROM ops_console.ops_call_log
-                WHERE direction='outbound' AND started_at>=now()-make_interval(hours=>:hours)
-                GROUP BY target ORDER BY calls DESC,target LIMIT 200
+                WHERE direction='outbound' AND started_at>=:end_at-make_interval(hours=>:hours)
+                  AND started_at<:end_at
+                GROUP BY 1 ORDER BY calls DESC,1 LIMIT :take
             """,
-                {"hours": hours},
+                {"hours": hours, "end_at": query.meta.generated_at, "take": _TARGET_LIMIT + 1},
             )
-        return query.response({"items": [_safe_row(row) | {"quota": None} for row in data]})
+        targets = _targets(query, "calls.outbound", data)
+        return query.response({
+            "items": [_safe_row(row, display_message) | {"quota": None} for row in targets]
+        })
 
-    @router.get("/calls/inbound", response_model=OpsEnvelope[ObservationItems])
+    @router.get(
+        "/calls/inbound", dependencies=[Depends(_require_logs)],
+        response_model=OpsEnvelope[ObservationItems],
+    )
     async def inbound(
         request: Request, page_size: Limit = 50, cursor: Cursor = None
     ) -> dict[str, Any]:
@@ -174,9 +176,9 @@ def install_observations(
             data = await _page_rows(
                 query,
                 conn,
-                """
-                SELECT at,request_log_id AS ref,request_log_id,request_id,method,route,status,
-                       duration_ms,bytes_out,error_code
+                f"""
+                SELECT at,request_log_id AS ref,request_log_id,request_id,method,
+                       {REQUEST_ROUTE} AS route,status,duration_ms,bytes_out,error_code
                 FROM ops_console.ops_request_log
             """,
                 "requests",
@@ -184,9 +186,13 @@ def install_observations(
                 size=page_size,
                 cursor=cursor,
             )
-        return query.response({"items": [_safe_row(row) for row in data]})
+        query.add_source("calls.inbound")
+        return query.response({"items": [_safe_row(row, display_message) for row in data]})
 
-    @router.get("/calls", response_model=OpsEnvelope[ObservationItems])
+    @router.get(
+        "/calls", dependencies=[Depends(_require_logs)],
+        response_model=OpsEnvelope[ObservationItems],
+    )
     async def calls(
         request: Request,
         target: Annotated[str | None, Query(max_length=200)] = None,
@@ -201,16 +207,21 @@ def install_observations(
                 f"""
                 SELECT started_at AS at,call_id AS ref,{CALL_FIELDS}
                 FROM ops_console.ops_call_log
-                WHERE direction='outbound' AND (CAST(:target AS text) IS NULL OR target=:target)
+                WHERE direction='outbound' AND (CAST(:target AS text) IS NULL
+                      OR {CALL_TARGET}=:target)
                 """,
                 "outbound-calls",
                 {"target": target},
                 size=page_size,
                 cursor=cursor,
             )
-        return query.response({"items": [_safe_row(row) for row in data]})
+        query.add_source("calls.outbound")
+        return query.response({"items": [_safe_row(row, display_message) for row in data]})
 
-    @router.get("/calls/{call_id}", response_model=OpsEnvelope[dict[str, Any]])
+    @router.get(
+        "/calls/{call_id}", dependencies=[Depends(_require_logs)],
+        response_model=OpsEnvelope[dict[str, Any]],
+    )
     async def call_detail(request: Request, call_id: str) -> dict[str, Any]:
         query = query_for(request)
         async with query.snapshot(engine) as conn:
@@ -223,32 +234,38 @@ def install_observations(
             )
         if not result:
             raise OpsHttpError(404, "CALL_NOT_FOUND", "Call not found")
-        return query.response(_safe_row(result[0]))
+        return query.response(_safe_row(result[0], display_message))
 
-    @router.get("/dependencies", response_model=OpsEnvelope[ObservationItems])
+    @router.get(
+        "/dependencies", dependencies=[Depends(_require_read)],
+        response_model=OpsEnvelope[ObservationItems],
+    )
     async def dependencies(request: Request) -> dict[str, Any]:
         query = query_for(request)
         async with query.snapshot(engine) as conn:
             data = await rows(
                 conn,
-                """
-                SELECT DISTINCT ON (target) target,ended_at,status AS http_status,error_class
+                f"""
+                SELECT DISTINCT ON (1) {CALL_TARGET} AS target,ended_at,
+                       status AS http_status,error_class
                 FROM ops_console.ops_call_log
-                WHERE direction='outbound' AND started_at>=now()-interval '24 hours'
-                ORDER BY target, started_at DESC, call_id DESC LIMIT 200
+                WHERE direction='outbound' AND started_at>=:end_at-interval '24 hours'
+                  AND started_at<:end_at
+                ORDER BY 1, started_at DESC, call_id DESC LIMIT :take
             """,
+                {"end_at": query.meta.generated_at, "take": _TARGET_LIMIT + 1},
             )
+        targets = _targets(query, "dependencies", data)
         return query.response(
             {
                 "items": [
-                    _safe_row(row)
+                    _safe_row(row | {"name": row["target"]}, display_message)
                     | {
-                        "name": row["target"],
                         "status": "ok"
                         if not row["error_class"] and 200 <= (row["http_status"] or 0) < 400
                         else "unavailable",
                     }
-                    for row in data
+                    for row in targets
                 ]
             }
         )
@@ -319,7 +336,8 @@ def install_observations(
         return query.response(
             {
                 "items": [
-                    _safe_row(row) | {"source": source, "app": app_name, "log_id": row["ref"]}
+                    _safe_row(row | {"log_id": row["ref"]}, display_message)
+                    | {"source": source, "app": app_name}
                     for row in data
                 ]
             }
@@ -341,20 +359,5 @@ def install_observations(
             raise OpsHttpError(422, "INVALID_REQUEST_ID", "Invalid request ID")
         query = query_for(request)
         async with query.snapshot(engine) as conn:
-            data = await rows(conn, TIMELINE, {"id": request_id})
-        items = []
-        for row in data:
-            if row["position"] > 100:
-                query.add_source(f"timeline.{row['kind']}", "TIMELINE_TRUNCATED")
-                continue
-            items.append(
-                {
-                    "at": iso(row["at"]),
-                    "app": app_name,
-                    "kind": row["kind"],
-                    "ref": request_id if row["kind"] == "request" else row["ref"],
-                    "summary": display_message(_strip_url_credentials(row["summary"] or ""), 500),
-                    "level": row["level"],
-                }
-            )
-        return query.response({"request_id": request_id, "items": redact_value(items)})
+            timeline_data = await read_timeline(query, conn, request_id, app_name, display_message)
+        return query.response(timeline_data)

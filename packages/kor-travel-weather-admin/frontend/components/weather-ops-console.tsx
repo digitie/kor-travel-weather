@@ -3,8 +3,8 @@
 import {
   createOpsActionStateStore, DagsterCatalog, DatasetFreshness, FailureInbox, FailureSignatureDetail,
   JobDetail, OPS_NAV_ITEMS, OpsLiveBadge, opsNavLabel, OpsScreenFallback,
-  OpsStatusProvider, ResourceBoard, RunDetail, ScheduleBoard,
-  type FailureInboxFilters, type OpsActionHandlers,
+  OpsSessionBoundary, OpsStatusProvider, ResourceBoard, RunDetail, ScheduleBoard,
+  type FailureInboxFilters, type OpsActionHandlers, type OpsCapabilities,
   type OpsLiveResume, type OpsLiveSubscription, type OpsNavView, type OpsResources, type OpsStallEstimate,
 } from "@kor-travel/ui/ops";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -15,10 +15,10 @@ import { AddressRefresh } from "@/components/address-refresh";
 import { AdminShell } from "@/components/admin-shell";
 import { WeatherDashboard } from "@/components/weather-dashboard";
 import { useWeatherOpsCapabilities } from "@/lib/ops-menu";
-import { WeatherLogPanel, WeatherLogSession } from "@/components/weather-log-panel";
+import { WeatherLogPanel } from "@/components/weather-log-panel";
 import { WeatherCalls, WeatherRequestSearch, WeatherTimeline } from "@/components/weather-ops-explorers";
 import { useWeatherLive, type WeatherLive } from "@/components/weather-ops-live";
-import { checkOpsAction, opsHref, opsPath, opsQuery, readOps, submitOpsAction } from "@/lib/ops-client";
+import { checkOpsAction, opsHref, opsPath, opsQuery, readOps, submitOpsAction, subscribeOpsSession } from "@/lib/ops-client";
 import {
   catalogView, datasetView, eventView, failureView, jobView,
   type WeatherOverview, runListItem, runView, scheduleView, type WeatherItems, weatherStatusRegistry,
@@ -41,7 +41,7 @@ function detailLinks(enabled: ReadonlySet<string>) {
     job: enabled.has("dagster") ? (id: string) => opsHref("dagster", "jobs", id) : undefined,
     run: enabled.has("dagster") ? (id: string) => opsHref("dagster", "runs", id) : undefined,
     signature: enabled.has("failures") ? (id: string) => opsHref("failures", id) : undefined,
-    call: enabled.has("calls") ? (id: string) => opsHref("calls", id) : undefined,
+    call: enabled.has("calls") && enabled.has("logs") ? (id: string) => opsHref("calls", id) : undefined,
   };
 }
 
@@ -282,17 +282,26 @@ function screenInfo(screen: string, detail?: string) {
   return { capability: item.capability, title: opsNavLabel(item.view), description: descriptions[item.view] };
 }
 
+// 순서가 바뀌어도 같은 권한이면 현재 필터와 구독을 유지한다.
+function sessionScope(data: OpsCapabilities | undefined) {
+  return JSON.stringify([[...(data?.capabilities ?? [])].sort(), [...(data?.topics ?? [])].sort()]);
+}
+
 export function WeatherOpsConsole({ route, websocketUrl }: { route: string[]; websocketUrl: string | null }) {
   const { query: capabilities, advertised } = useWeatherOpsCapabilities();
   const { refetch } = capabilities;
-  const verifyLogs = useCallback(async () => {
-    const result = await refetch({ cancelRefetch: true });
-    return result.isSuccess && result.data.data.capabilities.includes("logs");
-  }, [refetch]);
   const enabled = new Set(advertised?.capabilities);
   const [screen = "overview", detail] = route;
   const { capability, title, description } = screenInfo(screen, detail);
-  const allowed = capability !== null && enabled.has(capability);
+  const allowed = capability !== null && enabled.has(capability)
+    && (screen !== "calls" || !detail || enabled.has("logs"));
+  const protectedView = capability === "logs" || capability === "calls";
+  const scope = sessionScope(advertised);
+  const verify = useCallback(async (signal: AbortSignal) => {
+    const result = await refetch({ cancelRefetch: true });
+    if (signal.aborted || !result.isSuccess || sessionScope(result.data.data) !== scope) return null;
+    return scope;
+  }, [refetch, scope]);
   const content = !advertised ? <OpsScreenFallback {...screenProps(capabilities)} slot="weather-ops" />
     : allowed ? view(route, {
       enabled, live: { enabled: enabled.has("live"), topics: advertised.topics ?? [], url: websocketUrl },
@@ -300,7 +309,9 @@ export function WeatherOpsConsole({ route, websocketUrl }: { route: string[]; we
     }) : <p>이 환경에서 제공하지 않는 운영 화면입니다.</p>;
   return <OpsStatusProvider registry={weatherStatusRegistry}><AdminShell title={title} description={description}>
     <div className="grid min-w-0 gap-5">
-      {capability === "logs" ? <WeatherLogSession verify={verifyLogs}>{content}</WeatherLogSession> : content}
+      {protectedView && allowed
+        ? <OpsSessionBoundary scopeKey={scope} verify={verify} subscribe={subscribeOpsSession}>{content}</OpsSessionBoundary>
+        : content}
     </div>
   </AdminShell></OpsStatusProvider>;
 }

@@ -159,9 +159,7 @@ class WeatherOpsRest:
             hmac.digest(secret, b"weather/ops/action-fingerprint/v1", "sha256"),
         )
 
-    def display_message(self, message: str, limit: int) -> str:
-        if _DB_DIAGNOSTIC.search(message):
-            return "Database statement failed"
+        # 이 REST 인스턴스와 서명 키는 동일한 설정 수명을 갖는다.
         secrets = {self.settings.provider_api_key(provider) for provider in SUPPORTED_PROVIDER_KEYS}
         secrets.add(self.settings.require_admin_token())
         forms = {
@@ -170,7 +168,12 @@ class WeatherOpsRest:
             if secret and len(secret) >= 8
             for form in (secret, quote(secret, safe=""), quote_plus(secret))
         }
-        for secret in sorted(forms, key=len, reverse=True):
+        self._display_secrets = tuple(sorted(forms, key=len, reverse=True))
+
+    def display_message(self, message: str, limit: int) -> str:
+        if _DB_DIAGNOSTIC.search(message):
+            return "Database statement failed"
+        for secret in self._display_secrets:
             message = message.replace(secret, "[REDACTED]")
         return redact_text(message).splitlines()[0][:limit] if message.splitlines() else ""
 

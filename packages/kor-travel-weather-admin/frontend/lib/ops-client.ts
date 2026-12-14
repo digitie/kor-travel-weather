@@ -1,5 +1,19 @@
 import type { OpsActionOutcome, OpsActionRunResponse, OpsEnvelope, OpsLivePollData, OpsScreenActionRequest } from "@kor-travel/ui/ops";
 
+import { subscribeAdminLogout } from "@/lib/admin-auth-events";
+
+// 조회 거부는 현재 화면만 잠근다. 다른 탭에 로그아웃을 전파하지 않는다.
+const denied = new EventTarget();
+
+export function subscribeOpsSession(invalidate: () => void) {
+  const unsubscribe = subscribeAdminLogout(invalidate);
+  denied.addEventListener("denied", invalidate);
+  return () => {
+    denied.removeEventListener("denied", invalidate);
+    unsubscribe();
+  };
+}
+
 type Params = Record<string, string | number | boolean | null | undefined>;
 
 export const opsPath = (...parts: string[]) => parts.map(encodeURIComponent).join("/");
@@ -14,8 +28,15 @@ export function opsQuery(path: string, params: Params = {}) {
   return path + (search ? "?" + search : "");
 }
 
+function notifyIfDenied(response: Response, signal?: AbortSignal) {
+  if (!signal?.aborted && (response.status === 401 || response.status === 403)) {
+    denied.dispatchEvent(new Event("denied"));
+  }
+}
+
 export async function readOps<T>(path: string, signal?: AbortSignal): Promise<OpsEnvelope<T>> {
   const response = await fetch("/api/ops/" + path, { signal, cache: "no-store" });
+  notifyIfDenied(response, signal);
   if (!response.ok) throw new Error("운영 정보를 읽지 못했습니다.");
   return response.json();
 }
@@ -62,6 +83,7 @@ export function checkOpsAction(id: string) {
 
 export async function getOpsTicket() {
   const response = await fetch("/api/ops/live/ticket", { method: "POST", cache: "no-store" });
+  notifyIfDenied(response);
   if (!response.ok) throw new Error("실시간 사용 권한을 확인하지 못했습니다.");
   const { ticket } = await response.json() as { ticket: string };
   return ticket;

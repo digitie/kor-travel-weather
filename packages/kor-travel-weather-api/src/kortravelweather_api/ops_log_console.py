@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
-from typing import Any
+import asyncio
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager, nullcontext
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, cast
 
-from kortravelcommon.ops.cursor import query_fingerprint
-from kortravelcommon.ops.models import OpsLogListData, OpsLogRecord
+from kortravelcommon.ops.cursor import CursorCodec, CursorTampered, query_fingerprint
+from kortravelcommon.ops.log_query import LogQuery, LogQueryEngine
+from kortravelcommon.ops.models import OpsLogListData, OpsLogRecord, OpsPageMeta, OpsTimelineData
 from kortravelcommon.ops.redaction import redact_value
-from sqlalchemy.ext.asyncio import AsyncConnection
-from starlette.concurrency import run_in_threadpool
+from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from .ops_query import ReadQuery, rows
+from .ops_live import OpsHttpError
+from .ops_query import CALL_TARGET, REQUEST_ROUTE, ReadQuery
 from .ops_telemetry import _strip_url_credentials
 
 
@@ -29,7 +34,7 @@ _SEARCH_LIMIT = 1000
 # 대상 표와 SQL 조각은 상수로만 선택한다. 검색어는 SQL에 전달하지 않는다.
 _BRANCHES = {
     "system": """
-        SELECT at, log_id AS pk, log_id, level, message, logger, event,
+        SELECT at, log_id AS pk, log_id AS display_id, level, message, logger, event,
                request_id, run_id, actor,
                jsonb_strip_nulls(jsonb_build_object(
                    'job_key',detail->'job_key','step_key',detail->'step_key',
@@ -40,7 +45,7 @@ _BRANCHES = {
         FROM ops_console.ops_log
     """,
     "run": """
-        SELECT created_at AS at, CAST(seq AS text) AS pk, CAST(seq AS text) AS log_id,
+        SELECT created_at AS at, CAST(seq AS text) AS pk, CAST(seq AS text) AS display_id,
                'INFO' AS level, kind AS message, NULL::text AS logger, kind AS event,
                CASE WHEN jsonb_typeof(data->'request_id')='string'
                     THEN data->>'request_id' END AS request_id,
@@ -56,7 +61,7 @@ _BRANCHES = {
         WHERE topic IN ('dagster.run','dagster.step') AND seq <= :event_seq
     """,
     "audit": """
-        SELECT created_at AS at, CAST(id AS text) AS pk, CAST(action_id AS text) AS log_id,
+        SELECT created_at AS at, CAST(id AS text) AS pk, CAST(action_id AS text) AS display_id,
                'INFO' AS level, concat_ws(' ',action,result) AS message,
                NULL::text AS logger, action AS event, request_id, NULL::text AS run_id, actor,
                jsonb_strip_nulls(jsonb_build_object(
@@ -64,9 +69,9 @@ _BRANCHES = {
                )) AS detail
         FROM ops_console.ops_action
     """,
-    "request": """
-        SELECT at, request_log_id AS pk, request_log_id AS log_id, 'INFO' AS level,
-               concat_ws(' ',method,split_part(split_part(route,'?',1),'#',1),status) AS message,
+    "request": f"""
+        SELECT at, request_log_id AS pk, request_log_id AS display_id, 'INFO' AS level,
+               concat_ws(' ',method,{REQUEST_ROUTE},status) AS message,
                NULL::text AS logger,
                error_code AS event, request_id, NULL::text AS run_id, NULL::text AS actor,
                jsonb_strip_nulls(jsonb_build_object(
@@ -77,16 +82,54 @@ _BRANCHES = {
 }
 
 
+# 종류마다 한 건 더 읽어 실제로 생략한 경우만 원천 상태에 표시한다.
+TIMELINE = f"""
+SELECT * FROM (
+ (SELECT at, 'request' AS kind, request_log_id AS ref,
+         concat_ws(' ', method, {REQUEST_ROUTE}, status) AS summary,
+         NULL::text AS level, method, {REQUEST_ROUTE} AS route,
+         status, duration_ms
+  FROM ops_console.ops_request_log WHERE request_id=:rid
+  ORDER BY at DESC, request_log_id DESC LIMIT 101)
+ UNION ALL
+ (SELECT started_at, 'call', call_id,
+         {CALL_TARGET} || ' ' || method || COALESCE(' ' || status::text,''), NULL::text,
+         NULL, NULL, NULL, NULL
+  FROM ops_console.ops_call_log WHERE request_id=:rid
+  ORDER BY started_at DESC, call_id DESC LIMIT 101)
+ UNION ALL
+ (SELECT at, 'log', log_id, message, level, NULL, NULL, NULL, NULL
+  FROM ops_console.ops_log WHERE request_id=:rid
+  ORDER BY at DESC, log_id DESC LIMIT 101)
+ UNION ALL
+ (SELECT created_at, 'action', action_id::text,
+         action || ' ' || COALESCE(result,state), NULL::text,
+         NULL, NULL, NULL, NULL
+  FROM ops_console.ops_action
+  WHERE request_id=:rid OR recovered_request_id=:rid OR resolved_request_id=:rid
+  ORDER BY created_at DESC, action_id DESC LIMIT 101)
+ UNION ALL
+ (SELECT coalesce(started_at,ended_at,recorded_at), 'run_event', run_id,
+         job_key || ' ' || status, NULL::text,
+         NULL, NULL, NULL, NULL
+  FROM ops_console.ops_run_summary WHERE request_id=:rid
+  ORDER BY 1 DESC, run_id DESC LIMIT 101)
+) timeline
+"""
+
+
 def _branch(source: str) -> str:
+    # 원천마다 PK가 겹칠 수 있다. 서명은 암호화가 아니므로 검색 중단점도
+    # 원문 ID 대신 고정 길이의 정렬 키로 보낸다. 이전 커서는 기존 순서를 유지한다.
     return f"""
-      (SELECT records.*, '{source}' AS source
-       FROM ({_BRANCHES[source]}) records
-       WHERE at >= :window_start AND at <= :anchor
-         AND (CAST(:before_at AS timestamptz) IS NULL
-              OR (at, '{source}'::text, pk) < (:before_at, :before_source, :before_pk))
-         AND level = ANY(CAST(:levels AS text[]))
-       ORDER BY at DESC, pk DESC LIMIT :take)
+        SELECT records.*, '{source}' AS source,
+               '{source}:' || CASE WHEN :legacy THEN pk
+                   ELSE encode(sha256(convert_to(pk, 'UTF8')), 'hex') END AS log_id
+        FROM ({_BRANCHES[source]}) records
     """
+
+
+_ROWS = " UNION ALL ".join(_branch(name) for name in _BRANCHES)
 
 
 def _project(
@@ -120,32 +163,123 @@ def _project(
     return OpsLogRecord.model_validate(redact_value(item))
 
 
-def _matches(item: OpsLogRecord, needle: str) -> bool:
-    # 저장 뒤 추가로 가려진 문자열도 검색 성공 여부로 노출하지 않는다.
-    return any(
-        needle in value.casefold()
-        for value in (item.message, item.logger, item.event, item.request_id, item.run_id)
-        if value
-    )
+class _LogCursor(CursorCodec):
+    """공용 위치에 Weather 원장과 실행 순번을 결합하고 이전 v2 위치도 읽는다."""
+
+    def __init__(self, query: ReadQuery, filters: dict[str, Any]) -> None:
+        self.query = query
+        self.filters = filters
+        self.seq = int(query.meta.live_cursor or "0")
+        self.legacy = False
+        self.first: dict[str, Any] = {}
+        self.search_top: dict[str, str] | None = None
+        self.initial = True
+
+    def decode(self, cursor: str, *, kind: str, fingerprint: str) -> dict[str, Any]:
+        self.initial = False
+        key = self.query.decode(_KIND, self.filters, cursor)
+        if isinstance(key, list):
+            anchor, seq, *boundary = key
+            self.seq = int(seq)
+            self.legacy = True
+            position = {"anchor": anchor}
+            if boundary:
+                at, source, pk = boundary
+                position.update(at=at, log_id=f"{source}:{pk}")
+            return position
+        self.seq = key["seq"]
+        self.legacy = key["legacy"]
+        return cast(dict[str, Any], key["position"])
+
+    def encode(self, *, kind: str, fingerprint: str, key: Any) -> str:
+        # 검색 재개 지점은 검사한 후보 수로 정해진다. 첫 일치 행부터 다시 읽으면
+        # 앞의 불일치 행이 빠져 첫 쪽의 검사 범위가 달라진다.
+        if self.search_top is not None:
+            key = {**key, "top": self.search_top}
+        if "at" not in key:
+            self.first = key
+            self.query.meta.generated_at = datetime.fromisoformat(key["anchor"])
+        return self.sign(key)
+
+    def sign(self, position: dict[str, Any]) -> str:
+        return self.query.codec.encode(
+            kind=_KIND,
+            fingerprint=query_fingerprint(_KIND, self.filters),
+            key={"position": position, "seq": self.seq, "legacy": self.legacy},
+        )
 
 
-def _select_page(
-    candidates: list[dict[str, Any]],
-    app_name: str,
-    display_message: Callable[[str, int], str],
-    needle: str,
-    page_size: int,
-) -> tuple[list[OpsLogRecord], int]:
-    """표시 가능한 값만 비교한다. 다음 일치 행은 소비하지 않는다."""
-    items: list[OpsLogRecord] = []
-    for index, record in enumerate(candidates):
-        item = _project(record, app_name, display_message)
-        if needle and not _matches(item, needle):
-            continue
-        if len(items) == page_size:
-            return items, index
-        items.append(item)
-    return items, len(candidates)
+@dataclass
+class _Snapshot:
+    """공용 조회가 열 연결을 기존 읽기 전용 스냅샷으로 한정한다."""
+
+    conn: AsyncConnection
+    cursor: _LogCursor | None = None
+    resume: dict[str, Any] | None = None
+    project: Callable[[Any], OpsLogRecord] | None = None
+
+    def connect(self) -> nullcontext[_Snapshot]:
+        return nullcontext(self)
+
+    def _params(self, params: dict[str, Any]) -> dict[str, Any]:
+        if self.cursor is None:
+            return params
+        return {**params, "event_seq": self.cursor.seq, "legacy": self.cursor.legacy}
+
+    async def execute(self, sql: Any, params: dict[str, Any]) -> Any:
+        return await self.conn.execute(sql, self._params(params))
+
+    @asynccontextmanager
+    async def stream(self, sql: Any, params: dict[str, Any]) -> AsyncIterator[AsyncIterator[Any]]:
+        # Common은 한도 초과를 오류로 처리한다. Weather는 한 건 더 확인하고
+        # 마지막 검사 위치를 반환해 빈 페이지에서도 이어서 탐색할 수 있다.
+        async with self.conn.stream(sql, self._params(params)) as result:
+            yield self._bounded(result)
+
+    async def _bounded(self, result: AsyncIterator[Any]) -> AsyncIterator[Any]:
+        project = self.project
+        assert project is not None and self.cursor is not None
+        batch: list[Any] = []
+        last = None
+        count = 0
+        resume = None
+        async for row in result:
+            if count == _SEARCH_LIMIT and last is not None:
+                resume = {"at": last.at.isoformat(), "log_id": last.log_id}
+                break
+            if count == 0 and self.cursor.initial:
+                self.cursor.search_top = {
+                    "at": row.at.isoformat().replace("+00:00", "Z"), "log_id": row.log_id,
+                }
+            count += 1
+            last = row
+            batch.append(row)
+            if len(batch) == 32:
+                # DB 연결·커서는 이벤트 루프에 둔다. 표시값 변환만 묶어서 처리한다.
+                for item in await asyncio.to_thread(list, map(project, batch)):
+                    yield item
+                batch = []
+        if batch:
+            for item in await asyncio.to_thread(list, map(project, batch)):
+                yield item
+        self.resume = resume
+
+
+@dataclass(frozen=True, kw_only=True)
+class _WeatherLogs(LogQueryEngine):
+    display_message: Callable[[str, int], str]
+    display_ids: dict[str, str] = field(default_factory=dict)
+
+    def _record(self, row: Any, app: str) -> OpsLogRecord:
+        if isinstance(row, OpsLogRecord):
+            return row
+        # 가린 요청·실행 ID만 공용 검색에 넘긴다. 정렬 키는 커서 발급 뒤 표시 ID로 복원한다.
+        item = _project(dict(row._mapping), app, self.display_message)
+        self.display_ids[row.log_id] = self.display_message(
+            _strip_url_credentials(row.display_id), 4096
+        )
+        item.log_id = row.log_id
+        return item
 
 
 async def read_console_logs(
@@ -161,7 +295,6 @@ async def read_console_logs(
     cursor: str | None,
     display_message: Callable[[str, int], str],
 ) -> ConsoleLogs:
-    """호출자가 원천·범위·수준을 검증하고 query.snapshot(engine)의 연결을 전달한다."""
     needle = (q or "").strip() or None
     filters = dict(
         ledger=query.meta.ledger_id,
@@ -171,52 +304,53 @@ async def read_console_logs(
         q=needle,
         page_size=page_size,
     )
-    key = query.decode(_KIND, filters, cursor)
-    anchor = datetime.fromisoformat(key[0]) if key else datetime.now(UTC)
-    query.meta.generated_at = anchor
-    # seq는 커밋 시 직렬화하는 실행 원장에만 있다. 나머지 원천에는 공통 저장 순번이 없다.
-    event_seq = int(key[1]) if key else int(query.meta.live_cursor or "0")
-    boundary = key[2:] if key else []
-    wanted = tuple(_BRANCHES) if source == "all" else (source,)
-    branches = " UNION ALL ".join(_branch(name) for name in wanted)
-    sql = f"""SELECT * FROM ({branches}) candidates
-              ORDER BY at DESC, source DESC, pk DESC LIMIT :take"""
-    first = [anchor.isoformat(), str(event_seq)]
-    # 검색어에 무관한 고정 후보 범위와 초과 확인용 한 건. 원문 일치 수가
-    # 빈 결과의 다음 커서 또는 부분 상태를 결정하지 않도록 한다.
-    limit = _SEARCH_LIMIT if needle else page_size
-    records = await rows(
-        conn,
-        sql,
-        {
-            "window_start": anchor - timedelta(minutes=minutes),
-            "anchor": anchor,
-            "event_seq": event_seq,
-            "before_at": datetime.fromisoformat(boundary[0]) if boundary else None,
-            "before_source": boundary[1] if boundary else None,
-            "before_pk": boundary[2] if boundary else None,
-            "levels": levels,
-            "take": limit + 1,
-        },
+    try:
+        params = LogQuery.model_validate({
+            "source": source, "minutes": minutes, "min_level": levels[0],
+            "q": q or "", "page_size": page_size, "cursor": cursor,
+        })
+    except ValidationError as exc:
+        raise OpsHttpError(422, "INVALID_QUERY", "Invalid search string") from exc
+    codec = _LogCursor(query, filters)
+    reader = _WeatherLogs(
+        rows_sql=_ROWS, timeline_sql=TIMELINE, include_totals=False,
+        search_window=_SEARCH_LIMIT, display_message=display_message,
     )
-    items, consumed = await run_in_threadpool(
-        _select_page,
-        records[:limit],
-        app_name,
-        display_message,
-        (needle or "").casefold(),
-        page_size,
+    snapshot = _Snapshot(conn, codec, project=lambda row: reader._record(row, app_name))
+    try:
+        data, page = await reader.read_logs(cast(AsyncEngine, snapshot), app_name, codec, params)
+    except CursorTampered as exc:
+        raise OpsHttpError(422, "CURSOR_TAMPERED", "Invalid cursor") from exc
+    assert data.first_cursor is not None
+    if snapshot.resume is not None:
+        query.add_source("logs.search", "LOG_SEARCH_LIMIT")
+        page["next_cursor"] = codec.sign(codec.first | snapshot.resume)
+    query.meta.page = OpsPageMeta(**page)
+    for item in data.items:
+        item.log_id = reader.display_ids[item.log_id]
+    return ConsoleLogs(items=data.items, first_cursor=data.first_cursor)
+
+
+async def read_timeline(
+    query: ReadQuery,
+    conn: AsyncConnection,
+    request_id: str,
+    app_name: str,
+    display_message: Callable[[str, int], str],
+) -> OpsTimelineData:
+    reader = LogQueryEngine(
+        rows_sql=_ROWS, timeline_sql=TIMELINE, timeline_limit=5 * 101,
+        redact_extra=lambda value: display_message(_strip_url_credentials(value), 500),
     )
-    next_key = None
-    if consumed < len(records):
-        last = records[consumed - 1]
-        next_key = [*first, last["at"].isoformat(), last["source"], last["pk"]]
-        if needle and consumed == limit:
-            query.add_source("logs.search", "LOG_SEARCH_LIMIT")
-    query.page(_KIND, filters, page_size, next_key)
-    first_cursor = query.codec.encode(
-        kind=_KIND,
-        fingerprint=query_fingerprint(_KIND, filters),
-        key=first,
-    )
-    return ConsoleLogs(items=items, first_cursor=first_cursor)
+    data, _ = await reader.read_timeline(cast(AsyncEngine, _Snapshot(conn)), app_name, request_id)
+    # 종류별 최신 100건을 유지한다. HTTP 요약은 Weather 응답에 포함하지 않는다.
+    counts: dict[str, int] = {}
+    items = []
+    for item in reversed(data.items):
+        counts[item.kind] = counts.get(item.kind, 0) + 1
+        if counts[item.kind] > 100:
+            query.add_source(f"timeline.{item.kind}", "TIMELINE_TRUNCATED")
+            continue
+        item.ref = display_message(_strip_url_credentials(item.ref), 500)
+        items.append(item)
+    return OpsTimelineData(request_id=request_id, items=items[::-1])
