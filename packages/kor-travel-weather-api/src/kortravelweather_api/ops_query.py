@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from time import monotonic
 from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import urlsplit
 
 from kortravelcommon.ops.cursor import CursorCodec, CursorTampered, query_fingerprint
 from kortravelcommon.ops.events import read_live_cursor, read_watermark
@@ -236,6 +237,28 @@ async def datasets(conn: AsyncConnection, settings: WeatherSettings) -> list[Ops
     return values
 
 
+# 요청 원천은 서버의 상대 경로 템플릿만 공개한다. 과거 절대 URL과 쿼리도
+# 로그·타임라인·호출 표본에서 같은 방식으로 제외한다.
+REQUEST_ROUTE = """
+CASE WHEN route LIKE '/%' AND route NOT LIKE '//%' AND strpos(route, chr(92)) = 0
+     THEN split_part(split_part(route,'?',1),'#',1) ELSE '<unmatched>' END
+"""
+CALL_TARGET = """CASE WHEN target ~ '^[a-zA-Z0-9_.-]{1,200}$'
+                      THEN target ELSE '[REDACTED]' END"""
+
+
 def safe_call_url(value: str) -> str:
-    # Retain the provider and operation path, while omitting all recorded query values.
-    return redact_url(value).split("?", 1)[0].split("#", 1)[0]
+    # 기존 URL 필드에는 HTTP 원점과 경로만 남긴다. 해석할 수 없는 과거 값은 숨긴다.
+    try:
+        url = urlsplit(value)
+        if (
+            url.scheme in ("http", "https")
+            and url.hostname
+            and (url.port is None or url.port > 0)
+            and not any(ch.isspace() or ch == "\\" for ch in value)
+        ):
+            host = url.netloc.rsplit("@", 1)[-1]
+            return redact_url(f"{url.scheme}://{host}{url.path}")
+    except ValueError:
+        pass
+    return "[REDACTED]"
