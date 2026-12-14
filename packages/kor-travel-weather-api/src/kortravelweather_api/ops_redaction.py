@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import quote, quote_plus, unquote, urlsplit
 
-from kortravelcommon.ops.redaction import redact_observation, redact_text
+from kortravelcommon.ops.redaction import is_observation_id, redact_observation, redact_text
 from pydantic import SecretStr
 from sqlalchemy.engine import make_url
 
@@ -55,26 +55,29 @@ class WeatherRedaction:
     def __init__(self, settings: WeatherSettings | None = None) -> None:
         forms = _secret_forms(settings) if settings else set()
         self._long = tuple(value for value in forms if len(value) >= 8)
-        short = "|".join(re.escape(value) for value in forms if len(value) < 8)
+        short = "|".join(
+            re.escape(value) for value in sorted(forms, key=len, reverse=True) if len(value) < 8
+        )
         self._short = (
-            re.compile(rf"""(?<![^\s=:,;'"(])(?:{short})(?![^\s,;'"&)])""") if short else None
+            re.compile(rf"(?<![A-Za-z0-9])(?:{short})(?![A-Za-z0-9])") if short else None
         )
 
-    def protect(self, value: str) -> str:
+    def protect(self, value: str, *, field: str = "") -> str:
         if SQL_DIAGNOSTIC.search(value):
             return "Database statement failed"
         if any(secret in value for secret in self._long):
             return "[REDACTED]"
+        if is_observation_id(field, value):
+            return value
         value = _HTTP_URL.sub(_strip_url_credentials, value)
-        # 짧은 값은 독립 토큰만 가린다. UUID·ULID 내부는 일치하지 않는다.
         # Bearer 등 인증 구문을 먼저 보호해야 치환으로 원래의 자격 증명이 남지 않는다.
         if self._short and self._short.search(value):
             return self._short.sub("[REDACTED]", redact_text(value))
         return value
 
-    def detail(self, value: Any) -> Any:
+    def detail(self, value: Any, *, field: str = "") -> Any:
         if isinstance(value, str):
-            return self.protect(value)
+            return self.protect(value, field=field)
         if isinstance(value, Mapping):
             return {
                 key: self.detail(item) for key, item in value.items()
@@ -90,7 +93,7 @@ class WeatherRedaction:
     def observation(self, row: Mapping[str, Any]) -> dict[str, Any]:
         # 예외는 신뢰한 최상위 열에만 적용한다. 잘라낸 문자열이 ID로 인정되면 안 된다.
         guarded = {
-            key: value if key in {"source", "level", "app", "at"} else self.detail(value)
+            key: value if key in {"source", "level", "app", "at"} else self.detail(value, field=key)
             for key, value in row.items()
         }
         safe = redact_observation(guarded)

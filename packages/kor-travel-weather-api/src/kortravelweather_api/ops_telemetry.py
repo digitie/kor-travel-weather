@@ -103,7 +103,7 @@ class WeatherOpsLogHandler(OpsLogHandler):
         output = super().build_record(safe_record)
         for key in ("request_id", "run_id", "logger", "event", "actor"):
             if isinstance(output[key], str):
-                output[key] = self._redaction.protect(output[key])
+                output[key] = self._redaction.protect(output[key], field=key)
         return output
 
 

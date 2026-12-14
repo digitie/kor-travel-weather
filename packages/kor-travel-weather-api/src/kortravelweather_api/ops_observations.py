@@ -346,7 +346,10 @@ def install_observations(
         """
         from kortravelcommon.ops.request_id import is_valid_request_id
 
-        if not is_valid_request_id(request_id) or redaction.protect(request_id) != request_id:
+        if (
+            not is_valid_request_id(request_id)
+            or redaction.protect(request_id, field="request_id") != request_id
+        ):
             raise OpsHttpError(422, "INVALID_REQUEST_ID", "Invalid request ID")
         query = query_for(request)
         async with query.snapshot(engine) as conn:

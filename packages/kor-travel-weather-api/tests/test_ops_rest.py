@@ -601,14 +601,14 @@ def test_timeline_identity_partial_limits_and_request_samples(ops_client, reposi
             conn.execute(text("""
                 INSERT INTO ops_console.ops_request_log
                 (request_log_id,request_id,at,method,route,status,duration_ms,client)
-                VALUES (:id,:rid,now(),'GET','/weather?part=omit-me',200,0,'omit-me')
+                VALUES (:id,:rid,now(),'GET','/forecast?part=omit-me',200,0,'omit-me')
                 """), {"rid": rid, "id": "r_" + uuid4().hex})
 
     add_request()
     result = fetch()
     assert "http" not in result["data"]
     assert result["data"]["items"][0]["ref"] == rid
-    assert result["data"]["items"][0]["summary"] == "GET /weather 200"
+    assert result["data"]["items"][0]["summary"] == "GET /forecast 200"
     logs = client.get(f"{PREFIX}/logs", headers=AUTH,
                       params={"minutes": 60, "q": rid, "source": "request"})
     assert "omit-me" not in logs.text and logs.json()["data"]["items"][0]["level"] == "INFO"
@@ -854,7 +854,7 @@ def test_timeline_checks_the_full_secret_without_corrupting_request_ids(
     secret = "abcdef02-1234-4567-89ab-abcdef123456"
     settings = WeatherSettings(
         environment="development", database_url=weather_test_database_url,
-        admin_token=AUTH["x-admin-token"], metrics_token="a", service_read_token=secret,
+        admin_token=AUTH["x-admin-token"], metrics_token="1234", service_read_token=secret,
     )
     with TestClient(create_app(settings, repository)) as client:
         for rid in ("abcdef02-1234-7567-89ab-abcdef123456", "01arz3ndektsv4ra0101234567"):
@@ -862,6 +862,31 @@ def test_timeline_checks_the_full_secret_without_corrupting_request_ids(
             assert response.status_code == 200 and response.json()["data"]["request_id"] == rid
         denied = client.get(f"{PREFIX}/timeline/{secret}", headers=AUTH)
         assert denied.status_code == 422 and secret not in denied.text
+
+
+def test_rest_masks_bracketed_aliases_in_stored_messages_and_nested_detail(
+    repository, weather_test_database_url,
+):
+    settings = WeatherSettings(
+        environment="development", database_url=weather_test_database_url,
+        admin_token=AUTH["x-admin-token"], metrics_token="abc123", service_read_token="abc",
+    )
+    log_id = "l_" + uuid4().hex
+    with repository.engine.begin() as conn:
+        conn.execute(text("""
+            INSERT INTO ops_console.ops_log(log_id,at,level,logger,message,detail)
+            VALUES (:id,now(),'INFO','fixture','[alias=abc123] alias=abc.',
+                    '{"status":"{abc123}","nested":[{"request_id":"[abc] alias=abc]"}]}')
+        """), {"id": log_id})
+    with TestClient(create_app(settings, repository)) as client:
+        for params in ({"q": "alias"}, {"minutes": 15, "q": "alias"}):
+            response = client.get(f"{PREFIX}/logs", headers=AUTH, params=params)
+            assert response.status_code == 200
+            row = next(r for r in response.json()["data"]["items"] if r["log_id"] == log_id)
+            assert row["message"] == "[alias=[REDACTED]] alias=[REDACTED]."
+            assert row["detail"]["status"] == "{[REDACTED]}"
+            if "minutes" not in params:
+                assert row["detail"]["nested"] == [{"request_id": "[[REDACTED]] alias=[REDACTED]]"}]
 
 
 def test_calls_samples_and_private_history(ops_client, repository):
@@ -875,7 +900,7 @@ def test_calls_samples_and_private_history(ops_client, repository):
         conn.execute(text("""
             INSERT INTO ops_console.ops_request_log
               (request_log_id,request_id,at,method,route,status,duration_ms,actor,client)
-            VALUES (:row1,:rid,now(),'GET','/weather?x=hidden#hidden',200,1,'x','hidden'),
+            VALUES (:row1,:rid,now(),'GET','/forecast?x=hidden#hidden',200,1,'x','hidden'),
                    (:row2,:rid,now(),'GET','https://hidden.test/path',500,2,'hidden','hidden')
             """), {"rid": rid, "row1": row1, "row2": row2})
         conn.execute(text("""
@@ -902,7 +927,7 @@ def test_calls_samples_and_private_history(ops_client, repository):
         row for row in get("/calls/inbound", page_size=200)["data"]["items"]
         if row["request_id"] == rid
     ]
-    assert {row["route"] for row in rows} == {"/weather", "<unmatched>"}
+    assert {row["route"] for row in rows} == {"/forecast", "<unmatched>"}
     assert {row["request_log_id"] for row in rows} == {row1, row2}
     assert all(row["ref"] == row["request_log_id"] for row in rows)
     assert all("client" not in row and "actor" not in row for row in rows)

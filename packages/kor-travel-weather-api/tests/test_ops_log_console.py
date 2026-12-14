@@ -185,3 +185,22 @@ def test_explicit_secrets_win_even_for_valid_ids_and_nested_aliases():
             assert row["message"] == row["request_id"] == row["ref"] == "[REDACTED]"
             assert row["detail"] == [{"other": "[REDACTED]", "list": ["[REDACTED]"]}]
             assert redaction.message(value, 4096) == "[REDACTED]"
+
+
+def test_short_secrets_inside_id_fields_only_survive_in_valid_top_level_ids():
+    redaction = WeatherRedaction(WeatherSettings(
+        environment="development", database_url="postgresql://user:abcd@db/test",
+        metrics_token="r",
+    ))
+    rid = "00000000-abcd-4567-89ab-abcdef123456"
+    key = "r_aaaaaaaabbbb4abc9aaaa01012345678"
+    row = redaction.observation({
+        "request_id": rid, "ref": rid, "run_id": rid, "request_log_id": key,
+        "call_id": "alias-abcd", "message": "xabcd abcd4 _abcd_",
+        "detail": {"request_id": rid},
+    })
+    assert row["request_id"] == row["run_id"] == row["ref"] == rid
+    assert row["request_log_id"] == key
+    assert row["call_id"] == "alias-[REDACTED]"
+    assert row["message"] == "xabcd abcd4 _[REDACTED]_"
+    assert row["detail"]["request_id"] == rid.replace("-abcd-", "-[REDACTED]-")

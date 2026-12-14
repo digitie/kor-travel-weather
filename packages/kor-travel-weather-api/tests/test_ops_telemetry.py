@@ -281,3 +281,22 @@ def test_secret_guard_runs_before_log_storage_and_preserves_generic_masking():
     assert output["message"] == "password=[REDACTED]"
     assert output["detail"]["values"][:3] == ["[REDACTED]"] * 3
     assert "hidden" not in str(output) and "private" not in str(output)
+
+
+def test_log_storage_masks_punctuation_but_preserves_valid_context_ids():
+    settings = WeatherSettings(
+        environment="development", database_url="postgresql://user:abc123@db/test",
+        metrics_token="abc", service_read_token="1234",
+    )
+    rid = "abcdef12-1234-4567-89ab-abcdef123456"
+    record = logging.LogRecord(
+        "fixture", logging.ERROR, "test", 1, "[alias=abc123] alias=abc. [abc]", (), None,
+    )
+    record.ops_detail = {"nested": [{"alias": "{abc123}", "request_id": rid}]}
+    with bind_call_context(request_id=rid, run_id=rid):
+        output = WeatherOpsLogHandler(settings).build_record(record)
+    assert output["request_id"] == output["run_id"] == rid
+    assert output["message"] == "[alias=[REDACTED]] alias=[REDACTED]. [[REDACTED]]"
+    nested = output["detail"]["nested"][0]
+    assert nested["alias"] == "{[REDACTED]}"
+    assert nested["request_id"] == rid.replace("1234-", "[REDACTED]-", 1)
