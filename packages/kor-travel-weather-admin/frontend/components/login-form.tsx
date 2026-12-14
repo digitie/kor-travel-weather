@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { LoginForm as CommonLoginForm, type LoginSubmission } from "@kor-travel/ui/login-form";
-import { sanitizeLocalPath } from "@kor-travel/ui/navigation";
+import { sanitizeLocalPath } from "@/lib/navigation";
 
 /** 인증·세션은 BFF(app/api/auth)가 소유하고 폼은 공통 컴포넌트를 사용한다 — map LoginForm과 같은 구조. */
 export function LoginForm({ nextPath }: { nextPath: string }) {

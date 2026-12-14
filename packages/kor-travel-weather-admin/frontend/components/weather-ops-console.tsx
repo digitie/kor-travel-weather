@@ -3,7 +3,7 @@
 import {
   createOpsActionStateStore, DagsterCatalog, DatasetFreshness, FailureInbox, FailureSignatureDetail,
   JobDetail, OPS_NAV_ITEMS, OpsLiveBadge, OpsLiveRejection, opsNavLabel, OpsScreenFallback,
-  OpsSessionBoundary, OpsStatusProvider, ResourceBoard, RunDetail, ScheduleBoard,
+  OpsSessionBoundary, OpsStatusProvider, OpsResourceScreen, RunDetail, ScheduleBoard,
   type FailureInboxFilters, type OpsActionHandlers, type OpsCapabilities,
   isOpsAccessDenied, projectOpsRunDetail, useOpsRunEvents, useOpsScreenLive,
   type OpsGet, type OpsLiveSubscription, type OpsNavView, type OpsResources, type OpsStallEstimate,
@@ -156,8 +156,7 @@ function Datasets({ live }: ViewProps) {
 }
 
 function Resources() {
-  const query = useSnapshot<OpsResources>("resources");
-  return <ResourceBoard {...screenProps(query)} data={query.data?.data} />;
+  return <OpsResourceScreen loadResources={signal => readOps<OpsResources>("resources", signal)} />;
 }
 
 function useCursor() {
@@ -292,7 +291,7 @@ export function WeatherOpsConsole({ route, websocketUrl }: { route: string[]; we
   const { capability, title, description } = screenInfo(screen, detail);
   const allowed = capability !== null && enabled.has(capability)
     && (screen !== "calls" || !detail || enabled.has("logs"));
-  const protectedView = capability === "logs" || capability === "calls";
+  const protectedView = capability === "logs" || capability === "calls" || capability === "resources";
   const scope = sessionScope(advertised);
   const verify = useCallback(async (signal: AbortSignal) => {
     const result = await refetch({ cancelRefetch: true });
