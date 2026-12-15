@@ -975,7 +975,7 @@ wheels = [
 [[package]]
 name = "kor-travel-common"
 version = "1.2.0"
-source = { git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=786849af9df78b69ff38a9521f3c4a03e09f177d#786849af9df78b69ff38a9521f3c4a03e09f177d" }
+source = { git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=51691c4120f47f480f2f84f287ae6ef9236711a6#51691c4120f47f480f2f84f287ae6ef9236711a6" }
 
 [package.optional-dependencies]
 dagster = [
@@ -1056,8 +1056,8 @@ requires-dist = [
     { name = "fastapi", specifier = "==0.165.0" },
     { name = "httpx", specifier = "==0.28.1" },
     { name = "httpx", marker = "extra == 'dev'", specifier = "==0.28.1" },
-    { name = "kor-travel-common", extras = ["dagster", "grpc-health", "ops", "prometheus", "reverse-address"], marker = "extra == 'dagster'", git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=786849af9df78b69ff38a9521f3c4a03e09f177d" },
-    { name = "kor-travel-common", extras = ["ops", "prometheus", "reverse-address"], git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=786849af9df78b69ff38a9521f3c4a03e09f177d" },
+    { name = "kor-travel-common", extras = ["dagster", "grpc-health", "ops", "prometheus", "reverse-address"], marker = "extra == 'dagster'", git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=51691c4120f47f480f2f84f287ae6ef9236711a6" },
+    { name = "kor-travel-common", extras = ["ops", "prometheus", "reverse-address"], git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=51691c4120f47f480f2f84f287ae6ef9236711a6" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.13" },
     { name = "prometheus-client", specifier = ">=0.20,<1" },
     { name = "psycopg", extras = ["binary"], specifier = "==3.3.9" },

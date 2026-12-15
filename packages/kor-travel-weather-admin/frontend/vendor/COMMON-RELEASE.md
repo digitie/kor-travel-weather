@@ -1,5 +1,17 @@
 # Common 1.2.0 전환
 
+- 프런트 제작 커밋 51691c4120f47f480f2f84f287ae6ef9236711a6
+- 카탈로그 040c97d538923ca9471a6d7d05bbac9ee5024043, CI 정책 040c97d538923ca9471a6d7d05bbac9ee5024043
+- Python 1.2.0 제작 커밋 51691c4120f47f480f2f84f287ae6ef9236711a6, 패키지 트리 827889dfed7d19de6d2e53e9cdac8b772593bae7
+- 제작본 상태 CANDIDATE_NOT_RELEASED
+- kor-travel-tokens-1.2.0.tgz SHA-256 018852912e4e7b5db2bd6cb2fca1132b233178e6a03b3466fc0464afa070e3d3
+- kor-travel-ui-1.2.0.tgz SHA-256 20e6b92d27b3f5fd0a510c8dce00977448ebc32a377aacfb20b3b96010809560
+- kor-travel-toast-1.2.0.tgz SHA-256 c1779662eb85cec638d8ac253cf48facae49e6285a43b40fc70eef47813ba683
+
+## 이전 적용 기록
+
+# Common 1.2.0 전환
+
 - 프런트 제작 커밋 786849af9df78b69ff38a9521f3c4a03e09f177d
 - 카탈로그 98714cddd81fe9d1c3907a0f0a581ffee037ae31, CI 정책 98714cddd81fe9d1c3907a0f0a581ffee037ae31
 - Python 1.2.0 제작 커밋 786849af9df78b69ff38a9521f3c4a03e09f177d, 패키지 트리 827889dfed7d19de6d2e53e9cdac8b772593bae7
