@@ -1,3 +1,15 @@
+# Common 1.1.0 프런트 전환 · Python 유지
+
+- 프런트 제작 커밋 ee7883a00cf462b2b360abd65a9976438e1649af
+- 카탈로그 991f06aa46ded98557c09ae965099383b2bc5ffc, CI 정책 991f06aa46ded98557c09ae965099383b2bc5ffc
+- Python 1.0.0 제작 커밋 c0001652f24c51ab06c81183c116f28db0c7470e, 패키지 트리 83ea8d94de3bff80e6da7b059a90099f8adbec15
+- 제작본 상태 CANDIDATE_NOT_RELEASED
+- kor-travel-tokens-1.1.0.tgz SHA-256 33b629d014992b877951081a552e8c7e517c5d981f45cc2acecec8c527646eac
+- kor-travel-ui-1.1.0.tgz SHA-256 c2cb8694a0d8fa8ca86b94fabe2741658e8f190a581ddcf88624202d874af657
+- kor-travel-toast-1.1.0.tgz SHA-256 4ecaa6182d9f0dc862e05d79696512fa27771f8a45ab46df7b73ed0d2b48a2e8
+
+## 이전 적용 기록
+
 # Common 1.0.0 운영 콘솔
 
 ## 현재 후보와 종료 처리
