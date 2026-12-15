@@ -17,6 +17,15 @@ feature 대신 weather location과 provider run을 중심으로 구성한다.
 
 ## UX contract
 
+- 운영 기준, 최근 실행, 위치 관리, API 시험과 공급자 설정은 공용 섹션 카드를 쓴다.
+  제목·설명과 동작의 배치는 카드 너비를 따르고 색상은 Weather 토큰을 사용한다.
+- 지도에서 개별 지점과 행정구역 대표 카드의 배치, 기온·특보 표시는 Weather가 맡는다.
+  묶음은 MapLibre가 집계한 지점 수를 공용 버튼에 표시한다. 키보드로 확대한 경우
+  열었던 버튼에 초점이 남아 있을 때만 지도 캔버스로 옮긴다.
+- 배경 타일 하나가 실패해도 목록 보기 안내를 표시한다. 요청 취소는 제외한다.
+  현재 범위의 타일이 확인되고 실패한 타일이 그 범위에 없으면 안내를 지운다.
+  타일을 특정할 수 없는 오류는 정상 타일 수신만으로 해제하지 않는다.
+
 - 좌측 rail은 데스크톱에서 고정되고 62rem 이하에서는 map admin과 같이 가로
   navigation으로 바뀐다. 320px 폭에서도 버튼·입력은 44px touch target을 유지한다.
 - `/weather`는 VWorld 지도/목록 탭과 동일 stage 내부의 선택 상세 overlay를 제공한다.
@@ -59,7 +68,8 @@ feature 대신 weather location과 provider run을 중심으로 구성한다.
 `DAGSTER_UI_INTERNAL_URL`, `WEATHER_ADMIN_TOKEN`, `WEATHER_UI_USER`,
 `WEATHER_UI_PASSWORD`, `WEATHER_UI_SESSION_SECRET`를 설정한다. 필요하면
 `WEATHER_UI_PASSWORD_HASH`에 `pbkdf2_sha256$iterations$salt$hash` 형식의
-kor-travel-geo 호환 해시를 설정하며, 이 값이 평문 비밀번호보다 우선한다. hash가
+호환 해시를 설정한다. 서버에서 공용 검증기로 패딩 없는 Base64URL과 10만~200만 회의
+반복 횟수를 확인한다. 해시가 있으면 검증 실패 시에도 평문으로 재시도하지 않는다. 해시가
 설정된 경우에도 Web UI는 Basic fallback을 사용하지 않으며, 평문 값은 로그인
 검증과 Dagster gateway 등 별도 호환 경계에서만 사용한다.
 Compose에서는
@@ -123,6 +133,13 @@ Provider API key override는 `/settings/providers`에서 관리한다. API와 Da
 큰 fact JOIN이 특보 ranking 앞에 배치되는 계획을 피하며 원본 payload는 보존한다.
 
 ## 운영 콘솔의 호출과 로그 조회
+
+실패 알림은 기본 50개씩 표시하며 상태·취소 포함 여부·쪽 크기를 바꾸면 첫 쪽으로 돌아간다.
+공용 훅은 화면 상태만 관리한다. 조회 커서, 동작 권한과 실시간 구독은 Weather가 연결한다.
+
+실시간 허용 목록, Dagster와 Prometheus의 출처 설정은 공용 검증기를 사용한다.
+명시적인 HTTP와 HTTPS를 허용하고 기본 포트를 생략한 뒤 비교한다. 잘못된 실시간·Dagster
+출처는 설정 오류로 처리하고 선택 항목인 Prometheus 주소 오류는 해당 지표만 비활성화한다.
 
 `/admin/ops/calls`는 최근 24시간의 대상별 호출을 최대 200개로 집계한다.
 `calls` 권한으로 집계와 의존성을 보고, `logs`도 있으면 개별 호출과 수신 요청 표본을 조회한다.
