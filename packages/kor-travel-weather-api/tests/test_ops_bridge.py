@@ -31,6 +31,8 @@ def test_named_operations_match_installed_dagster() -> None:
         document = parse(query)
         assert document.definitions[0].name.value == name
         assert validate(schema, document) == []
+    # 실패 진단과 단계 이벤트는 같은 쿼리를 사용하므로 모든 MessageEvent의 출처가 필요하다.
+    assert "... on MessageEvent { runId " in " ".join(OPERATIONS["KtOpsRunEvents"].split())
 
 
 @pytest.mark.asyncio
@@ -201,7 +203,10 @@ async def test_bridge_leader_records_only_weather_and_retries_telegram(
                 stats = await bridge.poll_once()
                 assert stats and stats.finished == 1 and stats.step_events == 1
                 assert await follower.poll_once() is None
-                assert await bridge.poll_once() is not None
+                # 후속 조회에서도 ID가 누락된 실패 이벤트 때문에 앞선 정상 행을 확정하면 안 된다.
+                success_events[-1] = {"__typename": "RunFailureEvent"}
+                deferred = await bridge.poll_once()
+                assert deferred and deferred.finished == 0 and deferred.step_events == 0
                 async with engine.connect() as conn:
                     assert not await conn.scalar(
                         text("""
@@ -345,7 +350,9 @@ async def test_bridge_keeps_weather_store_and_isolates_telegram(
     assert delivery.client.is_closed and bridge.graphql.client.is_closed
 
 
-@pytest.mark.parametrize("mismatch", ["missing", "repository", "id", "event", "no_event_id"])
+@pytest.mark.parametrize(
+    "mismatch", ["missing", "repository", "id", "event", "no_event_id", "null_row", "no_rows"],
+)
 async def test_weather_scope_defers_unverified_page_and_discards_cached_detail(mismatch):
     origin = {"repositoryLocationName": LOCATION, "repositoryName": REPOSITORY}
     node = {
@@ -389,8 +396,12 @@ async def test_weather_scope_defers_unverified_page_and_discards_cached_detail(m
             results[0] = {**node, "runId": "other"}
         elif mismatch == "event":
             rows.append({**event, "runId": "other"})
-        else:
+        elif mismatch == "no_event_id":
             rows.append({"__typename": "RunFailureEvent"})
+        elif mismatch == "null_row":
+            rows.append(None)
+        else:
+            rows = None
         with pytest.raises(DeferBridgeRun):
             await graphql.execute("KtOpsRunEvents", {"runId": "local"})
         assert await graphql.prepare_finished(run, "final") is None

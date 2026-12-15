@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
-from kortravelcommon.dagster_run_scope import matches_run
+from kortravelcommon.dagster_run_scope import matches_run, matches_run_events
 from kortravelcommon.http import bounded_request
 from kortravelcommon.ops.dagster_bridge import OPERATIONS as COMMON_OPERATIONS
 from kortravelcommon.ops.dagster_bridge import BridgeRun, DagsterUnavailable, DeferBridgeRun
@@ -152,14 +152,13 @@ class WeatherDagsterGraphQL:
             self._details.pop(run_id, None)
             raise DeferBridgeRun
         events = data.get("logsForRun")
-        rows = events.get("events") if isinstance(events, dict) else None
         if isinstance(events, dict) and events.get("__typename") == "RunNotFoundError":
             self._details.pop(run_id, None)
             raise DeferBridgeRun
-        if not isinstance(rows, list) or events.get("__typename") != "EventConnection":
+        if not isinstance(events, dict) or events.get("__typename") != "EventConnection":
             raise DagsterUnavailable("EVENTS_UNAVAILABLE")
         # 한 행이라도 출처가 다르면 앞선 쪽까지 보류한다. 일부만 걸러 커서를 넘기지 않는다.
-        if any(not isinstance(row, dict) or row.get("runId") != run_id for row in rows):
+        if not matches_run_events(events.get("events"), run_id):
             self._details.pop(run_id, None)
             raise DeferBridgeRun
         previous = self._details.get(run_id)
@@ -172,7 +171,7 @@ class WeatherDagsterGraphQL:
             step_failure=previous.step_failure if previous else None,
             run_failure=previous.run_failure if previous else None,
         )
-        for event in rows:
+        for event in events["events"]:
             match event.get("__typename"):
                 case "ExecutionStepFailureEvent":
                     detail.step_failure = event
