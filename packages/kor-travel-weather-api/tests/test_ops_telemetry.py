@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Regression coverage for the Operations Console boundaries installed by the Weather API."""
 
 from __future__ import annotations
@@ -300,3 +301,56 @@ def test_log_storage_masks_punctuation_but_preserves_valid_context_ids():
     nested = output["detail"]["nested"][0]
     assert nested["alias"] == "{[REDACTED]}"
     assert nested["request_id"] == rid.replace("1234-", "[REDACTED]-", 1)
+
+
+@pytest.mark.parametrize("bridge", [False, True])
+async def test_weather_retention_order_budget_and_done_only(monkeypatch, bridge):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from kortravelcommon.ops import events, purge
+
+    from kortravelweather import ops_telemetry
+
+    engine = MagicMock()
+    engine.dispose = AsyncMock()
+    calls = []
+    budgets = []
+
+    async def table(db, name, field, keep, *, budget_seconds):
+        assert db is engine and not name.endswith("ops_action")
+        calls.append(name.split(".")[-1])
+        budgets.append(budget_seconds)
+        return 2
+
+    async def ledger(db, schema, *, budget_seconds):
+        assert db is engine and schema == LEDGER.schema
+        calls.append("ops_event")
+        budgets.append(budget_seconds)
+        return 12, 3
+
+    async def done(sql):
+        statement = str(sql)
+        assert statement.count("state='done'") == 2
+        assert "400 days" in statement and "LIMIT 5000" in statement
+        calls.append("ops_action")
+        return MagicMock(rowcount=5000 if calls.count("ops_action") == 1 else 4)
+
+    conn = engine.begin.return_value.__aenter__.return_value
+    conn.execute = done
+    monkeypatch.setattr(ops_telemetry, "telemetry_engine", lambda _: engine)
+    monkeypatch.setattr(purge, "purge_older_than", table)
+    monkeypatch.setattr(events, "purge_ledger", ledger)
+    result = await ops_telemetry.purge_operational_telemetry(
+        "fixture", budget_seconds=30, include_bridge=bridge,
+    )
+    expected = ["ops_log", "ops_request_log", "ops_call_log"]
+    if bridge:
+        expected += ["ops_run_summary", "ops_failure_occurrence",
+                     "ops_alert_delivery", "ops_failure_signature"]
+    assert calls == [*expected, "ops_event", "ops_action", "ops_action"]
+    assert result == {**dict.fromkeys(expected, 2), "ops_event": 3, "ops_action": 5004}
+    assert 30 >= budgets[0] >= budgets[-1] > 0 and budgets == sorted(budgets, reverse=True)
+    engine.dispose.assert_awaited_once()
+    calls.clear()
+    assert await ops_telemetry.purge_operational_telemetry("fixture", budget_seconds=0) == {}
+    assert calls == [] and engine.dispose.await_count == 2

@@ -7,6 +7,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -44,6 +45,44 @@ def image(role="api"):
         },
     }
     return value, hashes
+
+
+class SharedBuildInputsTests(unittest.TestCase):
+    def test_isolated_build_script_requires_exact_module(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts = Path(tmp)
+            for name in ("build-images.py", "weather-build-contract.py"):
+                (scripts / name).write_bytes((ROOT / "scripts" / name).read_bytes())
+            shared = scripts / "_common"
+            shared.mkdir()
+            module = shared / "build_inputs.py"
+            approved = ROOT / "scripts/_common/build_inputs.py"
+
+            def invoke():
+                return subprocess.run(
+                    [sys.executable, "-IBS", "build-images.py", "--help"],
+                    cwd=scripts,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+
+            self.assertIn("승인본", invoke().stderr)
+            module.write_text("raise AssertionError()")
+            self.assertIn("승인본", invoke().stderr)
+            module.unlink()
+            module.symlink_to(approved)
+            self.assertIn("승인본", invoke().stderr)
+            module.unlink()
+            module.write_bytes(approved.read_bytes())
+            self.assertEqual(invoke().returncode, 0)
+
+    def test_shared_input_error_uses_weather_contract(self):
+        with self.assertRaises(contract.ContractError):
+            build.copy_inputs(ROOT, "../Dockerfile", {})
+        with patch.object(build._inputs, "materialize") as materialize:
+            build.materialize(ROOT, REV, ROOT)
+            materialize.assert_called_once_with(ROOT, REV, ROOT, run=build.run)
 
 
 class GitSourceTests(unittest.TestCase):

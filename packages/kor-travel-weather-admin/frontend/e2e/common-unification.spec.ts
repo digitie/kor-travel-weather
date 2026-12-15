@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, test, type Page } from "@playwright/test";
 
 async function login(page: Page, destination: string) {
@@ -9,6 +10,37 @@ async function login(page: Page, destination: string) {
   await page.getByRole("button", { name: "로그인", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`${destination}$`));
 }
+
+test("공용 로그인은 서버 원문을 숨기고 재시도 성공 시 로그인 방문 기록을 교체한다", async ({ page, baseURL }) => {
+  test.skip(!baseURL || !["localhost", "127.0.0.1", "[::1]"].includes(new URL(baseURL).hostname));
+  let attempts = 0;
+  await page.route("**/api/auth/login", async (route) => {
+    const request = route.request();
+    expect(request.method()).toBe("POST");
+    expect(request.postDataJSON()).toEqual({ username: "admin", password: "local-fixture", next: "/weather" });
+    attempts += 1;
+    if (attempts === 1) {
+      await route.fulfill({ status: 503, json: { detail: "서버 내부 원문" } });
+    } else {
+      await route.fulfill({ json: { next: "/weather" } });
+    }
+  });
+  await page.route((url) => url.pathname === "/weather", (route) => route.fulfill({ contentType: "text/html", body: "<main>관측</main>" }));
+  await page.goto("/login?next=/weather");
+  const password = page.locator('input[name="password"]');
+  await expect(password).toBeEnabled();
+  const entries = await page.evaluate(() => history.length);
+  await password.fill("local-fixture");
+  await password.press("Enter");
+  await expect(page.getByTestId("weather-common-login").getByRole("alert")).toHaveText("로그인 서비스를 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.");
+  await expect(page.getByText("서버 내부 원문")).toHaveCount(0);
+  await expect(password).toHaveValue("");
+  await password.fill("local-fixture");
+  await password.press("Enter");
+  await expect(page).toHaveURL("/weather");
+  expect(attempts).toBe(2);
+  expect(await page.evaluate(() => history.length)).toBe(entries);
+});
 
 const location = {
   location_id: "seoul",

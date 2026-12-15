@@ -8,7 +8,21 @@
     "echarts": "6.1.0",
     "motion": "14.13.0"
   },
-  "files": [
+  "shared_line_chart": {
+    "entry": "@kor-travel/ui/echarts-line-chart",
+    "runtime": "@kor-travel/ui/chart-runtime",
+    "source": "kor-travel-common/packages/ui/src/echarts-line-chart.tsx",
+    "origin": "kor-travel-weather@91da927d499a2172d619dcd2b483c7aa16b516fa packages/kor-travel-weather-admin/frontend/components/evilcharts",
+    "license": "GPL-3.0-or-later AND MIT",
+    "notice": "evilcharts-LICENSE",
+    "artifacts": "../common-artifacts.json",
+    "consumers": [
+      "components/weather-temperature-chart.tsx"
+    ]
+  },
+  "files": [],
+  "history_note": "아래 경로와 설치본 해시는 공용 패키지로 이관하기 전의 도입 기록이다. 현재 구현과 패키지 지문은 shared_line_chart의 원천과 배포 원장을 따른다.",
+  "historical_files": [
     {
       "path": "components/evilcharts/ui/echarts-chart.tsx",
       "upstream_path": "src/registry/ui/echarts-chart.tsx",
@@ -85,7 +99,7 @@
       ]
     }
   ],
-  "shared_quality_fix": {
+  "historical_shared_quality_fix": {
     "repository": "digitie/kor-travel-transport",
     "commit": "f4cc5aad07ce2650fc74366622d5081d16f02667",
     "weather_eslint_children_directives_retained": true

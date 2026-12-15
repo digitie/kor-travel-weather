@@ -1,7 +1,7 @@
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
-import { LegendOverlay } from "./echarts-legend";
+import { LegendOverlay } from "@kor-travel/ui/chart-runtime";
 
 const props = { seriesKeys: ["current", "forecast"], config: { current: { label: "현재", color: "blue" }, forecast: { label: "예보", color: "red" } },
   variant: "square" as const, align: "left" as const, verticalAlign: "bottom" as const,

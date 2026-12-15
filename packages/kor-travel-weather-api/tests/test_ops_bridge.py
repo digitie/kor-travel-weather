@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """명명 GraphQL, PostgreSQL fencing과 offline 경보 전달을 검증한다."""
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ import httpx
 import pytest
 from dagster_graphql.schema import create_schema
 from graphql import parse, validate
-from kortravelcommon.ops.dagster_bridge import BridgeRun, DagsterBridge
+from kortravelcommon.ops.dagster_bridge import BridgeRun, DagsterBridge, DeferBridgeRun
 from kortravelweather_api import ops_bridge
 from kortravelweather_api.ops_bridge import TelegramDelivery
 from kortravelweather_api.ops_dagster import LOCATION, OPERATIONS, REPOSITORY, WeatherDagsterGraphQL
@@ -30,6 +31,8 @@ def test_named_operations_match_installed_dagster() -> None:
         document = parse(query)
         assert document.definitions[0].name.value == name
         assert validate(schema, document) == []
+    # 실패 진단과 단계 이벤트는 같은 쿼리를 사용하므로 모든 MessageEvent의 출처가 필요하다.
+    assert "... on MessageEvent { runId " in " ".join(OPERATIONS["KtOpsRunEvents"].split())
 
 
 @pytest.mark.asyncio
@@ -68,9 +71,11 @@ async def test_bridge_leader_records_only_weather_and_retries_telegram(
         "repositoryOrigin": {**origin, "repositoryName": "another-repository"},
     }
     offered = [foreign, failure]
+    success_events = []
     errors = [
         {
             "__typename": "ExecutionStepFailureEvent",
+            "runId": failure_id,
             "eventType": "STEP_FAILURE",
             "stepKey": "collect[3]",
             "timestamp": str(int((now - 1) * 1000)),
@@ -84,6 +89,11 @@ async def test_bridge_leader_records_only_weather_and_retries_telegram(
         operation = data["operationName"]
         assert data["query"] == OPERATIONS[operation]
         variables = data["variables"]
+        if operation == "KtOpsBridgeRunScope":
+            node = failure if variables["runId"] == failure_id else success
+            return httpx.Response(200, json={"data": {
+                "pipelineRunOrError": {**node, "__typename": "Run"},
+            }})
         assert variables["filter"]["tags"] == [
             {"key": ".dagster/repository", "value": f"{REPOSITORY}@{LOCATION}"}
         ]
@@ -111,7 +121,7 @@ async def test_bridge_leader_records_only_weather_and_retries_telegram(
                         "__typename": "EventConnection",
                         "cursor": "offline-cursor",
                         "hasMore": False,
-                        "events": errors if run_id == failure_id else [],
+                        "events": errors if run_id == failure_id else success_events,
                     },
                 }
             },
@@ -144,13 +154,15 @@ async def test_bridge_leader_records_only_weather_and_retries_telegram(
             graphql = WeatherDagsterGraphQL(client, "http://fixture.test/graphql")
             with pytest.raises(ValueError, match="operation"):
                 await graphql.execute("arbitrary", {})
-            recorder = RunRecorder(graphql, telegram_enabled=True)
+            recorder = RunRecorder(telegram_enabled=True)
             bridge = DagsterBridge(
                 engine=engine,
                 leader_engine=leader_engine,
                 cfg=LEDGER,
                 graphql=graphql,
                 code_locations=(LOCATION,),
+                repositories={LOCATION: REPOSITORY},
+                prepare_finished=graphql.prepare_finished,
                 on_run_finished=recorder,
             )
             follower = DagsterBridge(
@@ -159,6 +171,8 @@ async def test_bridge_leader_records_only_weather_and_retries_telegram(
                 cfg=LEDGER,
                 graphql=graphql,
                 code_locations=(LOCATION,),
+                repositories={LOCATION: REPOSITORY},
+                prepare_finished=graphql.prepare_finished,
                 on_run_finished=recorder,
             )
             try:
@@ -184,12 +198,28 @@ async def test_bridge_leader_records_only_weather_and_retries_telegram(
                         text("SELECT count(*) FROM ops_console.ops_alert_delivery")
                     )
                 bridge.on_run_finished = recorder
-                offered.remove(success)
+                # 성공 실행의 응답에 타 실행이 섞이면 정상 실패 실행만 기록한다.
+                success_events.extend([{**errors[0], "runId": success_id}, errors[0]])
                 stats = await bridge.poll_once()
                 assert stats and stats.finished == 1 and stats.step_events == 1
                 assert await follower.poll_once() is None
-                assert await bridge.poll_once() is not None
+                # 후속 조회에서도 ID가 누락된 실패 이벤트 때문에 앞선 정상 행을 확정하면 안 된다.
+                success_events[-1] = {"__typename": "RunFailureEvent"}
+                deferred = await bridge.poll_once()
+                assert deferred and deferred.finished == 0 and deferred.step_events == 0
                 async with engine.connect() as conn:
+                    assert not await conn.scalar(
+                        text("""
+                            SELECT EXISTS (
+                                SELECT 1 FROM ops_console.ops_bridge_run WHERE run_id = :id
+                                UNION ALL
+                                SELECT 1 FROM ops_console.ops_run_summary WHERE run_id = :id
+                                UNION ALL
+                                SELECT 1 FROM ops_console.ops_event WHERE data->>'run_id' = :id
+                            )
+                        """),
+                        {"id": success_id},
+                    )
                     summary = (
                         await conn.execute(
                             text("""
@@ -250,8 +280,10 @@ async def test_bridge_leader_records_only_weather_and_retries_telegram(
                     )
                 await delivery.send_due(engine, epoch=stats.epoch)
 
+                success_events.clear()
                 offered[:] = [success, failure]
-                assert await bridge.poll_once() is not None
+                retried = await bridge.poll_once()
+                assert retried and retried.finished == 1
                 async with engine.connect() as conn:
                     assert (
                         await conn.execute(
@@ -310,8 +342,90 @@ async def test_bridge_keeps_weather_store_and_isolates_telegram(
         await asyncio.wait_for(started.wait(), timeout=3)
         bridge, delivery = observed[0]
         assert isinstance(bridge.on_run_finished, RunRecorder)
+        assert bridge.prepare_finished == bridge.graphql.prepare_finished
         assert bridge.failure_app_prefixes is None
         assert delivery is not None and delivery.client is not bridge.graphql.client
         assert not any(delivery.client.event_hooks.values())
         assert not delivery.client.follow_redirects and not delivery.client.trust_env
     assert delivery.client.is_closed and bridge.graphql.client.is_closed
+
+
+@pytest.mark.parametrize(
+    "mismatch", ["missing", "repository", "id", "event", "no_event_id", "null_row", "no_rows"],
+)
+async def test_weather_scope_defers_unverified_page_and_discards_cached_detail(mismatch):
+    origin = {"repositoryLocationName": LOCATION, "repositoryName": REPOSITORY}
+    node = {
+        "__typename": "Run", "jobName": "weather", "runId": "local",
+        "repositoryOrigin": origin, "status": "FAILURE",
+    }
+    run = BridgeRun("local", LOCATION, "weather", "FAILURE", None, None, None)
+    event = {"__typename": "RunFailureEvent", "runId": "local"}
+    results = [node]
+    rows = [event]
+    operations = []
+
+    def response(request):
+        body = json.loads(request.content)
+        operation = body["operationName"]
+        operations.append(operation)
+        if operation == "KtOpsBridgeRunScope":
+            assert body["variables"] == {"runId": "local"}
+            data = {"pipelineRunOrError": {**node, "repositoryOrigin": None}}
+        else:
+            assert operation == "KtOpsRunEvents"
+            data = {
+                "runsOrError": {"__typename": "Runs", "results": results},
+                "logsForRun": {
+                    "__typename": "EventConnection", "events": rows,
+                    "cursor": "final", "hasMore": False,
+                },
+            }
+        return httpx.Response(200, json={"data": data})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:
+        graphql = WeatherDagsterGraphQL(client, "http://fixture.test/graphql")
+        await graphql.execute("KtOpsRunEvents", {"runId": "local"})
+        payload = await graphql.prepare_finished(run, "final")
+        assert payload and payload["detail"].run_failure == event
+        if mismatch == "missing":
+            results.clear()
+        elif mismatch == "repository":
+            results[0] = {**node, "repositoryOrigin": {**origin, "repositoryName": "other"}}
+        elif mismatch == "id":
+            results[0] = {**node, "runId": "other"}
+        elif mismatch == "event":
+            rows.append({**event, "runId": "other"})
+        elif mismatch == "no_event_id":
+            rows.append({"__typename": "RunFailureEvent"})
+        elif mismatch == "null_row":
+            rows.append(None)
+        else:
+            rows = None
+        with pytest.raises(DeferBridgeRun):
+            await graphql.execute("KtOpsRunEvents", {"runId": "local"})
+        assert await graphql.prepare_finished(run, "final") is None
+        assert await graphql.execute("KtOpsBridgeRunScope", {"runId": "local"}) == {
+            "pipelineRunOrError": None,
+        }
+        assert operations == ["KtOpsRunEvents", "KtOpsRunEvents", "KtOpsBridgeRunScope"]
+
+
+@pytest.mark.parametrize("job,cursor", [("different", "final"), ("weather", "stale")])
+async def test_weather_scope_requires_matching_job_and_final_cursor(job, cursor):
+    node = {
+        "jobName": "weather", "runId": "local", "status": "SUCCESS",
+        "repositoryOrigin": {"repositoryLocationName": LOCATION, "repositoryName": REPOSITORY},
+    }
+    data = {
+        "runsOrError": {"__typename": "Runs", "results": [node]},
+        "logsForRun": {
+            "__typename": "EventConnection", "events": [], "hasMore": False, "cursor": "final",
+        },
+    }
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json={"data": data}))
+    async with httpx.AsyncClient(transport=transport) as client:
+        graphql = WeatherDagsterGraphQL(client, "http://fixture.test/graphql")
+        await graphql.execute("KtOpsRunEvents", {"runId": "local"})
+        run = BridgeRun("local", LOCATION, job, "SUCCESS", None, None, None)
+        assert await graphql.prepare_finished(run, cursor) is None

@@ -1,11 +1,26 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { readFileSync } from "node:fs";
 
 import ts from "typescript";
-import * as jsxRuntime from "react/jsx-runtime";
+import { createElement, useEffect } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { abbreviateWeatherRegionName, weatherRepresentatives, weatherSelectionLoading } from "../lib/weather-regions";
+import { weatherRepresentatives, weatherSelectionLoading } from "../lib/weather-regions";
 import { boundaryForSelection } from "../lib/weather-boundary";
+import { WeatherMarkerLabel, VWorldWeatherClusters } from "./vworld-map-view";
+
+// 지도 엔진 대신 메모리 지도를 연결하고 실제 마커 렌더·클릭 경로를 확인한다.
+const mapFixture = vi.hoisted(() => ({ useMap: vi.fn() }));
+vi.mock("react", async (original) => ({ ...await original<typeof import("react")>(), useEffect: vi.fn() }));
+vi.mock("vworld-map-web", () => ({ useMap: mapFixture.useMap }));
+vi.mock("maplibre-gl", () => ({
+  setWorkerUrl: vi.fn(),
+  Marker: class {
+    setLngLat() { return this; }
+    addTo() { return this; }
+    remove() {}
+  },
+}));
 
 
 // 실제 effect callback을 실행한다. DOM/지도 대신 React의 cleanup→새 effect 순서만 명시한다.
@@ -23,7 +38,27 @@ describe("지역 대표 카드의 화면 충돌", () => {
   if (!node) throw new Error("대표 카드 배치 함수가 필요합니다.");
   type Rect = { left: number; top: number; width: number; height: number };
   const layout = new Function(`${ts.transpileModule(node.getText(tree).replace("export ", ""), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText}; return layoutWeatherRegionCards;`)() as
-    (cards: Rect[], width: number, height: number, reserved: Rect[]) => { x: number; y: number; placed: boolean }[];
+    (cards: Rect[], width: number, height: number, reserved: Rect[], points?: boolean) => { x: number; y: number; placed: boolean }[];
+  it("묶음보다 낮은 단독 카드는 좌우 공간이 없어도 위아래로 비킨다", () => {
+    const point = { left: 91, top: 80.5, width: 98, height: 43 };
+    const cluster = { left: 62, top: 80, width: 44, height: 44 };
+    const [offset] = layout([point], 200, 220, [cluster], true);
+    expect(offset.placed).toBe(true);
+    expect(Math.abs(offset.y)).toBeGreaterThanOrEqual(44);
+    expect(layout([point], 200, 220, [], true)[0]).toEqual({ x: 0, y: 0, placed: true });
+  });
+  it("개별 지점은 겹칠 때만 옮기고 주변에 자리가 없어도 숨기지 않는다", () => {
+    const card = { left: 100, top: 90, width: 98, height: 44 };
+    const fixed = { x: 0, y: 0, placed: true };
+    const cards = [card, { ...card, left: 115 }, { ...card, left: -110 }];
+    const [first, nearby, outside] = layout(cards, 375, 400, [], true);
+    expect(first).toEqual(fixed);
+    expect(nearby.placed).toBe(true);
+    expect(Math.abs(nearby.y)).toBeGreaterThanOrEqual(card.height);
+    expect(outside).toEqual(fixed);
+    const tight = { ...card, left: 0, top: 0 };
+    expect(layout([tight, tight], card.width, card.height, [], true)).toEqual([fixed, fixed]);
+  });
   it.each([[1120, 832], [351, 787]])("%sx%s에서도 상세/통계를 피하고 공간이 없으면 배치하지 않는다", (width, height) => {
     const cards = Array.from({ length: 29 }, () => ({ left: 200, top: 240, width: 132, height: 48 }));
     const obstacle = width > 400 ? { left: width - 360, top: 8, width: 350, height: height - 16 }
@@ -165,21 +200,76 @@ it("카탈로그가 같은 지점의 좌표를 바꾸면 이전 행정 도형을
 });
 
 describe("지도 마커의 날씨 표시", () => {
-  const source = readFileSync(new URL("./vworld-map-view.tsx", import.meta.url), "utf8");
-  const ast = ts.createSourceFile("map.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  const node = ast.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === "WeatherMarkerLabel");
-  if (!node) throw new Error("지도 마커 표시 컴포넌트가 필요합니다.");
-  const code = ts.transpileModule(node.getText(ast), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
-  const label = new Function("require", "weatherConditionIcon", "weatherConditionLabel", "abbreviateWeatherRegionName", `const exports = {}; ${code}; return exports.WeatherMarkerLabel;`)(
-    () => jsxRuntime, () => "?", () => "정보 없음", abbreviateWeatherRegionName,
-  ) as (props: { temperature: number | null; condition: string; alertCount: number; regionLabel: string }) => React.ReactElement;
   it.each([null, 21.7])("온도%s의 결측/반올림·대표 지역명·미확인 상태·특보 수를 보존한다", temperature => {
-    const html = renderToStaticMarkup(label({ temperature, condition: "unknown", alertCount: 2, regionLabel: "서울특별시 중구" }));
+    const html = renderToStaticMarkup(createElement(WeatherMarkerLabel, { temperature, condition: "unknown", alertCount: 2, regionLabel: "서울특별시 중구" }));
+    expect(html).toContain("width:33px;height:33px;font-size:19.5px");
     expect(html).toContain(temperature === null ? "—" : "22°");
     expect(html).toContain("서울특별시 중구"); expect(html).toContain(">서울 중구</small>");
     expect(html).toContain("정보 없음"); expect(html).toContain("특보 2건");
   });
 });
+describe("날씨 지점 묶음", () => {
+  it.each([
+    [2, "2곳", "13px", 11, 12, 14],
+    // 비동기 펼침 조회가 끝날 때 카메라가 이미 줌 12이면 15까지 확대한다.
+    [79, "79곳", "13px", 12, 13, 15],
+    [9999, "9999곳", "12px", 12, 16, 16],
+    [12345, "1.2만곳", "11px", 12, 19, 17],
+  ] as const)("지점 %i곳의 원본 수와 펼침 줌을 보존한다", async (count, text, size, current, expansion, zoom) => {
+    const center = [127, 37];
+    const canvas = { focus: vi.fn() };
+    const source = { getClusterExpansionZoom: vi.fn().mockResolvedValue(expansion) };
+    const map = {
+      isStyleLoaded: () => true, getLayer: () => true, getZoom: () => current, getCanvas: () => canvas,
+      on: vi.fn(), off: vi.fn(), removeLayer: vi.fn(), removeSource: vi.fn(),
+      getSource: () => map.addSource.mock.calls.length ? source : undefined,
+      addSource: vi.fn(), easeTo: vi.fn(),
+      querySourceFeatures: () => [{
+        geometry: { type: "Point", coordinates: center },
+        properties: { cluster_id: 7, point_count: count, point_count_abbreviated: "잘못된 축약" },
+      }],
+    };
+    mapFixture.useMap.mockReturnValue(map);
+    const click = vi.fn();
+    const button = {
+      dataset: {}, style: {}, setAttribute: vi.fn(),
+      addEventListener: (_type: string, listener: () => void) => click.mockImplementation(listener),
+    };
+    const frame = vi.fn();
+    const doc = { createElement: () => button, activeElement: button as object };
+    vi.stubGlobal("document", doc);
+    vi.stubGlobal("requestAnimationFrame", (refresh: () => void) => { frame.mockImplementation(refresh); return 1; });
+    const effects = vi.mocked(useEffect);
+    effects.mockClear();
+    renderToStaticMarkup(createElement(VWorldWeatherClusters, { markers: [] }));
+    const cleanups = effects.mock.calls.map(([run]) => run());
+    try {
+      frame();
+      expect(map.addSource).toHaveBeenCalledWith("kor-weather-marker-clusters", expect.objectContaining({
+        cluster: true, clusterRadius: 44, clusterMaxZoom: 11,
+      }));
+      expect(button).toMatchObject({
+        textContent: text, style: { width: "44px", height: "44px", fontSize: size },
+      });
+      expect(button.setAttribute).toHaveBeenCalledWith("aria-label", `날씨 지점 ${count}곳 묶음 — 눌러 확대`);
+      click({ stopPropagation: vi.fn() });
+      await Promise.resolve();
+      expect(source.getClusterExpansionZoom).toHaveBeenCalledWith(7);
+      expect(canvas.focus).toHaveBeenCalledWith({ preventScroll: true });
+      expect(canvas.focus).toHaveBeenCalledBefore(map.easeTo);
+      expect(map.easeTo).toHaveBeenCalledWith(expect.objectContaining({ center, zoom }));
+      click({ stopPropagation: vi.fn() });
+      doc.activeElement = {};
+      await Promise.resolve();
+      expect(map.easeTo).toHaveBeenCalledTimes(2);
+      expect(canvas.focus).toHaveBeenCalledTimes(1);
+    } finally {
+      for (const cleanup of cleanups) cleanup?.();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 describe("마커 모델 참조 보존", () => {
   function renderer() {
     if (!markerMemo) throw new Error("marker 모델의 useMemo가 필요합니다.");

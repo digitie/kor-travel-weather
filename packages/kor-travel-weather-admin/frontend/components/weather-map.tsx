@@ -14,9 +14,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   MapDetailOverlay,
   MapFilterBar,
-  MapFilterField,
   MapFilterPanel,
   MapKindFilter,
+  MapSearchFields,
   MapStage,
   MapTabs,
   MapTabPanel,
@@ -65,7 +65,6 @@ import {
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DetailList } from "@/components/detail-list";
 import { EmptyState } from "@/components/empty-state";
@@ -91,6 +90,7 @@ function layoutWeatherRegionCards(
   width: number,
   height: number,
   reserved: RegionCardRect[] = [],
+  points = false,
 ) {
   const gap = 8;
   const occupied = [...reserved];
@@ -101,7 +101,19 @@ function layoutWeatherRegionCards(
     a.top + a.height + gap > b.top;
   return cards.map((card) => {
     const candidates: RegionCardRect[] = [];
-    if (card.width <= width - gap * 2 && card.height <= height - gap * 2) {
+    if (points) {
+      // 개별 지점은 원점을 우선하고 가까운 자리만 찾는다. 화면 밖 지점을 끌어오지 않는다.
+      if (card.left + card.width < 0 || card.left > width || card.top + card.height < 0 || card.top > height)
+        return { x: 0, y: 0, placed: true };
+      candidates.push(card);
+      for (const [dx, dy] of [[0, -1], [0, 1], [-1, 0], [1, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+        const left = card.left + dx * (card.width + gap);
+        // 묶음이 카드보다 높거나 중심이 반 픽셀 어긋나도 위아래 간격을 확보한다.
+        const top = card.top + dy * (card.height + 2 * gap);
+        if (left >= gap && left + card.width <= width - gap && top >= gap && top + card.height <= height - gap)
+          candidates.push({ ...card, left, top });
+      }
+    } else if (card.width <= width - gap * 2 && card.height <= height - gap * 2) {
       candidates.push({
         ...card,
         left: Math.max(gap, Math.min(width - card.width - gap, card.left)),
@@ -126,7 +138,7 @@ function layoutWeatherRegionCards(
     }
     const placed = candidates.find(
       (candidate) => !occupied.some((other) => overlaps(candidate, other)),
-    );
+    ) ?? (points ? card : undefined);
     if (placed) occupied.push(placed);
     return {
       x: placed ? placed.left - card.left : 0,
@@ -814,7 +826,6 @@ function useWeatherMapModel({
       !mapReady ||
       !instance ||
       mode !== "map" ||
-      !regionLevel ||
       !markers.length
     )
       return;
@@ -826,7 +837,7 @@ function useWeatherMapModel({
       if (!bounds.width || !bounds.height) return;
       // portal 자식이 사라진 뒤 MapLibre host가 정리되기 전의 빈 마커는 측정하지 않는다.
       const entries = [
-        ...root.querySelectorAll<HTMLElement>(".weather-region-marker"),
+        ...root.querySelectorAll<HTMLElement>(regionLevel ? ".weather-region-marker" : ".weather-point-marker"),
       ].flatMap((host) => {
         const button = host.querySelector<HTMLElement>(
           ".vworld-weather-marker-button",
@@ -849,7 +860,9 @@ function useWeatherMapModel({
           ?.querySelectorAll<HTMLElement>(
             ".kt-map-detail, .kt-map-stage-summary, .maplibregl-ctrl-top-right, .maplibregl-ctrl-bottom-right",
           ) ?? [];
-      const reserved = [...controls]
+      // 줌 11에서 단독 지점과 함께 표시되는 묶음 버튼의 실제 클릭 영역도 비워 둔다.
+      const clusters = regionLevel ? [] : root.querySelectorAll<HTMLElement>(".vworld-weather-cluster");
+      const reserved = [...controls, ...clusters]
         .map((control) => {
           const rect = control.getBoundingClientRect();
           return {
@@ -865,6 +878,7 @@ function useWeatherMapModel({
         bounds.width,
         bounds.height,
         reserved,
+        !regionLevel,
       );
       // visibility:hidden이 브라우저의 포커스를 BODY로 옮기기 전에 기억한다.
       const focusedHost = entries.find(({ host }) => host.contains(document.activeElement))?.host;
@@ -1633,27 +1647,24 @@ export function WeatherMap(props: WeatherMapProps) {
               setDetailOpen(false);
             }}
           />
-          <MapFilterField label="장소 검색" htmlFor="weather-location-search">
-            <Input
-              id="weather-location-search"
-              ref={searchRef}
-              type="search"
-              size="sm"
-              aria-label="위치 검색"
-              placeholder="도시·위치 검색"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          </MapFilterField>
-          <MapFilterField label="데이터 출처" htmlFor="weather-source-filter">
-            <SourceMultiSelect
-              id="weather-source-filter"
-              options={sourceOptions}
-              value={selectedSources}
-              onChange={setSelectedSources}
-              fallbackFocusRef={filterTriggerRef}
-            />
-          </MapFilterField>
+          <MapSearchFields
+            searchId="weather-location-search"
+            sourceId="weather-source-filter"
+            searchRef={searchRef}
+            searchLabel="위치 검색"
+            placeholder="도시·위치 검색"
+            query={query}
+            onQueryChange={setQuery}
+            renderSource={(id) => (
+              <SourceMultiSelect
+                id={id}
+                options={sourceOptions}
+                value={selectedSources}
+                onChange={setSelectedSources}
+                fallbackFocusRef={filterTriggerRef}
+              />
+            )}
+          />
         </MapFilterBar>
       </MapFilterPanel>
       <MapTabs

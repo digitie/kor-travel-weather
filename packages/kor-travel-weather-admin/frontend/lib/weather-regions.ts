@@ -1,3 +1,4 @@
+import { MAP_MARKERS } from "@kor-travel/ui/map-markers";
 import type { Location, WeatherRegionProjection } from "./api";
 
 /** 전역/필터 목록과 대표 캐시의 선택 보존 규칙을 한 곳에서 판정한다. */
@@ -19,7 +20,8 @@ export function abbreviateWeatherRegionName(name: string): string {
 }
 
 export function weatherRegionLevel(zoom: number) {
-  return zoom < 8 ? "sido" : zoom < 12 ? "sigungu" : null;
+  // 지점 군집의 마지막 줌에는 시군구 대표 대신 실제 지점을 지도에 전달한다.
+  return zoom < 8 ? "sido" : zoom < MAP_MARKERS.clusterMaxZoom ? "sigungu" : null;
 }
 
 /** 행정구역별 중심에 가장 가까운 실제 지점을 고른다. 기상 코드를 평균내지 않는다. */

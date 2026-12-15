@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Named operations for the Weather console on the shared Dagster instance."""
 
 from __future__ import annotations
@@ -82,7 +83,7 @@ query KtOpsWeatherRunLogs($runId: ID!, $cursor: String, $limit: Int!) {
     __typename
     ... on EventConnection {
       cursor hasMore
-      events { ... on MessageEvent { timestamp level eventType stepKey message } }
+      events { ... on MessageEvent { runId timestamp level eventType stepKey message } }
     }
   }
 }
@@ -192,20 +193,25 @@ class OpsDagster:
             },
         )
         result = data.get("runsOrError") or {}
-        rows = result.get("results")
-        if result.get("__typename") != "Runs" or not isinstance(rows, list):
+        rows = result.get("results") if isinstance(result, dict) else None
+        if not isinstance(rows, list) or result.get("__typename") != "Runs":
             raise DagsterUnavailable("DAGSTER_RUNS_UNAVAILABLE")
-        # The upstream cursor tracks the raw page, including filtered foreign rows.
-        cursor = str(rows[-1]["runId"]) if len(rows) == limit and rows[-1].get("runId") else None
+        # 범위 밖 행도 원본 페이지의 진행 기준에 포함한다.
+        cursor = None
+        if rows and len(rows) == limit:
+            last = rows[-1]
+            cursor = last.get("runId") if isinstance(last, dict) else None
+            if not isinstance(cursor, str) or not cursor.strip():
+                raise DagsterUnavailable("DAGSTER_RUNS_UNAVAILABLE")
         return [row for row in rows if _weather_run(row)], cursor
 
     async def run(self, run_id: str, *, config: bool = False) -> dict[str, Any] | None:
         operation = "KtOpsWeatherReplayConfig" if config else "KtOpsWeatherRun"
         data = await self.execute(operation, {"runId": run_id})
         row = data.get("runOrError") or {}
-        kind = row.get("__typename")
+        kind = row.get("__typename") if isinstance(row, dict) else None
         if kind == "RunNotFoundError":
             return None
         if kind != "Run":
             raise DagsterUnavailable("DAGSTER_RUN_UNAVAILABLE")
-        return row if row.get("runId") == run_id and _weather_run(row) else None
+        return row if _weather_run(row, expected_run_id=run_id) else None

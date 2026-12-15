@@ -1,7 +1,6 @@
 "use client";
 
-import { EChartsLineChart } from "./evilcharts/charts/echarts-line-chart";
-import type { ChartConfig } from "./evilcharts/ui/echarts-chart";
+import { EChartsLineChart, type ChartConfig } from "@kor-travel/ui/echarts-line-chart";
 import type { TemperatureChartModel } from "@/lib/weather-temperature-chart";
 
 export default function WeatherTemperatureChart({ model }: { model: TemperatureChartModel }) {

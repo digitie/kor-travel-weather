@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 "use client";
 
 // maplibre-gl v6 is ESM-only and dropped its default export; a namespace
@@ -13,6 +14,13 @@ import type {
   PointLike,
   PositionAnchor,
 } from "maplibre-gl";
+import {
+  MAP_MARKERS,
+  clusterBubbleFontSize,
+  clusterBubbleText,
+  clusterCountLabel,
+  clusterFlyZoom,
+} from "@kor-travel/ui/map-markers";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { CSSProperties, ReactNode, Ref } from "react";
 import { abbreviateWeatherRegionName } from "@/lib/weather-regions";
@@ -177,9 +185,16 @@ export type VWorldWeatherMarkerProps = Omit<VWorldMarkerProps, "children"> & {
   regionKey?: string;
 };
 
+// 지역 대표와 개별 지점 모두 아이콘만 공용 크기로 맞추고 기온·특보는 그대로 표시한다.
+const weatherIconStyle = {
+  width: `${MAP_MARKERS.placeSize}px`,
+  height: `${MAP_MARKERS.placeSize}px`,
+  fontSize: `${MAP_MARKERS.placeIconSize}px`,
+};
+
 export function WeatherMarkerLabel({ temperature, condition, alertCount = 0, regionLabel }: Pick<VWorldWeatherMarkerProps, "temperature" | "condition" | "alertCount" | "regionLabel">) {
   return <>
-    <span aria-hidden="true" className="vworld-weather-marker-icon">{weatherConditionIcon(condition)}</span>
+    <span aria-hidden="true" className="vworld-weather-marker-icon" style={weatherIconStyle}>{weatherConditionIcon(condition)}</span>
     <span className="vworld-weather-marker-copy">{regionLabel ? <small title={regionLabel}>{abbreviateWeatherRegionName(regionLabel)}</small> : null}
       <strong>{temperature === null ? "—" : `${Math.round(temperature)}°`}</strong>
       <small>{weatherConditionLabel(condition)}</small>
@@ -229,16 +244,19 @@ const WEATHER_CLUSTER_SOURCE_ID = "kor-weather-marker-clusters";
 
 function createWeatherClusterElement(
   pointCount: number,
-  label: string,
   onClick: () => void,
 ): HTMLButtonElement {
   const element = document.createElement("button");
   element.type = "button";
   element.className = "vworld-weather-cluster";
   element.dataset.clusterSize = pointCount < 100 ? "small" : pointCount < 1000 ? "medium" : "large";
-  element.textContent = label;
-  element.title = `${pointCount}개 위치 확대`;
-  element.setAttribute("aria-label", `날씨 위치 ${pointCount}개 묶음. 클릭하면 확대합니다.`);
+  const text = clusterBubbleText(pointCount);
+  element.dataset.featureCount = String(pointCount);
+  element.textContent = text;
+  element.style.width = element.style.height = `${MAP_MARKERS.clusterSize}px`;
+  element.style.fontSize = `${clusterBubbleFontSize(text)}px`;
+  element.title = `날씨 지점 ${clusterCountLabel(pointCount)} 묶음 — 눌러 확대`;
+  element.setAttribute("aria-label", element.title);
   element.addEventListener("click", (event) => {
     event.stopPropagation();
     onClick();
@@ -255,7 +273,7 @@ function createWeatherClusterPointElement(
   // wrapper and button classes to one element would let the wrapper's reset
   // styles hide the weather chip.
   const element = document.createElement("div");
-  element.className = `weather-marker vworld-weather-marker weather-marker-${marker.condition}${marker.selected ? " selected" : ""}`;
+  element.className = `weather-marker vworld-weather-marker weather-point-marker weather-marker-${marker.condition}${marker.selected ? " selected" : ""}`;
   const button = document.createElement("button");
   button.type = "button";
   button.className = "vworld-weather-marker-button";
@@ -264,6 +282,7 @@ function createWeatherClusterPointElement(
   if (marker.title) button.title = marker.title;
   const icon = document.createElement("span");
   icon.className = "vworld-weather-marker-icon";
+  Object.assign(icon.style, weatherIconStyle);
   icon.setAttribute("aria-hidden", "true");
   icon.textContent = weatherConditionIcon(marker.condition);
   const copy = document.createElement("span");
@@ -285,7 +304,17 @@ function createWeatherClusterPointElement(
     event.stopPropagation();
     onClick();
   });
-  element.append(button);
+  // 겹친 카드가 옆으로 이동해도 지도상의 원좌표를 보여 준다.
+  const link = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  link.classList.add("weather-region-link");
+  link.setAttribute("aria-hidden", "true");
+  link.setAttribute("width", "1");
+  link.setAttribute("height", "1");
+  link.append(document.createElementNS("http://www.w3.org/2000/svg", "line"));
+  const origin = document.createElement("span");
+  origin.className = "weather-region-origin";
+  origin.setAttribute("aria-hidden", "true");
+  element.append(link, origin, button);
   return element;
 }
 
@@ -313,8 +342,8 @@ function weatherClusterMarkerKey(marker: WeatherClusterMarker): string {
  */
 export function VWorldWeatherClusters({
   markers,
-  clusterRadius = 60,
-  clusterMaxZoom = 14,
+  clusterRadius = MAP_MARKERS.clusterRadius,
+  clusterMaxZoom = MAP_MARKERS.clusterMaxZoom,
 }: {
   markers: ReadonlyArray<WeatherClusterMarker>;
   clusterRadius?: number;
@@ -393,20 +422,24 @@ export function VWorldWeatherClusters({
         const isCluster = properties.point_count !== undefined;
         if (isCluster) {
           const clusterId = Number(properties.cluster_id);
-          if (!Number.isFinite(clusterId)) continue;
+          const count = Number(properties.point_count);
+          if (!Number.isSafeInteger(clusterId) || clusterId < 0 || !Number.isSafeInteger(count) || count < 2) continue;
           const id = `cluster-${clusterId}`;
           if (seen.has(id)) continue;
           seen.add(id);
-          const count = Number(properties.point_count) || 0;
-          const label = String(properties.point_count_abbreviated ?? count);
-          const clusterKey = `${count}|${label}|${coordinates[0]}|${coordinates[1]}`;
+          const clusterKey = `${count}|${coordinates[0]}|${coordinates[1]}`;
           if (markerKeys.get(id) !== clusterKey) {
             const wasOnScreen = onScreen.has(id);
             removeMarker(id);
-            const element = createWeatherClusterElement(count, label, () => {
+            const element = createWeatherClusterElement(count, () => {
               const clusterSource = map.getSource(sourceId) as maplibregl.GeoJSONSource | undefined;
               if (!clusterSource) return;
-              void clusterSource.getClusterExpansionZoom(clusterId).then((zoom) => {
+              void clusterSource.getClusterExpansionZoom(clusterId).then((expansionZoom) => {
+                // 비동기 조회 중 필터나 지도 스타일이 바뀌면 이전 묶음으로 이동하지 않는다.
+                if (markerPool.get(id) !== nextMarker || map.getSource(sourceId) !== clusterSource) return;
+                const zoom = clusterFlyZoom(map.getZoom(), expansionZoom);
+                // 확대하면 묶음 버튼이 사라진다. 조회 중 다른 곳으로 옮긴 포커스는 건드리지 않는다.
+                if (document.activeElement === element) map.getCanvas().focus({ preventScroll: true });
                 map.easeTo({ center: coordinates, zoom, duration: 350 });
               }).catch(() => {
                 // The cluster can disappear between the click and expansion.

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Weather REST snapshots and named Dagster controls for the shared ops console."""
 
 from __future__ import annotations
@@ -10,9 +11,11 @@ from typing import Annotated, Any, Literal
 
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
+from kortravelcommon.dagster_run_scope import matches_run_events
 from kortravelcommon.ops.action_handler import ActionAccess
 from kortravelcommon.ops.cursor import CursorCodec
 from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
+from kortravelcommon.ops.dagster_events import EventCursorError, matches_event, next_event_cursor
 from kortravelcommon.ops.live import can_read_audit
 from kortravelcommon.ops.models import OpsEnvelope, OpsResources
 from kortravelcommon.ops.resource_router import can_read_resources
@@ -63,7 +66,8 @@ from .ops_views import (
 )
 
 CAPABILITIES = ("overview", "dagster", "failures", "datasets", "calls", "logs", "resources")
-Cursor = Annotated[str | None, Query(max_length=2048)]
+_CURSOR_LIMIT = 2048
+Cursor = Annotated[str | None, Query(max_length=_CURSOR_LIMIT)]
 Limit = Annotated[int, Query(ge=1, le=200)]
 _RUN = """
 SELECT run_id,job_key,status,trigger_kind,trigger_name,started_at,ended_at,
@@ -471,6 +475,7 @@ def install_runs(router: APIRouter, ops: WeatherOpsRest) -> None:
     @router.get("/dagster/runs/{run_id}", response_model=OpsEnvelope[OpsRunDetail])
     async def detail(request: Request, run_id: str, access: OpsAccess) -> dict[str, Any]:
         query = ops.query(request)
+        node = await ops.scoped_run(run_id)
         async with query.snapshot(ops.engine) as conn:
             summaries = await rows(
                 conn,
@@ -494,7 +499,6 @@ def install_runs(router: APIRouter, ops: WeatherOpsRest) -> None:
             """,
                 {"id": run_id},
             )
-        node = await ops.scoped_run(run_id)
         query.add_source("dagster")
         failure_parts = summary.get("components") or {}
         failure_code = failure_parts.get("failure_reason")
@@ -563,21 +567,53 @@ def install_runs(router: APIRouter, ops: WeatherOpsRest) -> None:
                 "limit": page_size,
             },
         )
-        result = data.get("logsForRun") or {}
-        if result.get("__typename") != "EventConnection":
+        result = data.get("logsForRun")
+        if (
+            not isinstance(result, dict)
+            or result.get("__typename") != "EventConnection"
+            or not matches_run_events(result.get("events"), run_id)
+        ):
             raise DagsterUnavailable("DAGSTER_EVENTS_UNAVAILABLE")
+        # 필터를 통과한 행이 없어도 Dagster의 원시 페이지 위치는 진행해야 한다.
+        try:
+            next_key = next_event_cursor(
+                after=after, has_more=result.get("hasMore"), cursor=result.get("cursor")
+            )
+        except EventCursorError:
+            raise DagsterUnavailable("DAGSTER_EVENTS_UNAVAILABLE") from None
         minimum = "ERROR" if errors_only else (min_level or "DEBUG")
-        allowed = set(LOG_LEVELS[LOG_LEVELS.index(minimum) :])
+        allowed = LOG_LEVELS[LOG_LEVELS.index(minimum) :]
         items: list[OpsLogLine] = []
         counts: dict[str, int] = {}
         errors: dict[str, int] = {}
-        for line in result.get("events") or []:
+        for line in result["events"]:
             step, level = line.get("stepKey"), line.get("level")
-            if not level or level not in allowed or (step_key and step_key != step):
+            if (
+                not isinstance(level, str)
+                or (step is not None and not isinstance(step, str))
+                or not isinstance(line.get("message", ""), str)
+                or not isinstance(line.get("eventType"), str | None)
+            ):
+                raise DagsterUnavailable("DAGSTER_EVENTS_UNAVAILABLE")
+            if not matches_event(
+                level=level, allowed_levels=allowed, step=step,
+                steps=(step_key,) if step_key else (), errors_only=errors_only,
+            ):
                 continue
+            timestamp = line.get("timestamp")
+            at = None
+            if timestamp is not None:
+                if type(timestamp) not in (str, int, float):
+                    raise DagsterUnavailable("DAGSTER_EVENTS_UNAVAILABLE")
+                try:
+                    at = instant(float(timestamp) / 1000)
+                except (ValueError, OverflowError):
+                    raise DagsterUnavailable("DAGSTER_EVENTS_UNAVAILABLE") from None
+                if at is None:
+                    raise DagsterUnavailable("DAGSTER_EVENTS_UNAVAILABLE")
             items.append(
                 OpsLogLine(
-                    at=instant(float(line["timestamp"]) / 1000) if line.get("timestamp") else None,
+                    at=at,
                     level=level,
                     step_key=step,
                     event_type=line.get("eventType"),
@@ -589,9 +625,13 @@ def install_runs(router: APIRouter, ops: WeatherOpsRest) -> None:
                 if level in {"ERROR", "CRITICAL"}:
                     errors[step] = errors.get(step, 0) + 1
         query.add_source("dagster")
-        query.page(
-            "events", filters, page_size, result.get("cursor") if result.get("hasMore") else None
-        )
+        # 다음 GET에 실제로 보내는 서명·인코딩 완료 문자열에 입력과 같은 상한을 적용한다.
+        try:
+            query.page("events", filters, page_size, next_key)
+        except ValueError:
+            raise DagsterUnavailable("DAGSTER_EVENTS_UNAVAILABLE") from None
+        if query.meta.page and len(query.meta.page.next_cursor or "") > _CURSOR_LIMIT:
+            raise DagsterUnavailable("DAGSTER_EVENTS_UNAVAILABLE")
         return query.response(OpsRunEvents(items=items, step_counts=counts, error_counts=errors))
 
     @router.get("/dagster/runs/{run_id}/stall")

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Weather app boundary tests for Common ops live, using the migrated PostgreSQL ledger."""
 
 from __future__ import annotations
@@ -301,3 +302,34 @@ def test_restore_closes_subscribed_connections_and_reconnect_uses_new_ledger(
                 "type": "subscribe", "id": "tail", "subs": _subscribe(_cursor(repository)),
             })
             assert fresh.receive_json()["type"] == "subscribed"
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_weather_capabilities_separate_read_live_and_actions(monkeypatch, live):
+    from fastapi import FastAPI
+    from kortravelweather_api import ops_live
+
+    settings = WeatherSettings(
+        environment="development", database_url="postgresql://localhost:1/isolated",
+        admin_token=ADMIN_TOKEN, ops_live_allowed_origins=(ORIGIN,) if live else (),
+        ops_live_ticket_secret=SIGNING_KEY if live else None,
+    )
+    app = FastAPI()
+    app.state.settings = settings
+    ops_live.install_ops_live(
+        app, settings, rest_capabilities=CAPABILITIES, actions=tuple(ACTION_SPECS),
+    )
+    with TestClient(app) as client:
+        for scope, screen, topics in (
+            ("ops:logs", "logs", ["failure.signature", "action", "log.tail"]),
+            ("ops:metrics", "resources", ["failure.signature"]),
+        ):
+            monkeypatch.setattr(ops_live, "ADMIN_OPS_SCOPES", frozenset({"ops:read", scope}))
+            response = client.get(f"{OPS}/capabilities", headers=AUTH)
+            assert response.headers["Cache-Control"] == "no-store"
+            assert response.json()["data"] == {
+                "ops_contract": 1,
+                "capabilities": [*CAPABILITIES[:5], screen] + (["live"] if live else []),
+                "topics": topics if live else [],
+                "actions": [],
+            }
