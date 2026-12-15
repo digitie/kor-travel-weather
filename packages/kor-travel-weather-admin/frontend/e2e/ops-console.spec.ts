@@ -117,6 +117,11 @@ for (const width of [320, 390, 1440]) test("홈과 공통 운영 메뉴·개요 
   await login(page, "/");
   const home = page.getByRole("navigation", { name: "운영 바로가기" });
   await checkOpsGroups(home);
+  for (const name of ["운영 기준", "최근 실행"]) {
+    const heading = page.getByRole("heading", { name, level: 2, exact: true });
+    await expect(heading).toBeVisible();
+    await expect(heading).toHaveAttribute("data-slot", "card-title");
+  }
   await home.getByRole("link", { name: "운영 개요" }).click();
   await expect(page).toHaveURL(/\/admin\/ops$/);
   const board = page.locator('[data-slot="ops-dashboard"]');
@@ -195,6 +200,35 @@ test("개요 집계 0과 신선도 조회 장애를 구분하고 처리 중인 �
   await expect(page.getByText("미해결 원인", { exact: true })).toHaveCount(0);
   await expect(opsNavigation(page).locator('a[aria-current="page"]')).toHaveText("운영 개요");
   expect(denied).toEqual([]);
+});
+
+test("실패 목록의 다음 쪽에서 취소 포함과 쪽 크기를 바꾸면 첫 쪽을 조회한다", async ({ page }) => {
+  await page.route("**/api/ops/capabilities", route => route.fulfill({
+    json: envelope({ capabilities: ["failures"], actions: [] }),
+  }));
+  const cursor = "later+/=";
+  await page.route("**/api/ops/failures?*", route => {
+    const params = new URL(route.request().url()).searchParams;
+    const next = params.get("cursor");
+    const label = [params.get("page_size"), params.get("include_canceled") ?? "기본", next ?? "처음"].join(" · ");
+    const { meta, data } = envelope({ items: [{ ...failure, sample_message: label }] });
+    return route.fulfill({ json: { data, meta: { ...meta, page: {
+      page_size: Number(params.get("page_size")), next_cursor: next ? null : cursor,
+    } } } });
+  });
+  await login(page, "/admin/ops/failures");
+  const inbox = page.locator('[data-slot="failure-inbox"]');
+  const next = inbox.getByRole("button", { name: "다음", exact: true });
+  await expect(inbox).toContainText("50 · 기본 · 처음");
+  await next.click();
+  await expect(inbox).toContainText("50 · 기본 · " + cursor);
+  await inbox.getByRole("switch", { name: "사람이 한 취소 포함" }).click();
+  await expect(inbox).toContainText("50 · true · 처음");
+  await next.click();
+  await expect(inbox).toContainText("50 · true · " + cursor);
+  await inbox.getByLabel("쪽 크기").selectOption("20");
+  await expect(inbox).toContainText("20 · true · 처음");
+  await expect(inbox.locator('a[href^="/admin/ops/dagster"]')).toHaveCount(0);
 });
 
 for (const dagster of [false, true]) test("실패 상세 실행 링크 권한 " + dagster, async ({ page }) => {

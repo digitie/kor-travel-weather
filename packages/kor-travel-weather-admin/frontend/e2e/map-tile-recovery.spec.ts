@@ -89,7 +89,9 @@ for (const { recover, initialFailure, moveAway, label } of [
     await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))));
     await expect(page.getByText(tileFailure, { exact: true })).toBeVisible();
   }
+  await expect(page.locator('[data-slot="map-tile-notice"]')).toHaveCount(recover ? 0 : 1);
   await page.getByRole("tab", { name: "목록", exact: true }).click();
+  await expect(page.locator('[data-slot="map-tile-notice"]')).toHaveCount(0);
   await page.locator(".location-list").getByRole("button", { name: /타일 회복 시험/ }).click();
   const detail = page.getByRole("complementary", { name: "선택한 위치 상세" });
   await expect(recover ? detail.getByText("시험 날씨 요청 실패", { exact: true }) : detail.getByRole("region", { name: "현재 날씨", exact: true }).getByText("20°", { exact: true })).toBeVisible();

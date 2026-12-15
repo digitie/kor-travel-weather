@@ -14,20 +14,16 @@ import type {
   PointLike,
   PositionAnchor,
 } from "maplibre-gl";
+import { MAP_MARKERS, clusterFlyZoom } from "@kor-travel/ui/map-markers";
 import {
-  MAP_MARKERS,
-  clusterBubbleFontSize,
-  clusterBubbleText,
-  clusterCountLabel,
-  clusterFlyZoom,
-} from "@kor-travel/ui/map-markers";
+  focusClusterCanvas, mapTileState, updateClusterBubble, type MapTileState,
+} from "@kor-travel/ui/map-presentation";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { CSSProperties, ReactNode, Ref } from "react";
 import { abbreviateWeatherRegionName } from "@/lib/weather-regions";
 
 import {
   isVWorldApiKeyConfigured,
-  redactVWorldUrl,
   type VWorldLayerType,
 } from "@/lib/vworld-style";
 import { VWorldMapView as UpstreamMapView, Marker as UpstreamMarker, useMap } from "vworld-map-web";
@@ -71,8 +67,7 @@ export type VWorldMapViewProps = {
   children?: ReactNode;
   onLoad?: (map: MapLibreMap) => void;
   onMoveEnd?: (map: MapLibreMap, event: MapLibreEvent) => void;
-  onError?: (event: maplibregl.ErrorEvent) => void;
-  onRecover?: () => void;
+  onTileStateChange?: (state: MapTileState) => void;
 };
 
 export const useVWorldMap = useMap;
@@ -82,41 +77,39 @@ export const useVWorldMap = useMap;
 const NEUTRAL_TILE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGN4+e4LAAWPAsxuc85WAAAAAElFTkSuQmCC";
 
 type TileRecoveryState = {
-  failedTiles: Map<string, maplibregl.ErrorEvent>;
-  shown: boolean;
+  failedTiles: Set<string>;
+  notice: MapTileState | null;
   blocked: boolean;
 };
 
-function rememberTileError(state: TileRecoveryState, event: maplibregl.ErrorEvent) {
-  const key = rasterTileKey(event as unknown as maplibregl.MapSourceDataEvent);
-  if (key) state.failedTiles.set(key, event);
-  else state.blocked = true;
-  state.shown = true;
+function updateTileNotice(
+  state: TileRecoveryState,
+  next: MapTileState,
+  notify: VWorldMapViewProps["onTileStateChange"],
+) {
+  const changed = (state.notice?.visible ?? false) !== next.visible;
+  state.notice = next;
+  if (changed) notify?.(next);
 }
 
-function TileRecovery({ state, onError, onRecover }: Pick<VWorldMapViewProps, "onError" | "onRecover"> & { state: TileRecoveryState }) {
+function TileRecovery({ state, onTileStateChange }: Pick<VWorldMapViewProps, "onTileStateChange"> & { state: TileRecoveryState }) {
   const map = useMap();
-  const callbacks = useRef({ onError, onRecover });
-  useLayoutEffect(() => { callbacks.current = { onError, onRecover }; }, [onError, onRecover]);
+  const notify = useRef(onTileStateChange);
+  useLayoutEffect(() => { notify.current = onTileStateChange; }, [onTileStateChange]);
   useEffect(() => {
     if (!map) return;
-    // upstream은 load 뒤 children을 연다. 최초 load 전 실패도 부모의 onError에 보존한다.
+    // 화면 밖으로 나간 실패 타일도 다시 들어올 수 있어 실제 재수신 때만 지운다.
     const handleSourceData = (event: maplibregl.MapSourceDataEvent) => {
       const key = rasterTileKey(event);
       if (key && event.tile?.state === "loaded") state.failedTiles.delete(key);
     };
     const handleIdle = () => {
       if (state.blocked || !map.isStyleLoaded() || !map.areTilesLoaded()) return;
-      const visibleTiles = new Set(Object.entries(map.getStyle().sources).flatMap(([sourceId, source]) => source.type === "raster"
-        ? map.coveringTiles({ tileSize: source.tileSize ?? 512, minzoom: source.minzoom, maxzoom: source.maxzoom, roundZoom: true }).map(tile => `${sourceId}/${tile.key}`) : []));
-      const visibleError = Array.from(state.failedTiles).find(([key]) => visibleTiles.has(key))?.[1];
-      if (visibleError && !state.shown) {
-        state.shown = true;
-        callbacks.current.onError?.(visibleError);
-      } else if (!visibleError && state.shown && visibleTiles.size) {
-        state.shown = false;
-        callbacks.current.onRecover?.();
-      }
+      const tiles = Object.entries(map.getStyle().sources).flatMap(([sourceId, source]) => source.type === "raster"
+        ? map.coveringTiles({ tileSize: source.tileSize ?? 512, minzoom: source.minzoom, maxzoom: source.maxzoom, roundZoom: true }).map(tile => `${sourceId}/${tile.key}`) : []);
+      updateTileNotice(state, mapTileState(state.notice, {
+        type: "idle", tiles, failed: state.failedTiles, policy: "any",
+      }), notify.current);
     };
     map.on("sourcedata", handleSourceData);
     map.on("idle", handleIdle);
@@ -134,10 +127,10 @@ function rasterTileKey(event: { sourceId?: string; tile?: { tileID?: { key?: str
 
 export function VWorldMapView({ apiKey, center, zoom, layerType = "Base", minZoom = 6,
   maxZoom = 19, navigation = true, scale = false, className, style, testId, containerRef, children,
-  onLoad, onMoveEnd, onError, onRecover,
+  onLoad, onMoveEnd, onTileStateChange,
 }: VWorldMapViewProps) {
   const configured = isVWorldApiKeyConfigured(apiKey);
-  const recovery = useMemo<TileRecoveryState>(() => ({ failedTiles: new Map(), shown: false, blocked: false }), []);
+  const recovery = useMemo<TileRecoveryState>(() => ({ failedTiles: new Set(), notice: null, blocked: false }), []);
   return <div ref={containerRef} aria-label="VWorld 날씨 지도" role="application" className={className} style={style} data-testid={testId}
     data-vworld-basemap={configured ? layerType : "fallback"} data-vworld-key={configured ? "configured" : "missing"}>
     <UpstreamMapView apiKey={configured ? apiKey.trim() : "weather-neutral-basemap"}
@@ -146,13 +139,17 @@ export function VWorldMapView({ apiKey, center, zoom, layerType = "Base", minZoo
       transformRequest={configured ? undefined : () => ({ url: NEUTRAL_TILE })}
       onLoad={onLoad} onMoveEnd={event => onMoveEnd?.(event.target, event)}
       onError={event => {
-        // 최초 load 이전의 타일 오류도 사용자에게 전달한다.
-        rememberTileError(recovery, event);
-        onError?.(event);
-        if (!onError) console.warn("[VWorldMapView]", redactVWorldUrl(event.error?.message));
+        if (event.error && "name" in event.error && event.error.name === "AbortError") return;
+        // 최초 load 전 오류도 표시한다. 원본 URL이나 오류 객체는 보관하지 않는다.
+        const key = rasterTileKey(event as unknown as maplibregl.MapSourceDataEvent);
+        if (key) recovery.failedTiles.add(key);
+        else recovery.blocked = true;
+        updateTileNotice(recovery, mapTileState(recovery.notice, {
+          type: "failure", threshold: 1,
+        }), onTileStateChange);
       }}
       fallback={<p role="alert">지도를 초기화하지 못했습니다. 위치 목록을 이용해 주세요.</p>}>
-      <TileRecovery state={recovery} onError={onError} onRecover={onRecover} />
+      <TileRecovery state={recovery} onTileStateChange={onTileStateChange} />
       {children}
     </UpstreamMapView>
   </div>;
@@ -250,13 +247,11 @@ function createWeatherClusterElement(
   element.type = "button";
   element.className = "vworld-weather-cluster";
   element.dataset.clusterSize = pointCount < 100 ? "small" : pointCount < 1000 ? "medium" : "large";
-  const text = clusterBubbleText(pointCount);
-  element.dataset.featureCount = String(pointCount);
-  element.textContent = text;
-  element.style.width = element.style.height = `${MAP_MARKERS.clusterSize}px`;
-  element.style.fontSize = `${clusterBubbleFontSize(text)}px`;
-  element.title = `날씨 지점 ${clusterCountLabel(pointCount)} 묶음 — 눌러 확대`;
-  element.setAttribute("aria-label", element.title);
+  updateClusterBubble(element, {
+    count: pointCount,
+    label: quantity => `날씨 지점 ${quantity} 묶음 — 눌러 확대`,
+  });
+  element.title = element.getAttribute("aria-label") ?? "";
   element.addEventListener("click", (event) => {
     event.stopPropagation();
     onClick();
@@ -439,7 +434,7 @@ export function VWorldWeatherClusters({
                 if (markerPool.get(id) !== nextMarker || map.getSource(sourceId) !== clusterSource) return;
                 const zoom = clusterFlyZoom(map.getZoom(), expansionZoom);
                 // 확대하면 묶음 버튼이 사라진다. 조회 중 다른 곳으로 옮긴 포커스는 건드리지 않는다.
-                if (document.activeElement === element) map.getCanvas().focus({ preventScroll: true });
+                focusClusterCanvas(element, map.getCanvas());
                 map.easeTo({ center: coordinates, zoom, duration: 350 });
               }).catch(() => {
                 // The cluster can disappear between the click and expansion.

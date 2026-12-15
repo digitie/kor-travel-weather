@@ -24,6 +24,7 @@ import {
   MapWorkspace,
   type MapViewportReadout,
 } from "@kor-travel/ui/map-controls";
+import { MapTileNotice, type MapTileState } from "@kor-travel/ui/map-presentation";
 
 import {
   FORECAST_DETAIL_LIMIT,
@@ -618,7 +619,7 @@ function useWeatherMapModel({
   const [forecastLoading, setForecastLoading] = useState(false);
   const [forecastMessage, setForecastMessage] = useState("");
   const [message, setMessage] = useState("");
-  const [mapError, setMapError] = useState("");
+  const [tileNotice, setTileNotice] = useState<MapTileState | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
   const [markerRetryToken, setMarkerRetryToken] = useState(0);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
@@ -1134,8 +1135,8 @@ function useWeatherMapModel({
     forecastLoading,
     forecastMessage,
     message,
-    mapError,
-    setMapError,
+    tileNotice,
+    setTileNotice,
     markerError,
     setRefreshToken,
     setMarkerRetryToken,
@@ -1186,9 +1187,17 @@ function catalogNoticeText(model: WeatherMapModel) {
 }
 
 function WeatherMapNotice({ model, inDetail = false }: { model: WeatherMapModel; inDetail?: boolean }) {
+  const detailVisible = model.mode === "map" && model.detailOpen && Boolean(model.selected) && !model.detailCollapsed;
+  if (inDetail !== detailVisible) return null;
+  return <>
+    {model.mode === "map" && <MapTileNotice state={model.tileNotice} message="지도 표시 오류 · 목록 보기" />}
+    <WeatherDataNotice model={model} />
+  </>;
+}
+
+function WeatherDataNotice({ model }: { model: WeatherMapModel }) {
   const {
     mode,
-    mapError,
     mapLocations,
     markerError,
     catalogError,
@@ -1199,23 +1208,18 @@ function WeatherMapNotice({ model, inDetail = false }: { model: WeatherMapModel;
     onRetryCatalog,
     setMarkerRetryToken,
   } = model;
-  const detailVisible = mode === "map" && model.detailOpen && Boolean(model.selected) && !model.detailCollapsed;
-  if (inDetail !== detailVisible) return null;
-  const visibleMapError = mode === "map" ? mapError : "";
   const visibleMarkerError =
     mode === "map" && mapLocations.length > 0 ? markerError : "";
   const errors = [
     catalogError,
     sourceError,
     sourceListError,
-    visibleMapError,
     visibleMarkerError,
   ].filter(Boolean);
   const messages = [
     catalogNoticeText(model),
     sourceError,
     sourceListError,
-    visibleMapError,
     visibleMarkerError,
     !catalogLoading && sourceLoading ? "선택 조건의 위치 조회 중…" : "",
   ].filter(Boolean);
@@ -1596,7 +1600,7 @@ export function WeatherMap(props: WeatherMapProps) {
     setSelectedSources,
     mode,
     setMode,
-    setMapError,
+    setTileNotice,
     sourceOptions,
     selectedKinds,
     setSelectedKinds,
@@ -1701,8 +1705,7 @@ export function WeatherMap(props: WeatherMapProps) {
                 syncViewport(instance);
               }}
               onMoveEnd={(instance) => syncViewport(instance)}
-              onError={() => setMapError("지도 표시 오류 · 목록 보기")}
-              onRecover={() => setMapError("")}
+              onTileStateChange={setTileNotice}
               zoom={initialCamera.zoom}
             >
               <WeatherRegionBoundary request={displayedBoundary} />

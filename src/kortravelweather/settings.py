@@ -13,24 +13,18 @@ import math
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Any, Literal
-from urllib.parse import urlsplit
 
+from kortravelcommon.origins import normalize_origin
 from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 def _ops_origin(raw: str) -> str:
-    if any(char.isspace() or char in "*?@#\\" for char in raw):
+    # 내부 Dagster와 기존 운영 콘솔의 명시적 HTTP 설정도 허용한다.
+    origin = normalize_origin(raw, http="allow")
+    if origin is None:
         raise ValueError("ops live origin은 http(s)://host[:port] 형식이어야 합니다.")
-    origin = urlsplit(raw)
-    host = origin.hostname
-    if origin.scheme not in {"http", "https"} or not host or origin.path not in {"", "/"}:
-        raise ValueError("ops live origin은 http(s)://host[:port] 형식이어야 합니다.")
-    if ":" in host:
-        host = f"[{host}]"
-    port = origin.port
-    default = 443 if origin.scheme == "https" else 80
-    return f"{origin.scheme}://{host}" + ("" if port in (None, default) else f":{port}")
+    return origin
 
 
 ROOT_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
@@ -582,14 +576,14 @@ class WeatherSettings(BaseSettings):
     def _parse_ops_prometheus_origin(cls, value: str | None) -> str | None:
         # 잘못된 선택 설정은 지표 원천만 끈다. URL 원문을 검증 오류에 남기지 않는다.
         try:
-            return _ops_origin(value.strip()) if value and value.strip() else None
+            return _ops_origin(value) if value and value.strip(" ") else None
         except ValueError:
             return None
 
     @field_validator("ops_dagster_origin", mode="before")
     @classmethod
     def _parse_ops_dagster_origin(cls, value: str | None) -> str | None:
-        return _ops_origin(value.strip()) if value and value.strip() else None
+        return _ops_origin(value) if value and value.strip(" ") else None
 
     @field_validator("ops_action_grants", mode="before")
     @classmethod
@@ -602,7 +596,7 @@ class WeatherSettings(BaseSettings):
     @classmethod
     def _parse_ops_live_origins(cls, value: str | list[str] | tuple[str, ...]) -> tuple[str, ...]:
         origins = value.split(",") if isinstance(value, str) else value
-        return tuple(dict.fromkeys(_ops_origin(item.strip()) for item in origins if item.strip()))
+        return tuple(dict.fromkeys(_ops_origin(item) for item in origins if item.strip(" ")))
 
     @field_validator("ops_request_id_peer_cidrs", mode="before")
     @classmethod

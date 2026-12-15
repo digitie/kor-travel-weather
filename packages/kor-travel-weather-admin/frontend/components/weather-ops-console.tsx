@@ -4,10 +4,11 @@ import {
   createOpsActionStateStore, DagsterCatalog, DatasetFreshness, FailureInbox, FailureSignatureDetail,
   JobDetail, OPS_NAV_ITEMS, OpsLiveBadge, OpsLiveRejection, opsNavLabel, OpsScreenFallback,
   OpsSessionBoundary, OpsStatusProvider, OpsResourceScreen, RunDetail, ScheduleBoard,
-  type FailureInboxFilters, type OpsActionHandlers, type OpsAllowedAction, opsCapabilitiesKey,
+  type OpsActionHandlers, type OpsAllowedAction, opsCapabilitiesKey,
   isOpsAccessDenied, projectOpsRunDetail, useOpsRunEvents, useOpsScreenLive,
   type OpsGet, type OpsLiveSubscription, type OpsNavView, type OpsResources, type OpsStallEstimate,
 } from "@kor-travel/ui/ops";
+import { useOpsFailurePaging } from "@kor-travel/ui/ops-failure-paging";
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
@@ -181,15 +182,14 @@ function useCursor() {
 }
 
 function Failures({ live, grants, enabled }: ViewProps) {
-  const [filters, setFilters] = useState<FailureInboxFilters>({});
-  const { cursor, ...page } = useCursor();
-  const path = opsQuery("failures", { ...filters, cursor, page_size: page.pageSize });
+  const { cursor, ...page } = useOpsFailurePaging();
+  const path = opsQuery("failures", { ...page.filters, cursor, page_size: page.pageSize });
   const { query, state } = useLiveSnapshot<WeatherItems<Parameters<typeof failureView>[0]>>(path, live, [{ topic: "failure.signature" }]);
   const actions = useOpsActions(grants);
   return <>
     <LiveState live={live} state={state} />
     <FailureInbox {...screenProps(query)} {...actions} {...page} items={query.data?.data.items.map(item => permitted(failureView(item), grants)) ?? null}
-      listSources={POSTGRES} filters={filters} onFiltersChange={(value) => { setFilters(value); page.onFirst(); }} links={detailLinks(enabled)} />
+      listSources={POSTGRES} links={detailLinks(enabled)} />
   </>;
 }
 

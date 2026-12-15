@@ -217,7 +217,8 @@ describe("날씨 지점 묶음", () => {
     [12345, "1.2만곳", "11px", 12, 19, 17],
   ] as const)("지점 %i곳의 원본 수와 펼침 줌을 보존한다", async (count, text, size, current, expansion, zoom) => {
     const center = [127, 37];
-    const canvas = { focus: vi.fn() };
+    const ownerDocument = { activeElement: {} };
+    const canvas = { ownerDocument, isConnected: true, focus: vi.fn(() => { ownerDocument.activeElement = canvas; }) };
     const source = { getClusterExpansionZoom: vi.fn().mockResolvedValue(expansion) };
     const map = {
       isStyleLoaded: () => true, getLayer: () => true, getZoom: () => current, getCanvas: () => canvas,
@@ -231,13 +232,16 @@ describe("날씨 지점 묶음", () => {
     };
     mapFixture.useMap.mockReturnValue(map);
     const click = vi.fn();
+    const attributes = new Map<string, string>();
     const button = {
-      dataset: {}, style: {}, setAttribute: vi.fn(),
+      ownerDocument, contains: (target: object) => target === button,
+      dataset: {}, style: {}, getAttribute: (name: string) => attributes.get(name) ?? null,
+      setAttribute: vi.fn((name: string, value: string) => attributes.set(name, value)),
       addEventListener: (_type: string, listener: () => void) => click.mockImplementation(listener),
     };
     const frame = vi.fn();
-    const doc = { createElement: () => button, activeElement: button as object };
-    vi.stubGlobal("document", doc);
+    ownerDocument.activeElement = button;
+    vi.stubGlobal("document", Object.assign(ownerDocument, { createElement: () => button }));
     vi.stubGlobal("requestAnimationFrame", (refresh: () => void) => { frame.mockImplementation(refresh); return 1; });
     const effects = vi.mocked(useEffect);
     effects.mockClear();
@@ -249,7 +253,9 @@ describe("날씨 지점 묶음", () => {
         cluster: true, clusterRadius: 44, clusterMaxZoom: 11,
       }));
       expect(button).toMatchObject({
+        dataset: { slot: "map-cluster-bubble", featureCount: String(count) },
         textContent: text, style: { width: "44px", height: "44px", fontSize: size },
+        title: `날씨 지점 ${count}곳 묶음 — 눌러 확대`,
       });
       expect(button.setAttribute).toHaveBeenCalledWith("aria-label", `날씨 지점 ${count}곳 묶음 — 눌러 확대`);
       click({ stopPropagation: vi.fn() });
@@ -257,9 +263,10 @@ describe("날씨 지점 묶음", () => {
       expect(source.getClusterExpansionZoom).toHaveBeenCalledWith(7);
       expect(canvas.focus).toHaveBeenCalledWith({ preventScroll: true });
       expect(canvas.focus).toHaveBeenCalledBefore(map.easeTo);
+      expect(ownerDocument.activeElement).toBe(canvas);
       expect(map.easeTo).toHaveBeenCalledWith(expect.objectContaining({ center, zoom }));
       click({ stopPropagation: vi.fn() });
-      doc.activeElement = {};
+      ownerDocument.activeElement = {};
       await Promise.resolve();
       expect(map.easeTo).toHaveBeenCalledTimes(2);
       expect(canvas.focus).toHaveBeenCalledTimes(1);
