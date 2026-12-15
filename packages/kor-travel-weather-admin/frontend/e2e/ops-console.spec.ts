@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import type { OpsResources } from "@kor-travel/ui/ops";
 import { expectCallTimeline, expectInboundCall, captureLogSearchPosition, expectLogControls, expectMobileLogDetail } from "@kor-travel/ui/ops-browser-test";
 import { expect, test, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
@@ -494,6 +495,24 @@ function forceRun(status: string) {
     allowed_actions: [{ action: "run.force_terminate", tier: 3, confirm_phrase: CONFIRM }],
   });
 }
+
+test("실시간 구독 없이 저장 로그 메뉴와 조회를 유지한다", async ({ page }) => {
+  let tickets = 0;
+  await page.route("**/api/ops/capabilities", (route) => route.fulfill({
+    json: envelope({ capabilities: ["logs"], topics: [], actions: [] }),
+  }));
+  await page.route("**/api/ops/live/ticket", (route) => {
+    tickets++;
+    return route.abort();
+  });
+  await page.route("**/api/ops/logs?*", (route) => route.fulfill({
+    json: envelope({ items: [], first_cursor: "start" }),
+  }));
+  await login(page, "/admin/ops/logs");
+  await expect(groupLinks(opsNavigation(page), "모니터링")).toHaveText(["로그·요청 타임라인"]);
+  await expect(page.getByText("조건에 맞는 기록이 없습니다.")).toBeVisible();
+  expect(tickets).toBe(0);
+});
 
 test("권한 수가 같아도 포커스 복귀 시 회수한 동작과 확인창을 폐기한다", async ({ page }) => {
   let grant = "run.force_terminate";

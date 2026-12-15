@@ -14,9 +14,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   MapDetailOverlay,
   MapFilterBar,
-  MapFilterField,
   MapFilterPanel,
   MapKindFilter,
+  MapSearchFields,
   MapStage,
   MapTabs,
   MapTabPanel,
@@ -65,7 +65,6 @@ import {
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DetailList } from "@/components/detail-list";
 import { EmptyState } from "@/components/empty-state";
@@ -1633,27 +1632,24 @@ export function WeatherMap(props: WeatherMapProps) {
               setDetailOpen(false);
             }}
           />
-          <MapFilterField label="장소 검색" htmlFor="weather-location-search">
-            <Input
-              id="weather-location-search"
-              ref={searchRef}
-              type="search"
-              size="sm"
-              aria-label="위치 검색"
-              placeholder="도시·위치 검색"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          </MapFilterField>
-          <MapFilterField label="데이터 출처" htmlFor="weather-source-filter">
-            <SourceMultiSelect
-              id="weather-source-filter"
-              options={sourceOptions}
-              value={selectedSources}
-              onChange={setSelectedSources}
-              fallbackFocusRef={filterTriggerRef}
-            />
-          </MapFilterField>
+          <MapSearchFields
+            searchId="weather-location-search"
+            sourceId="weather-source-filter"
+            searchRef={searchRef}
+            searchLabel="위치 검색"
+            placeholder="도시·위치 검색"
+            query={query}
+            onQueryChange={setQuery}
+            renderSource={(id) => (
+              <SourceMultiSelect
+                id={id}
+                options={sourceOptions}
+                value={selectedSources}
+                onChange={setSelectedSources}
+                fallbackFocusRef={filterTriggerRef}
+              />
+            )}
+          />
         </MapFilterBar>
       </MapFilterPanel>
       <MapTabs

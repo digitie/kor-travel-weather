@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from "vitest";
 
 import { activeWeatherMenuId, weatherOpsGroups } from "./ops-menu";
@@ -26,6 +27,12 @@ describe("날씨 운영 메뉴", () => {
     ["/admin/ops/unknown", null], ["/sync-runs", "sync-runs"],
   ])("%s의 부모 항목을 선택한다", (path, expected) => {
     expect(activeWeatherMenuId(full, path)).toBe(expected);
+  });
+
+  it("실시간 구독과 무관하게 저장 로그 권한으로 메뉴를 정한다", () => {
+    const links = (caps: string[]) => weatherOpsGroups(caps).flatMap((group) => group.items.map((item) => item.href));
+    expect(links(["logs"])).toEqual(["/admin/ops/logs", "/sync-runs"]);
+    expect(links(["live"])).toEqual(["/sync-runs"]);
   });
 
   it("권한이 없는 화면과 그 상세 경로에 부모를 부여하지 않는다", () => {

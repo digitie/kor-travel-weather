@@ -1,6 +1,1 @@
-.panel { padding: 20px; margin-bottom: 24px; }
-.panel h2 { font-size: 1.125rem; margin: 0 0 .75rem; }
-.panel p { margin: 0 0 .75rem; }
-.actions { display: flex; gap: .75rem; flex-wrap: wrap; align-items: center; }
-.scroll { margin-top: 1rem; }
-.scroll table { min-width: 640px; }
+.panel { margin-bottom: 24px; }

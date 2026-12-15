@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 "use client";
 // Hallmark · genre: editorial-utilitarian · macrostructure: Rail-Workbench · design-system: design.md · designed-as-app
 
@@ -7,13 +8,12 @@ import {
   DatabaseIcon,
   HomeIcon,
   KeyRoundIcon,
-  LogOutIcon,
   MapPinIcon,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useRef, useState, type ReactNode } from "react";
-import { AdminShell as CommonAdminShell } from "@kor-travel/ui/admin-shell";
+import { AdminBrandLink, AdminLogoutButton, AdminShell as CommonAdminShell } from "@kor-travel/ui/admin-shell";
 import { AppMenu, type AppMenuGroup } from "@kor-travel/ui/app-menu";
 
 import { DrawerFocus, WeatherMenuLink } from "@/components/weather-ops-menu";
@@ -24,7 +24,6 @@ import {
   cancelPendingAdminLogout,
   publishAdminLogout,
 } from "@/lib/admin-auth-events";
-import { cn } from "@/lib/utils";
 
 /** 상단 바 제목의 영역 이름. 제목은 "날씨 - <페이지>" 한 줄이다. */
 export const ADMIN_AREA = "날씨";
@@ -103,16 +102,17 @@ export function AdminShell({
         ) : undefined
       }
       area={ADMIN_AREA}
-      brand={({ collapsed }) =>
-        collapsed ? null : (
-          <Link
-            className="rounded-control text-text-primary no-underline"
-            href="/"
-          >
-            {ADMIN_AREA}
-          </Link>
-        )
-      }
+      brand={({ collapsed }) => (
+        <AdminBrandLink
+          collapsed={collapsed}
+          href="/"
+          brand={ADMIN_AREA}
+          compact={null}
+          ariaLabel={`${ADMIN_AREA} 홈`}
+          linkComponent={Link}
+          className="rounded-control text-text-primary no-underline"
+        />
+      )}
       collapsedStorageKey={SIDEBAR_COLLAPSED_KEY}
       description={description}
       fillViewport={fillViewport}
@@ -133,7 +133,7 @@ export function AdminShell({
         />
       }
       navigationKey={pathname}
-      railFooter={({ collapsed }) => <ButtonLogout iconOnly={collapsed} />}
+      railFooter={({ collapsed }) => <WeatherLogout collapsed={collapsed} />}
       testId="weather-admin-shell"
       title={title}
     >
@@ -143,10 +143,8 @@ export function AdminShell({
   );
 }
 
-const railRowClass =
-  "relative flex h-control-sm w-full shrink-0 items-center gap-2.5 rounded-control px-3 text-xs font-medium whitespace-nowrap text-text-secondary transition-[color,background-color] duration-fast ease-out hover:bg-surface-subtle hover:text-text-primary active:bg-surface-muted";
-
-function ButtonLogout({ iconOnly = false }: { iconOnly?: boolean }) {
+/** 세션 보호와 다른 탭 통지는 앱에서 처리하고 표시 상태는 공용 버튼에 전달한다. */
+function WeatherLogout({ collapsed }: { collapsed: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
@@ -172,27 +170,12 @@ function ButtonLogout({ iconOnly = false }: { iconOnly?: boolean }) {
     }
   }
   return (
-    <div>
-      <button
-        aria-busy={busy}
-        aria-disabled={busy}
-        aria-label={iconOnly ? "로그아웃" : undefined}
-        className={cn(railRowClass, iconOnly && "justify-center gap-0 px-0")}
-        title={iconOnly ? "로그아웃" : undefined}
-        type="button"
-        onClick={() => void logout()}
-      >
-        <LogOutIcon
-          aria-hidden="true"
-          className="size-4 shrink-0 text-icon-default"
-        />
-        <span className={cn(iconOnly && "sr-only")}>로그아웃</span>
-      </button>
-      {error ? (
-        <p role="alert" className="px-2 text-xs text-destructive">
-          {error}
-        </p>
-      ) : null}
-    </div>
+    <AdminLogoutButton
+      collapsed={collapsed}
+      onLogout={logout}
+      pending={busy}
+      error={error}
+      className="text-text-secondary hover:bg-surface-subtle hover:text-text-primary active:bg-surface-muted"
+    />
   );
 }

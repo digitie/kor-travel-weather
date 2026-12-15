@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, test } from "@playwright/test";
 
 for (const width of [375, 1440]) test(`공통 날씨 종류·필터·오버레이 ${width}px`, async ({ page }) => {
@@ -55,7 +56,11 @@ for (const width of [375, 1440]) test(`공통 날씨 종류·필터·오버레�
   await detail.focus();
   await page.keyboard.press("Escape");
   await expect(detail).toHaveCount(0);
-  await expect(page.getByRole("searchbox", { name: "위치 검색" })).toBeFocused();
+  const search = page.getByRole("searchbox", { name: "위치 검색", exact: true });
+  await expect(search).toBeFocused();
+  const label = page.locator('label[for="weather-location-search"]');
+  await expect(label).toBeVisible();
+  await expect(label).toHaveText("위치 검색");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: `test-results/weather-shared-ui-${width}.png`, fullPage: true });
 
@@ -80,4 +85,39 @@ for (const width of [375, 1440]) test(`공통 날씨 종류·필터·오버레�
   await page.route("**/api/weather/**/locations?**", (route) => route.fulfill({ json: { data: [], meta: {} } }));
   await kinds.getByRole("button", { name: "단기", exact: true }).click();
   await expect(page.getByText("검색 결과가 없습니다.", { exact: true })).toBeVisible();
+});
+
+test("날씨 지점 묶음을 키보드로 펼치면 버튼이 사라진 뒤에도 지도에 포커스가 남는다", async ({ page, baseURL }) => {
+  test.skip(!process.env.E2E_UI_PASSWORD || !baseURL || !["localhost", "127.0.0.1", "[::1]"].includes(new URL(baseURL).hostname));
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  // 줌 13에서 약 29px, 줌 15에서 약 117px 떨어져 실제 MapLibre 군집이 두 지점으로 풀린다.
+  const locations = [127.8, 127.8025].map((longitude, index) => ({
+    location_id: `cluster-${index}`, name: `묶음 시험 위치 ${index}`, latitude: 36.2, longitude,
+    nx: null, ny: null, region_code: null, sido_name: "충청북도", sigungu_name: "영동군", enabled: true, metadata: {},
+  }));
+  await page.route("**/api/weather/**", (route) => {
+    const url = new URL(route.request().url());
+    const data = url.pathname.endsWith("/locations") ? locations
+      : url.pathname.endsWith("/markers") ? locations.map(({ location_id }) => ({
+        location_id, latest: [], forecast: [], alerts: [], measurement_point: null,
+      })) : [];
+    return route.fulfill({ json: { data, meta: {} } });
+  });
+  await page.goto("/login?next=/weather");
+  await page.locator('input[name="password"]').fill(process.env.E2E_UI_PASSWORD!);
+  await page.getByRole("button", { name: "로그인", exact: true }).click();
+  const coordinates = page.locator(".kt-map-coordinates");
+  await expect(coordinates).toContainText("z 7.2", { timeout: 20_000 });
+  await page.locator('.weather-region-marker:not([aria-hidden="true"]) .vworld-weather-marker-button').press("Enter");
+  await page.getByRole("button", { name: "지도에서 위치로 이동" }).click();
+  await expect(coordinates).toContainText("z 13.0");
+  const cluster = page.locator(".vworld-weather-cluster");
+  await expect(cluster).toHaveText("2곳");
+  await cluster.focus();
+  await expect(cluster).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(coordinates).toContainText("z 15.0");
+  await expect(cluster).toHaveCount(0);
+  await expect(page.locator(".vworld-weather-marker-button")).toHaveCount(2);
+  await expect(page.locator("canvas.maplibregl-canvas")).toBeFocused();
 });

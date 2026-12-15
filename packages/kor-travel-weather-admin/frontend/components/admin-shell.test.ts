@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -36,7 +37,14 @@ describe("Weather 공통 AdminShell 연결", () => {
     expect(html).toContain('aria-label="API 점검"');
     expect(html).toContain('id="main-content"');
     expect(html).toContain("시험 본문");
-    expect(html).toContain("로그아웃");
+    const brand = html.match(/<a\b[^>]*data-slot="admin-brand-link"[^>]*>/g);
+    expect(brand).toHaveLength(1);
+    expect(brand?.[0]).toContain('href="/"');
+    expect(brand?.[0]).toContain('aria-label="날씨 홈"');
+    const logout = html.match(/<button\b[^>]*data-slot="admin-logout-button"[^>]*>/g);
+    expect(logout).toHaveLength(1);
+    expect(logout?.[0]).toContain('type="button"');
+    expect(logout?.[0]).toContain('aria-label="로그아웃"');
   });
 
   it("공통 상단 바에 도움말과 페이지 action을 보존한다", () => {
