@@ -4,6 +4,9 @@ import { addressRefresh } from "./fixtures/address-refresh";
 import { ADDRESS_REFRESH_PREVIOUS_QUERY, DAGSTER_LOCATION_NAME } from "../lib/dagster-scope";
 
 test.use({ serviceWorkers: "block" });
+test.afterEach(async ({ context }) => {
+  await context.unrouteAll({ behavior: "wait" });
+});
 const enabled = process.env.ADDRESS_REFRESH_NATIVE_DELAY_E2E === "1";
 test.skip(!enabled || !isAddressRefreshLoopback(addressRefresh.base), "전용 loopback 지연 proxy·native Dagster fixture가 필요합니다.");
 

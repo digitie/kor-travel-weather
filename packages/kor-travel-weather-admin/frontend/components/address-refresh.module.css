@@ -2,5 +2,5 @@
 .panel h2 { font-size: 1.125rem; margin: 0 0 .75rem; }
 .panel p { margin: 0 0 .75rem; }
 .actions { display: flex; gap: .75rem; flex-wrap: wrap; align-items: center; }
-.scroll { overflow-x: auto; margin-top: 1rem; }
+.scroll { margin-top: 1rem; }
 .scroll table { min-width: 640px; }

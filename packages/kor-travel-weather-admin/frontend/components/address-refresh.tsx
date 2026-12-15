@@ -151,13 +151,11 @@ export function AddressRefresh() {
             최근 확인한 위치 최대 50개입니다. 실패·기한 경과 주소는 최신으로
             보장되지 않습니다. 작은 화면에서는 표를 좌우로 이동해 확인하세요.
           </p>
-          <div
-            className={styles.scroll}
-            role="region"
-            aria-label="최근 주소 확인 결과"
-            tabIndex={0}
-          >
+          <div className={styles.scroll}>
             <VirtualTable
+              containerRole="region"
+              containerAriaLabel="최근 주소 확인 결과"
+              containerTabIndex={0}
               ariaLabel="최근 주소 확인 결과"
               data={summary.items}
               getRowId={(item) => item.target_key}
