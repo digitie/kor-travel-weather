@@ -1,11 +1,46 @@
 import { afterEach, expect, it, vi } from "vitest";
 
-import { publishAdminLogout, subscribeAdminLogout } from "./admin-auth-events";
+import {
+  beginAdminLogout,
+  cancelPendingAdminLogout,
+  isAdminLogoutPending,
+  publishAdminLogout,
+  subscribeAdminLogout,
+} from "./admin-auth-events";
 import { invalidateOpsSession, subscribeOpsSession } from "./ops-client";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  cancelPendingAdminLogout();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 const logoutKey = "ktm:admin-logout";
+
+it("중복 로그아웃을 막고 실패 후에는 즉시 재시도할 수 있다", () => {
+  vi.stubGlobal("window", new EventTarget());
+  vi.stubGlobal("BroadcastChannel", undefined);
+  expect(beginAdminLogout()).toBe(true);
+  expect(beginAdminLogout()).toBe(false);
+  publishAdminLogout();
+  expect(isAdminLogoutPending()).toBe(true);
+  cancelPendingAdminLogout();
+  expect(isAdminLogoutPending()).toBe(false);
+  expect(beginAdminLogout()).toBe(true);
+});
+
+it("단조 시각이 역행하거나 15초가 지나면 이동 대기를 해제한다", () => {
+  vi.stubGlobal("window", new EventTarget());
+  const now = vi.spyOn(performance, "now").mockReturnValue(100);
+  expect(beginAdminLogout()).toBe(true);
+  now.mockReturnValue(90);
+  expect(isAdminLogoutPending()).toBe(false);
+  expect(beginAdminLogout()).toBe(true);
+  now.mockReturnValue(15_089);
+  expect(beginAdminLogout()).toBe(false);
+  now.mockReturnValue(15_090);
+  expect(beginAdminLogout()).toBe(true);
+});
 
 it("BroadcastChannel이 없어도 로그아웃은 저장소로 다른 탭의 운영 화면을 잠근다", () => {
   vi.stubGlobal("BroadcastChannel", undefined);
@@ -27,6 +62,7 @@ it("BroadcastChannel이 없어도 로그아웃은 저장소로 다른 탭의 운
     expect(invalidate).toHaveBeenCalledTimes(2);
     tab.dispatchEvent(Object.assign(new Event("storage"), { key: logoutKey }));
     expect(invalidate).toHaveBeenCalledTimes(3);
+    expect(isAdminLogoutPending()).toBe(false);
   } finally {
     unsubscribe();
   }

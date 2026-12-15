@@ -1,3 +1,8 @@
+import {
+  expectAdminDrawerClosed,
+  expectAdminShellNavigation,
+  expectAdminShellWidth,
+} from "@kor-travel/ui/ops-browser-test";
 import { expect, test, type Page } from "@playwright/test";
 
 async function login(page: Page) {
@@ -15,9 +20,8 @@ for (const width of [320, 375]) test(`공통 왼쪽 drawer·초점·이동·로�
   test.skip(!process.env.E2E_UI_PASSWORD, "전용 로컬 UI 암호 필요");
   await page.setViewportSize({ width, height: 812 });
   await login(page);
-  const trigger = page.locator('[data-slot="admin-shell-menu-button"]');
+  const { menuButton: trigger } = await expectAdminShellNavigation(page, "mobile");
   const drawer = page.getByRole("dialog", { name: "메뉴", exact: true });
-  await expect(page.locator('[data-slot="admin-shell-rail"]')).not.toBeVisible();
   await expect(page.locator('[data-slot="admin-shell-header"]')).toHaveCount(1);
   await trigger.click();
   await expect(drawer).toBeVisible();
@@ -33,20 +37,17 @@ for (const width of [320, 375]) test(`공통 왼쪽 drawer·초점·이동·로�
   await page.keyboard.press("Tab");
   await expect.poll(() => drawer.evaluate((el) => el.contains(document.activeElement))).toBe(true);
   await page.keyboard.press("Escape");
-  await expect(drawer).toHaveCount(0);
-  await expect(trigger).toBeFocused();
+  await expectAdminDrawerClosed(drawer, "absent", trigger);
   await trigger.click();
   await drawer.getByRole("link", { name: "위치 카탈로그", exact: true }).click();
-  await expect(drawer).toHaveCount(0);
-  await expect(page.locator("#main-content")).toBeFocused();
+  await expectAdminDrawerClosed(drawer, "absent", page.locator("#main-content"));
   await trigger.click();
   await drawer.getByRole("link", { name: "데이터셋", exact: true }).click();
   await expect(page).toHaveURL(/\/datasets$/);
-  await expect(drawer).toHaveCount(0);
+  await expectAdminDrawerClosed(drawer, "absent");
   await expect(page.locator('[data-slot="admin-shell-header"] h1')).toHaveText("날씨 - 데이터셋");
   await expect(page.getByRole("main")).toBeFocused();
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
-  expect(overflow).toBeLessThanOrEqual(1);
+  await expectAdminShellWidth(page, { tolerance: 1 });
 
   // 실패 때 세션을 남기고 재시도 성공 뒤에만 로그인으로 이동한다.
   await page.route("**/api/auth/logout", async (route) => {
@@ -68,9 +69,7 @@ test("PC 세로 레일 접힘은 기존 저장 키에서 복원한다", async ({
   test.skip(!process.env.E2E_UI_PASSWORD, "전용 로컬 UI 암호 필요");
   await page.setViewportSize({ width: 1280, height: 900 });
   await login(page);
-  const rail = page.locator('[data-slot="admin-shell-rail"]');
-  await expect(rail).toBeVisible();
-  await expect(page.locator('[data-slot="admin-shell-menu-button"]')).not.toBeVisible();
+  const { rail } = await expectAdminShellNavigation(page, "desktop");
   const before = (await rail.boundingBox())!.width;
   await rail.getByRole("button", { name: "메뉴 접기", exact: true }).click();
   await expect(rail).toHaveAttribute("data-collapsed", "true");
