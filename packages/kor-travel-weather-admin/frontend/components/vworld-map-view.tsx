@@ -273,7 +273,7 @@ function createWeatherClusterPointElement(
   // wrapper and button classes to one element would let the wrapper's reset
   // styles hide the weather chip.
   const element = document.createElement("div");
-  element.className = `weather-marker vworld-weather-marker weather-marker-${marker.condition}${marker.selected ? " selected" : ""}`;
+  element.className = `weather-marker vworld-weather-marker weather-point-marker weather-marker-${marker.condition}${marker.selected ? " selected" : ""}`;
   const button = document.createElement("button");
   button.type = "button";
   button.className = "vworld-weather-marker-button";
@@ -304,7 +304,17 @@ function createWeatherClusterPointElement(
     event.stopPropagation();
     onClick();
   });
-  element.append(button);
+  // 겹친 카드가 옆으로 이동해도 지도상의 원좌표를 보여 준다.
+  const link = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  link.classList.add("weather-region-link");
+  link.setAttribute("aria-hidden", "true");
+  link.setAttribute("width", "1");
+  link.setAttribute("height", "1");
+  link.append(document.createElementNS("http://www.w3.org/2000/svg", "line"));
+  const origin = document.createElement("span");
+  origin.className = "weather-region-origin";
+  origin.setAttribute("aria-hidden", "true");
+  element.append(link, origin, button);
   return element;
 }
 

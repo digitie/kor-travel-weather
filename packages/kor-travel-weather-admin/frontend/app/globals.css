@@ -2245,9 +2245,9 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
   opacity: 0.88;
 }
 
-.weather-region-marker { pointer-events:none; }
+.weather-region-marker, .weather-point-marker { pointer-events:none; }
 
-.weather-region-marker .vworld-weather-marker-button { translate:var(--weather-region-x, 0px) var(--weather-region-y, 0px); pointer-events:auto; }
+:is(.weather-region-marker, .weather-point-marker) .vworld-weather-marker-button { translate:var(--weather-region-x, 0px) var(--weather-region-y, 0px); pointer-events:auto; }
 
 .weather-region-marker[data-region-overflow="true"] .vworld-weather-marker-button { visibility:hidden; pointer-events:none; }
 

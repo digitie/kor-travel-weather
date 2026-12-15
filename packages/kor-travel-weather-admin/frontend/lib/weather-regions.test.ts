@@ -15,6 +15,7 @@ describe("행정구역 대표 날씨", () => {
     expect(weatherRepresentatives([], 7, projection)).toEqual([{ location: station, label: "경기도" }]);
     expect(weatherRepresentatives([], 9, projection)).toEqual([{ location: station, label: "경기도 수원시" }]);
     const live = point("live", 128, "용인시");
+    expect(weatherRepresentatives([live], 11, projection)).toEqual([{ location: live, label: "live" }]);
     expect(weatherRepresentatives([live], 12, projection)).toEqual([{ location: live, label: "live" }]);
     expect(weatherRepresentatives([live], 7, { ...projection, ready: false })[0].location).toBe(live);
     expect(weatherRepresentatives([live], 7, null)[0].location).toBe(live);
@@ -34,7 +35,10 @@ describe("행정구역 대표 날씨", () => {
     expect(weatherRepresentatives(points,7)[0].location.location_id).toBe("b");
     expect(weatherRepresentatives([...points].reverse(),7)).toEqual(weatherRepresentatives(points,7));
     expect(weatherRepresentatives(points,8)).toHaveLength(2);
-    expect(weatherRegionLevel(11.99)).toBe("sigungu");expect(weatherRegionLevel(12)).toBeNull();
+    expect(weatherRegionLevel(10.99)).toBe("sigungu");
+    expect(weatherRegionLevel(11)).toBeNull();
+    expect(weatherRegionLevel(12)).toBeNull();
+    expect(weatherRepresentatives(points,11)).toHaveLength(3);
     expect(weatherRepresentatives(points,12)).toHaveLength(3);
   });
   it("주소 미확인 지점을 이름으로 추정하지 않는다", () => {
