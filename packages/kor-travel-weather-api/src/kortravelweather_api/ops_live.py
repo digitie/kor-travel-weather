@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Weather operations capabilities and Common live transport."""
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from typing import TYPE_CHECKING, Annotated
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
 from kortravelcommon.ops.action_handler import ActionAccess
+from kortravelcommon.ops.capabilities import build_ops_capabilities
 from kortravelcommon.ops.live import (
     DEFAULT_TOPICS,
     LiveHub,
@@ -17,10 +19,8 @@ from kortravelcommon.ops.live import (
     Principal,
     app_topic,
     build_live_router,
-    can_read_audit,
 )
 from kortravelcommon.ops.models import OpsCapabilities, OpsEnvelope, OpsMeta, OpsProblem
-from kortravelcommon.ops.resource_router import can_read_resources
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -188,16 +188,12 @@ def install_ops_live(
         start = monotonic()
         response.headers["Cache-Control"] = "no-store"
         return OpsEnvelope[OpsCapabilities](
-            data=OpsCapabilities(
-                capabilities=[
-                    name for name in rest_capabilities
-                    if (name != "resources" or can_read_resources(access.scopes))
-                    and (name != "logs" or can_read_audit(access.scopes))
-                ] + (["live"] if enabled else []),
-                topics=[
-                    topic.name for topic in hub.topics.values() if topic.permits(access.scopes)
-                ] if enabled else [],
-                actions=access.visible(actions),
+            data=build_ops_capabilities(
+                access,
+                capabilities=(*rest_capabilities, "live"),
+                topics=hub.topics.values(),
+                actions=actions,
+                live_enabled=enabled,
             ),
             meta=OpsMeta(
                 request_id=request_id(request),

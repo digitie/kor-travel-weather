@@ -1,23 +1,23 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """`src/kortravelweather/ops_console_sql.py`를 핀한 kor-travel-common 생성기에서 다시 만든다.
 
     python scripts/gen_ops_console_sql.py          # 파일을 쓴다
     python scripts/gen_ops_console_sql.py --check  # 다르면 1로 끝난다
 
-weather 설정(스키마·advisory 키·역할)은 `kortravelweather.ops_console`이 정본이다. 이 파일이 만드는
-것은 **현재** DDL(fresh init용)뿐이다. alembic revision은 각자 문장을 파일 안에 얼려 두므로(0059),
+weather 설정(스키마·advisory 키·역할)은 `kortravelweather.ops_console_config`가 정본이다.
+이 파일이 만드는 것은 **현재** DDL(fresh init용)뿐이다.
+alembic revision은 각자 문장을 파일 안에 얼려 두므로(0059),
 생성기 출력이 바뀌면 그 차이를 새 revision으로 옮긴 뒤 이 스크립트로 현재 DDL을 다시 만든다.
 """
 
 from __future__ import annotations
 
-import argparse
-import sys
 from pathlib import Path
 
-from kortravelcommon.ops.events import LedgerConfig, ledger_downgrade_sql, ledger_upgrade_sql
-from kortravelcommon.ops.store import store_downgrade_sql, store_upgrade_sql
+from kortravelcommon.ops.events import LedgerConfig
+from kortravelcommon.ops.sql_freeze import ops_console_sql_cli, render_ops_console_sql
 
-from kortravelweather.ops_console import (
+from kortravelweather.ops_console_config import (
     OPS_CONSOLE_BRIDGE_KEY,
     OPS_CONSOLE_LEDGER_KEY,
     OPS_CONSOLE_LOCK_TIMEOUT,
@@ -56,38 +56,12 @@ def ledger_config() -> LedgerConfig:
     )
 
 
-def _literal(statement: str) -> str:
-    if '"""' in statement or "\\" in statement or statement.endswith('"'):
-        raise ValueError("문장을 삼중 따옴표 문자열로 옮길 수 없다")
-    return f'    """{statement}""",\n'
-
-
 def render() -> str:
-    cfg = ledger_config()
-    upgrade = [*ledger_upgrade_sql(cfg), *store_upgrade_sql(cfg)]
-    # 저장 표(감사 trigger 함수 포함)를 먼저 지운 뒤 원장을 지운다.
-    downgrade = [*store_downgrade_sql(cfg), *ledger_downgrade_sql(cfg)]
-    parts = [HEADER, "\nOPS_CONSOLE_UPGRADE_SQL: tuple[str, ...] = (\n"]
-    parts += [_literal(s) for s in upgrade]
-    parts.append(")\n\nOPS_CONSOLE_DOWNGRADE_SQL: tuple[str, ...] = (\n")
-    parts += [_literal(s) for s in downgrade]
-    parts.append(")\n")
-    return "".join(parts)
+    return render_ops_console_sql(ledger_config(), header=HEADER)
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--check", action="store_true")
-    args = parser.parse_args()
-    rendered = render()
-    if args.check:
-        current = TARGET.read_text(encoding="utf-8") if TARGET.exists() else ""
-        if current != rendered:
-            print(f"{TARGET} is stale — run scripts/gen_ops_console_sql.py", file=sys.stderr)
-            return 1
-        return 0
-    TARGET.write_text(rendered, encoding="utf-8")
-    return 0
+    return ops_console_sql_cli(TARGET, render)
 
 
 if __name__ == "__main__":

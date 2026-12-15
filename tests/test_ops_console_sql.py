@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """운영 콘솔 원장 DDL 시험(OPS-CONSOLE-ADOPT-20261212).
 
 - 현재 DDL(``ops_console_sql.py``)은 핀한 kor-travel-common 생성기 출력과 같아야 한다(drift).
@@ -13,6 +14,9 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from types import ModuleType
 
@@ -44,7 +48,7 @@ def _sha(statements: tuple[str, ...]) -> str:
 
 def test_current_ddl_matches_pinned_common_generator() -> None:
     generator = _load(ROOT / "scripts/gen_ops_console_sql.py", "gen_ops_console_sql")
-    assert generator.TARGET.read_text(encoding="utf-8") == generator.render()
+    assert generator.TARGET.read_bytes() == generator.render().encode("utf-8")
 
 
 def test_revision_0059_is_frozen() -> None:
@@ -159,3 +163,31 @@ def test_guard_detects_named_constraints_and_truncate_targets() -> None:
     assert _DIRECT_LEDGER_WRITE.search('TRUNCATE TABLE other, ONLY "ops_console"."ops_event"')
     assert _DIRECT_LEDGER_WRITE.search("TRUNCATE ops_console.ops_event_watermark")
     assert not _DIRECT_LEDGER_WRITE.search("TRUNCATE ops_console.ops_event_backup")
+
+
+def test_freeze_cli_does_not_import_output_or_write_during_check(tmp_path: Path) -> None:
+    script = tmp_path / "scripts/gen_ops_console_sql.py"
+    package = tmp_path / "src/kortravelweather"
+    script.parent.mkdir()
+    package.mkdir(parents=True)
+    shutil.copyfile(ROOT / "scripts" / script.name, script)
+    (package / "__init__.py").touch()
+    shutil.copyfile(ROOT / "src/kortravelweather/ops_console_config.py",
+                    package / "ops_console_config.py")
+    target = package / "ops_console_sql.py"
+    expected = (ROOT / "src/kortravelweather/ops_console_sql.py").read_bytes()
+
+    def cli(*args: str) -> int:
+        return subprocess.run(
+            [sys.executable, "-B", str(script), *args],
+            cwd=tmp_path,
+            env={"PYTHONPATH": ":".join([str(package.parent), *sys.path])},
+            capture_output=True, check=False,
+        ).returncode
+
+    assert cli("--check") == 1 and not target.exists()
+    for invalid in (b"raise RuntimeError()", expected.replace(b"\n", b"\r\n")):
+        target.write_bytes(invalid)
+        assert cli("--check") == 1 and target.read_bytes() == invalid
+    assert cli() == 0 and target.read_bytes() == expected
+    assert cli("--check") == 0

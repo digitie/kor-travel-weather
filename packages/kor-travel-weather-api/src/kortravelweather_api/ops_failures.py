@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """종료 run 요약과 실패 서명을 브리지의 fenced transaction에 기록한다."""
 
 from __future__ import annotations
@@ -18,11 +19,11 @@ from sqlalchemy import text
 
 from kortravelweather.ops_telemetry import LEDGER
 
+from .ops_dagster import RunDetail
+
 if TYPE_CHECKING:
     from kortravelcommon.ops.dagster_bridge import BridgeRun
     from sqlalchemy.ext.asyncio import AsyncConnection
-
-    from .ops_dagster import RunDetail, WeatherDagsterGraphQL
 
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_.:\[\]-]{1,200}")
 _ALERT_COALESCE = timedelta(hours=1)
@@ -47,9 +48,9 @@ def _trigger(tags: dict[str, str], parent: str | None) -> tuple[str, str | None]
     return "manual", None
 
 
-def _diagnostics(detail: RunDetail | None) -> tuple[dict[str, Any], str | None, str]:
-    step = detail.step_failure or {} if detail else {}
-    run_failure = detail.run_failure or {} if detail else {}
+def _diagnostics(detail: RunDetail) -> tuple[dict[str, Any], str | None, str]:
+    step = detail.step_failure or {}
+    run_failure = detail.run_failure or {}
     error = step.get("error") or run_failure.get("error") or {}
     # Keep stack frames only in memory and never persist exception messages.
     stack: list[str] = []
@@ -65,15 +66,14 @@ def _diagnostics(detail: RunDetail | None) -> tuple[dict[str, Any], str | None, 
 
 
 class RunRecorder:
-    def __init__(self, graphql: WeatherDagsterGraphQL, *, telegram_enabled: bool) -> None:
-        self.graphql = graphql
+    def __init__(self, *, telegram_enabled: bool) -> None:
         self.telegram_enabled = telegram_enabled
 
     async def __call__(self, conn: AsyncConnection, run: BridgeRun) -> None:
-        detail = self.graphql.detail(run.run_id)
-        node = detail.run if detail else {}
-        if not node:
-            return  # Dagster deleted the run or its origin no longer matches Weather.
+        detail = (run.terminal_payload or {}).get("detail")
+        if not isinstance(detail, RunDetail):
+            raise RuntimeError("검증된 Weather 종료 상세가 없습니다.")
+        node = detail.run
         tags = {tag["key"]: tag["value"] for tag in node.get("tags") or []}
         parent = _identifier(node.get("parentRunId") or tags.get("kortravel/admin-retry-of"))
         trigger, trigger_name = _trigger(tags, parent)

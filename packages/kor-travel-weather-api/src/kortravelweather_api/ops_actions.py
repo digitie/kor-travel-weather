@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Audited administrator actions for the Weather console."""
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from kortravelcommon.ops.actions import (
 from kortravelcommon.ops.dagster_actions import DAGSTER_TARGETS, validate_dagster_action
 from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
 from kortravelcommon.ops.events import emit_event
-from kortravelcommon.ops.failure_actions import FAILURE_TARGETS, validate_failure_action
+from kortravelcommon.ops.failure_actions import FAILURE_TARGETS, validate_failure_alias
 from kortravelcommon.ops.models import (
     OpsActionOutcome,
     OpsActionRequest,
@@ -144,14 +145,7 @@ def validate(body: OpsActionRequest, action_id: str) -> None:
         if error in {"BAD_TARGET", "UNKNOWN_ACTION"}:
             raise reject("INVALID_ACTION_TARGET", action_id)
     elif body.action in FAILURE_TARGETS:
-        # 원장과 외부 계약은 signature, 검증용 사본만 공용 대상명으로 변환한다.
-        params = body.params
-        if body.action == "failure.ack" and params == {"memo": None}:
-            params = {}
-        error = validate_failure_action(body.model_copy(update={
-            "target": OpsActionTarget(kind=FAILURE_TARGETS[body.action], id=target),
-            "params": params,
-        }))
+        error = validate_failure_alias(body, expected_kind="signature")
     elif body.params:
         error = "BAD_PARAMS"
     code = check_confirmation(

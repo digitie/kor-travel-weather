@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """API lifespan에서 Dagster 브리지와 commit 이후 Telegram 전달을 실행한다."""
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from sqlalchemy.pool import NullPool
 
 from kortravelweather.ops_telemetry import LEDGER, telemetry_engine
 
-from .ops_dagster import LOCATION, WeatherDagsterGraphQL
+from .ops_dagster import LOCATION, REPOSITORY, WeatherDagsterGraphQL
 from .ops_failures import RunRecorder
 
 if TYPE_CHECKING:
@@ -169,7 +170,9 @@ async def ops_bridge_lifespan(settings: WeatherSettings, *, enabled: bool) -> As
                 cfg=LEDGER,
                 graphql=graphql,
                 code_locations=(LOCATION,),
-                on_run_finished=RunRecorder(graphql, telegram_enabled=delivery is not None),
+                repositories={LOCATION: REPOSITORY},
+                prepare_finished=graphql.prepare_finished,
+                on_run_finished=RunRecorder(telegram_enabled=delivery is not None),
                 page_limit=300,
                 runs_limit=300,
                 max_run_pages=8,

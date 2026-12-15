@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Weather PR⑤ app boundaries on migrated PostgreSQL and a scoped Dagster fixture."""
 
 from __future__ import annotations
@@ -6,6 +7,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from threading import Event
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
@@ -121,7 +123,9 @@ def ops_client(monkeypatch, repository):
                         "__typename": "EventConnection",
                         "hasMore": False,
                         "events": [
+                            {"runId": foreign, "level": "ERROR", "message": "foreign"},
                             {
+                                "runId": local,
                                 "timestamp": str(anchor * 1000),
                                 "level": "ERROR",
                                 "stepKey": "fetch",
@@ -205,7 +209,8 @@ def test_catalog_protected_and_dagster_data_is_weather_scoped(ops_client, reposi
     assert detail.json()["data"]["weather_sync_runs"][0]["run_id"] == record.run_id
     events = client.get(f"{PREFIX}/dagster/runs/{local}/events", headers=AUTH)
     assert (
-        "fixture-secret" not in events.text
+        len(events.json()["data"]["items"]) == 1
+        and "fixture-secret" not in events.text
         and events.json()["data"]["items"][0]["level"] == "ERROR"
     )
     state["unavailable"] = True
@@ -995,3 +1000,157 @@ def test_calls_target_limit_and_time_window(ops_client, repository, monkeypatch)
         assert len(page["data"]["items"]) == 1
         source = page["meta"]["sources"][-1]
         assert source["name"] == name and source["reason"] == "CALL_TARGET_LIMIT"
+
+
+@pytest.fixture
+def scoped_client(monkeypatch):
+    from fastapi import FastAPI
+    from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
+    from kortravelweather_api import ops_live, ops_rest
+    from kortravelweather_api.app import app as weather_app
+
+    settings = WeatherSettings(
+        environment="development", database_url="postgresql://localhost:1/isolated",
+        admin_token=AUTH["x-admin-token"],
+    )
+    app = FastAPI()
+    app.state.settings = settings
+    app.add_exception_handler(
+        DagsterUnavailable, weather_app.exception_handlers[DagsterUnavailable]
+    )
+    ops_live.install_ops_live(app, settings)
+    ops = ops_rest.install_ops_rest(app, settings)
+    execute = AsyncMock()
+    monkeypatch.setattr(ops.dagster, "execute", execute)
+    monkeypatch.setattr(ops, "watermark", AsyncMock())
+    with TestClient(app, headers=AUTH) as client:
+        yield client, execute
+
+
+@pytest.mark.parametrize("path", ["", "/events", "/stall"])
+def test_weather_scope_denies_substituted_run_before_followup(scoped_client, path):
+    client, execute = scoped_client
+    execute.return_value = {
+        "runOrError": {"__typename": "Run", "runId": "other", "repositoryOrigin": _ORIGIN}
+    }
+    result = client.get(f"{PREFIX}/dagster/runs/local{path}")
+    assert result.status_code == 404
+    execute.assert_awaited_once_with("KtOpsWeatherRun", {"runId": "local"})
+
+
+async def test_weather_scope_keeps_raw_page_cursor_and_rejects_foreign_replay(monkeypatch):
+    owned = {"__typename": "Run", "runId": "owned", "repositoryOrigin": _ORIGIN}
+    foreign = {
+        **owned, "runId": "other", "tags": [ops_graphql.REPOSITORY_TAG],
+        "repositoryOrigin": {**_ORIGIN, "repositoryName": "other"},
+    }
+    execute = AsyncMock(return_value={
+        "runsOrError": {"__typename": "Runs", "results": [owned, foreign]}
+    })
+    async with httpx.AsyncClient() as client:
+        service = ops_graphql.OpsDagster(client, None)
+        monkeypatch.setattr(service, "execute", execute)
+        assert await service.runs(filters={}, limit=2) == ([owned], "other")
+        execute.return_value = {"runsOrError": ["invalid"], "runOrError": ["invalid"]}
+        with pytest.raises(ops_graphql.DagsterUnavailable):
+            await service.runs(filters={}, limit=2)
+        with pytest.raises(ops_graphql.DagsterUnavailable):
+            await service.run("other")
+        for node in (foreign, owned, {**owned, "runId": 4}):
+            execute.return_value = {"runOrError": node}
+            assert await service.run("other", config=True) is None
+            execute.assert_awaited_with("KtOpsWeatherReplayConfig", {"runId": "other"})
+
+
+def _event_page(events, **fields):
+    return {"logsForRun": {"__typename": "EventConnection", "events": events, **fields}}
+
+
+def _owned():
+    return {"runOrError": {"__typename": "Run", "runId": "local", "repositoryOrigin": _ORIGIN}}
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        _event_page([]),
+        _event_page([], hasMore="false", cursor="private"),
+        _event_page([], hasMore=True),
+        _event_page([], hasMore=True, cursor="  "),
+        _event_page([], hasMore=True, cursor=2),
+        _event_page(None, hasMore=False),
+        _event_page([None], hasMore=False),
+        _event_page([{"level": "ERROR"}], hasMore=False),
+        _event_page([{"runId": "local", "level": "ERROR", "timestamp": "private"}], hasMore=False),
+        _event_page([{"runId": "local", "level": ["ERROR"]}], hasMore=False),
+        {"logsForRun": ["private"]},
+    ],
+)
+def test_event_page_rejects_malformed_upstream(scoped_client, page):
+    client, execute = scoped_client
+    execute.side_effect = [_owned(), page]
+    response = client.get(f"{PREFIX}/dagster/runs/local/events")
+    assert response.status_code == 503
+    assert response.json()["code"] == "DAGSTER_UNAVAILABLE"
+    assert "private" not in response.text
+
+
+@pytest.mark.parametrize("ending", ["last", "loop", "foreign"])
+def test_event_page_scoped_progress_after_empty_filter(scoped_client, ending):
+    client, execute = scoped_client
+    path = f"{PREFIX}/dagster/runs/local/events"
+    params = {"errors_only": "true", "step_key": "fetch"}
+    first = _event_page(
+        [{"runId": "local", "level": "INFO", "stepKey": "fetch"}], hasMore=True, cursor="p+1"
+    )
+    row = {"level": "ERROR", "stepKey": "fetch", "timestamp": "1000", "runId": "local"}
+    last = _event_page([
+        {**row, "message": "one"}, {**row, "message": "two"},
+        {**row, "runId": "foreign"}, {**row, "level": "UNKNOWN"}, {**row, "stepKey": "other"},
+    ], hasMore=ending == "loop", cursor="p+1")
+    second = _owned()
+    if ending == "foreign":
+        second["runOrError"]["repositoryOrigin"] = {**_ORIGIN, "repositoryName": "other"}
+    execute.side_effect = [_owned(), first, second, last]
+    page = client.get(path, params=params).json()
+    assert not page["data"]["items"]
+    params["cursor"] = page["meta"]["page"]["next_cursor"]
+    assert params["cursor"] and params["cursor"] != "p+1"
+    for url, query in (
+        (path.replace("local", "other"), params), (path, params | {"step_key": "x"}),
+    ):
+        assert client.get(url, params=query).status_code == 422
+    assert execute.await_count == 2
+    result = client.get(path, params=params)
+    if ending == "foreign":
+        assert result.status_code == 404
+        assert execute.await_count == 3
+        return
+    assert execute.await_args.args[1]["cursor"] == "p+1"
+    if ending == "loop":
+        assert result.status_code == 503
+        return
+    body = result.json()
+    assert body["meta"]["page"]["next_cursor"] is None
+    assert [line["message"] for line in body["data"]["items"]] == ["one", "two"]
+    assert body["data"]["step_counts"] == body["data"]["error_counts"] == {"fetch": 2}
+
+
+def test_event_page_checks_signed_cursor_length_before_returning_it(scoped_client):
+    client, execute = scoped_client
+    path = f"{PREFIX}/dagster/runs/local/events"
+    # Weather v1의 events 서명에서 ASCII 1436자는 정확히 2048자가 된다.
+    raw = "x" * 1436
+    execute.side_effect = [
+        _owned(), _event_page([], hasMore=True, cursor=raw),
+        _owned(), _event_page([], hasMore=True, cursor=raw + "y"),
+    ]
+    page = client.get(path)
+    assert page.status_code == 200
+    cursor = page.json()["meta"]["page"]["next_cursor"]
+    assert len(cursor) == 2048
+    response = client.get(path, params={"cursor": cursor})
+    assert execute.await_args.args[1]["cursor"] == raw
+    assert response.status_code == 503
+    assert response.json()["code"] == "DAGSTER_UNAVAILABLE"
+    assert raw not in response.text and "next_cursor" not in response.text

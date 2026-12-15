@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """실제 HTTP 라우터의 권한 회수와 조회·복구 차단을 외부 연결 없이 확인한다."""
 
 from datetime import UTC, datetime, timedelta
@@ -353,3 +354,42 @@ def test_configured_revocation_filters_expired_lease_before_lookup(api):
     service.store.resolve_unknown.assert_not_awaited()
     service.store.reopen_for_recover.assert_not_awaited()
     service.observed.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("action", "params", "valid"),
+    [
+        ("failure.ack", {}, True),
+        ("failure.ack", {"memo": None}, True),
+        ("failure.ack", {"memo": "가" * 500}, True),
+        ("failure.ack", {"memo": "가" * 501}, False),
+        ("failure.ack", {"memo": None, "other": 1}, False),
+        ("failure.mute", {}, True),
+        ("failure.mute", {"hours": 1}, True),
+        ("failure.mute", {"hours": 168}, True),
+        ("failure.mute", {"hours": True}, False),
+        ("failure.mute", {"hours": 0}, False),
+        ("failure.mute", {"hours": 169}, False),
+    ],
+)
+def test_failure_alias_does_not_change_audit_payload(action, params, valid):
+    request = WeatherActionRequest(
+        action=action, target=BODY["target"], params=params, reason="operator check"
+    )
+    before = request.model_dump_json()
+    if valid:
+        validate(request, KEY)
+    else:
+        with pytest.raises(ops_live.OpsHttpError) as exc:
+            validate(request, KEY)
+        assert exc.value.code == "INVALID_ACTION_PARAMETERS"
+    assert request.model_dump_json() == before
+
+
+def test_confirmation_precedes_invalid_mute_parameters():
+    request = WeatherActionRequest(
+        action="failure.mute", target=BODY["target"], params={"hours": False},
+    )
+    with pytest.raises(ops_live.OpsHttpError) as exc:
+        validate(request, KEY)
+    assert exc.value.code == "REASON_REQUIRED"

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """공용 운영 콘솔(common ops console) 원장·저장 표 — weather 설정과 스키마 적용.
 
 정본 설계는 kor-travel-common `docs/architecture/ops-console.md` §5.7·§9.2·§13.1-2, 결정은 common
@@ -47,6 +48,16 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import text
 
+from .ops_console_config import (
+    OPS_CONSOLE_BRIDGE_KEY,
+    OPS_CONSOLE_LEDGER_KEY,
+    OPS_CONSOLE_LOCK_TIMEOUT,
+    OPS_CONSOLE_MAINTENANCE_ROLES,
+    OPS_CONSOLE_NAMESPACE,
+    OPS_CONSOLE_RUNTIME_ROLES,
+    OPS_CONSOLE_SCHEMA,
+    OPS_CONSOLE_SCHEMA_KEY,
+)
 from .ops_console_sql import OPS_CONSOLE_UPGRADE_SQL
 
 if TYPE_CHECKING:
@@ -65,16 +76,7 @@ __all__ = [
     "reset_ops_console_after_restore",
 ]
 
-OPS_CONSOLE_SCHEMA = "ops_console"
 SYNC_CONSOLE_TOPIC = "x.weather.sync"
-#: 'KW' + 0x00B0 — geo(``0x4B47_00B0``)와 같은 규칙으로 고른 앱 네임스페이스 int4.
-OPS_CONSOLE_NAMESPACE = 0x4B57_00B0
-OPS_CONSOLE_SCHEMA_KEY = 0
-OPS_CONSOLE_LEDGER_KEY = 1
-OPS_CONSOLE_BRIDGE_KEY = 2
-OPS_CONSOLE_LOCK_TIMEOUT = "30s"
-OPS_CONSOLE_RUNTIME_ROLES: tuple[str, ...] = ()
-OPS_CONSOLE_MAINTENANCE_ROLES: tuple[str, ...] = ()
 
 _LOCK_SQL = text("SELECT pg_advisory_xact_lock(:ns, :key)")
 _LOCK_ARGS = {"ns": OPS_CONSOLE_NAMESPACE, "key": OPS_CONSOLE_SCHEMA_KEY}
