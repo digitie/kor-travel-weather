@@ -123,7 +123,6 @@ def ops_client(monkeypatch, repository):
                         "__typename": "EventConnection",
                         "hasMore": False,
                         "events": [
-                            {"runId": foreign, "level": "ERROR", "message": "foreign"},
                             {
                                 "runId": local,
                                 "timestamp": str(anchor * 1000),
@@ -1095,7 +1094,7 @@ def test_event_page_rejects_malformed_upstream(scoped_client, page):
     assert "private" not in response.text
 
 
-@pytest.mark.parametrize("ending", ["last", "loop", "foreign"])
+@pytest.mark.parametrize("ending", ["last", "loop", "foreign", "mixed"])
 def test_event_page_scoped_progress_after_empty_filter(scoped_client, ending):
     client, execute = scoped_client
     path = f"{PREFIX}/dagster/runs/local/events"
@@ -1106,8 +1105,10 @@ def test_event_page_scoped_progress_after_empty_filter(scoped_client, ending):
     row = {"level": "ERROR", "stepKey": "fetch", "timestamp": "1000", "runId": "local"}
     last = _event_page([
         {**row, "message": "one"}, {**row, "message": "two"},
-        {**row, "runId": "foreign"}, {**row, "level": "UNKNOWN"}, {**row, "stepKey": "other"},
+        {**row, "level": "UNKNOWN"}, {**row, "stepKey": "other"},
     ], hasMore=ending == "loop", cursor="p+1")
+    if ending == "mixed":
+        last["logsForRun"]["events"].append({**row, "runId": "foreign", "message": "private"})
     second = _owned()
     if ending == "foreign":
         second["runOrError"]["repositoryOrigin"] = {**_ORIGIN, "repositoryName": "other"}
@@ -1127,8 +1128,9 @@ def test_event_page_scoped_progress_after_empty_filter(scoped_client, ending):
         assert execute.await_count == 3
         return
     assert execute.await_args.args[1]["cursor"] == "p+1"
-    if ending == "loop":
+    if ending in ("loop", "mixed"):
         assert result.status_code == 503
+        assert "private" not in result.text
         return
     body = result.json()
     assert body["meta"]["page"]["next_cursor"] is None

@@ -11,6 +11,7 @@ from typing import Annotated, Any, Literal
 
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
+from kortravelcommon.dagster_run_scope import matches_run_events
 from kortravelcommon.ops.action_handler import ActionAccess
 from kortravelcommon.ops.cursor import CursorCodec
 from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
@@ -570,7 +571,7 @@ def install_runs(router: APIRouter, ops: WeatherOpsRest) -> None:
         if (
             not isinstance(result, dict)
             or result.get("__typename") != "EventConnection"
-            or not isinstance(result.get("events"), list)
+            or not matches_run_events(result.get("events"), run_id)
         ):
             raise DagsterUnavailable("DAGSTER_EVENTS_UNAVAILABLE")
         # 필터를 통과한 행이 없어도 Dagster의 원시 페이지 위치는 진행해야 한다.
@@ -586,13 +587,6 @@ def install_runs(router: APIRouter, ops: WeatherOpsRest) -> None:
         counts: dict[str, int] = {}
         errors: dict[str, int] = {}
         for line in result["events"]:
-            if not isinstance(line, dict):
-                raise DagsterUnavailable("DAGSTER_EVENTS_UNAVAILABLE")
-            event_run = line.get("runId")
-            if not isinstance(event_run, str) or not event_run.strip():
-                raise DagsterUnavailable("DAGSTER_EVENTS_UNAVAILABLE")
-            if event_run != run_id:
-                continue
             step, level = line.get("stepKey"), line.get("level")
             if (
                 not isinstance(level, str)
