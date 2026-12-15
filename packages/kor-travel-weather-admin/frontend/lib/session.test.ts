@@ -60,4 +60,27 @@ describe("admin session contract", () => {
       verifyAdminLogin({ username: "admin", password: "wrong" }, hashedEnv),
     ).resolves.toBe("invalid");
   });
+
+  it("해시가 없을 때만 평문 호환 설정을 사용하고 사용자명도 확인한다", async () => {
+    const input = { username: "예보담당", password: "시험 입력" };
+    const env = { WEATHER_UI_USER: input.username, WEATHER_UI_PASSWORD: input.password };
+    await expect(verifyAdminLogin(input, {})).resolves.toBe("misconfigured");
+    await expect(verifyAdminLogin(input, env)).resolves.toBe("ok");
+    const hash = await hashAdminPasswordForEnv("다른 입력", new Uint8Array(16), 100_000);
+    const hashed = { ...env, WEATHER_UI_PASSWORD_HASH: hash };
+    await expect(verifyAdminLogin(input, hashed)).resolves.toBe("invalid");
+    await expect(verifyAdminLogin({ username: "다른 사용자", password: "다른 입력" }, hashed)).resolves.toBe("invalid");
+    await expect(verifyAdminLogin({ ...input, password: "다른 입력" }, hashed)).resolves.toBe("ok");
+  });
+
+  it("해시 형식 또는 비용 범위가 잘못되어도 평문으로 재시도하지 않는다", async () => {
+    const input = { username: "admin", password: "시험 입력" };
+    const hash = await hashAdminPasswordForEnv(input.password, new Uint8Array(16), 100_000);
+    for (const cost of ["1e5", "0100000", "99999", "2000001"]) {
+      await expect(verifyAdminLogin(input, {
+        WEATHER_UI_PASSWORD: input.password,
+        WEATHER_UI_PASSWORD_HASH: hash.replace("$100000$", `$${cost}$`),
+      })).resolves.toBe("invalid");
+    }
+  });
 });

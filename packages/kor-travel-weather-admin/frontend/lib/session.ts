@@ -1,3 +1,5 @@
+import { verifyAdminPassword } from "@kor-travel/ui/admin-password";
+
 const SESSION_COOKIE = "ktw_admin_session";
 const SESSION_MAX_AGE = 60 * 60 * 8;
 const SESSION_SECRET_MIN_LENGTH = 32;
@@ -440,7 +442,7 @@ export async function verifyAdminLogin(
 
   const usernameMatches = constantTimeEqual(input.username.trim(), expectedUsername);
   const passwordMatches = passwordHash
-    ? await verifyPassword(input.password, passwordHash)
+    ? await verifyAdminPassword(input.password, passwordHash)
     : constantTimeEqual(input.password, configuredPassword ?? "");
   return usernameMatches && passwordMatches ? "ok" : "invalid";
 }
@@ -593,23 +595,6 @@ function sessionPayloadHasShape(payload: Partial<SessionPayload>): payload is Se
 async function sessionFingerprint(source: SessionSource, secret: string): Promise<string> {
   const userAgent = (headersFrom(source)?.get("user-agent") ?? "").slice(0, 300);
   return signature(`fingerprint:${userAgent}`, secret);
-}
-
-async function verifyPassword(password: string, encoded: string): Promise<boolean> {
-  const parts = encoded.split("$");
-  if (parts.length !== 4 || parts[0] !== PASSWORD_HASH_ALGORITHM) return false;
-  const iterations = Number(parts[1]);
-  if (!Number.isInteger(iterations) || iterations < 100_000 || iterations > 2_000_000) {
-    return false;
-  }
-  try {
-    const salt = fromBase64Url(parts[2]);
-    const expected = fromBase64Url(parts[3]);
-    const actual = await pbkdf2(password, salt, iterations);
-    return constantTimeEqualBytes(actual, expected);
-  } catch {
-    return false;
-  }
 }
 
 async function pbkdf2(password: string, salt: Uint8Array, iterations: number): Promise<Uint8Array> {
