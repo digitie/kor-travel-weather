@@ -1,3 +1,15 @@
+# Common 1.3.1 프런트 전환
+
+- 제작 커밋 209b45f0d29607bcde0eb3d9854c6735a9130217
+- 카탈로그 및 프런트 CI 정책 dbfb9b8878d7ec1583b310027ffc3ae18012abbb
+- Python 1.3.0 유지 · 제작 커밋 52fab28e32f3caa629ef3532165cb8e02c93fe7b, 패키지 트리 7d46dceeaecf5c24d5b018672b8a76545219015b
+- 제작 시 원장 상태 CANDIDATE_NOT_RELEASED · 공개본 재다운로드 대조 완료
+- kor-travel-tokens-1.3.1.tgz SHA-256 c98800d899548b4d572b541b8bc2b82d51dc08482fc4b3a2a0387f60c9496732
+- kor-travel-ui-1.3.1.tgz SHA-256 6f84808628dc2f47e9947414a4d8d52f6a3cd579affd11d017647500bba0fa12
+- kor-travel-toast-1.3.1.tgz SHA-256 6af6181f8bad032b01b0343b012f8e7d8a6acaa23e0c263457abc4d4ad36bc44
+
+## 이전 적용 기록
+
 # Common 1.3.0 전환
 
 - 프런트 제작 커밋 52fab28e32f3caa629ef3532165cb8e02c93fe7b
