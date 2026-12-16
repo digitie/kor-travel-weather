@@ -373,6 +373,22 @@ def test_call_log_and_timeline_read_redacted_records(ops_client, repository):
     )
 
 
+def test_call_target_mask_preserves_postgresql_boundaries(repository):
+    from kortravelweather_api.ops_query import CALL_TARGET
+
+    values = ["a", "A.0_-", "z" * 200, "z" * 201, "", None, "a/b", "a\n", "한글", "a b"]
+    with repository.engine.begin() as conn:
+        rows = conn.execute(
+            text(f"""
+                SELECT {CALL_TARGET}
+                FROM unnest(CAST(:targets AS text[])) WITH ORDINALITY AS t(target, n)
+                ORDER BY n
+            """),
+            {"targets": values},
+        ).scalars().all()
+    assert rows == values[:3] + ["[REDACTED]"] * (len(values) - 3)
+
+
 def test_outbound_call_list_filters_and_paginates(ops_client, repository):
     client, *_ = ops_client
     with repository.engine.begin() as conn:

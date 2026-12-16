@@ -244,7 +244,8 @@ REQUEST_ROUTE = """
 CASE WHEN route LIKE '/%' AND route NOT LIKE '//%' AND strpos(route, chr(92)) = 0
      THEN split_part(split_part(route,'?',1),'#',1) ELSE '<unmatched>' END
 """
-CALL_TARGET = """CASE WHEN target ~ '^[a-zA-Z0-9_.-]{1,200}$'
+# 반복 횟수가 큰 정규식은 일별 집계의 모든 행에서 비용이 크므로 길이를 별도로 제한한다.
+CALL_TARGET = """CASE WHEN char_length(target) <= 200 AND target ~ '^[a-zA-Z0-9_.-]+$'
                       THEN target ELSE '[REDACTED]' END"""
 
 
