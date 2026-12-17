@@ -16,6 +16,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { providerKeyAnchor } from "@/lib/admin-settings";
 import { getProviders, Provider } from "@/lib/api";
 import type { StatusTone } from "@/lib/status-label";
 
@@ -103,7 +104,7 @@ export default function DatasetsPage() {
                   {provider.auth_required ? (
                     <Link
                       className={`${linkClassName} flex w-full items-center justify-between gap-2`}
-                      href={`/settings/providers#provider-${provider.provider}`}
+                      href={`/settings#${providerKeyAnchor(provider.provider)}`}
                       title="이 제공처의 API 키 설정으로 이동"
                     >
                       {meta}
