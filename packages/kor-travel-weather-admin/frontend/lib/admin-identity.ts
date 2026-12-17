@@ -10,11 +10,19 @@ export const adminIdentityKey = ["weather-admin", "me"] as const;
 export function useAdminIdentity() {
   return useQuery({
     queryKey: adminIdentityKey,
-    queryFn: async () => (await getAdminIdentity()).data,
+    queryFn: async () => validIdentity((await getAdminIdentity()).data),
     retry: false,
     staleTime: 60_000,
     refetchOnWindowFocus: false,
   });
+}
+
+/** 모양이 맞지 않는 응답은 계정 정보가 없는 것으로 본다(권한을 추측하지 않는다). */
+export function validIdentity(value: unknown): AdminIdentity | null {
+  if (!value || typeof value !== "object") return null;
+  const { actor, roles } = value as Partial<AdminIdentity>;
+  if (typeof actor !== "string" || !Array.isArray(roles)) return null;
+  return { actor, roles: roles.filter((role) => (ADMIN_BASELINE_ROLES as readonly unknown[]).includes(role)) };
 }
 
 /** 펼친 역할 중 가장 높은 기준 역할. 없으면 null이다. */
@@ -31,5 +39,5 @@ export function identityRoles(identity: AdminIdentity | null | undefined): Admin
 
 /** 펼친 역할 목록에 `required`가 있는지(백엔드 가드와 같은 계층). 판정 전이면 false다. */
 export function identityHasRole(identity: AdminIdentity | null | undefined, required: AdminBaselineRole): boolean {
-  return identity?.roles.includes(required) ?? false;
+  return identity?.roles?.includes(required) ?? false;
 }

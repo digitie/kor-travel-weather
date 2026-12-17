@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from "vitest";
 
-import { identityHasRole, identityRoles, topAdminRole } from "./admin-identity";
+import { identityHasRole, identityRoles, topAdminRole, validIdentity } from "./admin-identity";
 import {
   providerKeyAnchor,
   providerKeyEntries,
@@ -68,6 +68,12 @@ describe("rail 계정 표시 역할", () => {
     expect(topAdminRole([])).toBeNull();
     expect(identityRoles({ actor: "ops", roles: ["viewer", "operator", "admin"] })).toEqual([{ key: "admin", label: "관리자" }]);
     expect(identityRoles(undefined)).toEqual([]);
+  });
+
+  it("모양이 틀린 /me 응답은 계정 없음으로 보고 모르는 역할은 버린다", () => {
+    expect(validIdentity([])).toBeNull();
+    expect(validIdentity({ actor: "ops" })).toBeNull();
+    expect(validIdentity({ actor: "ops", roles: ["viewer", "root"] })).toEqual({ actor: "ops", roles: ["viewer"] });
   });
 
   it("역할 판정 전에는 권한이 없다", () => {

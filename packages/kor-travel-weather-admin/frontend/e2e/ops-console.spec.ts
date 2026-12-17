@@ -81,7 +81,6 @@ async function checkOpsGroups(nav: Locator) {
   await expect(groupLinks(nav, "모니터링")).toHaveText(["API 호출", "로그·요청 타임라인"]);
   await expect(groupLinks(nav, "앱 확장 칸")).toHaveText(["수집 실행"]);
   await expect(nav.getByRole("link", { name: "수집 실행" })).toHaveCount(1);
-  await expect(groupLinks(nav, "시스템")).toHaveText(["설정", "API 점검"]);
   expect(await nav.locator('a[href^="/admin/ops"]').evaluateAll((links) =>
     links.map((link) => link.getAttribute("href")))).toEqual([
     "/admin/ops", "/admin/ops/dagster", "/admin/ops/failures", "/admin/ops/schedules",
@@ -148,6 +147,7 @@ for (const width of [320, 390, 1440]) test("홈과 공통 운영 메뉴·개요 
     "자원·실시간 지표", "API 호출", "로그·요청 타임라인", "수집 실행",
     "설정", "API 점검",
   ]);
+  await expect(groupLinks(nav, "시스템")).toHaveText(["설정", "API 점검"]);
   const active = nav.locator('a[aria-current="page"]');
   await expect(active).toHaveText("운영 개요");
   await expect(active).toHaveClass(/\bbg-kt-brand\b/);

@@ -317,3 +317,53 @@ for (const cleanupBetween of [false, true]) for (const userMoved of [false, true
     await expect(page.locator("#selected")).toHaveText("선택됨");
   }
 });
+
+test("설정 화면은 공용 설정 구역과 브랜드 rail·계정 표시를 쓴다", async ({ page }) => {
+  test.skip(!process.env.E2E_UI_PASSWORD, "전용 로컬 UI 암호 필요");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const key = (configured: boolean, source: string, hint: string | null) => ({
+    configured, hint, source, label: source === "db" ? "기상청" : "카카오 로컬 REST API",
+    env_var: source === "db" ? "KOR_TRAVEL_WEATHER_KMA_API_KEY" : "KOR_TRAVEL_WEATHER_KAKAO_REST_API_KEY",
+    updated_at: source === "db" ? "2026-12-17T01:00:00Z" : null, updated_by: source === "db" ? "admin" : null,
+  });
+  const settings = { writable: true, provider_keys: { "python-kma-api": key(true, "db", "***1234"), kakao: key(false, "none", null) } };
+  const patches: unknown[] = [];
+  await page.route("**/api/weather/v1/admin/me", (route) => route.fulfill({ json: { data: { actor: "admin", roles: ["viewer", "operator", "admin"] }, meta: {} } }));
+  await page.route("**/api/weather/v1/admin/auth-events?*", (route) => route.fulfill({ json: { data: [
+    { id: 1, at: "2026-12-17T01:00:00Z", type: "login", outcome: "success", username: "admin", reason: null, client: "127.0.0.1" },
+  ], meta: {} } }));
+  await page.route("**/api/weather/v1/admin/settings", async (route) => {
+    if (route.request().method() === "PATCH") patches.push(route.request().postDataJSON());
+    await route.fulfill({ json: { data: settings, meta: {} } });
+  });
+  await login(page, "/settings");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("날씨 - 설정");
+  // rail: 브랜드 어두운 면, 하단 계정·권한 뒤 로그아웃.
+  const rail = page.locator('[data-slot="admin-shell-rail"]');
+  const identity = rail.locator('[data-slot="admin-identity"]');
+  await expect(identity).toContainText("admin");
+  await expect(identity).toContainText("관리자");
+  const lightness = await rail.evaluate((element) => {
+    const [r, g, b] = getComputedStyle(element).backgroundColor.match(/[\d.]+/g)!.map(Number);
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  });
+  expect(lightness).toBeLessThan(0.35);
+  await expect(rail.getByRole("link", { name: "설정" })).toHaveAttribute("aria-current", "page");
+  // 키 쓰기: 입력한 키만 보내고 저장 후 입력을 비운다.
+  const form = page.locator('[data-slot="secret-settings-form"]');
+  await expect(form.locator('[data-slot="secret-status-badge"]').first()).toContainText("1234");
+  await form.getByLabel("카카오 로컬 REST API").fill("  kakao-key-0123456789  ");
+  await form.getByRole("button", { name: "저장" }).click();
+  await expect(form.getByText("저장했습니다.")).toBeVisible();
+  expect(patches).toEqual([{ provider_keys: { kakao: "kakao-key-0123456789" } }]);
+  await expect(form.getByLabel("카카오 로컬 REST API")).toHaveValue("");
+  // 저장 키 삭제는 확인 후 null을 보낸다.
+  await page.getByRole("button", { name: "기상청 저장한 키 삭제" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "삭제" }).click();
+  await expect.poll(() => patches.length).toBe(2);
+  expect(patches[1]).toEqual({ provider_keys: { "python-kma-api": null } });
+  await expect(page.locator('[data-slot="auth-event-row"]')).toHaveCount(1);
+  // 예전 경로는 설정 화면으로 옮긴다.
+  await page.goto("/settings/providers");
+  await expect.poll(() => new URL(page.url()).pathname).toBe("/settings");
+});
