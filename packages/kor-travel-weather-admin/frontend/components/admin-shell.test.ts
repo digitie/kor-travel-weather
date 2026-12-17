@@ -27,14 +27,18 @@ describe("Weather 공통 AdminShell 연결", () => {
     expect(html).toContain('data-slot="admin-shell-menu-button"');
     expect(html).toContain('data-slot="admin-shell-description" title="활성 2곳 · 승인 위치 조회"');
     expect(html).toContain('aria-current="page"');
-    for (const href of ["/", "/weather", "/locations", "/datasets", "/admin/ops", "/sync-runs", "/settings/providers", "/api-test"]) {
+    for (const href of ["/", "/weather", "/locations", "/datasets", "/admin/ops", "/sync-runs", "/settings", "/api-test"]) {
       expect(html).toContain(`href="${href}"`);
     }
     expect(html).toContain('aria-label="운영 개요"');
-    const order = ["/", "/admin/ops", "/admin/ops/logs", "/sync-runs", "/weather", "/settings/providers"];
+    // 공용 표준 순서: 홈 → 날씨 → 수집 파이프라인 → 모니터링 → 앱 확장 칸 → 시스템(설정 → API 점검).
+    const order = ["/", "/weather", "/datasets", "/admin/ops", "/admin/ops/logs", "/sync-runs", "/settings", "/api-test"];
     const positions = order.map((href) => html.indexOf('href="' + href + '"'));
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
     expect(html).toContain('aria-label="API 점검"');
+    expect(html).toContain('aria-label="설정"');
+    expect(html).not.toContain("설정·도구");
+    expect(html).toContain(">시스템<");
     expect(html).toContain('id="main-content"');
     expect(html).toContain("시험 본문");
     const brand = html.match(/<a\b[^>]*data-slot="admin-brand-link"[^>]*>/g);
@@ -45,6 +49,21 @@ describe("Weather 공통 AdminShell 연결", () => {
     expect(logout).toHaveLength(1);
     expect(logout?.[0]).toContain('type="button"');
     expect(logout?.[0]).toContain('aria-label="로그아웃"');
+  });
+
+  it("브랜드 rail과 rail 하단 계정·권한을 둔다", () => {
+    const client = new QueryClient();
+    client.setQueryData(["weather-ops", "capabilities"], { data: { capabilities: [], topics: [], actions: [] } });
+    client.setQueryData(["weather-admin", "me"], { actor: "ops-user", roles: ["viewer", "operator"] });
+    const html = renderToStaticMarkup(createElement(QueryClientProvider, { client },
+      createElement(AdminShell, { title: "설정", children: "본문" })));
+    expect(html).toContain("--_kt-rail-bg");
+    const identity = html.indexOf('data-slot="admin-identity"');
+    expect(identity).toBeGreaterThan(-1);
+    expect(identity).toBeLessThan(html.indexOf('data-slot="admin-logout-button"'));
+    expect(html).toContain("ops-user");
+    expect(html).toContain("운영자");
+    expect(html).not.toContain("text-text-primary no-underline");
   });
 
   it("공통 상단 바에 도움말과 페이지 action을 보존한다", () => {

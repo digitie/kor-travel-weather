@@ -65,6 +65,8 @@ admin에도 DELETE는 없다. 운영 설정에서 token이 없으면 app startup
 관리 웹 서버가 `KOR_TRAVEL_WEATHER_ADMIN_SESSION_ROLES`(쉼표 구분, 기본 `admin`)를 읽어
 `x-kor-travel-weather-roles` header로 넘기고, API는 admin token과 함께 온 이 header만 믿는다.
 production에서 header가 없거나 형식이 틀리면 403이다. 개발 환경에서 header가 없으면 `admin`이다.
+역할 해석·계층은 공용 `kortravelcommon.admin_roles`(`parse_roles_header`·`expand_roles`·`has_role`)를 쓰고
+Weather는 기존 header·env 이름, 128자 상한, 개발 환경 fallback만 더한다.
 운영자가 `curl`로 관리 API를 부를 때도 production에서는 이 header가 필요하다.
 
 | 경로 | 최소 역할 |
@@ -83,7 +85,8 @@ ops `capabilities.actions`는 역할로 좁힌 동작만 보여 준다. 주소 �
 
 #### 설정 화면 (provider 키·로그인 기록)
 
-공용 설정 계약(`kortravelcommon.settings`, kor-travel-common 1.7.0 예정)과 같은 모양이다.
+공용 설정 계약(`kortravelcommon.settings`, kor-travel-common 1.7.0)과 같은 필드다. hint 형식(`***` + 끝 4자)과
+로그인 기록의 정수 `id`는 기존 응답을 유지하고, 관리 웹 어댑터가 공용 UI 모양으로 바꾼다.
 모든 경로가 `x-admin-token` 뒤에 있고 token이 설정돼 있으면 없거나 틀린 요청은 401이다.
 
 - `GET /v1/admin/settings` → `{provider_keys: {키: {configured, hint, label, source, env_var,

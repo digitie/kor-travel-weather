@@ -1357,3 +1357,48 @@ def test_0052_moves_only_pointers_with_a_fact_and_0053_drops_the_fact_index(monk
         repository.engine.dispose()
     finally:
         get_settings.cache_clear()
+
+
+def test_0064_operator_resolution_upgrades_and_downgrades(monkeypatch) -> None:
+    """Common 1.7.0 운영자 확정 열·제약·색인을 올리고, 내리면 0061 모양으로 돌아간다."""
+    monkeypatch.setenv("KOR_TRAVEL_WEATHER_DATABASE_URL", TEST_DATABASE_URL)
+    get_settings.cache_clear()
+    repo = WeatherRepository(TEST_DATABASE_URL)
+    added = {"resolution_actor", "resolution_reason"}
+
+    def shape() -> tuple[set[str], set[str], set[str], str]:
+        inspector = inspect(repo.engine)
+        table = {"table_name": "ops_action", "schema": "ops_console"}
+        columns = {item["name"] for item in inspector.get_columns(**table)}
+        checks = {item["name"] for item in inspector.get_check_constraints(**table)}
+        indexes = {item["name"] for item in inspector.get_indexes(**table)}
+        with repo.engine.connect() as connection:
+            guard = connection.execute(text(
+                "SELECT pg_get_functiondef('ops_console.ops_action_guard()'::regprocedure)"
+            )).scalar_one()
+        return columns, checks, indexes, guard
+
+    try:
+        with repo.engine.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
+            connection.exec_driver_sql("DROP SCHEMA public CASCADE")
+            connection.exec_driver_sql("CREATE SCHEMA public")
+        config = Config("alembic.ini")
+        command.upgrade(config, "head")
+        columns, checks, indexes, guard = shape()
+        assert added <= columns
+        assert {"ops_action_resolved_by_check", "ops_action_operator_resolution"} <= checks
+        assert "ops_action_target_idx" in indexes
+        assert "resolution_actor" in guard
+        command.downgrade(config, "0063_admin_settings")
+        columns, checks, indexes, guard = shape()
+        assert not added & columns and {"resolved_by", "resolved_request_id"} <= columns
+        assert "ops_action_operator_resolution" not in checks
+        assert "ops_action_resolved_by_check" in checks
+        assert "ops_action_target_idx" not in indexes
+        assert "resolution_actor" not in guard
+        command.upgrade(config, "head")
+        assert added <= shape()[0]
+    finally:
+        repo.engine.dispose()
+        get_settings.cache_clear()

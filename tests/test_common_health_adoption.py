@@ -22,7 +22,8 @@ import yaml
 from grpc_health.v1 import health_pb2, health_pb2_grpc
 
 ROOT = Path(__file__).resolve().parents[1]
-COMMON_COMMIT = "51a7a81c6b850bc06d422c99635cc363eb4e93e0"
+# py-v1.7.0. 백엔드 정책(check_versions)은 40자리 SHA 핀만 canonical tree로 인정한다.
+COMMON_COMMIT = "ddee2322418d5e71678e5dc9947d2cf1d15fc7d3"
 COMMAND = ["python", "-m", "kortravelcommon.grpc_health", "14106", "--check", "live"]
 
 # SERVING이 성공하려면 CLI가 Dagster 없이 실행돼야 한다. 예외를 숨긴 경우도 exit1로 실패한다.
@@ -74,16 +75,16 @@ def test_common_health_is_pinned_installed_and_scoped_to_dagster_extra() -> None
     common = next(dep for dep in project["dependencies"] if dep.startswith("kor-travel-common"))
     assert (
         common.startswith("kor-travel-common[ops,prometheus,reverse-address] @")
-        and COMMON_COMMIT in common
+        and f"@{COMMON_COMMIT}#" in common
     )
     extras = project["optional-dependencies"]["dagster"]
     assert any(
         dep.startswith("kor-travel-common[dagster,grpc-health,ops,prometheus,reverse-address] @")
-        and COMMON_COMMIT in dep
+        and f"@{COMMON_COMMIT}#" in dep
         for dep in extras
     )
     assert any(dep.startswith("kor-travel-common[dagster,grpc-health,ops,reverse-address] @")
-               and COMMON_COMMIT in dep for dep in dagster_project["dependencies"])
+               and f"@{COMMON_COMMIT}#" in dep for dep in dagster_project["dependencies"])
     locked = tomllib.loads((ROOT / "uv.lock").read_text())["package"]
     package = next(dep for dep in locked if dep["name"] == "kor-travel-common")
     assert COMMON_COMMIT in package["source"]["git"]

@@ -217,8 +217,12 @@ $fn$""",
   attempt             smallint    NOT NULL DEFAULT 1 CHECK (attempt >= 1),
   attempt_token       uuid        NULL,
   recovered_request_id text       NULL,
-  resolved_by         text        NULL CHECK (resolved_by IN ('requery')),
+  resolved_by         text        NULL
+                      CONSTRAINT ops_action_resolved_by_check
+                      CHECK (resolved_by IN ('requery', 'operator')),
   resolved_request_id text        NULL,
+  resolution_actor    text        NULL,
+  resolution_reason   text        NULL,
   created_at          timestamptz NOT NULL DEFAULT now(),
   updated_at          timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT ops_action_actor_key UNIQUE (actor, action_id),
@@ -226,9 +230,13 @@ $fn$""",
   CONSTRAINT ops_action_in_progress_shape CHECK (
     state <> 'in_progress'
     OR (result IS NULL AND lease_until IS NOT NULL AND attempt_token IS NOT NULL)),
-  CONSTRAINT ops_action_http_status CHECK (http_status IS NULL OR http_status BETWEEN 200 AND 599)
+  CONSTRAINT ops_action_http_status CHECK (http_status IS NULL OR http_status BETWEEN 200 AND 599),
+  CONSTRAINT ops_action_operator_resolution CHECK (
+    (resolved_by IS NOT DISTINCT FROM 'operator') = (resolution_actor IS NOT NULL)
+    AND (resolution_reason IS NULL OR resolved_by = 'operator'))
 )""",
     """CREATE INDEX ops_action_created_idx ON ops_console.ops_action (created_at)""",
+    """CREATE INDEX ops_action_target_idx ON ops_console.ops_action (target_kind, target_id, created_at DESC, id DESC)""",
     """CREATE OR REPLACE FUNCTION ops_console.ops_action_guard() RETURNS trigger LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp AS $fn$
 BEGIN
@@ -245,12 +253,15 @@ BEGIN
     RAISE EXCEPTION 'ops_action: 완료된 감사 행은 지울 수 없다'
       USING ERRCODE = 'insufficient_privilege';
   END IF;
-  -- 재조회 확정 표시는 unknown → 확정 전이에서만 붙는다(위조·떼기 금지).
+  -- 확정 표시(재조회·운영자)는 unknown → 확정 전이에서만 붙는다(위조·떼기 금지).
   IF (NEW.resolved_by IS DISTINCT FROM OLD.resolved_by
-      OR NEW.resolved_request_id IS DISTINCT FROM OLD.resolved_request_id)
+      OR NEW.resolved_request_id IS DISTINCT FROM OLD.resolved_request_id
+      OR NEW.resolution_actor IS DISTINCT FROM OLD.resolution_actor
+      OR NEW.resolution_reason IS DISTINCT FROM OLD.resolution_reason)
      AND NOT (OLD.state = 'done' AND OLD.result = 'unknown' AND NEW.state = 'done'
-              AND NEW.result IS DISTINCT FROM 'unknown' AND NEW.resolved_by = 'requery') THEN
-    RAISE EXCEPTION 'ops_action: 재조회 확정 표시는 unknown 확정에서만 바꿀 수 있다'
+              AND NEW.result IS DISTINCT FROM 'unknown'
+              AND NEW.resolved_by IN ('requery', 'operator')) THEN
+    RAISE EXCEPTION 'ops_action: 확정 표시는 unknown 확정에서만 바꿀 수 있다'
       USING ERRCODE = 'insufficient_privilege';
   END IF;
   -- 정비 역할(표 소유자 아님)은 purge 전 lease 만료 시도를 unknown(202)으로 확정하는 것만 한다.

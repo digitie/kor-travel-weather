@@ -74,13 +74,31 @@ def test_revision_0061_is_frozen() -> None:
     )
 
 
+def _migration_0064() -> ModuleType:
+    return _load(ROOT / "alembic/versions/0064_ops_operator_resolve.py", "ops_console_0064")
+
+
+def test_revision_0064_freezes_common_store_patch() -> None:
+    from kortravelcommon.ops.store import store_patch_sql
+
+    migration = _migration_0064()
+    assert migration.down_revision == "0063_admin_settings"
+    generator = _load(ROOT / "scripts/gen_ops_console_sql.py", "gen_ops_console_sql_0064")
+    # 핀한 Common(py-v1.7.0)의 patch와 같다. 핀을 올려 patch가 바뀌면 새 revision으로 옮긴다.
+    frozen, expected = migration.UPGRADE_SQL, tuple(store_patch_sql(generator.ledger_config()))
+    assert frozen == expected
+    # 내림은 0061의 감사 보호 함수로 먼저 되돌린 뒤 늘어난 열·제약·색인을 지운다.
+    assert migration.DOWNGRADE_SQL[0] == _migration_0061().UPGRADE_SQL[2]
+
+
 def test_fresh_init_and_migration_use_the_same_action_audit_guard() -> None:
     current = ops_console_sql.OPS_CONSOLE_UPGRADE_SQL
-    patch = _migration_0061().UPGRADE_SQL
-    assert patch[2] in current
+    guard = next(sql for sql in _migration_0064().UPGRADE_SQL
+                 if sql.startswith("CREATE OR REPLACE FUNCTION ops_console.ops_action_guard()"))
+    assert guard in current
     action = next(sql for sql in current if sql.startswith("CREATE TABLE ops_console.ops_action "))
-    assert "resolved_by" in action
-    assert "resolved_request_id" in action
+    for column in ("resolved_by", "resolved_request_id", "resolution_actor", "resolution_reason"):
+        assert column in action
     assert _migration_0059().DOWNGRADE_SQL == ops_console_sql.OPS_CONSOLE_DOWNGRADE_SQL
 
 
@@ -107,6 +125,7 @@ def test_statements_carry_no_bind_markers() -> None:
     migration = _migration_0059()
     for statement in (*migration.UPGRADE_SQL, *migration.DOWNGRADE_SQL,
                       *_migration_0061().UPGRADE_SQL, *_migration_0061().DOWNGRADE_SQL,
+                      *_migration_0064().UPGRADE_SQL, *_migration_0064().DOWNGRADE_SQL,
                       *ops_console_sql.OPS_CONSOLE_UPGRADE_SQL):
         assert not text(statement).compile().params, statement[:60]
 

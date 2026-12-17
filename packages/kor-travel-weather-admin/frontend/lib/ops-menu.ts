@@ -1,11 +1,12 @@
-import type { AppMenuGroup } from "@kor-travel/ui/app-menu";
+import { buildAdminMenu, type AdminSystemMenuItem } from "@kor-travel/ui/admin-menu";
+import type { AppMenuGroup, AppMenuItem, AppMenuLinkItem } from "@kor-travel/ui/app-menu";
 import {
   activeOpsMenuId, opsMenuGroups, type OpsCapabilities, type OpsNavView,
 } from "@kor-travel/ui/ops";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  ActivityIcon, BellIcon, CalendarClockIcon, ChartNoAxesCombinedIcon, HeartPulseIcon,
-  LayoutDashboardIcon, ListTreeIcon, NetworkIcon, WorkflowIcon,
+  ActivityIcon, BellIcon, CalendarClockIcon, ChartNoAxesCombinedIcon, CloudSunIcon, CodeIcon, DatabaseIcon,
+  HeartPulseIcon, HomeIcon, KeyRoundIcon, LayoutDashboardIcon, ListTreeIcon, MapPinIcon, NetworkIcon, WorkflowIcon,
 } from "lucide-react";
 import { createElement, useEffect } from "react";
 
@@ -35,6 +36,26 @@ export function weatherOpsGroups(capabilities: readonly string[]) {
     // 수집 실행은 운영 콘솔과 별개인 기존 관리자 업무다.
     extensions: [{ id: "sync-runs", href: "/sync-runs", label: "수집 실행", icon: icon(ActivityIcon) }],
   });
+}
+
+const link = (href: string, label: string, Icon: typeof ActivityIcon): AppMenuLinkItem =>
+  ({ id: href, href, label, icon: icon(Icon) });
+const systemLink = (href: string, Icon: typeof ActivityIcon): AdminSystemMenuItem => ({ id: href, href, icon: icon(Icon) });
+
+const home: AppMenuItem[] = [{ ...link("/", "홈", HomeIcon), exact: true }];
+const weather: AppMenuGroup = {
+  id: "weather", label: "날씨",
+  items: [
+    link("/weather", "날씨 지도", CloudSunIcon),
+    link("/locations", "위치 카탈로그", MapPinIcon),
+    link("/datasets", "데이터셋", DatabaseIcon),
+  ],
+};
+const system = { settings: systemLink("/settings", KeyRoundIcon), apiCheck: systemLink("/api-test", CodeIcon) };
+
+/** 공용 표준 순서(홈 → 날씨 → 수집 파이프라인 → 모니터링 → 앱 확장 칸 → 시스템)의 주 메뉴. */
+export function weatherAdminMenu(capabilities: readonly string[]): AppMenuGroup[] {
+  return buildAdminMenu({ home, domains: [weather], ops: weatherOpsGroups(capabilities), system });
 }
 
 export function activeWeatherMenuId(groups: readonly AppMenuGroup[], pathname: string) {
