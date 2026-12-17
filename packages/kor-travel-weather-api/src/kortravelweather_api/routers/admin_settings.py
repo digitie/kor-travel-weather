@@ -5,7 +5,9 @@
 - ``SecretStatus`` = ``{configured, hint}``
 - ``AuthEventRecord`` = ``{id, at, type, outcome, username?, reason?, client?}``
 
-모든 경로는 ``require_admin``(admin token, 설정돼 있으면 fail-closed) 뒤에 있다. 비밀값은
+모든 경로는 ``require_admin``(admin token, 설정돼 있으면 fail-closed) 뒤에 있고, 역할은
+설정 읽기·``/me``가 viewer, 키 쓰기·로그인 기록 읽기가 admin이다. 로그인 기록 쓰기는 관리 웹
+서버의 인증 경계(세션 전)가 쓰므로 token만 요구한다. 비밀값은
 응답·감사 기록 어디에도 원문으로 남지 않는다.
 """
 
@@ -34,6 +36,7 @@ from kortravelweather.secret_settings import (
 
 from ..auth import admin_actor, require_admin
 from ..response import Envelope, envelope
+from ..roles import AdminRole, require_admin_role, require_viewer
 
 settings_router = APIRouter(
     prefix="/v1/admin", tags=["admin"], dependencies=[Depends(require_admin)]
@@ -124,6 +127,16 @@ class AuthEventCreate(BaseModel):
         return cleaned or None
 
 
+class AdminIdentity(BaseModel):
+    """공용 AdminIdentity footer가 보여 줄 현재 actor와 실효 역할(낮은 순)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    actor: str
+    roles: list[AdminRole]
+
+
+AdminIdentityResponse = Envelope[AdminIdentity]
 AdminSettingsResponse = Envelope[AdminSettingsOut]
 AuthEventListResponse = Envelope[list[AuthEventRecord]]
 AuthEventResponse = Envelope[AuthEventRecord]
@@ -166,7 +179,9 @@ def _settings_out(request: Request, rows: list[dict[str, Any]]) -> AdminSettings
     )
 
 
-@settings_router.get("/settings", response_model=AdminSettingsResponse)
+@settings_router.get(
+    "/settings", response_model=AdminSettingsResponse, dependencies=[Depends(require_viewer)]
+)
 async def get_admin_settings(
     request: Request, repo: Annotated[WeatherRepository, Depends(_repository)]
 ) -> dict[str, Any]:
@@ -176,7 +191,9 @@ async def get_admin_settings(
     return envelope(request, started, _settings_out(request, rows).model_dump(mode="json"))
 
 
-@settings_router.patch("/settings", response_model=AdminSettingsResponse)
+@settings_router.patch(
+    "/settings", response_model=AdminSettingsResponse, dependencies=[Depends(require_admin_role)]
+)
 async def patch_admin_settings(
     body: AdminSettingsPatch,
     request: Request,
@@ -216,7 +233,11 @@ def _auth_event_out(row: dict[str, Any]) -> dict[str, Any]:
     return record.model_dump(mode="json")
 
 
-@settings_router.get("/auth-events", response_model=AuthEventListResponse)
+@settings_router.get(
+    "/auth-events",
+    response_model=AuthEventListResponse,
+    dependencies=[Depends(require_admin_role)],
+)
 async def list_auth_events(
     request: Request,
     repo: Annotated[WeatherRepository, Depends(_repository)],
@@ -261,3 +282,14 @@ async def create_auth_event(
         )
     )
     return envelope(request, started, _auth_event_out(row))
+
+
+@settings_router.get("/me", response_model=AdminIdentityResponse)
+async def admin_me(
+    request: Request,
+    roles: Annotated[tuple[AdminRole, ...], Depends(require_viewer)],
+) -> dict[str, Any]:
+    """현재 관리 세션의 actor와 역할. 역할 판정은 다른 관리 경로와 같은 가드를 쓴다."""
+    started = perf_counter()
+    identity = AdminIdentity(actor=admin_actor(request), roles=list(roles))
+    return envelope(request, started, identity.model_dump(mode="json"))

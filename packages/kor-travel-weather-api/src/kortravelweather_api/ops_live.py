@@ -26,8 +26,9 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from kortravelweather.ops_console import OPS_CONSOLE_SCHEMA, SYNC_CONSOLE_TOPIC
 
-from .ops_access import ACTION_SCOPES, ADMIN_ACTOR, action_access
+from .ops_access import ACTION_SCOPES, ACTION_SPECS, ADMIN_ACTOR, action_access
 from .response import request_id
+from .roles import ADMIN_ROLES_HEADER, ROLE_ORDER, expand_roles, parse_roles
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -38,6 +39,26 @@ if TYPE_CHECKING:
 
 OPS_PREFIX = "/v1/ops"
 ADMIN_OPS_SCOPES = frozenset({"ops:read", "ops:logs", "ops:metrics", *ACTION_SCOPES.values()})
+#: 공용 동작 등급 3 이상(실행 강제 종료)은 파괴적 작업이라 admin만 쓴다.
+DESTRUCTIVE_ACTION_TIER = 3
+_ACTION_SCOPE_VALUES = frozenset(ACTION_SCOPES.values())
+OPERATOR_ACTION_SCOPES = frozenset(
+    scope for name, scope in ACTION_SCOPES.items()
+    if ACTION_SPECS[name][1] < DESTRUCTIVE_ACTION_TIER
+)
+
+
+def role_ops_scopes(top: str) -> frozenset[str]:
+    """역할별 ops scope. 배포가 허용한 ``ADMIN_OPS_SCOPES`` 안에서만 좁힌다."""
+    if top == "admin":
+        return ADMIN_OPS_SCOPES
+    allowed_actions = OPERATOR_ACTION_SCOPES if top == "operator" else frozenset()
+    return frozenset(
+        scope for scope in ADMIN_OPS_SCOPES
+        if scope not in _ACTION_SCOPE_VALUES or scope in allowed_actions
+    )
+
+
 _BRIDGE_TOPICS = {"dagster.run", "dagster.step", "failure.signature"}
 
 
@@ -95,7 +116,20 @@ async def require_ops_admin(request: Request) -> Principal:
             403, "FORBIDDEN", "Forbidden",
             result="rejected" if request.url.path.startswith(f"{OPS_PREFIX}/actions") else None,
         )
-    return Principal(sub=ADMIN_ACTOR, scopes=ADMIN_OPS_SCOPES)
+    raw = request.headers.get(ADMIN_ROLES_HEADER)
+    roles = parse_roles(raw)
+    if roles is None:
+        # production은 역할 header가 없거나 틀리면 거부한다.
+        # 개발은 header가 없을 때만 단일 관리자다.
+        if raw is not None or request.app.state.settings.is_production:
+            raise OpsHttpError(
+                403, "FORBIDDEN", "Forbidden",
+                result="rejected" if request.url.path.startswith(f"{OPS_PREFIX}/actions") else None,
+            )
+        top = ROLE_ORDER[-1]
+    else:
+        top = expand_roles(roles)[-1]
+    return Principal(sub=ADMIN_ACTOR, scopes=role_ops_scopes(top))
 
 
 async def require_ops_access(

@@ -38,6 +38,7 @@ from ..public_response import (
 )
 from ..read_limits import PublicReadBusy
 from ..response import BundleMeta, Envelope, envelope
+from ..roles import require_admin_role, require_operator, require_viewer
 
 ProviderFilter = Annotated[
     list[Annotated[str, Field(min_length=1, max_length=120)]] | None,
@@ -1289,7 +1290,7 @@ def _marker_values(
 @admin_router.get(
     "/locations",
     response_model=LocationListResponse,
-    dependencies=[Depends(require_admin)],
+    dependencies=[Depends(require_viewer)],
 )
 async def admin_locations(
     request: Request,
@@ -1318,7 +1319,7 @@ async def admin_locations(
 @admin_router.get(
     "/providers",
     response_model=ProviderListResponse,
-    dependencies=[Depends(require_admin)],
+    dependencies=[Depends(require_viewer)],
 )
 async def admin_providers(request: Request) -> dict[str, Any]:
     """credential 자체가 아닌 configured 여부와 dataset 계약만 노출한다."""
@@ -1380,7 +1381,7 @@ def _credential_out(
 @admin_router.get(
     "/provider-credentials",
     response_model=ProviderCredentialListResponse,
-    dependencies=[Depends(require_admin)],
+    dependencies=[Depends(require_viewer)],
 )
 async def provider_credentials(
     request: Request,
@@ -1408,7 +1409,7 @@ async def provider_credentials(
 @admin_router.put(
     "/provider-credentials/{provider}",
     response_model=ProviderCredentialResponse,
-    dependencies=[Depends(require_admin)],
+    dependencies=[Depends(require_admin_role)],
 )
 async def put_provider_credential(
     provider: str,
@@ -1441,7 +1442,7 @@ async def put_provider_credential(
 @admin_router.delete(
     "/provider-credentials/{provider}",
     response_model=ProviderCredentialResponse,
-    dependencies=[Depends(require_admin)],
+    dependencies=[Depends(require_admin_role)],
 )
 async def delete_provider_credential(
     provider: str,
@@ -1566,7 +1567,7 @@ async def clear_admin_login_rate_limit(
     "/locations",
     status_code=status.HTTP_201_CREATED,
     response_model=LocationResponse,
-    dependencies=[Depends(require_admin)],
+    dependencies=[Depends(require_operator)],
 )
 async def create_location(
     body: LocationCreate,
@@ -1591,7 +1592,7 @@ async def create_location(
 @admin_router.patch(
     "/locations/{location_id}",
     response_model=LocationResponse,
-    dependencies=[Depends(require_admin)],
+    dependencies=[Depends(require_operator)],
 )
 async def patch_location(
     location_id: str,
@@ -1620,7 +1621,7 @@ async def patch_location(
 @admin_router.get(
     "/sync-runs",
     response_model=SyncRunListResponse,
-    dependencies=[Depends(require_admin)],
+    dependencies=[Depends(require_viewer)],
 )
 async def sync_runs(
     request: Request,
@@ -1700,7 +1701,7 @@ def source_out(record: dict[str, Any]) -> dict[str, Any]:
 @admin_router.get(
     "/sync-runs/{run_id}/sources",
     response_model=SourceRecordListResponse,
-    dependencies=[Depends(require_admin)],
+    dependencies=[Depends(require_viewer)],
 )
 async def sync_run_sources(
     run_id: str,
@@ -1732,7 +1733,7 @@ class AddressRefreshSummary(BaseModel):
 
 @admin_router.get(
     "/address-refresh", response_model=Envelope[AddressRefreshSummary],
-    dependencies=[Depends(require_admin)],
+    dependencies=[Depends(require_viewer)],
 )
 async def address_refresh_summary(
     request: Request,
