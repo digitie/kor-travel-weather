@@ -516,6 +516,8 @@ services:
       NEXT_PUBLIC_VWORLD_API_KEY: ${NEXT_PUBLIC_VWORLD_API_KEY:-}
       WEATHER_ADMIN_TOKEN: ${KOR_TRAVEL_WEATHER_ADMIN_TOKEN:?set KOR_TRAVEL_WEATHER_ADMIN_TOKEN in .env}
       WEATHER_UI_USER: ${WEATHER_UI_USER:-admin}
+      # 관리 세션 역할(viewer|operator|admin, 쉼표 구분). 계층은 admin ⊇ operator ⊇ viewer다.
+      KOR_TRAVEL_WEATHER_ADMIN_SESSION_ROLES: ${KOR_TRAVEL_WEATHER_ADMIN_SESSION_ROLES:-admin}
       WEATHER_UI_PASSWORD: ${WEATHER_UI_PASSWORD:?set WEATHER_UI_PASSWORD in .env}
       # Optional Geo-compatible PBKDF2 password hash. When set, the login
       # route verifies this hash instead of WEATHER_UI_PASSWORD. The web UI is

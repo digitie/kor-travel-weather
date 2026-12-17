@@ -52,6 +52,18 @@ describe("주소 수동 갱신 BFF", () => {
     expect((await POST(request({ requestId: "invalid" }))).status).toBe(422);
     expect(upstream).not.toHaveBeenCalled();
   });
+  it("viewer 세션은 실행 예약 전에 403이고 상태 조회에는 역할 header를 붙인다", async () => {
+    vi.stubEnv("KOR_TRAVEL_WEATHER_ADMIN_SESSION_ROLES", "viewer");
+    vi.stubEnv("WEATHER_ADMIN_TOKEN", "t".repeat(16));
+    const fetcher = vi.fn().mockResolvedValue(response({ configured: true }));
+    vi.stubGlobal("fetch", fetcher);
+    expect((await POST(request())).status).toBe(403);
+    expect(fetcher).not.toHaveBeenCalled();
+    await GET(new NextRequest("http://address.test/api/address-refresh", {
+      headers: { cookie: "weather_session=session" },
+    }));
+    expect(fetcher.mock.calls[0][1].headers["x-kor-travel-weather-roles"]).toBe("viewer");
+  });
   it("서버가 고정한 자기 location의 주소 job만 force=true로 예약한다", async () => {
     const fetcher = vi.fn().mockResolvedValueOnce(runs()).mockResolvedValueOnce(runs())
       .mockResolvedValueOnce(response({ launchRun: { __typename: "IdempotentLaunchRunSuccess", replayed: false, run: { runId: requestId, status: "QUEUED" } } }));

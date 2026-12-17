@@ -473,3 +473,40 @@ describe("설정 화면 로그인 기록과 감사 actor", () => {
     }
   });
 });
+
+describe("관리자 역할 전달", () => {
+  it.each([
+    ["v1", "admin", "session-revocations", "check"],
+    ["v1", "admin", "session-revocations", "revoke"],
+    ["v1", "admin", "login-rate-limit", "success"],
+  ])("로그인 경계 내부 경로 %s/%s/%s/%s는 브라우저에서 막는다", async (...path) => {
+    const fetcher = vi.fn().mockResolvedValue(Response.json({ cleared: true }));
+    vi.stubGlobal("fetch", fetcher);
+    vi.stubEnv("WEATHER_ADMIN_TOKEN", "server-token");
+    const incoming = new NextRequest(`http://localhost/api/weather/${path.join("/")}`, {
+      method: "POST", body: "{}",
+    });
+    expect((await POST(incoming, context(path))).status).toBe(404);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [undefined, "viewer,operator,admin"],
+    ["operator", "viewer,operator"],
+    ["root", "invalid"],
+  ])("세션 역할 설정 %s를 서버 header로 바꿔 보낸다", async (configured, expected) => {
+    vi.stubEnv("WEATHER_ADMIN_TOKEN", "server-token");
+    vi.stubEnv("WEATHER_API_INTERNAL_URL", "http://127.0.0.1:14101");
+    if (configured !== undefined) vi.stubEnv("KOR_TRAVEL_WEATHER_ADMIN_SESSION_ROLES", configured);
+    const fetcher = vi.fn().mockResolvedValue(Response.json({ data: {} }));
+    vi.stubGlobal("fetch", fetcher);
+    const response = await GET(
+      new NextRequest("http://localhost/api/weather/v1/admin/me", {
+        headers: { "x-kor-travel-weather-roles": "admin" },
+      }),
+      context(["v1", "admin", "me"]),
+    );
+    await response.text();
+    expect(fetcher.mock.calls[0][1].headers.get("x-kor-travel-weather-roles")).toBe(expected);
+  });
+});

@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 
+import { ADMIN_ROLES_HEADER, sessionRolesHeader } from "@/lib/admin-roles";
 import { adminUsername } from "@/lib/session";
 
 const apiBase = () => process.env.WEATHER_API_INTERNAL_URL ?? "http://127.0.0.1:14101";
@@ -71,6 +72,9 @@ function browserProxyPathAllowed(path: string[], method: string): boolean {
     !part || part === "." || part === ".." || /[%\\/\s?#\u0000-\u001f\u007f]/u.test(part)
   )) return false;
   if (path[0] === "v1" && path[1] === "service") return false;
+  // 로그인 경계(세션 폐기·로그인 rate-limit)는 역할 없이 token만 요구하는 서버 내부 경로다.
+  if (path[0] === "v1" && path[1] === "admin"
+      && (path[2] === "session-revocations" || path[2] === "login-rate-limit")) return false;
   // 로그인 기록은 로그인·로그아웃 route가 서버에서만 남긴다. 브라우저는 읽기만 한다.
   return !(path.join("/") === "v1/admin/auth-events" && method !== "GET" && method !== "HEAD");
 }
@@ -102,6 +106,8 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
   // middleware가 검증한 세션의 사용자. 감사 기록의 actor로 쓰며 브라우저가 보낸 같은 header는
   // 위 허용 목록에서 이미 버렸다.
   headers.set("x-weather-admin-actor", adminUsername());
+  // 세션 역할. 백엔드가 조회 viewer·운영 operator·설정 admin으로 가른다.
+  headers.set(ADMIN_ROLES_HEADER, sessionRolesHeader());
   const body = await readBody(request);
   if (body === null) {
     return Response.json(

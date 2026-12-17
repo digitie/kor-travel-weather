@@ -1,6 +1,7 @@
 import { issueOpsTicket } from "@kor-travel/ui/ops-ticket";
 import { NextRequest, NextResponse } from "next/server";
 
+import { ADMIN_ROLES_HEADER, sessionRolesHeader } from "@/lib/admin-roles";
 import { isAllowedOrigin } from "@/lib/origin";
 import {
   adminUsername, checkDurableSession, durableSessionCacheAllowed, SESSION_COOKIE,
@@ -139,7 +140,12 @@ export async function handleOps(request: NextRequest, path: string[]) {
 
   const token = adminToken();
   if (!token) return problem(503, "UPSTREAM_UNAVAILABLE");
-  const headers = new Headers({ accept: "application/json, application/problem+json", "x-admin-token": token });
+  const headers = new Headers({
+    accept: "application/json, application/problem+json",
+    "x-admin-token": token,
+    // 세션 역할에 따라 백엔드가 보이는 동작(capabilities.actions)과 실행 권한을 좁힌다.
+    [ADMIN_ROLES_HEADER]: sessionRolesHeader(),
+  });
   let body: string | undefined;
   if (mutation) {
     if (request.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") {

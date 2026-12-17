@@ -747,6 +747,16 @@ export type AuthEventRecord = {
   client?: string | null;
 };
 
+/** 공용 AdminIdentity footer용 현재 actor와 실효 역할(낮은 순). */
+export type AdminIdentity = {
+  actor: string;
+  roles: ("viewer" | "operator" | "admin")[];
+};
+
+export function getAdminIdentity(): Promise<ApiEnvelope<AdminIdentity>> {
+  return request<AdminIdentity>("/v1/admin/me");
+}
+
 export function getAdminSettings(): Promise<ApiEnvelope<AdminSettings>> {
   return request<AdminSettings>("/v1/admin/settings");
 }
