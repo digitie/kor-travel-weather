@@ -1,4 +1,5 @@
 > Common 패키지의 최신 정본·출처는 [COMMON-RELEASE.md](COMMON-RELEASE.md)를 따른다. 아래 내용은 이전 채택 시점의 출처 기록이다.
+> 2026-12-17 Common 1.4.0 전환 때 package.json·lock·원장이 참조하지 않는 옛 공용 tgz를 지웠다. 아래 "보존" 문구는 당시 기록이다.
 
 # 공용 UI 고정 산출물
 
