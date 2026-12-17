@@ -12,7 +12,7 @@ const ADMIN_PAGES = [
   ["/admin/ops", "운영 개요"],
   ["/admin/ops/dagster", "Dagster 카탈로그"],
   ["/admin/ops/schedules", "스케줄·센서"],
-  ["/settings/providers", "제공처 API 키"],
+  ["/settings", "설정"],
   ["/api-test", "API 점검"],
 ] as const;
 
@@ -139,7 +139,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
 
   test("Tab 포커스는 outline 2px 하나이고 누르면 테두리가 굵어지지 않는다", async ({ page }) => {
     test.skip(!process.env.E2E_UI_PASSWORD, "전용 로컬 UI 암호 필요");
-    await login(page, "/settings/providers");
+    await login(page, "/settings");
     const button = page.locator('[data-slot="admin-shell-actions"]').getByRole("button", { name: "새로고침" });
     await expect(button).toBeVisible();
     await page.mouse.move(1, viewport.height - 1);

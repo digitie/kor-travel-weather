@@ -2,23 +2,17 @@
 "use client";
 // Hallmark · genre: editorial-utilitarian · macrostructure: Rail-Workbench · design-system: design.md · designed-as-app
 
-import {
-  CloudSunIcon,
-  CodeIcon,
-  DatabaseIcon,
-  HomeIcon,
-  KeyRoundIcon,
-  MapPinIcon,
-} from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useRef, useState, type ReactNode } from "react";
+import { AdminIdentity } from "@kor-travel/ui/admin-identity";
 import { AdminBrandLink, AdminLogoutButton, AdminShell as CommonAdminShell } from "@kor-travel/ui/admin-shell";
-import { AppMenu, type AppMenuGroup } from "@kor-travel/ui/app-menu";
+import { AppMenu } from "@kor-travel/ui/app-menu";
 
 import { DrawerFocus, WeatherMenuLink } from "@/components/weather-ops-menu";
-import { activeWeatherMenuId, useWeatherOpsCapabilities, weatherOpsGroups } from "@/lib/ops-menu";
+import { activeWeatherMenuId, useWeatherOpsCapabilities, weatherAdminMenu } from "@/lib/ops-menu";
 import { HelpTip } from "@/components/help-tip";
+import { identityRoles, useAdminIdentity } from "@/lib/admin-identity";
 import {
   beginAdminLogout,
   cancelPendingAdminLogout,
@@ -27,27 +21,6 @@ import {
 
 /** 상단 바 제목의 영역 이름. 제목은 "날씨 - <페이지>" 한 줄이다. */
 export const ADMIN_AREA = "날씨";
-
-function menuItem(href: string, label: string, Icon: typeof HomeIcon) {
-  return { id: href, href, label, icon: <Icon aria-hidden="true" className="size-4" /> };
-}
-
-const home: AppMenuGroup = { id: "root", items: [{ ...menuItem("/", "홈", HomeIcon), exact: true }] };
-const weather: AppMenuGroup = {
-  id: "weather", label: "날씨",
-  items: [
-    menuItem("/weather", "날씨 지도", CloudSunIcon),
-    menuItem("/locations", "위치 카탈로그", MapPinIcon),
-    menuItem("/datasets", "데이터셋", DatabaseIcon),
-  ],
-};
-const tools: AppMenuGroup = {
-  id: "tools", label: "설정·도구",
-  items: [
-    menuItem("/settings/providers", "API 키 설정", KeyRoundIcon),
-    menuItem("/api-test", "API 점검", CodeIcon),
-  ],
-};
 
 const SIDEBAR_COLLAPSED_KEY = "kor-travel-weather:sidebar-collapsed";
 
@@ -85,7 +58,7 @@ export function AdminShell({
 }: AdminShellProps) {
   const pathname = usePathname();
   const { advertised } = useWeatherOpsCapabilities();
-  const groups = [home, ...weatherOpsGroups(advertised?.capabilities ?? []), weather, tools];
+  const groups = weatherAdminMenu(advertised?.capabilities ?? []);
   const helpTip = help ? (
     <HelpTip label={title} variant={helpVariant}>
       {help}
@@ -110,7 +83,6 @@ export function AdminShell({
           compact={null}
           ariaLabel={`${ADMIN_AREA} 홈`}
           linkComponent={Link}
-          className="rounded-control text-text-primary no-underline"
         />
       )}
       collapsedStorageKey={SIDEBAR_COLLAPSED_KEY}
@@ -133,7 +105,13 @@ export function AdminShell({
         />
       }
       navigationKey={pathname}
-      railFooter={({ collapsed }) => <WeatherLogout collapsed={collapsed} />}
+      railFooter={({ collapsed }) => (
+        <>
+          <WeatherIdentity collapsed={collapsed} />
+          <WeatherLogout collapsed={collapsed} />
+        </>
+      )}
+      railTone="brand"
       testId="weather-admin-shell"
       title={title}
     >
@@ -141,6 +119,13 @@ export function AdminShell({
       {children}
     </CommonAdminShell>
   );
+}
+
+/** rail 하단 계정·권한(`GET /v1/admin/me`). 조회 전이나 실패하면 비워 두고 로그아웃만 남긴다. */
+function WeatherIdentity({ collapsed }: { collapsed: boolean }) {
+  const { data } = useAdminIdentity();
+  if (!data) return null;
+  return <AdminIdentity collapsed={collapsed} name={data.actor} roles={identityRoles(data)} testId="weather-admin-identity" />;
 }
 
 /** 세션 보호와 다른 탭 통지는 앱에서 처리하고 표시 상태는 공용 버튼에 전달한다. */
@@ -175,7 +160,6 @@ function WeatherLogout({ collapsed }: { collapsed: boolean }) {
       onLogout={logout}
       pending={busy}
       error={error}
-      className="text-text-secondary hover:bg-surface-subtle hover:text-text-primary active:bg-surface-muted"
     />
   );
 }
