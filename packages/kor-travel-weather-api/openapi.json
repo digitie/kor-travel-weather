@@ -1941,6 +1941,53 @@
         ]
       }
     },
+    "/v1/admin/me": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Admin Me",
+        "description": "현재 관리 세션의 actor와 역할. 역할 판정은 다른 관리 경로와 같은 가드를 쓴다.",
+        "operationId": "admin_me_v1_admin_me_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_AdminIdentity_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Admin authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminToken": []
+          }
+        ]
+      }
+    },
     "/v1/service/exports/locations": {
       "get": {
         "tags": [
@@ -5097,6 +5144,34 @@
         ],
         "title": "AddressRefreshSummary"
       },
+      "AdminIdentity": {
+        "properties": {
+          "actor": {
+            "type": "string",
+            "title": "Actor"
+          },
+          "roles": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "viewer",
+                "operator",
+                "admin"
+              ]
+            },
+            "type": "array",
+            "title": "Roles"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "actor",
+          "roles"
+        ],
+        "title": "AdminIdentity",
+        "description": "공용 AdminIdentity footer가 보여 줄 현재 actor와 실효 역할(낮은 순)."
+      },
       "AdminSettingsOut": {
         "properties": {
           "provider_keys": {
@@ -6858,6 +6933,23 @@
           "meta"
         ],
         "title": "Envelope[AddressRefreshSummary]"
+      },
+      "Envelope_AdminIdentity_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/AdminIdentity"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/Meta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[AdminIdentity]"
       },
       "Envelope_AdminSettingsOut_": {
         "properties": {

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { ADMIN_ROLES_HEADER, hasRole, sessionRolesHeader } from "@/lib/admin-roles";
 import { isAllowedOrigin } from "@/lib/origin";
 import { DAGSTER_LOCATION_NAME, DAGSTER_REPOSITORY_NAME,
   ADDRESS_REFRESH_PREVIOUS_QUERY, ADDRESS_REFRESH_ACTIVE_QUERY, ADDRESS_REFRESH_LAUNCH_MUTATION } from "@/lib/dagster-scope";
@@ -52,7 +53,7 @@ export async function GET(request: NextRequest) {
   if (token.length < 16) return reply("관리자 API 토큰이 설정되지 않았습니다.", 503);
   try {
     const response = await fetch(new URL("/v1/admin/address-refresh", (process.env.WEATHER_API_INTERNAL_URL ?? "http://127.0.0.1:14101")), {
-      headers: { "x-admin-token": token }, cache: "no-store", signal: AbortSignal.timeout(12_000),
+      headers: { "x-admin-token": token, [ADMIN_ROLES_HEADER]: sessionRolesHeader() }, cache: "no-store", signal: AbortSignal.timeout(12_000),
     });
     if (!response.ok) return reply("주소 갱신 상태를 읽지 못했습니다.", response.status);
     const result = JSON.parse(await bounded(response.body, 262144));
@@ -62,6 +63,8 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   if (!(await authenticated(request))) return reply("로그인이 필요합니다.", 401);
   if (!isAllowedOrigin(request)) return reply("허용되지 않은 요청입니다.", 403);
+  // 실행 예약은 Dagster로 바로 가므로 백엔드 대신 여기서 operator 역할을 확인한다.
+  if (!hasRole("operator")) return reply("수집 실행 권한이 없습니다.", 403);
   if (!request.headers.get("content-type")?.startsWith("application/json")) return reply("JSON 요청만 허용합니다.", 415);
   let body: Record<string, unknown>;
   try { body = JSON.parse(await bounded(request.body, 1024)); } catch { return reply("요청 본문을 확인해 주세요.", 422); }

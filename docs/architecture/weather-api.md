@@ -59,6 +59,28 @@ OpenAPI의 `AdminToken` api-key security scheme(`x-admin-token`)로 생성 clien
 admin에도 DELETE는 없다. 운영 설정에서 token이 없으면 app startup이 실패한다.
 오류는 `application/problem+json`의 `status`, `code`, `request_id`를 사용한다.
 
+#### 관리자 역할
+
+역할은 `viewer`(조회) ⊂ `operator`(수집 실행·운영 조작) ⊂ `admin`(설정·키·파괴적 작업)이다.
+관리 웹 서버가 `KOR_TRAVEL_WEATHER_ADMIN_SESSION_ROLES`(쉼표 구분, 기본 `admin`)를 읽어
+`x-kor-travel-weather-roles` header로 넘기고, API는 admin token과 함께 온 이 header만 믿는다.
+production에서 header가 없거나 형식이 틀리면 403이다. 개발 환경에서 header가 없으면 `admin`이다.
+운영자가 `curl`로 관리 API를 부를 때도 production에서는 이 header가 필요하다.
+
+| 경로 | 최소 역할 |
+| --- | --- |
+| `GET /v1/admin/locations·providers·provider-credentials·sync-runs·address-refresh·settings·me` | viewer |
+| `POST /v1/admin/locations`, `PATCH /v1/admin/locations/{id}` | operator |
+| `PUT·DELETE /v1/admin/provider-credentials/{p}`, `PATCH /v1/admin/settings`, `GET /v1/admin/auth-events` | admin |
+| `POST /v1/admin/auth-events`, `session-revocations/*`, `login-rate-limit/*` | token만(로그인 경계, 브라우저 proxy는 차단) |
+| `/v1/ops/*` 읽기·로그 | viewer |
+| `/v1/ops/actions` 등급 0~2(실행·일정·센서·취소·실패 음소거) | operator |
+| `/v1/ops/actions` 등급 3(`run.force_terminate`) | admin |
+
+ops `capabilities.actions`는 역할로 좁힌 동작만 보여 준다. 주소 수동 갱신 실행은 관리 웹이 Dagster로
+바로 보내므로 관리 웹 route가 operator를 확인한다. `GET /v1/admin/me`는 `{actor, roles}`(낮은 순으로
+펼친 역할)를 돌려줘 공용 AdminIdentity footer가 쓴다.
+
 #### 설정 화면 (provider 키·로그인 기록)
 
 공용 설정 계약(`kortravelcommon.settings`, kor-travel-common 1.7.0 예정)과 같은 모양이다.
