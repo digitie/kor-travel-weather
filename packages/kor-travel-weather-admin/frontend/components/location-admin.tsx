@@ -5,7 +5,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import type { ColumnDef } from "@kor-travel/ui/virtual-table";
 import { locationSchema, type LocationFields } from "@/lib/location-schema";
-import { NULL_GLYPH } from "@/lib/format";
+import { NULL_GLYPH } from "@kor-travel/ui/admin-format";
 
 import { CursorPager } from "@/components/pagination-bar";
 import { DataTable } from "@/components/ui/data-table";

@@ -18,6 +18,7 @@ from kortravelcommon.health import liveness, readiness_status_code
 from kortravelcommon.ops.context import bind_call_context
 from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
 from kortravelcommon.validation import safe_validation_errors
+from kortravelcommon.web.db_errors import driver_error_name, is_connection_loss, sqlstate
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.concurrency import run_in_threadpool
@@ -49,13 +50,12 @@ from kortravelweather.sync_freshness import scheduled_datasets
 
 from . import __version__
 from .auth import SERVICE_READ_TOKEN_HEADER
-from .db_errors import driver_error_name, is_connection_loss, sqlstate
 from .ops_actions import ACTION_SPECS
 from .ops_bridge import ops_bridge_lifespan
 from .ops_live import OPS_PREFIX, OpsHttpError, install_ops_live, ops_problem
 from .ops_rest import CAPABILITIES, install_ops_rest
 from .ops_telemetry import WeatherApiOps
-from .prewarm import ApiPrewarm, PrewarmState, ReadinessOut, RequestActivity, stop_prewarm
+from .prewarm import ApiPrewarm, ReadinessOut, RequestActivity, WarmupState, stop_prewarm
 from .read_limits import (
     PublicReadBusy,
     PublicReadTimeout,
@@ -196,7 +196,7 @@ def create_app(
     observed_since = kst_now()
     scheduled = scheduled_datasets(runtime_settings.enabled_providers)
     detail_store = _detail_store(runtime_settings)
-    prewarm_state = PrewarmState()
+    prewarm_state = WarmupState()
     request_activity = RequestActivity()
     # 실제 repository에서만 켠다. repository double을 넘기는 시험·하위 통합에는 DB가 없다.
     prewarm_enabled = runtime_settings.api_prewarm_active and isinstance(

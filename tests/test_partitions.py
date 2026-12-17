@@ -9,12 +9,15 @@ import pytest
 from sqlalchemy import text
 
 from kortravelweather.partitions import (
+    DEFAULT_FLOOR_CONSTRAINT,
     DEFAULT_PARTITION,
+    SPEC,
     default_partition_rows,
     drop_partitions_before,
     ensure_default_partition,
     ensure_partitions,
     existing_partitions,
+    expired_partitions,
     partition_name,
 )
 from kortravelweather.repository import WeatherRepository
@@ -86,6 +89,59 @@ def test_only_days_entirely_before_the_cutoff_are_dropped() -> None:
     assert {partition_name(days[0]), partition_name(days[1])} <= set(dropped)
     assert partition_name(days[2]) not in dropped, "the cutoff's own day was dropped"
     assert partition_name(days[2]) in remaining
+
+
+def test_common_spec_keeps_the_weather_names() -> None:
+    """common ``pg_partitions`` 이관 뒤에도 파티션·DEFAULT·floor 제약 이름은 그대로다."""
+    assert SPEC.default_partition == DEFAULT_PARTITION
+    assert SPEC.floor_constraint == DEFAULT_FLOOR_CONSTRAINT
+    assert partition_name(date(2031, 5, 1)) == "weather_values_20310501"
+
+
+def test_expired_partitions_keeps_the_old_answer_for_kst_days() -> None:
+    """이관 전 판정("첫 KST 날 + 1일 ≤ cutoff")과 common 판정("상한 ≤ cutoff KST 자정")은
+    KST 하루 파티션에서 같은 답이다. cutoff 당일과 그 뒤는 남는다."""
+    repository = _repository()
+    days = [date(2031, 7, day) for day in (1, 2, 3, 4)]
+    with repository.engine.begin() as connection:
+        ensure_partitions(connection, start=days[0], end=days[-1])
+        for cutoff in days:
+            old = [
+                (name, first) for name, first in existing_partitions(connection)
+                if first is not None and first + timedelta(days=1) <= cutoff
+                and name in {partition_name(day) for day in days}
+            ]
+            new = [
+                item for item in expired_partitions(connection, cutoff)
+                if item[0] in {partition_name(day) for day in days}
+            ]
+            assert new == old
+            assert [day for _, day in new] == [day for day in days if day < cutoff]
+
+
+def test_a_legacy_utc_partition_expires_only_once_its_whole_range_has_passed() -> None:
+    """옛 UTC 경계 파티션(KST 09시~다음 날 09시)은 상한이 cutoff 자정 이전이어야 만료된다.
+
+    이관 전 판정은 첫 KST 날만 보고 하루 일찍 지웠다(범위 끝 9시간이 cutoff 날에 걸쳐 있었다).
+    """
+    repository = _repository()
+    legacy = date(2033, 3, 1)
+    with repository.engine.begin() as connection:
+        connection.execute(
+            text(
+                f"CREATE TABLE {partition_name(legacy)} PARTITION OF weather_values "
+                f"FOR VALUES FROM ('{legacy.isoformat()} 00:00:00+00') "
+                f"TO ('{(legacy + timedelta(days=1)).isoformat()} 00:00:00+00')"
+            )
+        )
+        names = {
+            name for name, _ in expired_partitions(connection, legacy + timedelta(days=1))
+        }
+        assert partition_name(legacy) not in names
+        names = {
+            name for name, _ in expired_partitions(connection, legacy + timedelta(days=2))
+        }
+        assert partition_name(legacy) in names
 
 
 def test_a_partitions_boundary_is_anchored_to_kst_midnight() -> None:

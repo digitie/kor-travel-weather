@@ -27,19 +27,27 @@ fallback(이전 coverage digest 유지)이나 coverage를 못 읽은 페이지�
 뒤 페이지 요약만 바뀌어도 첫 페이지 ETag가 바뀌게 한다.
 forecasts는 바꾸지 않았다(``snapshot_id``+본문). 본문이 응답 시각 이후 target만 담아 manifest만으로
 정해지지 않고, Map은 예보에 ``If-None-Match``를 보내지 않는다(Map ADR-122).
+
+digest·비교·304 예외의 정본은 common ``kortravelcommon.web.conditional``이다(2026-12 이관). digest가
+sha256(``export_heads._digest``)에서 common의 blake2b(정규 JSON)로 바뀌어 배포 직후 소비자가 가진
+옛 ETag는 한 번 맞지 않는다(200 한 번 뒤 다시 304).
 """
+
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
-from .export_heads import _digest
+from kortravelcommon.web.conditional import NotModified, etag_matches, weak_etag
 
 #: ETag 의미가 바뀌면 올린다. 예전 형식 ETag가 새 ETag와 우연히 맞지 않게 한다.
 CONTENT_ETAG_VERSION = "content-v1"
 
+__all__ = ["CONTENT_ETAG_VERSION", "ExportNotModified", "content_etag", "matches_etag"]
 
-class ExportNotModified(Exception):
+
+class ExportNotModified(NotModified):  # noqa: N818 - 오류가 아닌 제어 흐름(common과 같다).
     """요청의 ``If-None-Match``가 지금 내용 ETag와 맞아 본문 읽기를 건너뛴다(오류가 아니다).
 
     route는 이 예외를 본문 없는 304로 바꾼다. 응답 header의 ``etag``·``x-source-status``는 200과
@@ -47,21 +55,23 @@ class ExportNotModified(Exception):
     """
 
     def __init__(self, etag: str, source_status: str):
-        super().__init__("not modified")
-        self.etag = etag
+        super().__init__(etag, {"x-source-status": source_status})
         self.source_status = source_status
 
 
 def content_etag(*parts: Any) -> str:
-    """내용·페이지 식별·상태 token으로 만든 약한 ETag. handle 고유 값은 넣지 않는다."""
-    return 'W/"' + _digest([CONTENT_ETAG_VERSION, *parts]) + '"'
+    """내용·페이지 식별·상태 token으로 만든 약한 ETag. handle 고유 값은 넣지 않는다.
+
+    common :func:`weak_etag`는 JSON 값만 받는다. 날짜 등 JSON 밖 값이 섞인 page 본문은 예전
+    ``_digest``처럼 ``str``로 바꾼 같은 JSON으로 digest한다(같은 입력이면 항상 같은 경로다).
+    """
+    try:
+        return weak_etag(*parts, version=CONTENT_ETAG_VERSION)
+    except TypeError:
+        normalized = json.loads(json.dumps(list(parts), default=str, allow_nan=False))
+        return weak_etag(*normalized, version=CONTENT_ETAG_VERSION)
 
 
-def matches_etag(header: str, etag: str) -> bool:
+def matches_etag(header: str | None, etag: str) -> bool:
     """``If-None-Match``(쉼표 목록·``*``)가 ``etag``와 약한 비교로 맞으면 참이다."""
-    if not header:
-        return False
-    return any(
-        value.strip().removeprefix("W/") in {etag.removeprefix("W/"), "*"}
-        for value in header.split(",")
-    )
+    return etag_matches(header, etag)

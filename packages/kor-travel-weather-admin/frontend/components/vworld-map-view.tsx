@@ -14,6 +14,7 @@ import type {
   PointLike,
   PositionAnchor,
 } from "maplibre-gl";
+import { DEFAULT_MAPLIBRE_WORKER_URL } from "@kor-travel/ui/map-engine";
 import { MAP_MARKERS, clusterFlyZoom } from "@kor-travel/ui/map-markers";
 import {
   focusClusterCanvas, mapTileState, updateClusterBubble, type MapTileState,
@@ -22,10 +23,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { CSSProperties, ReactNode, Ref } from "react";
 import { abbreviateWeatherRegionName } from "@/lib/weather-regions";
 
-import {
-  isVWorldApiKeyConfigured,
-  type VWorldLayerType,
-} from "@/lib/vworld-style";
+import { isVWorldApiKeyConfigured, keylessTransformRequest } from "@kor-travel/ui/vworld-key";
+import type { VWorldLayerType } from "@/lib/vworld-style";
 import { VWorldMapView as UpstreamMapView, Marker as UpstreamMarker, useMap } from "vworld-map-web";
 
 import {
@@ -41,11 +40,11 @@ import "maplibre-gl/dist/maplibre-gl.css";
 
 // Next.js's asset handling hashes the worker without its `maplibre-gl-shared.mjs`
 // sibling, so the auto-detected worker URL 404s and every map mounts with no
-// tiles. `scripts/copy-maplibre-worker.mjs` (predev/prebuild) copies both files
+// tiles. common `@kor-travel/ui/copy-maplibre-worker.mjs` (predev/prebuild) copies both files
 // to public/maplibre; this points the client at them. Must run before the first
 // `new maplibregl.Map(...)`, which is why it sits at module scope in the one file
 // that constructs one, rather than inside the component.
-maplibregl.setWorkerUrl("/maplibre/maplibre-gl-worker.mjs");
+maplibregl.setWorkerUrl(DEFAULT_MAPLIBRE_WORKER_URL);
 
 // 지도 생성·제거·카메라·스타일·마커 생명주기는 GitHub 고정 산출물이 소유한다.
 // 이 어댑터는 Weather의 무키 중립 배경과 타일 오류 회복 표시만 연결한다.
@@ -73,8 +72,8 @@ export type VWorldMapViewProps = {
 export const useVWorldMap = useMap;
 
 // API 키가 없을 때도 위치 마커·이동·확대는 제공한다. upstream의 hasApiKey 경계에는
-// 공개 sentinel을 넘기고 모든 raster 요청은 로컬 data URI로 바꿔 외부 요청을 막는다.
-const NEUTRAL_TILE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGN4+e4LAAWPAsxuc85WAAAAAElFTkSuQmCC";
+// 공개 sentinel을 넘기고 모든 raster 요청은 로컬 data URI로 바꿔 외부 요청을 막는다
+// (common `keylessTransformRequest`).
 
 type TileRecoveryState = {
   failedTiles: Set<string>;
@@ -136,7 +135,7 @@ export function VWorldMapView({ apiKey, center, zoom, layerType = "Base", minZoo
     <UpstreamMapView apiKey={configured ? apiKey.trim() : "weather-neutral-basemap"}
       center={center} zoom={zoom} layerType={layerType} minZoom={minZoom} maxZoom={maxZoom}
       navigation={navigation} scale={scale} geolocate={false}
-      transformRequest={configured ? undefined : () => ({ url: NEUTRAL_TILE })}
+      transformRequest={configured ? undefined : keylessTransformRequest}
       onLoad={onLoad} onMoveEnd={event => onMoveEnd?.(event.target, event)}
       onError={event => {
         if (event.error && "name" in event.error && event.error.name === "AbortError") return;

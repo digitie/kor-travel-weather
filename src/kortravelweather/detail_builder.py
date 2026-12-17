@@ -82,11 +82,12 @@ class ExportTraversal:
 
 def _transient(exc: Exception) -> bool:
     """API가 503 EXPORT_TEMPORARILY_UNAVAILABLE로 답할 읽기 경합이면 참이다."""
+    from kortravelcommon.web.db_errors import is_transient_db_error
+
     from .export_artifacts import ExportGuardTimeout
-    from .export_db_errors import is_transient_read_error
     from .export_status_reader import ExportStatusPending
 
-    return isinstance(exc, ExportGuardTimeout | ExportStatusPending) or is_transient_read_error(exc)
+    return isinstance(exc, ExportGuardTimeout | ExportStatusPending) or is_transient_db_error(exc)
 
 
 @dataclass

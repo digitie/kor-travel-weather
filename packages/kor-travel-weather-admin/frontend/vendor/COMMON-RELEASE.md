@@ -1,3 +1,15 @@
+# 임시: common 통합 브랜치 1.4.0 tgz(2단계 공용화 사전 채택)
+
+- **릴리스 아님.** common `claude/commonize-integration` 통합 커밋 8b0797fe765762623ac8b14041634a75d29638a1에서
+  `npm pack`한 tgz다(버전 문자열은 발행된 1.4.0과 같고 SHA-512 SRI로 구분된다). common 릴리스가 나오면
+  릴리스 tgz로 다시 바꾸고 이 절을 지운다.
+- Python도 같은 통합 커밋에 고정했다(`pyproject.toml`).
+- kor-travel-tokens-1.4.0.tgz SHA-256 fdc68b6a080479cd86452cf66c945d6f4a8250a1be07956a01f284ee446f409c
+- kor-travel-ui-1.4.0.tgz SHA-256 6491caef1dc8f724ec876fd66a12be645c94f1f3104f0cf8f1411a1d4a4763ce
+- kor-travel-toast-1.4.0.tgz SHA-256 8701d17c85939c6b2cc7e3719983b765a5d6b7f71bf0e2e410e854e1d1c6fcfe
+
+## 이전 적용 기록
+
 # Common 1.4.0 프런트·Python 1.6.0 전환
 
 - 프런트 제작 커밋 da4e37ac580bafdf89514d05074ffb501c4d8f6b

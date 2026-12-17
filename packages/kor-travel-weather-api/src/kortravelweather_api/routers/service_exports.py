@@ -17,6 +17,8 @@ import anyio
 from anyio import to_thread
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
+from kortravelcommon.web.db_errors import is_transient_db_error
+from kortravelcommon.web.offload import accepts_gzip
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
@@ -52,7 +54,6 @@ from kortravelweather.read_performance import (
 )
 
 from ..auth import require_admin
-from ..db_errors import is_transient_db_error
 from ..response import Problem, request_id
 
 logger = logging.getLogger(__name__)
@@ -291,18 +292,6 @@ def _failed(request: Request, resource: str, exc: Exception) -> JSONResponse:
     return _unavailable(request)
 
 
-def _accepts_gzip(header: str) -> bool:
-    for token in header.lower().split(","):
-        parts = [part.strip() for part in token.split(";")]
-        if parts[0] != "gzip":
-            continue
-        try:
-            return all(float(part[2:]) > 0 for part in parts[1:] if part.startswith("q="))
-        except ValueError:
-            return False
-    return False
-
-
 def _cause(exc: BaseException) -> str:
     # DB 오류는 SQLSTATE 분류(lock_timeout 등), 그 밖은 예외 클래스 이름만 쓴다.
     from kortravelweather.export_collector import failure_reason
@@ -365,7 +354,7 @@ def _render_page(
             "meta": body.meta.model_copy(update={"generated_at": datetime.now(UTC)}),
         })
         payload = body.model_dump_json().encode()
-        if len(payload) >= gzip_minimum and _accepts_gzip(accept_encoding):
+        if len(payload) >= gzip_minimum and accepts_gzip(accept_encoding):
             payload = gzip.compress(payload, compresslevel=4, mtime=0)
             headers["content-encoding"] = "gzip"
         return payload, headers

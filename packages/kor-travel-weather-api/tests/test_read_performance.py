@@ -291,7 +291,7 @@ def test_pool_wait_uses_remaining_request_budget_and_keeps_shared_baseline(
     from sqlalchemy import create_engine
     from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
-    from kortravelweather.read_deadline import PUBLIC_READ_DEADLINE, ReadDeadlineQueuePool
+    from kortravelweather.read_deadline import READ_DEADLINE, ReadDeadlineQueuePool
 
     engine = create_engine(
         weather_test_database_url, poolclass=ReadDeadlineQueuePool,
@@ -300,13 +300,13 @@ def test_pool_wait_uses_remaining_request_budget_and_keeps_shared_baseline(
     try:
         with engine.connect():
             started = monotonic()
-            token = PUBLIC_READ_DEADLINE.set(started + .04)
+            token = READ_DEADLINE.set(started + .04)
             try:
                 with pytest.raises(PoolTimeoutError):
                     engine.connect()
                 assert monotonic() - started < .5
             finally:
-                PUBLIC_READ_DEADLINE.reset(token)
+                READ_DEADLINE.reset(token)
             assert engine.pool.timeout() == 15
             assert engine.pool.checkedout() == 1  # 원래 보유한 연결 하나만 남는다
         assert engine.pool.checkedout() == 0

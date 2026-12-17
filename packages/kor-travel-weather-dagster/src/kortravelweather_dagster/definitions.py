@@ -20,6 +20,7 @@ from dagster import (
 )
 from kma.exceptions import KmaError
 from kortravelcommon.dagster import RecoveryPolicy
+from kortravelcommon.dagster_catch_up import CatchUpCron, catch_up_schedule, scheduled_tick
 from kortravelcommon.dagster_jobs import JobFactory, asset_job_resolver
 from kortravelcommon.dagster_runtime import SINGLE_PROCESS_EXECUTOR
 from kortravelcommon.deadline import DeadlineExceeded
@@ -106,7 +107,6 @@ from .retention import (
     run_export_attempt_prune,
     run_weather_retention_purge,
 )
-from .schedule_catch_up import CatchUpCron, catch_up_schedule, scheduled_tick
 from .sync_recovery import terminal_worker, weather_sync_recovery_sensor
 from .transient_retry import retries_transient_network
 
@@ -2132,7 +2132,8 @@ daily_weather_retention_schedule = _weather_schedule(
 )
 
 
-# 놓친 정규 tick 보충(``schedule_catch_up``). 배포 중 Weather schedule pause처럼 정규 tick이
+# 놓친 정규 tick 보충(common ``kortravelcommon.dagster_catch_up``, 원천은 옛 ``schedule_catch_up``).
+# 배포 중 Weather schedule pause처럼 정규 tick이
 # 아예 평가되지 않았을 때만 보충 schedule이 run을 만든다. 정규 schedule의 cron은 그대로 둔다 —
 # Manager plane watchdog이 "k주기 동안 성공 없음"의 창을 cron 최대 간격으로 잡으므로, 단기예보
 # cron에 보충 시각을 섞으면 그 창이 9.5시간에서 3.5시간으로 줄어 실패 한 번에 경보가 난다.

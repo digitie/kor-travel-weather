@@ -19,7 +19,8 @@ Map export(`/v1/service/exports/*`)는 이 warmup으로 거의 풀리지 않는�
 ## 동작
 
 `create_app`의 lifespan이 포트 열기를 기다리게 하지 않는 `asyncio` task 하나를 만든다
-(`packages/kor-travel-weather-api/src/kortravelweather_api/prewarm.py`). 관리 지도가 처음 밟는
+(`packages/kor-travel-weather-api/src/kortravelweather_api/prewarm.py`, 단계 실행기·예산·양보·종료·`/ready`
+상태는 common `kortravelcommon.web.warmup`의 `StartupWarmup`·`WarmupState`). 관리 지도가 처음 밟는
 읽기 경로를 사용자 요청과 같은 인자로 차례로 한 번 밟는다.
 
 | 순서 | 단계(`steps[].name`) | 하는 일 |
@@ -178,13 +179,13 @@ uvicorn worker가 여럿이면 `/ready`는 요청을 받은 worker 하나의 상
 ## 관측
 
 - 지표 `ktw_api_prewarm_step_duration_seconds{step,outcome}`(histogram, 기동마다 단계당 1회).
-- 로그 `weather_api_prewarm_step step=… outcome=… elapsed_ms=…`(INFO, 마커·상세는 `warmed=…
-  planned=…` 추가), `weather_api_prewarm_step_failed step=… type=… sqlstate=… driver=…`(WARNING,
+- 로그 `weather_api_prewarm_step step=… outcome=… elapsed_ms=… warmed=… planned=…`(INFO, common
+  실행기 로그 — 나눠 읽지 않는 단계는 `warmed=None planned=None`), `weather_api_prewarm_step_failed step=… type=… sqlstate=… driver=…`(WARNING,
   마커 묶음 실패는 `step=markers chunk=2/8 …`, 상세 하위 읽기 실패는
   `step=location_detail read=latest …`처럼 묶음 번호·하위 읽기 이름을 붙여 하나마다 한 줄),
   `weather_api_prewarm_finished warm=… reason=… elapsed_ms=… ok=… failed=… skipped=…`
-  (예산 초과·연결 실패는 WARNING, 나머지는 INFO). API는 별도 logging 설정이 없어 기본 uvicorn
-  실행에서는 WARNING 이상만 보인다. 정상 완료는 `/ready`·지표로 확인한다.
+  (성공도 WARNING — common 실행기 규칙). API는 별도 logging 설정이 없어 기본 uvicorn 실행에서는
+  WARNING 이상만 보이므로 완료 요약 한 줄은 항상 남는다. 정상 완료는 `/ready`·지표로도 확인한다.
 
 ## 배포 확인
 

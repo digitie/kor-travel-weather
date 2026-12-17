@@ -6,7 +6,6 @@ import {
   Cloud,
   Crosshair,
   Eye,
-  RefreshCw,
   Timer,
 } from "lucide-react";
 import type { Map as MapLibreMap } from "maplibre-gl";
@@ -24,6 +23,8 @@ import {
   MapWorkspace,
   type MapViewportReadout,
 } from "@kor-travel/ui/map-controls";
+import { scheduleMapResize } from "@kor-travel/ui/map-engine";
+import { RefreshButton } from "@kor-travel/ui/refresh-button";
 import { MapTileNotice, type MapTileState } from "@kor-travel/ui/map-presentation";
 
 import {
@@ -1106,9 +1107,10 @@ function useWeatherMapModel({
     kindFilter,
   ]);
 
+  // 탭 전환으로 다시 보인 지도는 다음 frame에 크기를 다시 잰다(common `scheduleMapResize`).
   useEffect(() => {
-    if (mode !== "map" || !map.current) return;
-    requestAnimationFrame(() => map.current?.resize());
+    if (mode !== "map") return;
+    return scheduleMapResize(map.current);
   }, [mode]);
 
   return {
@@ -1495,17 +1497,12 @@ function WeatherInspector({ model }: { model: WeatherMapModel }) {
             </div>
           </div>
           <div className="inspector-actions inspector-header-actions flex shrink-0 items-center gap-1">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label="날씨 새로고침"
-              title="날씨 새로고침"
-              disabled={model.loading || model.forecastLoading}
+            <RefreshButton
+              iconOnly
+              label="날씨 새로고침"
+              busy={model.loading || model.forecastLoading}
               onClick={() => model.setRefreshToken((value) => value + 1)}
-            >
-              <RefreshCw aria-hidden="true" />
-            </Button>
+            />
             <Button
               type="button"
               variant="ghost"

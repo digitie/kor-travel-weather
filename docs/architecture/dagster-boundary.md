@@ -253,7 +253,8 @@ code server가 잠깐 닿지 않는 경우와는 다르다 — 그때는 Dagster
 
 3시간 이상 주기 schedule은 하나가 빠지면 다음 정규 tick까지 갱신이 없다. 하루 1회인
 중기예보(18:30)는 다음 날 18:30까지다. 그래서 이 schedule마다 같은 job의 보충 schedule
-`<정규 이름>_catch_up`을 둔다(`schedule_catch_up`, `MISSED_TICK_CATCH_UPS`).
+`<정규 이름>_catch_up`을 둔다(common `kortravelcommon.dagster_catch_up`, `MISSED_TICK_CATCH_UPS`).
+보충 gate는 이 project·location이 소유한 run만 정규 tick을 덮은 run으로 센다(공유 plane의 다른 앱 동명 job은 보충을 막지 않는다).
 
 | 정규 schedule | 정규 cron | `_catch_up` cron |
 |---|---|---|
