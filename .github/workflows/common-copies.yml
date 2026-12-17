@@ -1,0 +1,22 @@
+name: Common copies
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/_common/**'
+      - 'scripts/build-images.py'
+      - 'kor-travel-common.vendored.json'
+      - '.github/workflows/common-copies.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  # scripts/_common/ 사본이 common main에 머지된 원본과 바이트까지 같은지 본다.
+  vendored:
+    uses: digitie/kor-travel-common/.github/workflows/vendored-copies-check.yml@8b0797fe765762623ac8b14041634a75d29638a1
+    with:
+      name: common copies
+      common-ref: 8b0797fe765762623ac8b14041634a75d29638a1
+      manifest: kor-travel-common.vendored.json

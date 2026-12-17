@@ -1,9 +1,10 @@
 # PR별 작업 기록
 
-최신 인계 내용은 아래 명령으로 읽은 다음 [기존 기록](../journal.md)과 [최근 우선순위](../resume.md)를 확인한다.
+조각 도구는 형제 checkout의 common `tools/fragments.py`이고 규칙은 [docs/fragments.toml](../fragments.toml)에 있다.
+`../kor-travel-common`은 CI가 쓰는 `journal.yml`의 고정 커밋으로 맞춘다. 최신 인계 내용은 아래 명령으로 읽은 다음 [기존 기록](../journal.md)과 [최근 우선순위](../resume.md)를 확인한다.
 
 ```sh
-python3 scripts/assemble_fragments.py --print journal
+python3 ../kor-travel-common/tools/fragments.py --root . print journal
 ```
 
 ## PR을 작성할 때
@@ -16,8 +17,8 @@ python3 scripts/assemble_fragments.py --print journal
    후속 작업은 `- 다음:` 줄에 쓰고 백로그는 [tasks.md](../tasks.md)에서 관리한다.
    상대 경로는 합친 뒤의 `docs/journal.md`를 기준으로 작성한다.
 3. UTF-8과 LF를 사용한다. BOM, 충돌 마커, 최상위 제목은 허용하지 않는다.
-   `python3 scripts/assemble_fragments.py --check`로 형식을, 커밋 후
-   `python3 scripts/check_fragment_policy.py origin/main`으로 변경 범위를 검사한다.
+   `python3 ../kor-travel-common/tools/fragments.py --root . check`로 형식을, 커밋 후
+   `python3 ../kor-travel-common/tools/fragments.py --root . policy --base origin/main`으로 변경 범위를 검사한다.
 
 ```md
 ## 2026-12-13 — 격자별 집계 보완
@@ -38,7 +39,7 @@ python3 scripts/assemble_fragments.py --print journal
 ```sh
 git fetch origin main
 git switch -c docs/fold-journal-YYYYMMDD origin/main
-python3 scripts/assemble_fragments.py --apply
+python3 ../kor-travel-common/tools/fragments.py --root . apply
 git diff --stat
 ```
 

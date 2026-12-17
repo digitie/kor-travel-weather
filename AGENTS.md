@@ -60,7 +60,7 @@ PR은 초안으로 먼저 만들고, 기능 단위로 작은 커밋을 남긴다
 
 ## 작업 기록과 인수인계
 
-- 시작할 때 `python3 scripts/assemble_fragments.py --print journal`로 최신 기록과 다음 작업을 먼저 읽는다.
+- 시작할 때 `python3 ../kor-travel-common/tools/fragments.py --root . print journal`(common 조각 도구)로 최신 기록과 다음 작업을 먼저 읽는다.
 - PR마다 [기록 규칙](docs/journal.d/README.md)에 따라 `docs/journal.d/<브랜치>.md`를 추가한다.
   후속 작업은 조각의 `- 다음:` 줄에 쓴다. main에 있는 조각을 직접 수정하지 않는다.
 - `docs/journal.md`에 새 항목을 직접 추가하지 않는다. `docs/resume.md`는 기록을 합치는 PR 또는 우선순위 변경 전용 PR에서만 갱신한다.
