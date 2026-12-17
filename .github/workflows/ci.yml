@@ -72,7 +72,7 @@ jobs:
           fi
 
   python-static:
-    # 시험 shard와 별개로 한 번만 도는 정적 검사(lint, Prometheus 설정, OpenAPI drift).
+    # 시험 shard와 별개로 한 번만 도는 정적 검사(lint, Prometheus 설정, shard 분할).
     runs-on: ubuntu-latest
     env:
       KOR_TRAVEL_WEATHER_ENV: development
@@ -107,11 +107,6 @@ jobs:
             -v "$PWD/tests/prometheus:/tests:ro" \
             prom/prometheus:v3.5.0 \
             test rules /tests/alerts_test.yml
-      - name: Check OpenAPI is exported
-        run: |
-          PYTHONPATH=src:packages/kor-travel-weather-api/src \
-            uv run --locked python packages/kor-travel-weather-api/scripts/export_openapi.py
-          git diff --exit-code -- packages/kor-travel-weather-api/openapi.json
       - name: Check test shards cover the full suite
         # 분할 합집합 == 전체 수집(누락·중복 없음). shard 수는 matrix와 같아야 한다.
         run: uv run --locked python scripts/ci_test_shards.py check --shards 4
@@ -178,6 +173,13 @@ jobs:
       - run: uv sync --locked --extra dev --extra dagster
       - name: Migrate PostgreSQL test database
         run: uv run --locked alembic upgrade head
+      - name: Check OpenAPI is exported
+        # 개발 profile의 app import가 schema를 만들므로 DB가 있는 shard 1에서 한 번만 검사한다.
+        if: matrix.shard == 1
+        run: |
+          PYTHONPATH=src:packages/kor-travel-weather-api/src \
+            uv run --locked python packages/kor-travel-weather-api/scripts/export_openapi.py
+          git diff --exit-code -- packages/kor-travel-weather-api/openapi.json
       - name: Test
         env:
           KOR_TRAVEL_WEATHER_TEST_PG_CONTAINER: ${{ job.services.postgres.id }}
