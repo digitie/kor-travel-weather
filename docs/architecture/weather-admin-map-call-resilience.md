@@ -28,7 +28,10 @@ middleware는 모든 관리 요청에서 서명 쿠키를 확인한 뒤 `POST /v
 로그아웃 여부를 확인한다. 지도는 마커 묶음·상세·worker 등 여러 요청을 동시에 보내므로 요청마다
 API 왕복과 `auth_limiter` 대기가 생기고, 저장소가 5초 안에 답하지 못하면 503이었다.
 
-`lib/session.ts`의 `checkDurableSession`은 이제 다음을 지킨다.
+`lib/session.ts`의 `checkDurableSession`은 이제 다음을 지킨다. 구현은 common
+`@kor-travel/ui/admin-session`의 `createCachedRevocationStore`(읽기 캐시)·`createHttpRevocationStore`(Weather API
+폐기 저장소)이고 Weather는 TTL·경로·토큰만 넘긴다(2026-12 이관). 쿠키 서명·검증도 같은 모듈의
+`createAdminSession`이며 형식이 같아 이관 전 쿠키가 그대로 검증된다.
 
 - **GET/HEAD 요청의 active 판정만** 프로세스 메모리에 TTL 동안 재사용한다. 기본 10초,
   `WEATHER_UI_SESSION_CHECK_CACHE_SECONDS`로 바꾼다(최대 60초로 자른다). `0`은 캐시와 동시 확인
