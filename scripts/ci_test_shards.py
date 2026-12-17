@@ -114,6 +114,7 @@ def merge(out: Path, sources: list[Path]) -> None:
     out.write_text(
         json.dumps({name: round(total[name], 2) for name in sorted(total)}, indent=1) + "\n",
         encoding="utf-8",
+        newline="\n",
     )
 
 
