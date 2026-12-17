@@ -26,14 +26,14 @@ def _run(force):
 
 def _pending():
     settings = get_settings()
-    if not configured(settings):
-        return False
     repository = SimpleNamespace(
         engine=address_engine(
             settings.database_url.replace("postgresql://", "postgresql+psycopg://", 1)
         )
     )
     try:
+        if not configured(settings, repository.engine):
+            return False
         return address_source(repository).has_work(automatic=settings.address_refresh_auto_enabled)
     finally:
         repository.engine.dispose()
