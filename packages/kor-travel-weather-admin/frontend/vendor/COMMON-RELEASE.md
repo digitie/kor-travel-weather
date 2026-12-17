@@ -1,3 +1,14 @@
+# Common 1.5.0 프런트·Python 1.7.0 로컬 미리보기(배포 전, 교체 필요)
+
+- 공용 #248 브랜치 `claude/shared-settings-sections` 03be9191a3fa5fc75465ce909be3efaf5f807ad5에서 `npm pack`으로 만든 임시 tgz다. 공식 배포본이 아니다.
+- Python은 같은 커밋 git 고정(1.7.0)이다.
+- kor-travel-tokens-1.5.0.tgz SHA-256 fe5d6cbf7f5b1fb4ccad89a72afd712df8051a917a083e49013f53ccc1e2d53e
+- kor-travel-ui-1.5.0.tgz SHA-256 efe9622a581d97b389c20e97c9c6ce80a1d44299e6a95ed6c1ed32bdca6a0163
+- kor-travel-toast-1.5.0.tgz SHA-256 ed98c94e0d534331c136ceaff1071a0f33bf95b4f58ac0cc94d2440fae799002
+- 배포 뒤 카탈로그의 공식 tgz·SRI로 바꾸고 이 절을 공식 전환 기록으로 고쳐 쓴다.
+
+## 이전 적용 기록
+
 # Common 1.4.0 프런트·Python 1.6.0 전환
 
 - 프런트 제작 커밋 da4e37ac580bafdf89514d05074ffb501c4d8f6b
