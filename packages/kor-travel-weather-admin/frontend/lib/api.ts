@@ -711,6 +711,55 @@ export function deleteProviderCredential(
   );
 }
 
+/** 공용 설정 계약(`kortravelcommon.settings`)의 비밀값 상태. hint는 끝 4자만 보이는 가림 문자열이다. */
+export type SecretStatus = {
+  configured: boolean;
+  hint: string | null;
+};
+
+export type ProviderKeySetting = SecretStatus & {
+  label: string;
+  source: "db" | "env" | "none";
+  env_var: string;
+  updated_at: string | null;
+  updated_by: string | null;
+};
+
+export type AdminSettings = {
+  provider_keys: Record<string, ProviderKeySetting>;
+  /** DB에 키를 저장할 수 있는지(암호화 키 설정 여부). */
+  writable: boolean;
+};
+
+/** 키별 변경. 문자열=저장·교체, 빈 문자열=유지, null=DB 값 삭제(환경변수로 복귀). */
+export type AdminSettingsPatch = {
+  provider_keys: Record<string, string | null>;
+};
+
+/** 공용 설정 계약의 로그인 기록 한 줄. `at`은 UTC ISO 시각이다. */
+export type AuthEventRecord = {
+  id: number;
+  at: string;
+  type: "login" | "logout";
+  outcome: "success" | "failure";
+  username?: string | null;
+  reason?: string | null;
+  client?: string | null;
+};
+
+export function getAdminSettings(): Promise<ApiEnvelope<AdminSettings>> {
+  return request<AdminSettings>("/v1/admin/settings");
+}
+
+export function updateAdminSettings(patch: AdminSettingsPatch): Promise<ApiEnvelope<AdminSettings>> {
+  return request<AdminSettings>("/v1/admin/settings", { method: "PATCH", body: patch });
+}
+
+export function getAuthEvents(limit = 50, offset = 0): Promise<ApiEnvelope<AuthEventRecord[]>> {
+  const query = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+  return request<AuthEventRecord[]>(`/v1/admin/auth-events?${query}`);
+}
+
 export function getHealth(): Promise<{ status: string; service: string; version: string | null }> {
   return fetch("/api/weather/health", { cache: "no-store" }).then(async (response) => {
     if (!response.ok) throw new Error(`API 연결 실패 (${response.status})`);
