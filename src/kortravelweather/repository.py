@@ -30,10 +30,12 @@ from kortravelcommon.reverse_address import reverse_address_tables
 from psycopg.types.json import Json as PsycopgJson
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Identity,
     Index,
     Integer,
     Numeric,
@@ -846,6 +848,54 @@ class ProviderCredentialRow(Base):
     last4: Mapped[str] = mapped_column(String(4), nullable=False)
     created_at: Mapped[datetime] = mapped_column(AwareDateTime(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(AwareDateTime(), nullable=False)
+    # 마지막으로 값을 바꾼 관리자 경로의 actor. 0063 이전 행은 비어 있다.
+    updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class AdminAuthEventRow(Base):
+    """관리자 웹 로그인·로그아웃 기록(설정 화면의 "로그인 기록").
+
+    Next.js 서버가 admin token 경로로만 남긴다. 비밀번호·세션 값은 담지 않는다.
+    """
+
+    __tablename__ = "weather_admin_auth_events"
+    __table_args__ = (
+        CheckConstraint(
+            "event_type IN ('login', 'logout')", name="ck_weather_admin_auth_events_type"
+        ),
+        CheckConstraint(
+            "outcome IN ('success', 'failure')", name="ck_weather_admin_auth_events_outcome"
+        ),
+        Index("ix_weather_admin_auth_events_at", "at", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BigInteger, Identity(always=True), primary_key=True
+    )
+    at: Mapped[datetime] = mapped_column(AwareDateTime(), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False)
+    username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    client: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class AdminAuditEventRow(Base):
+    """관리자 설정 변경 감사 기록. 비밀값은 저장 전에 ``"***"``로 가린다."""
+
+    __tablename__ = "weather_admin_audit_events"
+    __table_args__ = (Index("ix_weather_admin_audit_events_at", "at", "id"),)
+
+    id: Mapped[int] = mapped_column(
+        BigInteger, Identity(always=True), primary_key=True
+    )
+    at: Mapped[datetime] = mapped_column(AwareDateTime(), nullable=False)
+    actor: Mapped[str] = mapped_column(String(64), nullable=False)
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    target: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(
+        JSON, nullable=False, default=dict, server_default=text("'{}'")
+    )
 
 
 class AdminSessionRevocationRow(Base):
@@ -908,6 +958,31 @@ def provider_credential_fingerprint(api_key: str) -> str:
 def provider_credential_last4(api_key: str) -> str | None:
     """Return a safe suffix without exposing short credentials verbatim."""
     return api_key[-4:] if len(api_key) >= 8 else None
+
+
+#: 로그인 기록 보존 기간(일). 새 기록을 남길 때 이보다 오래된 행을 지운다.
+ADMIN_AUTH_EVENT_RETENTION_DAYS = 365
+
+
+def read_secret_override(engine: Engine, key: str, encryption_key: str | None) -> str | None:
+    """설정 키 하나의 암호화된 DB override를 engine만으로 읽어 복호화한다.
+
+    주소 갱신처럼 ``WeatherRepository`` 없이 engine만 가진 실행 경계도 같은 우선순위
+    (DB → env)를 따르게 한다. 행이 없으면 ``None``이다.
+    """
+    with engine.connect() as connection:
+        ciphertext = connection.execute(
+            select(ProviderCredentialRow.ciphertext).where(ProviderCredentialRow.provider == key)
+        ).scalar_one_or_none()
+    if ciphertext is None:
+        return None
+    fernet = _credential_fernet(encryption_key)
+    try:
+        return fernet.decrypt(ciphertext.encode("ascii")).decode("utf-8")
+    except (InvalidToken, UnicodeError, ValueError) as exc:
+        raise RuntimeError(
+            "provider credential을 복호화할 수 없습니다. encryption key를 확인하세요."
+        ) from exc
 
 
 def _payload_hash(payload: dict[str, Any]) -> str:
@@ -6791,6 +6866,7 @@ class WeatherRepository:
             "fingerprint": row.fingerprint,
             "last4": row.last4,
             "updated_at": row.updated_at,
+            "updated_by": row.updated_by,
         }
 
     def list_provider_credential_metadata(self) -> list[dict[str, Any]]:
@@ -6807,56 +6883,196 @@ class WeatherRepository:
             row = session.get(ProviderCredentialRow, provider)
             return self._provider_credential_metadata(row) if row else None
 
+    @staticmethod
+    def _lock_credential(session: Session, provider: str) -> None:
+        session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:credential_scope))"),
+            {"credential_scope": f"provider-credential:{provider}"},
+        )
+
+    @classmethod
+    def _upsert_credential(
+        cls,
+        session: Session,
+        provider: str,
+        normalized: str,
+        fernet: Fernet,
+        *,
+        now: datetime,
+        actor: str | None,
+    ) -> dict[str, Any]:
+        ciphertext = fernet.encrypt(normalized.encode("utf-8")).decode("ascii")
+        cls._lock_credential(session, provider)
+        row = session.get(ProviderCredentialRow, provider)
+        if row is None:
+            row = ProviderCredentialRow(provider=provider, created_at=now)
+            session.add(row)
+        row.ciphertext = ciphertext
+        row.fingerprint = provider_credential_fingerprint(normalized)
+        row.last4 = provider_credential_last4(normalized)
+        row.updated_at = now
+        row.updated_by = actor
+        return cls._provider_credential_metadata(row)
+
+    @classmethod
+    def _delete_credential(cls, session: Session, provider: str) -> bool:
+        cls._lock_credential(session, provider)
+        row = session.get(ProviderCredentialRow, provider)
+        if row is None:
+            return False
+        session.delete(row)
+        return True
+
+    @staticmethod
+    def _add_admin_audit(
+        session: Session,
+        *,
+        now: datetime,
+        actor: str | None,
+        action: str,
+        target: str | None,
+        payload: dict[str, Any],
+    ) -> None:
+        session.add(
+            AdminAuditEventRow(
+                at=now,
+                actor=(actor or "admin-token")[:64],
+                action=action,
+                target=target,
+                payload=payload,
+            )
+        )
+
     def set_provider_credential(
-        self, provider: str, api_key: str, encryption_key: str | None
+        self,
+        provider: str,
+        api_key: str,
+        encryption_key: str | None,
+        *,
+        actor: str | None = None,
     ) -> dict[str, Any]:
         """Encrypt and atomically upsert one provider credential override."""
         normalized = normalize_provider_credential(api_key)
         fernet = _credential_fernet(encryption_key)
-        ciphertext = fernet.encrypt(normalized.encode("utf-8")).decode("ascii")
         now = kst_now().astimezone(UTC)
-        metadata = {
-            "provider": provider,
-            "fingerprint": provider_credential_fingerprint(normalized),
-            "last4": provider_credential_last4(normalized),
-            "updated_at": now,
-        }
         with self._session_factory.begin() as session:
-            session.execute(
-                text("SELECT pg_advisory_xact_lock(hashtext(:credential_scope))"),
-                {"credential_scope": f"provider-credential:{provider}"},
+            metadata = self._upsert_credential(
+                session, provider, normalized, fernet, now=now, actor=actor
             )
-            row = session.get(ProviderCredentialRow, provider)
-            if row is None:
-                session.add(
-                    ProviderCredentialRow(
-                        provider=provider,
-                        ciphertext=ciphertext,
-                        fingerprint=metadata["fingerprint"],
-                        last4=metadata["last4"],
-                        created_at=now,
-                        updated_at=now,
-                    )
-                )
-            else:
-                row.ciphertext = ciphertext
-                row.fingerprint = metadata["fingerprint"]
-                row.last4 = metadata["last4"]
-                row.updated_at = now
+            # 감사 기록에는 값 대신 "***"만 남긴다.
+            self._add_admin_audit(
+                session, now=now, actor=actor, action="provider_credential.set",
+                target=provider, payload={provider: "***"},
+            )
         return metadata
 
-    def delete_provider_credential(self, provider: str) -> bool:
+    def delete_provider_credential(self, provider: str, *, actor: str | None = None) -> bool:
         """Delete only a database override; environment settings are untouched."""
+        now = kst_now().astimezone(UTC)
+        with self._session_factory.begin() as session:
+            deleted = self._delete_credential(session, provider)
+            if deleted:
+                self._add_admin_audit(
+                    session, now=now, actor=actor, action="provider_credential.clear",
+                    target=provider, payload={provider: None},
+                )
+            return deleted
+
+    def apply_secret_settings(
+        self,
+        changes: Mapping[str, str | None],
+        encryption_key: str | None,
+        *,
+        actor: str | None = None,
+    ) -> dict[str, Any]:
+        """설정 화면의 비밀값 변경을 한 transaction으로 반영한다.
+
+        값이 문자열이면 암호화해 저장(교체)하고, ``None``이면 DB override를 지워 env
+        fallback으로 돌린다. 키 허용 여부는 호출자가 먼저 검사한다. 감사 기록 하나에
+        바뀐 키를 모두 남기되 값은 ``"***"``로 가린다.
+        """
+        normalized = {
+            key: normalize_provider_credential(value) if value is not None else None
+            for key, value in changes.items()
+        }
+        fernet = (
+            _credential_fernet(encryption_key)
+            if any(value is not None for value in normalized.values())
+            else None
+        )
+        now = kst_now().astimezone(UTC)
+        audit: dict[str, Any] = {}
+        with self._session_factory.begin() as session:
+            # 고정 순서로 잠가 동시 PATCH 사이의 교착을 피한다.
+            for key in sorted(normalized):
+                value = normalized[key]
+                if value is not None and fernet is not None:
+                    self._upsert_credential(session, key, value, fernet, now=now, actor=actor)
+                    audit[key] = "***"
+                elif value is None and self._delete_credential(session, key):
+                    audit[key] = None
+            if audit:
+                self._add_admin_audit(
+                    session, now=now, actor=actor, action="settings.update",
+                    target="provider_keys", payload=audit,
+                )
+        return audit
+
+    def record_admin_auth_event(
+        self,
+        *,
+        event_type: str,
+        outcome: str,
+        username: str | None,
+        reason: str | None,
+        client: str | None,
+        retention_days: int = ADMIN_AUTH_EVENT_RETENTION_DAYS,
+    ) -> dict[str, Any]:
+        """로그인·로그아웃 한 건을 남기고 보존 기간이 지난 기록을 함께 정리한다."""
+        now = kst_now().astimezone(UTC)
         with self._session_factory.begin() as session:
             session.execute(
-                text("SELECT pg_advisory_xact_lock(hashtext(:credential_scope))"),
-                {"credential_scope": f"provider-credential:{provider}"},
+                delete(AdminAuthEventRow).where(
+                    AdminAuthEventRow.at < now - timedelta(days=retention_days)
+                )
             )
-            row = session.get(ProviderCredentialRow, provider)
-            if row is None:
-                return False
-            session.delete(row)
-            return True
+            row = AdminAuthEventRow(
+                at=now,
+                event_type=event_type,
+                outcome=outcome,
+                username=username,
+                reason=reason,
+                client=client,
+            )
+            session.add(row)
+            session.flush()
+            return self._admin_auth_event(row)
+
+    @staticmethod
+    def _admin_auth_event(row: AdminAuthEventRow) -> dict[str, Any]:
+        return {
+            "id": row.id,
+            "at": row.at,
+            "type": row.event_type,
+            "outcome": row.outcome,
+            "username": row.username,
+            "reason": row.reason,
+            "client": row.client,
+        }
+
+    def list_admin_auth_events(
+        self, *, limit: int = 50, offset: int = 0
+    ) -> tuple[list[dict[str, Any]], int]:
+        """로그인 기록을 최신순으로 한 쪽 읽고 전체 건수를 함께 돌려준다."""
+        with self._session_factory() as session:
+            rows = session.scalars(
+                select(AdminAuthEventRow)
+                .order_by(AdminAuthEventRow.at.desc(), AdminAuthEventRow.id.desc())
+                .limit(limit)
+                .offset(offset)
+            ).all()
+            total = session.scalar(select(func.count()).select_from(AdminAuthEventRow)) or 0
+            return [self._admin_auth_event(row) for row in rows], int(total)
 
     def get_provider_credential(
         self, provider: str, encryption_key: str | None
