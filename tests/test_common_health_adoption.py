@@ -73,16 +73,18 @@ def test_common_health_is_pinned_installed_and_scoped_to_dagster_extra() -> None
     )["project"]
     common = next(dep for dep in project["dependencies"] if dep.startswith("kor-travel-common"))
     assert (
-        common.startswith("kor-travel-common[ops,prometheus,reverse-address] @")
+        common.startswith("kor-travel-common[ops,pg,prometheus,reverse-address,web] @")
         and COMMON_COMMIT in common
     )
     extras = project["optional-dependencies"]["dagster"]
     assert any(
-        dep.startswith("kor-travel-common[dagster,grpc-health,ops,prometheus,reverse-address] @")
+        dep.startswith(
+            "kor-travel-common[dagster,grpc-health,ops,pg,prometheus,reverse-address,web] @"
+        )
         and COMMON_COMMIT in dep
         for dep in extras
     )
-    assert any(dep.startswith("kor-travel-common[dagster,grpc-health,ops,reverse-address] @")
+    assert any(dep.startswith("kor-travel-common[dagster,grpc-health,ops,pg,reverse-address,web] @")
                and COMMON_COMMIT in dep for dep in dagster_project["dependencies"])
     locked = tomllib.loads((ROOT / "uv.lock").read_text())["package"]
     package = next(dep for dep in locked if dep["name"] == "kor-travel-common")

@@ -188,7 +188,7 @@ def test_the_swap_commits_twice_and_takes_every_lock_up_front_in_ingest_order(
         "lock_for_partition_ddl",
         "readd_foreign_keys_not_valid",
         "lock_for_old_default_drop",
-        "drop_detached_partition",
+        "drop_detached_default",
     ):
         monkeypatch.setattr(
             operator_steps, name, snapshot_after(name, getattr(operator_steps, name))
@@ -251,7 +251,7 @@ def test_the_swap_commits_twice_and_takes_every_lock_up_front_in_ingest_order(
         snapshots["lock_for_partition_ddl"], snapshots["readd_foreign_keys_not_valid"], existing
     ) == []
     assert _upgrades(
-        snapshots["lock_for_old_default_drop"], snapshots["drop_detached_partition"], existing
+        snapshots["lock_for_old_default_drop"], snapshots["drop_detached_default"], existing
     ) == []
 
     assert _rows(repository, DEFAULT_PARTITION) == 0

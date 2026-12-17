@@ -174,9 +174,10 @@ def _context(instance, scheduled):
 
 
 def _run(tags=None, **fields):
-    return SimpleNamespace(
-        remote_job_origin=None, root_run_id=None, tags={**OWNED_TAGS, **(tags or {})}, **fields,
-    )
+    return SimpleNamespace(**{
+        "remote_job_origin": None, "root_run_id": None,
+        "tags": {**OWNED_TAGS, **(tags or {})}, **fields,
+    })
 
 
 def _record(created: datetime, ended: datetime | None = None):
@@ -245,8 +246,7 @@ def test_delayed_catch_up_does_not_cover_the_next_regular_tick():
     context, _ = _context(_Records([record]), _at(6, 15))
     assert gate(context) is True
     retry = _record(_at(5, 45))
-    retry.dagster_run = _run(root_run_id=None)
-    retry.dagster_run.root_run_id = "original"
+    retry.dagster_run = _run(root_run_id="original")
     context.instance.records = [retry]
     context.instance.get_run_record_by_id = lambda _: record
     assert gate(context) is True

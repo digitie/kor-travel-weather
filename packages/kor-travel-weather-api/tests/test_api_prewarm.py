@@ -517,8 +517,10 @@ def test_budget_exceeded_skips_remaining_steps_and_running_is_503(
     assert body["warm"] == "skipped"
     assert body["reason"] == "budget"
     assert body["elapsed_ms"] >= 2000
+    # common StartupWarmup은 단계마다 남은 예산을 asyncio.timeout으로 건다. 예산을 넘긴 단계는
+    # 취소되어(worker thread에 취소 신호를 보내고 돌아오길 기다린다) ``failed``다.
     assert _outcomes(body) == {
-        "connections": "ok", "session_check": "ok", "regions": "ok",
+        "connections": "ok", "session_check": "ok", "regions": "failed",
         "locations": "skipped", "markers": "skipped", "location_detail": "skipped",
     }
 
