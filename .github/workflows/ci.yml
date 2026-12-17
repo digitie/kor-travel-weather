@@ -43,39 +43,39 @@ jobs:
             --repo kor-travel-weather --strict-python-application \
             --json "$RUNNER_TEMP/weather-backend-policy.json" --no-step-summary
 
-  python:
+  changes:
+    # 프런트엔드 작업은 Python 변경만 있는 PR에서 건너뛴다. Python 시험은 문서·배포 파일·
+    # 프런트엔드 소스까지 읽으므로 경로로 건너뛰지 않는다. main push는 항상 전부 돈다.
+    runs-on: ubuntu-latest
+    outputs:
+      frontend: ${{ steps.filter.outputs.frontend }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            echo "frontend=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # pull_request checkout은 base와의 merge commit이므로 첫 부모와의 차이가 PR 변경이다.
+          changed="$(git diff --name-only HEAD^1 HEAD)"
+          printf '%s\n' "$changed"
+          if printf '%s\n' "$changed" | grep -Eq '^(packages/kor-travel-weather-admin/|packages/kor-travel-weather-api/openapi\.json$|\.github/|deploy/Dockerfile\.web$|\.nvmrc$|package(-lock)?\.json$)'; then
+            echo "frontend=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "frontend=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  python-static:
+    # 시험 shard와 별개로 한 번만 도는 정적 검사(lint, Prometheus 설정, OpenAPI drift).
     runs-on: ubuntu-latest
     env:
       KOR_TRAVEL_WEATHER_ENV: development
-      KOR_TRAVEL_WEATHER_DATABASE_URL: postgresql+psycopg://weather:weather@127.0.0.1:5432/weather_test
-      KOR_TRAVEL_WEATHER_TEST_DATABASE_URL: postgresql+psycopg://weather:weather@127.0.0.1:5432/weather_test
-      # ADR-107 상세 상태 저장소 시험. 시험이 이 DB(15)를 비운다.
-      KOR_TRAVEL_WEATHER_TEST_VALKEY_URL: redis://127.0.0.1:6379/15
-      PGPASSWORD: weather
-    services:
-      valkey:
-        # 운영 odroid와 같은 이미지(Map Valkey와 같은 digest).
-        image: valkey/valkey:9.0-alpine@sha256:187679e3bd4036959631e3f03983ab2ba503ab21e6fd0454d508e909db2ee989
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "valkey-cli -e ping"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
-      postgres:
-        image: postgres:18
-        ports:
-          - 5432:5432
-        env:
-          POSTGRES_USER: weather
-          POSTGRES_PASSWORD: weather
-          POSTGRES_DB: weather_test
-        options: >-
-          --health-cmd "pg_isready -U weather -d weather_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -107,21 +107,111 @@ jobs:
             -v "$PWD/tests/prometheus:/tests:ro" \
             prom/prometheus:v3.5.0 \
             test rules /tests/alerts_test.yml
-      - name: Migrate PostgreSQL test database
-        run: uv run --locked alembic upgrade head
       - name: Check OpenAPI is exported
         run: |
-          export KOR_TRAVEL_WEATHER_ENV=development
           PYTHONPATH=src:packages/kor-travel-weather-api/src \
             uv run --locked python packages/kor-travel-weather-api/scripts/export_openapi.py
           git diff --exit-code -- packages/kor-travel-weather-api/openapi.json
+      - name: Check test shards cover the full suite
+        # 분할 합집합 == 전체 수집(누락·중복 없음). shard 수는 matrix와 같아야 한다.
+        run: uv run --locked python scripts/ci_test_shards.py check --shards 4
+
+  python-test:
+    name: python-test (${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 개수를 바꾸면 python-static의 check --shards와 아래 --shards도 같이 바꾼다.
+        shard: [1, 2, 3, 4]
+    env:
+      KOR_TRAVEL_WEATHER_ENV: development
+      KOR_TRAVEL_WEATHER_DATABASE_URL: postgresql+psycopg://weather:weather@127.0.0.1:5432/weather_test
+      KOR_TRAVEL_WEATHER_TEST_DATABASE_URL: postgresql+psycopg://weather:weather@127.0.0.1:5432/weather_test
+      # ADR-107 상세 상태 저장소 시험. 시험이 이 DB(15)를 비운다. shard마다 별도 service다.
+      KOR_TRAVEL_WEATHER_TEST_VALKEY_URL: redis://127.0.0.1:6379/15
+      PGPASSWORD: weather
+    services:
+      valkey:
+        # 운영 odroid와 같은 이미지(Map Valkey와 같은 digest).
+        image: valkey/valkey:9.0-alpine@sha256:187679e3bd4036959631e3f03983ab2ba503ab21e6fd0454d508e909db2ee989
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "valkey-cli -e ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      postgres:
+        image: postgres:18
+        ports:
+          - 5432:5432
+        env:
+          POSTGRES_USER: weather
+          POSTGRES_PASSWORD: weather
+          POSTGRES_DB: weather_test
+        options: >-
+          --health-cmd "pg_isready -U weather -d weather_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - name: Tune throwaway PostgreSQL for CI
+        # 버리는 CI DB 전용. 내구성 설정을 꺼도 시험 의미(트랜잭션·격리)는 같다.
+        # 세 설정 모두 reload로 적용된다.
+        run: |
+          docker exec ${{ job.services.postgres.id }} psql -U weather -d weather_test -v ON_ERROR_STOP=1 \
+            -c "ALTER SYSTEM SET fsync = off" \
+            -c "ALTER SYSTEM SET synchronous_commit = off" \
+            -c "ALTER SYSTEM SET full_page_writes = off" \
+            -c "SELECT pg_reload_conf()"
+          docker exec ${{ job.services.postgres.id }} psql -U weather -d weather_test -At \
+            -c "SELECT name || '=' || setting FROM pg_settings WHERE name IN ('fsync', 'synchronous_commit', 'full_page_writes')"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.11.21"
+          enable-cache: true
+      - run: uv sync --locked --extra dev --extra dagster
+      - name: Migrate PostgreSQL test database
+        run: uv run --locked alembic upgrade head
       - name: Test
         env:
           KOR_TRAVEL_WEATHER_TEST_PG_CONTAINER: ${{ job.services.postgres.id }}
-        run: TMPDIR=/tmp uv run --locked --extra dev --extra dagster pytest -q
+          KOR_TRAVEL_WEATHER_TEST_DURATIONS_OUT: ${{ runner.temp }}/test-durations-${{ matrix.shard }}.json
+          PYTHONPATH: scripts
+          SHARD: ${{ matrix.shard }}
+        run: |
+          mapfile -t files < <(uv run --locked python scripts/ci_test_shards.py files --shards 4 --index "$SHARD")
+          echo "shard $SHARD: ${#files[@]} files"
+          TMPDIR=/tmp uv run --locked --extra dev --extra dagster pytest -q -p ci_test_shards --durations=15 "${files[@]}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-durations-${{ matrix.shard }}
+          path: ${{ runner.temp }}/test-durations-${{ matrix.shard }}.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  python:
+    # 기존 check 이름을 유지하는 집계 job. shard 하나라도 실패·취소되면 실패한다.
+    if: always()
+    needs: [python-static, python-test]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          STATIC: ${{ needs.python-static.result }}
+          TESTS: ${{ needs.python-test.result }}
+        run: |
+          echo "python-static=$STATIC python-test=$TESTS"
+          test "$STATIC" = success && test "$TESTS" = success
 
   frontend:
-    needs: common-policy
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
