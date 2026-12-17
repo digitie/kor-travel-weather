@@ -7,7 +7,7 @@
    VWorld 지도 타일을 사용하려면 공개 타일 식별자
    `NEXT_PUBLIC_VWORLD_API_KEY`도 주입한다(Next.js 빌드 시 고정되며, 빈 값이면
    중립 배경 fallback).
-   API와 Dagster에 같은 encryption key를 전달해야 `/settings/providers`에서
+   API와 Dagster에 같은 encryption key를 전달해야 시스템 › 설정(`/settings`)에서
    provider key override를 저장·복호화할 수 있다. `POSTGRES_PASSWORD`는
    `PGPASSWORD`로 전달되므로 URL-unsafe punctuation도 허용한다.
    Compose의 API/Dagster는 production profile을 강제로 사용하므로 admin token이
