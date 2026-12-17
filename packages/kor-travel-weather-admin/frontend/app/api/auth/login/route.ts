@@ -145,15 +145,11 @@ export async function POST(request: NextRequest) {
       { status: 503, headers: { "cache-control": "no-store" } },
     );
   }
-  if (durableLimit.retryAfter !== null) {
-    await recordLogin("failure", "rate_limited");
-    return tooManyRequests(durableLimit.retryAfter);
-  }
+  // rate-limit으로 막힌 요청은 기록하지 않는다. 막힌 뒤의 반복 요청이 기록 표를 키우지 않게 하고,
+  // 기록되는 실패는 rate-limit이 상한을 두는 실제 인증 시도뿐이다.
+  if (durableLimit.retryAfter !== null) return tooManyRequests(durableLimit.retryAfter);
   const retryAfter = rateLimit(key);
-  if (retryAfter !== null) {
-    await recordLogin("failure", "rate_limited");
-    return tooManyRequests(retryAfter);
-  }
+  if (retryAfter !== null) return tooManyRequests(retryAfter);
   const declaredLength = Number(request.headers.get("content-length") ?? 0);
   if (declaredLength > MAX_BODY_BYTES) {
     return NextResponse.json(
