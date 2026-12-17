@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
+import { recordAdminAuthEvent, trustedClientIp } from "@/lib/admin-auth-log";
 import { isAllowedOrigin } from "@/lib/origin";
 import {
   adminUsername,
@@ -32,13 +33,22 @@ export async function POST(request: NextRequest) {
   }
   const session = request.cookies.get(SESSION_COOKIE)?.value;
   const validSession = session ? await isConfiguredSession(session, request) : false;
+  // 서버가 검증한 세션만 기록한다. 임의 cookie의 로그아웃은 기록 표를 키우지 않게 남기지 않는다.
+  const recordLogout = (outcome: "success" | "failure", reason: string | null) =>
+    recordAdminAuthEvent({
+      type: "logout", outcome, reason, username: adminUsername(), client: trustedClientIp(request),
+    });
   if (validSession && !(await durableRevokeSession(session!))) {
+    await recordLogout("failure", "revoke_unavailable");
     return NextResponse.json(
       { detail: "로그아웃을 완료할 수 없습니다. 잠시 후 다시 시도해 주세요." },
       { status: 503, headers: { "cache-control": "no-store" } },
     );
   }
-  if (validSession) revokeSessionValue(session);
+  if (validSession) {
+    revokeSessionValue(session);
+    await recordLogout("success", null);
+  }
   const response = NextResponse.json({ ok: true }, { headers: { "cache-control": "no-store" } });
   const forwardedProtocol =
     request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() ??

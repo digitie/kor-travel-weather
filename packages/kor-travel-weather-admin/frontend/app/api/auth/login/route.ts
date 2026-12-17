@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
+import { recordAdminAuthEvent, trustedClientIp } from "@/lib/admin-auth-log";
 import { isAllowedOrigin } from "@/lib/origin";
 import { sanitizeLocalPath } from "@/lib/navigation";
 import {
@@ -22,31 +23,10 @@ const WINDOW_MS = 10 * 60 * 1000;
 const MAX_ATTEMPTS = 5;
 const MAX_BODY_BYTES = 4096;
 const MAX_TRACKED_KEYS = 4096;
-const TRUST_PROXY_ENV = "WEATHER_UI_TRUST_PROXY";
 const attempts = new Map<string, { count: number; resetAt: number }>();
 
-type NextRequestWithSocketIp = NextRequest & { ip?: string };
-
-function socketIp(request: NextRequest) {
-  const value = (request as NextRequestWithSocketIp).ip;
-  const candidate = typeof value === "string" ? value.trim() : "";
-  return candidate || null;
-}
-
-function trustedForwardedIp(request: NextRequest) {
-  // X-Forwarded-For/X-Real-IP are client-controlled unless the deployment
-  // proxy strips and rewrites them. Opt in only when that proxy contract is
-  // explicitly configured; otherwise use the request's socket address.
-  if (process.env[TRUST_PROXY_ENV]?.trim().toLowerCase() !== "true") return null;
-  // Proxies commonly append the client address to an existing chain. The
-  // right-most value is the address added by the trusted last hop, while a
-  // caller-supplied left-most value may be spoofed.
-  const candidate = request.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim();
-  return candidate && candidate.length <= 64 ? candidate : null;
-}
-
 function clientKey(request: NextRequest) {
-  const address = trustedForwardedIp(request) ?? socketIp(request);
+  const address = trustedClientIp(request);
   if (address) return `ip:${address.slice(0, 64)}`;
   // NextRequest.ip is not populated by every self-hosted adapter.  Do not
   // silently collapse all public production operators into one bucket (or
@@ -151,6 +131,12 @@ export async function POST(request: NextRequest) {
       { status: 503, headers: { "cache-control": "no-store" } },
     );
   }
+  // 로그인 기록은 서버에서만 남긴다. 기록 실패는 로그만 남기고 인증 결과를 바꾸지 않는다.
+  const recordLogin = (
+    outcome: "success" | "failure", reason: string | null, username: string | null = null,
+  ) => recordAdminAuthEvent({
+    type: "login", outcome, reason, username, client: trustedClientIp(request),
+  });
   const bucketHash = await hashLoginBucket(key);
   const durableLimit = await checkDurableLoginRateLimit(bucketHash);
   if (!durableLimit.available) {
@@ -159,6 +145,8 @@ export async function POST(request: NextRequest) {
       { status: 503, headers: { "cache-control": "no-store" } },
     );
   }
+  // rate-limit으로 막힌 요청은 기록하지 않는다. 막힌 뒤의 반복 요청이 기록 표를 키우지 않게 하고,
+  // 기록되는 실패는 rate-limit이 상한을 두는 실제 인증 시도뿐이다.
   if (durableLimit.retryAfter !== null) return tooManyRequests(durableLimit.retryAfter);
   const retryAfter = rateLimit(key);
   if (retryAfter !== null) return tooManyRequests(retryAfter);
@@ -187,11 +175,13 @@ export async function POST(request: NextRequest) {
       { status: 400, headers: { "cache-control": "no-store" } },
     );
   }
+  const attemptedUsername = typeof body.username === "string" ? body.username : "";
   const result = await verifyAdminLogin({
-    username: typeof body.username === "string" ? body.username : "",
+    username: attemptedUsername,
     password: typeof body.password === "string" ? body.password : "",
   });
   if (result === "misconfigured") {
+    await recordLogin("failure", "misconfigured", attemptedUsername);
     const recorded = await recordDurableLoginFailure(bucketHash);
     if (!recorded.available) {
       return NextResponse.json(
@@ -205,6 +195,7 @@ export async function POST(request: NextRequest) {
     );
   }
   if (result !== "ok") {
+    await recordLogin("failure", "invalid_credentials", attemptedUsername);
     const recorded = await recordDurableLoginFailure(bucketHash);
     if (!recorded.available) {
       return NextResponse.json(
@@ -242,6 +233,7 @@ export async function POST(request: NextRequest) {
     revokeSessionValue(previousSession);
   }
   attempts.delete(key);
+  await recordLogin("success", null, configuredUsername);
   const response = NextResponse.json(
     { ok: true, username: configuredUsername, next: nextPath },
     { headers: { "cache-control": "no-store" } },

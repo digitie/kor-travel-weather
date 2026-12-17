@@ -9,6 +9,7 @@ from kortravelcommon.reverse_address import (
 from sqlalchemy import select
 
 from .repository import WeatherLocationRow
+from .secret_settings import resolve_secret, secret_configured
 
 
 def address_source(repository):
@@ -24,27 +25,32 @@ def address_source(repository):
     )
 
 
-def configured(settings):
-    return bool(settings.vworld_api_key or settings.kakao_rest_api_key)
+def configured(settings, engine=None):
+    # 관리 설정 화면의 DB override(복호화 없이 존재만)와 환경변수를 함께 본다.
+    return any(
+        secret_configured(key, settings=settings, engine=engine) for key in ("vworld", "kakao")
+    )
 
 
 def address_summary(repository, settings):
     return {
         **address_source(repository).summary(),
-        "configured": configured(settings),
+        "configured": configured(settings, repository.engine),
         "auto_enabled": settings.address_refresh_auto_enabled,
     }
 
 
 def run_address_refresh(repository, settings, *, force=False, resolver=None):
-    if not configured(settings) and resolver is None:
-        return {"status": "not_configured"}
+    if resolver is None:
+        # 실행 시점에 DB override → 환경변수 순서로 다시 읽어 재시작 없이 키 교체를 반영한다.
+        vworld_key = resolve_secret("vworld", settings=settings, engine=repository.engine)
+        kakao_key = resolve_secret("kakao", settings=settings, engine=repository.engine)
+        if not (vworld_key or kakao_key):
+            return {"status": "not_configured"}
     source = address_source(repository)
     client = resolver or VworldKakaoAddressResolver(
-        vworld_key=settings.vworld_api_key.get_secret_value() if settings.vworld_api_key else None,
-        kakao_key=settings.kakao_rest_api_key.get_secret_value()
-        if settings.kakao_rest_api_key
-        else None,
+        vworld_key=vworld_key,
+        kakao_key=kakao_key,
         timeout=settings.address_refresh_timeout_seconds,
     )
     try:

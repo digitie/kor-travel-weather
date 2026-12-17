@@ -428,3 +428,48 @@ describe("Map service API의 브라우저 대리 호출 차단", () => {
     },
   );
 });
+
+describe("설정 화면 로그인 기록과 감사 actor", () => {
+  it.each(["POST", "PATCH", "PUT", "DELETE"] as const)(
+    "브라우저는 로그인 기록을 %s로 쓸 수 없다", async (method) => {
+      const fetcher = vi.fn().mockResolvedValue(Response.json({ leaked: true }, { status: 201 }));
+      vi.stubGlobal("fetch", fetcher);
+      vi.stubEnv("WEATHER_ADMIN_TOKEN", "server-token");
+      const handler = { POST, PATCH, PUT, DELETE }[method];
+      const incoming = new NextRequest("http://localhost/api/weather/v1/admin/auth-events", {
+        method, body: JSON.stringify({ type: "login", outcome: "success" }),
+      });
+      const response = await handler(incoming, context(["v1", "admin", "auth-events"]));
+      expect(response.status).toBe(404);
+      expect(fetcher).not.toHaveBeenCalled();
+    },
+  );
+
+  it("로그인 기록 읽기와 설정 쓰기는 서버 actor를 붙여 전달한다", async () => {
+    vi.stubEnv("WEATHER_ADMIN_TOKEN", "server-token");
+    vi.stubEnv("WEATHER_API_INTERNAL_URL", "http://127.0.0.1:14101");
+    vi.stubEnv("WEATHER_UI_USER", "operator");
+    const fetcher = vi.fn().mockImplementation(() => Promise.resolve(Response.json({ data: [] })));
+    vi.stubGlobal("fetch", fetcher);
+    const read = await GET(
+      new NextRequest("http://localhost/api/weather/v1/admin/auth-events?limit=20"),
+      context(["v1", "admin", "auth-events"]),
+    );
+    expect(read.status).toBe(200);
+    await read.text();
+    const write = await PATCH(
+      new NextRequest("http://localhost/api/weather/v1/admin/settings", {
+        method: "PATCH",
+        headers: { "content-type": "application/json", "x-weather-admin-actor": "spoofed" },
+        body: JSON.stringify({ provider_keys: { weatherapi: null } }),
+      }),
+      context(["v1", "admin", "settings"]),
+    );
+    expect(write.status).toBe(200);
+    await write.text();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    for (const call of fetcher.mock.calls) {
+      expect(call[1].headers.get("x-weather-admin-actor")).toBe("operator");
+    }
+  });
+});

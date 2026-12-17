@@ -1,5 +1,7 @@
 import { NextRequest } from "next/server";
 
+import { adminUsername } from "@/lib/session";
+
 const apiBase = () => process.env.WEATHER_API_INTERNAL_URL ?? "http://127.0.0.1:14101";
 const MAX_PROXY_BODY_BYTES = 1_048_576;
 // 모든 GET은 응답 헤더 수신 총예산 15초를 쓴다. 공개 조회의 API DB 마감(기본 15초)과 같아
@@ -64,16 +66,18 @@ async function readBody(request: NextRequest): Promise<ArrayBuffer | null | unde
 
 // Next catchall은 이미 decoding한 segment를 준다. URL이 dot/separator/percent를
 // 다시 해석할 여지를 남기지 않고, 서비스 경로는 서버 토큰 대입 전에 거부한다.
-function browserProxyPathAllowed(path: string[]): boolean {
+function browserProxyPathAllowed(path: string[], method: string): boolean {
   if (path.length === 0 || path.some((part) =>
     !part || part === "." || part === ".." || /[%\\/\s?#\u0000-\u001f\u007f]/u.test(part)
   )) return false;
-  return !(path[0] === "v1" && path[1] === "service");
+  if (path[0] === "v1" && path[1] === "service") return false;
+  // 로그인 기록은 로그인·로그아웃 route가 서버에서만 남긴다. 브라우저는 읽기만 한다.
+  return !(path.join("/") === "v1/admin/auth-events" && method !== "GET" && method !== "HEAD");
 }
 
 async function proxy(request: NextRequest, context: { params: Promise<{ path: string[] }> }) {
   const { path } = await context.params;
-  if (!browserProxyPathAllowed(path)) {
+  if (!browserProxyPathAllowed(path, request.method)) {
     return Response.json({ detail: "요청 경로를 찾을 수 없습니다." }, {
       status: 404, headers: { "cache-control": "no-store, private" },
     });
@@ -95,6 +99,9 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
     "x-admin-token",
     process.env.WEATHER_ADMIN_TOKEN ?? process.env.KOR_TRAVEL_WEATHER_ADMIN_TOKEN ?? "",
   );
+  // middleware가 검증한 세션의 사용자. 감사 기록의 actor로 쓰며 브라우저가 보낸 같은 header는
+  // 위 허용 목록에서 이미 버렸다.
+  headers.set("x-weather-admin-actor", adminUsername());
   const body = await readBody(request);
   if (body === null) {
     return Response.json(

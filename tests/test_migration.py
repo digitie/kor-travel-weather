@@ -304,6 +304,18 @@ def test_alembic_postgresql_schema_has_shared_safety_contract(monkeypatch) -> No
             assert "weather_provider_credentials" in inspect(engine).get_table_names()
             assert "weather_admin_session_revocations" in inspect(engine).get_table_names()
             assert "weather_admin_login_rate_limits" in inspect(engine).get_table_names()
+            # 0063: 설정 화면의 로그인 기록·감사 기록과 provider 키 변경자.
+            assert {"weather_admin_auth_events", "weather_admin_audit_events"} <= set(
+                inspect(engine).get_table_names()
+            )
+            assert "updated_by" in {
+                column["name"]
+                for column in inspect(engine).get_columns("weather_provider_credentials")
+            }
+            assert {
+                item["name"]
+                for item in inspect(engine).get_check_constraints("weather_admin_auth_events")
+            } == {"ck_weather_admin_auth_events_type", "ck_weather_admin_auth_events_outcome"}
             current_value = connection.execute(
                 text(
                     "SELECT value_id FROM weather_current_values "

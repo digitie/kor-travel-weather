@@ -59,6 +59,32 @@ OpenAPI의 `AdminToken` api-key security scheme(`x-admin-token`)로 생성 clien
 admin에도 DELETE는 없다. 운영 설정에서 token이 없으면 app startup이 실패한다.
 오류는 `application/problem+json`의 `status`, `code`, `request_id`를 사용한다.
 
+#### 설정 화면 (provider 키·로그인 기록)
+
+공용 설정 계약(`kortravelcommon.settings`, kor-travel-common 1.7.0 예정)과 같은 모양이다.
+모든 경로가 `x-admin-token` 뒤에 있고 token이 설정돼 있으면 없거나 틀린 요청은 401이다.
+
+- `GET /v1/admin/settings` → `{provider_keys: {키: {configured, hint, label, source, env_var,
+  updated_at, updated_by}}, writable}`. `configured`·`hint`가 공용 `SecretStatus`다. `hint`는
+  `***1234`처럼 끝 4자만 보이고(8자 미만 키는 `***`), 값이 없으면 `null`이다. `source`는 `db|env|none`.
+  `writable=false`면 `KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY`가 없어 DB 저장이 불가능하다.
+- `PATCH /v1/admin/settings` 본문 `{provider_keys: {키: 값}}`. 문자열은 저장·교체(8~4096자),
+  빈 문자열은 유지, `null`은 DB 값 삭제(환경변수로 복귀). 허용 목록 밖의 키는 422이고 오류에 값을
+  담지 않는다. 저장은 기존 암호화 표(`weather_provider_credentials`, Fernet)에 하며, 한 요청의
+  변경 전체가 한 transaction과 감사 기록 한 줄(`weather_admin_audit_events`, 값은 `"***"`)이다.
+  actor는 관리 웹 proxy가 붙이는 `x-weather-admin-actor`(세션 사용자)이고 없으면 `admin-token`이다.
+- `GET /v1/admin/auth-events?limit=&offset=` 로그인·로그아웃 기록 최신순. 행은 공용
+  `AuthEventRecord` `{id, at(UTC), type: login|logout, outcome: success|failure, username?,
+  reason?, client?}`. 기록은 365일 보존한다.
+- `POST /v1/admin/auth-events` 관리 웹 서버의 로그인·로그아웃 route만 쓴다. 브라우저 proxy
+  (`/api/weather/...`)는 이 경로의 GET 외 method를 404로 막는다.
+
+허용 키: 인증이 필요한 수집 provider(`python-kma-api`, `python-airkorea-api`, `python-khoa-api`,
+`python-krforest-api`, `python-krex-api`, `weatherapi`, `openweathermap`, `visual_crossing`,
+`tomorrow_io`, `weatherbit`, `weatherstack`, `accuweather`)와 주소 갱신 `vworld`, `kakao`.
+실효값은 항상 DB override → 환경변수 순서이고, API·Dagster는 client를 만드는 실행 시점에 다시
+읽으므로 재시작 없이 다음 수집부터 반영된다(`kortravelweather.secret_settings`).
+
 ### Service detail (PinVi 서버 전용, ADR-107)
 
 `x-kor-travel-weather-service-token`(전용 읽기 token, OpenAPI `ServiceReadToken`). admin token으로는
