@@ -82,7 +82,8 @@ def collect(args: list[str]) -> list[str]:
     if result.returncode != 0:
         sys.stderr.write(result.stdout + result.stderr)
         raise SystemExit(f"pytest 수집 실패({result.returncode}): {args[:3]}...")
-    return [line for line in result.stdout.splitlines() if "::" in line and not line.startswith(" ")]
+    lines = result.stdout.splitlines()
+    return [line for line in lines if "::" in line and not line.startswith(" ")]
 
 
 def check(shards: int) -> None:
