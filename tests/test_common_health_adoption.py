@@ -22,7 +22,8 @@ import yaml
 from grpc_health.v1 import health_pb2, health_pb2_grpc
 
 ROOT = Path(__file__).resolve().parents[1]
-COMMON_COMMIT = "03be9191a3fa5fc75465ce909be3efaf5f807ad5"
+COMMON_TAG = "py-v1.7.0"
+COMMON_COMMIT = "ddee2322418d5e71678e5dc9947d2cf1d15fc7d3"
 COMMAND = ["python", "-m", "kortravelcommon.grpc_health", "14106", "--check", "live"]
 
 # SERVING이 성공하려면 CLI가 Dagster 없이 실행돼야 한다. 예외를 숨긴 경우도 exit1로 실패한다.
@@ -74,19 +75,20 @@ def test_common_health_is_pinned_installed_and_scoped_to_dagster_extra() -> None
     common = next(dep for dep in project["dependencies"] if dep.startswith("kor-travel-common"))
     assert (
         common.startswith("kor-travel-common[ops,prometheus,reverse-address] @")
-        and COMMON_COMMIT in common
+        and f"@{COMMON_TAG}#" in common
     )
     extras = project["optional-dependencies"]["dagster"]
     assert any(
         dep.startswith("kor-travel-common[dagster,grpc-health,ops,prometheus,reverse-address] @")
-        and COMMON_COMMIT in dep
+        and f"@{COMMON_TAG}#" in dep
         for dep in extras
     )
     assert any(dep.startswith("kor-travel-common[dagster,grpc-health,ops,reverse-address] @")
-               and COMMON_COMMIT in dep for dep in dagster_project["dependencies"])
+               and f"@{COMMON_TAG}#" in dep for dep in dagster_project["dependencies"])
     locked = tomllib.loads((ROOT / "uv.lock").read_text())["package"]
     package = next(dep for dep in locked if dep["name"] == "kor-travel-common")
-    assert COMMON_COMMIT in package["source"]["git"]
+    assert COMMON_TAG in package["source"]["git"]
+    assert package["source"]["git"].endswith("#" + COMMON_COMMIT)
     assert {item["name"] for item in package["optional-dependencies"]["grpc-health"]} == {
         "grpcio", "grpcio-health-checking", "protobuf",
     }
