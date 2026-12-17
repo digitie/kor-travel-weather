@@ -6,3 +6,6 @@
 - API 역할 가드(`kortravelweather_api.roles`)의 해석·계층을 공용 `kortravelcommon.admin_roles`로 바꿨다. header·env 이름, 128자 상한, 개발 환경 fallback과 응답은 같다. 프런트 `lib/admin-roles.ts`는 공용 `ADMIN_BASELINE_ROLES`를 쓴다.
 - `kortravelweather.secret_settings`의 hint(`***` + 저장한 끝 4자, 8자 이상)는 공용 `secret_hint`(12자 이상, 끝 4자만)와 달라 그대로 두고, 설정 응답 DTO 필드가 공용 `SecretStatus`·`AuthEventRecord`와 같은지 시험으로 고정했다. DTO·OpenAPI는 바뀌지 않았다.
 - 공용 UI·tokens·toast 1.5.0(제작 `ddee232`, 카탈로그 `36d305b`)과 Python 1.7.0(태그 `py-v1.7.0`)으로 올렸다. 프런트 guard·백엔드 정책 checkout ref도 `36d305b`로 맞췄다.
+- Python 1.7.0은 운영 동작 원장에 운영자 확정 열·제약·대상 이력 색인을 요구한다(Common `store_patch_sql`). 새 revision `0064_ops_operator_resolve`에 patch를 얼리고 현재 DDL(`ops_console_sql.py`)과 OpenAPI(공용 ops 모델의 매개변수 명세 등, 추가만)를 다시 만들었다. 올림·내림·재올림 시험을 더했다.
+- 검증: Node 26.13.1·npm 12.0.1 `npm ci --engine-strict`로 check:dependencies·lint·type-check·vitest 52파일·build, Playwright fixture e2e 전체와 지도 타일 e2e를 통과했다. react-doctor는 손대지 않은 `scripts/run-browser-fixtures.mjs`의 경고 한 건이 Windows 로컬에서만 나온다(main CI는 통과). Python은 임시 Postgres 18·Valkey에서 ruff와 전체 pytest를 돌렸다.
+- 다음: 배포 때 이미지 교체 전에 `alembic upgrade head`(0064)를 실행한다.
