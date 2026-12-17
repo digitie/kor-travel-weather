@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # 같은 PR의 이전 실행은 새 push가 오면 취소한다. main 등 push 실행은 취소하지 않는다.
+  # 그룹은 대기 중인 실행도 교체하므로 push 실행은 run_id로 그룹을 따로 둔다.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   common-policy:
     uses: digitie/kor-travel-common/.github/workflows/frontend-consumer-guard.yml@51a7a81c6b850bc06d422c99635cc363eb4e93e0
@@ -125,17 +131,18 @@ jobs:
             prom/prometheus:v3.5.0 \
             test rules /tests/alerts_test.yml
       - name: Check test shards cover the full suite
-        # 분할 합집합 == 전체 수집(누락·중복 없음). shard 수는 matrix와 같아야 한다.
-        run: uv run --locked python scripts/ci_test_shards.py check --shards 4
+        # 분할 합집합 == 전체 수집(누락·중복 없음), 이어 붙인 파일 순서 == 전체 실행 순서.
+        # shard 수는 matrix와 같아야 한다.
+        run: uv run --locked python scripts/ci_test_shards.py check --shards 3
 
   python-test:
-    name: python-test (${{ matrix.shard }}/4)
+    name: python-test (${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         # 개수를 바꾸면 python-static의 check --shards와 아래 --shards도 같이 바꾼다.
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3]
     env:
       KOR_TRAVEL_WEATHER_ENV: development
       KOR_TRAVEL_WEATHER_DATABASE_URL: postgresql+psycopg://weather:weather@127.0.0.1:5432/weather_test
@@ -204,7 +211,7 @@ jobs:
           PYTHONPATH: scripts
           SHARD: ${{ matrix.shard }}
         run: |
-          mapfile -t files < <(uv run --locked python scripts/ci_test_shards.py files --shards 4 --index "$SHARD")
+          mapfile -t files < <(uv run --locked python scripts/ci_test_shards.py files --shards 3 --index "$SHARD")
           echo "shard $SHARD: ${#files[@]} files"
           TMPDIR=/tmp uv run --locked --extra dev --extra dagster pytest -q -p ci_test_shards --durations=15 "${files[@]}"
       - uses: actions/upload-artifact@v4
@@ -214,19 +221,6 @@ jobs:
           path: ${{ runner.temp }}/test-durations-${{ matrix.shard }}.json
           if-no-files-found: ignore
           retention-days: 14
-
-  python:
-    # 기존 check 이름을 유지하는 집계 job. shard 하나라도 실패·취소되면 실패한다.
-    if: always()
-    needs: [python-static, python-test]
-    runs-on: ubuntu-latest
-    steps:
-      - env:
-          STATIC: ${{ needs.python-static.result }}
-          TESTS: ${{ needs.python-test.result }}
-        run: |
-          echo "python-static=$STATIC python-test=$TESTS"
-          test "$STATIC" = success && test "$TESTS" = success
 
   frontend:
     needs: changes
