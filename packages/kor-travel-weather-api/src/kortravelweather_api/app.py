@@ -63,6 +63,7 @@ from .read_limits import (
     public_read_deadline,
 )
 from .response import Problem, request_id
+from .routers.admin_settings import settings_router as admin_settings_router
 from .routers.alert_events import router as alert_event_router
 from .routers.service_exports import router as service_export_router
 from .routers.service_weather import router as service_weather_router
@@ -512,6 +513,7 @@ def create_app(
 
     api.include_router(router)
     api.include_router(admin_router)
+    api.include_router(admin_settings_router)
     api.include_router(service_export_router)
     api.include_router(service_weather_router)
     api.include_router(alert_event_router)

@@ -26,7 +26,7 @@ from kortravelweather.repository import (
     provider_credential_last4,
 )
 
-from ..auth import require_admin
+from ..auth import admin_actor, require_admin
 from ..public_response import (
     NotModified,
     PublicRequest,
@@ -1423,7 +1423,10 @@ async def put_provider_credential(
     try:
         encryption_key = runtime_settings.require_credential_encryption_key()
         metadata = await run_in_threadpool(
-            repo.set_provider_credential, spec.key, body.api_key, encryption_key
+            partial(
+                repo.set_provider_credential, spec.key, body.api_key, encryption_key,
+                actor=admin_actor(request),
+            )
         )
     except RuntimeError as exc:
         # Do not return Fernet validation details or any key material.
@@ -1448,7 +1451,9 @@ async def delete_provider_credential(
     """Remove a database override and reveal only the resulting status."""
     spec = _credential_provider_spec(provider)
     started = perf_counter()
-    await run_in_threadpool(repo.delete_provider_credential, spec.key)
+    await run_in_threadpool(
+        partial(repo.delete_provider_credential, spec.key, actor=admin_actor(request))
+    )
     runtime_settings = request.app.state.settings
     metadata = await run_in_threadpool(repo.get_provider_credential_metadata, spec.key)
     result = _credential_out(
