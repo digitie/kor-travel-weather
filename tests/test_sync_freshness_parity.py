@@ -144,7 +144,8 @@ def test_freshness_exposition_matches_the_old_computation() -> None:
             labels = f'dataset="{entry.dataset}",provider="{entry.provider}"'
             assert f"ktw_sync_last_success_age_seconds{{{labels}}} {floatToGoString(age)}" in text
             threshold = float(old_threshold(entry.interval_seconds))
-            assert f"ktw_sync_stall_threshold_seconds{{{labels}}} {floatToGoString(threshold)}" in text
+            stall = floatToGoString(threshold)
+            assert f"ktw_sync_stall_threshold_seconds{{{labels}}} {stall}" in text
             reason = old_skipping_reason(row)
             skip = f'{labels},reason="{reason or "none"}"'
             assert f"ktw_sync_skipped{{{skip}}} {1.0 if reason else 0.0!r}" in text

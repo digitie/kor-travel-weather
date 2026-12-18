@@ -240,7 +240,8 @@ def test_rotate_names_unreadable_rows_and_changes_nothing(
     ],
 )
 def test_env_values_the_old_code_tolerated_now_stop_startup_but_lose_nothing(decorate) -> None:
-    """옛 코드(``Fernet(value)``)는 이 값들을 느슨하게 받아 같은 32바이트로 풀었다. 새 코드는 시작에서
+    """옛 코드(``Fernet(value)``)는 이 값들을 느슨하게 받아 같은 32바이트로 풀었다. 새 코드는
+    시작에서
     거절한다 — 정리한 key로 고치면 옛 token이 그대로 읽힌다(값을 잃지 않는다). 배포 전 점검 대상."""
     key = SecretCipher.generate_key()
     # 옛 코드가 그 값 그대로 받아 만든 token(옛 ``Fernet(value)``의 느슨한 base64 해석).

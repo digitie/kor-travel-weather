@@ -1258,7 +1258,7 @@ def test_a_persistent_cause_alerts_once_a_new_cause_again_and_success_clears(
 ) -> None:
     """같은 원인이 이어지면 상태 gauge가 같은 cause의 1에 머문다(failed run은 tick마다 남는다).
 
-    krforest envelope 메시지는 ``totalCount``·page가 매 run 달라도 원인 서명은 같다.
+    krforest envelope 메시지는 ``totalCount``·page가 매 run 달라도 원인 라벨은 같다.
     원인이 바뀌면 새 cause, 성공하면 0.
     라이브러리 형식 변경(krex ``ENVELOPE_DRIFT`` 포함)은 ``ktw_provider_schema_drift_total``도 센다.
     """
@@ -1315,9 +1315,9 @@ def test_a_persistent_cause_alerts_once_a_new_cause_again_and_success_clears(
             )
     runs = repository.list_sync_runs(limit=10, provider=krforest.KRFOREST_PROVIDER)
     assert len(runs) == 2, "every failed tick is an audit record"
-    assert (runs[0].error or "").startswith("[ForestParseError:envelope] ")
+    assert (runs[0].error or "").startswith("[parse] ")
     assert "totalCount=41" in (runs[0].error or ""), "the last message stays visible"
-    assert _states() == {"ForestParseError:envelope": 1.0}
+    assert _states() == {"parse": 1.0}
     assert counted == [], "an envelope ForestParseError is not schema drift"
 
     for _ in range(2):
@@ -1328,7 +1328,7 @@ def test_a_persistent_cause_alerts_once_a_new_cause_again_and_success_clears(
             )
     runs = repository.list_sync_runs(limit=10, provider=krforest.KRFOREST_PROVIDER)
     assert len(runs) == 4
-    assert _states() == {"KrexSchemaDriftError:ENVELOPE_DRIFT": 1.0}
+    assert _states() == {"schema_drift": 1.0}
     assert counted == [(krforest.KRFOREST_PROVIDER, krforest.KRFOREST_MOUNTAIN_DATASET)] * 2
 
     run = repository.start_sync_run(
@@ -1385,7 +1385,7 @@ def test_a_failure_older_than_the_state_window_still_reads_as_failing(monkeypatc
         )
     exposition = sync_failing_exposition(repository.latest_sync_states()).decode()
     assert (
-        'ktw_sync_failing{cause="ForestParseError:envelope",dataset="krforest_mountain_weather",'
+        'ktw_sync_failing{cause="parse",dataset="krforest_mountain_weather",'
         'provider="python-krforest-api"} 1.0'
     ) in exposition
 

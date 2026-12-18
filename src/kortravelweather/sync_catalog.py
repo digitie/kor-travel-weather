@@ -93,7 +93,8 @@ WEATHER_CAUSES_BASE: Final[CauseLabeler] = DEFAULT_LABELER.extend(
         ("krex", "KrexTimeoutError"): "timeout",
         ("krex", "KrexNetworkError"): "network",
         # common 권장 선언(설계 문서 §7.1)에 더한 것: 하위 선언이 없는 krex 예외(기반 클래스로 바로
-        # 올린 오류, lib가 새로 더한 클래스)도 옛 서명 해석(``KrexError`` → ``upstream_error``)과 같은
+        # 올린 오류, lib가 새로 더한 클래스)도 옛 서명 해석(``KrexError`` →
+        # ``upstream_error``)과 같은
         # 라벨이 된다. 없으면 ``code`` 없는 ``KrexError``가 ``unknown``으로 뭉개진다. MRO 순서라
         # 위의 하위 클래스 선언이 먼저다.
         ("krex", "KrexError"): "upstream_error",
@@ -139,7 +140,8 @@ def weather_legacy_cause(signature: str) -> str | None:
     return WEATHER_CAUSES_BASE.kind_labels.get(kind) or DEFAULT_KIND_LABELS.get(kind)
 
 
-#: 실패 원인 판정기. ``label(exc)``·``with_prefix(exc, 가린 메시지)``·``failing_cause(error, partial=)``.
+#: 실패 원인 판정기. ``label(exc)``·``with_prefix(exc, 가린 메시지)``·
+#: ``failing_cause(error, partial=)``.
 WEATHER_CAUSES: Final[CauseLabeler] = WEATHER_CAUSES_BASE.extend(
     legacy_prefix=weather_legacy_cause
 )
@@ -148,7 +150,8 @@ WEATHER_CAUSES: Final[CauseLabeler] = WEATHER_CAUSES_BASE.extend(
 
 #: 살아 있던 때로 믿는 창(시간). 이보다 오래전에만 살아 있던 pair(한 번도 살아 있지 못했거나,
 #: 오래 꺼졌다 다시 켠 provider)는 이 창 안 첫 run과 API 시작 중 이른 쪽을 "켠 시각"으로 본다.
-#: 가장 큰 임계(하루 1회 중기예보 72시간)보다 길어야 한다 — ``validate_stall_window`` 시험이 고정한다.
+#: 가장 큰 임계(하루 1회 중기예보 72시간)보다 길어야 한다 — ``validate_stall_window`` 시험이
+#: 고정한다.
 #: common ``FIRST_RUN_WINDOW_SECONDS``(7일)와 같다.
 FIRST_RUN_WINDOW_HOURS: Final = 7 * 24
 

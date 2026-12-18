@@ -22,12 +22,19 @@ from threading import Lock
 from time import perf_counter
 from typing import Any, Protocol
 
+from kortravelcommon.failure_cause import CAUSE_NONE
 from kortravelcommon.prometheus_http import metric_method
 from kortravelcommon.prometheus_multiprocess import (
     SingleFlightRegistry,
     compact_dead_multiprocess_files,
     multiprocess_read_lock,
     valid_metric_key,
+)
+from kortravelcommon.sync_freshness import (
+    ScheduledDataset,
+    SyncFreshness,
+    last_alive_age_seconds,
+    skipping_reason,
 )
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
@@ -42,14 +49,6 @@ from prometheus_client import (
 from prometheus_client.core import GaugeMetricFamily
 from prometheus_client.mmap_dict import MmapedDict
 from prometheus_client.multiprocess import MultiProcessCollector
-
-from kortravelcommon.failure_cause import CAUSE_NONE
-from kortravelcommon.sync_freshness import (
-    ScheduledDataset,
-    SyncFreshness,
-    last_alive_age_seconds,
-    skipping_reason,
-)
 
 from kortravelweather.sync_catalog import SKIP_REASONS, WEATHER_CAUSES
 

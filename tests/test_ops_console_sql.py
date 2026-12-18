@@ -91,7 +91,7 @@ def test_revision_0064_freezes_common_store_patch() -> None:
     # 0061의 감사 보호 함수로 되돌린 뒤 늘어난 열·제약·색인을 지운다.
     from kortravelcommon.ops.store import store_patch_downgrade_sql
 
-    assert migration.DOWNGRADE_SQL == tuple(store_patch_downgrade_sql(generator.ledger_config()))
+    assert tuple(store_patch_downgrade_sql(generator.ledger_config())) == migration.DOWNGRADE_SQL
     assert migration.DOWNGRADE_SQL[2] == _migration_0061().UPGRADE_SQL[2]
 
 

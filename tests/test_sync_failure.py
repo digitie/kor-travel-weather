@@ -64,7 +64,9 @@ def old_signature_of(error: str | None) -> str | None:
 
 def old_failing(status: str, error: str | None) -> tuple[str, int]:
     if status in {"failed", "partial"}:
-        return ("partial" if status == "partial" else (old_signature_of(error) or "unclassified")), 1
+        if status == "partial":
+            return "partial", 1
+        return old_signature_of(error) or "unclassified", 1
     return "none", 0
 
 
@@ -158,7 +160,8 @@ def test_forest_and_khoa_labels_follow_the_failure_kind(kind: str | None) -> Non
      ("auth", 401), ("auth", 403), ("no_data", 200), ("parse", 200)],
 )
 def test_forest_and_khoa_http_errors_keep_the_old_row_label(kind: str, status: int) -> None:
-    """lib가 HTTP 상태와 종류를 함께 싣는 실제 오류(``_raise_for_status``)도 배포 전 행과 같은 라벨이다.
+    """lib가 HTTP 상태와 종류를 함께 싣는 실제 오류(``_raise_for_status``)도 배포 전 행과 같은
+    라벨이다.
 
     common 기본 순서는 HTTP 상태가 먼저라(429 → ``rate_limited``, 5xx → ``http_5xx``) 옛 서명
     (``…:rate_limit`` → ``quota``)과 어긋나 경보가 한 번 더 울렸다 — 종류 우선 규칙이 맞춘다.
@@ -270,7 +273,8 @@ def test_the_label_round_trips_through_the_error_text() -> None:
 
 
 def test_the_stored_error_keeps_the_1000_character_cap() -> None:
-    """``regional_sources._failed_run_error``: 태그 + 가린 메시지를 1000자로 자르고 태그는 남는다."""
+    """``regional_sources._failed_run_error``: 태그 + 가린 메시지를 1000자로 자르고 태그는
+    남는다."""
     from kortravelweather_dagster.regional_sources import _failed_run_error
 
     error = _failed_run_error(ForestParseError("x" * 5000, failure_kind="envelope"))
