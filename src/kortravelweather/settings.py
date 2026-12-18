@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from kortravelcommon.origins import normalize_origin
+from kortravelcommon.secrets import SecretCipher, SecretKeyMissing, credential_key_env_name
 from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
@@ -78,6 +79,10 @@ _WEAK_ADMIN_TOKENS = {
     "test-token",
     "your-token",
 }
+
+
+#: DB provider 키 암호화 key 변수 이름(common 규칙 ``<접두>CREDENTIAL_ENCRYPTION_KEY``).
+CREDENTIAL_KEY_ENV = credential_key_env_name("KOR_TRAVEL_WEATHER_")
 
 
 class WeatherSettings(BaseSettings):
@@ -225,7 +230,7 @@ class WeatherSettings(BaseSettings):
     )
     credential_encryption_key: SecretStr | None = Field(
         default=None,
-        validation_alias="KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY",
+        validation_alias=CREDENTIAL_KEY_ENV,
     )
     metrics_token: SecretStr | None = Field(
         default=None,
@@ -862,40 +867,31 @@ class WeatherSettings(BaseSettings):
                 )
         return value
 
-    def require_credential_encryption_key(self) -> str:
-        """Return the Fernet key used for database-backed provider secrets.
+    def credential_cipher(self) -> SecretCipher | None:
+        """DB에 저장하는 provider 키의 암호화기(``kortravelcommon.secrets``).
 
-        The setting remains optional so deployments which only use environment
-        credentials do not fail during process startup.  Any code that reads
-        or writes an encrypted database credential must call this method and
-        therefore fails closed when the key is absent or malformed.
+        값은 쉼표로 구분한 Fernet key 목록이다(첫 key로 암호화, 모두로 복호화 — 교체 절차는
+        common AC-16). 설정이 없으면 ``None``: 환경변수 자격 증명만 쓰는 배포도 시작은 된다.
+        DB 키를 쓰는 경로는 ``None``이면 :class:`~kortravelcommon.secrets.SecretKeyMissing`
+        으로 막는다(503 ``SECRET_KEY_MISSING``). 형식이 틀린 값은 "없음"으로 넘기지 않고
+        :class:`~kortravelcommon.secrets.SecretKeyInvalid`다.
+
+        ``.env``를 대소문자 무시로 읽는 설정 모델 값을 쓰므로 ``from_env``가 아니라
+        ``from_value``다. 오류 문구에는 변수 이름만 싣는다.
         """
-        value = (
+        raw = (
             self.credential_encryption_key.get_secret_value()
             if self.credential_encryption_key
             else None
         )
-        if not value:
-            raise RuntimeError(
-                "KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY가 필요합니다."
-            )
-        try:
-            from cryptography.fernet import Fernet
+        return SecretCipher.from_value(raw, required=False, env_name=CREDENTIAL_KEY_ENV)
 
-            Fernet(value.encode("ascii"))
-        except (ImportError, UnicodeError, TypeError, ValueError) as exc:
-            raise RuntimeError(
-                "KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY가 올바른 Fernet key가 아닙니다."
-            ) from exc
-        return value
-
-    def optional_credential_encryption_key(self) -> str | None:
-        """Return the configured Fernet key for internal provider resolution."""
-        return (
-            self.credential_encryption_key.get_secret_value()
-            if self.credential_encryption_key
-            else None
-        )
+    def require_credential_cipher(self) -> SecretCipher:
+        """:meth:`credential_cipher`와 같되 설정이 없으면 ``SecretKeyMissing``이다."""
+        cipher = self.credential_cipher()
+        if cipher is None:
+            raise SecretKeyMissing(CREDENTIAL_KEY_ENV)
+        return cipher
 
     def provider_api_key(self, provider: str) -> str | None:
         """provider key를 SecretStr 외부로 노출하지 않고 필요한 순간에만 반환한다."""

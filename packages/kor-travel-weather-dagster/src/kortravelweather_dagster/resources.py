@@ -38,7 +38,7 @@ class KmaClientResource(ConfigurableResource):
         runtime = settings or WeatherSettings()
         database_key = (
             repository.get_provider_credential(
-                "python-kma-api", runtime.optional_credential_encryption_key()
+                "python-kma-api", runtime.credential_cipher()
             )
             if repository
             else None
@@ -68,7 +68,7 @@ class KmaClientResource(ConfigurableResource):
         runtime = settings or WeatherSettings()
         database_key = (
             repository.get_provider_credential(
-                "python-kma-api", runtime.optional_credential_encryption_key()
+                "python-kma-api", runtime.credential_cipher()
             )
             if repository
             else None
@@ -159,7 +159,7 @@ class AirKoreaResource(ConfigurableResource):
         runtime = settings or WeatherSettings()
         database_key = (
             repository.get_provider_credential(
-                "python-airkorea-api", runtime.optional_credential_encryption_key()
+                "python-airkorea-api", runtime.credential_cipher()
             )
             if repository
             else None
@@ -197,7 +197,7 @@ def _provider_key(
     runtime = settings or WeatherSettings()
     database_key = (
         repository.get_provider_credential(
-            provider, runtime.optional_credential_encryption_key()
+            provider, runtime.credential_cipher()
         )
         if repository
         else None

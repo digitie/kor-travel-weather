@@ -1,7 +1,7 @@
 """관리자 "설정" 화면이 다루는 비밀값(provider 키)의 허용 목록과 실효값 해석.
 
 실효값은 항상 **DB override → 환경변수** 순서다. DB override는 기존 암호화 저장소
-(``weather_provider_credentials``, Fernet)에 설정 키 이름으로 저장한다. 평문 키-값 표를
+(``weather_provider_credentials``, common ``SecretCipher``·Fernet)에 설정 키 이름으로 저장한다. 평문 키-값 표를
 따로 두지 않는 이유는 provider 키를 DB에 평문으로 남기지 않기 위해서다.
 
 API와 Dagster는 client를 만드는 그 순간에 이 순서로 다시 읽으므로, 관리 화면에서 바꾼
@@ -98,7 +98,7 @@ def resolve_secret(
     """실효 비밀값: DB override가 있으면 그것, 없으면 환경변수 값."""
     if engine is not None:
         database_value = read_secret_override(
-            engine, key, settings.optional_credential_encryption_key()
+            engine, key, settings.credential_cipher()
         )
         if database_value:
             return database_value

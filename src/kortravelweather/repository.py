@@ -22,11 +22,11 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal, TypeVar
 
-from cryptography.fernet import Fernet, InvalidToken
 from kma.exceptions import KmaError
 from kortravelcommon.backoff import exponential_delay
 from kortravelcommon.pg_errors import original_sqlstate
 from kortravelcommon.reverse_address import reverse_address_tables
+from kortravelcommon.secrets import SecretCipher, SecretDecryptError, SecretKeyMissing
 from psycopg.types.json import Json as PsycopgJson
 from sqlalchemy import (
     JSON,
@@ -183,7 +183,7 @@ from .retention import (
     retained_short_forecast,
     short_forecast_cutoff,
 )
-from .settings import WeatherSettings, get_settings
+from .settings import CREDENTIAL_KEY_ENV, WeatherSettings, get_settings
 from .sync_freshness import FIRST_RUN_WINDOW_HOURS, SyncFreshness, SyncStateSnapshot
 
 
@@ -930,14 +930,11 @@ class AdminLoginRateLimitRow(Base):
     updated_at: Mapped[datetime] = mapped_column(AwareDateTime(), nullable=False)
 
 
-def _credential_fernet(encryption_key: str | None) -> Fernet:
-    """Build a Fernet instance without exposing key material in exceptions."""
-    if not encryption_key:
-        raise RuntimeError("provider credential encryption key가 설정되지 않았습니다.")
-    try:
-        return Fernet(encryption_key.encode("ascii"))
-    except (UnicodeError, TypeError, ValueError) as exc:
-        raise RuntimeError("provider credential encryption key가 올바르지 않습니다.") from exc
+def _require_cipher(cipher: SecretCipher | None) -> SecretCipher:
+    """DB에 저장한 키를 읽거나 쓰려면 암호화 key가 있어야 한다(AC-16: env로 대체 금지)."""
+    if cipher is None:
+        raise SecretKeyMissing(CREDENTIAL_KEY_ENV)
+    return cipher
 
 
 def normalize_provider_credential(api_key: str) -> str:
@@ -964,7 +961,7 @@ def provider_credential_last4(api_key: str) -> str | None:
 ADMIN_AUTH_EVENT_RETENTION_DAYS = 365
 
 
-def read_secret_override(engine: Engine, key: str, encryption_key: str | None) -> str | None:
+def read_secret_override(engine: Engine, key: str, cipher: SecretCipher | None) -> str | None:
     """설정 키 하나의 암호화된 DB override를 engine만으로 읽어 복호화한다.
 
     주소 갱신처럼 ``WeatherRepository`` 없이 engine만 가진 실행 경계도 같은 우선순위
@@ -976,13 +973,9 @@ def read_secret_override(engine: Engine, key: str, encryption_key: str | None) -
         ).scalar_one_or_none()
     if ciphertext is None:
         return None
-    fernet = _credential_fernet(encryption_key)
-    try:
-        return fernet.decrypt(ciphertext.encode("ascii")).decode("utf-8")
-    except (InvalidToken, UnicodeError, ValueError) as exc:
-        raise RuntimeError(
-            "provider credential을 복호화할 수 없습니다. encryption key를 확인하세요."
-        ) from exc
+    # key가 없거나(SecretKeyMissing) 복호화하지 못하면(SecretDecryptError) 그대로 실패한다.
+    # 저장한 값을 건너뛰고 환경변수 키로 조용히 넘어가지 않는다(common AC-16).
+    return _require_cipher(cipher).decrypt(ciphertext)
 
 
 def _payload_hash(payload: dict[str, Any]) -> str:
@@ -6896,12 +6889,12 @@ class WeatherRepository:
         session: Session,
         provider: str,
         normalized: str,
-        fernet: Fernet,
+        cipher: SecretCipher,
         *,
         now: datetime,
         actor: str | None,
     ) -> dict[str, Any]:
-        ciphertext = fernet.encrypt(normalized.encode("utf-8")).decode("ascii")
+        ciphertext = cipher.encrypt(normalized)
         cls._lock_credential(session, provider)
         row = session.get(ProviderCredentialRow, provider)
         if row is None:
@@ -6947,17 +6940,17 @@ class WeatherRepository:
         self,
         provider: str,
         api_key: str,
-        encryption_key: str | None,
+        cipher: SecretCipher | None,
         *,
         actor: str | None = None,
     ) -> dict[str, Any]:
         """Encrypt and atomically upsert one provider credential override."""
         normalized = normalize_provider_credential(api_key)
-        fernet = _credential_fernet(encryption_key)
+        active = _require_cipher(cipher)
         now = kst_now().astimezone(UTC)
         with self._session_factory.begin() as session:
             metadata = self._upsert_credential(
-                session, provider, normalized, fernet, now=now, actor=actor
+                session, provider, normalized, active, now=now, actor=actor
             )
             # 감사 기록에는 값 대신 "***"만 남긴다.
             self._add_admin_audit(
@@ -6981,7 +6974,7 @@ class WeatherRepository:
     def apply_secret_settings(
         self,
         changes: Mapping[str, str | None],
-        encryption_key: str | None,
+        cipher: SecretCipher | None,
         *,
         actor: str | None = None,
     ) -> dict[str, Any]:
@@ -6995,8 +6988,9 @@ class WeatherRepository:
             key: normalize_provider_credential(value) if value is not None else None
             for key, value in changes.items()
         }
-        fernet = (
-            _credential_fernet(encryption_key)
+        # 삭제만 있는 변경은 key 없이도 된다(env로 돌아가기). 저장이 하나라도 있으면 key 필수.
+        active = (
+            _require_cipher(cipher)
             if any(value is not None for value in normalized.values())
             else None
         )
@@ -7006,8 +7000,8 @@ class WeatherRepository:
             # 고정 순서로 잠가 동시 PATCH 사이의 교착을 피한다.
             for key in sorted(normalized):
                 value = normalized[key]
-                if value is not None and fernet is not None:
-                    self._upsert_credential(session, key, value, fernet, now=now, actor=actor)
+                if value is not None and active is not None:
+                    self._upsert_credential(session, key, value, active, now=now, actor=actor)
                     audit[key] = "***"
                 elif value is None and self._delete_credential(session, key):
                     audit[key] = None
@@ -7075,7 +7069,7 @@ class WeatherRepository:
             return [self._admin_auth_event(row) for row in rows], int(total)
 
     def get_provider_credential(
-        self, provider: str, encryption_key: str | None
+        self, provider: str, cipher: SecretCipher | None
     ) -> str | None:
         """Decrypt one override for the provider-construction boundary only.
 
@@ -7086,13 +7080,58 @@ class WeatherRepository:
             row = session.get(ProviderCredentialRow, provider)
             if row is None:
                 return None
-            fernet = _credential_fernet(encryption_key)
+            ciphertext = row.ciphertext
+        # 행이 있으면 key 없음·복호화 실패를 그대로 올린다 — env 키로 대체하지 않는다(AC-16).
+        return _require_cipher(cipher).decrypt(ciphertext)
+
+    def unreadable_provider_credentials(
+        self, cipher: SecretCipher | None
+    ) -> dict[str, SecretKeyMissing | SecretDecryptError]:
+        """지금 key 목록으로 읽을 수 없는 DB override와 그 이유(설정 상태 응답용).
+
+        평문은 이 메서드 밖으로 나가지 않는다. 읽을 수 있는 행은 결과에 없다.
+        """
+        with self._session_factory() as session:
+            rows = session.execute(
+                select(ProviderCredentialRow.provider, ProviderCredentialRow.ciphertext)
+            ).all()
+        failures: dict[str, SecretKeyMissing | SecretDecryptError] = {}
+        for provider, ciphertext in rows:
+            if cipher is None:
+                failures[provider] = SecretKeyMissing(CREDENTIAL_KEY_ENV)
+                continue
             try:
-                return fernet.decrypt(row.ciphertext.encode("ascii")).decode("utf-8")
-            except (InvalidToken, UnicodeError, ValueError) as exc:
-                raise RuntimeError(
-                    "provider credential을 복호화할 수 없습니다. encryption key를 확인하세요."
-                ) from exc
+                cipher.decrypt(ciphertext)
+            except SecretDecryptError as exc:
+                failures[provider] = exc
+        return failures
+
+    def rotate_provider_credentials(self, cipher: SecretCipher) -> dict[str, int]:
+        """저장한 provider 키를 모두 첫 key로 다시 암호화한다(key 교체 3단계, AC-16).
+
+        행마다 쓰기와 같은 advisory lock을 잡아 동시 저장과 겹치지 않는다. 하나라도 복호화하지
+        못하면 아무것도 바꾸지 않고 ``SecretDecryptError``다(옛 key를 아직 빼면 안 된다는 신호).
+        """
+        now = kst_now().astimezone(UTC)
+        with self._session_factory.begin() as session:
+            providers = session.scalars(
+                select(ProviderCredentialRow.provider).order_by(ProviderCredentialRow.provider)
+            ).all()
+            for provider in providers:
+                self._lock_credential(session, provider)
+            rows = session.scalars(
+                select(ProviderCredentialRow)
+                .where(ProviderCredentialRow.provider.in_(providers))
+                .order_by(ProviderCredentialRow.provider)
+            ).all()
+            for row in rows:
+                row.ciphertext = cipher.rotate(row.ciphertext)
+            if rows:
+                self._add_admin_audit(
+                    session, now=now, actor="ktwctl", action="provider_credential.rotate",
+                    target="provider_keys", payload={row.provider: "***" for row in rows},
+                )
+        return {"rotated": len(rows)}
 
     @staticmethod
     def _session_digest(session_value: str) -> str:

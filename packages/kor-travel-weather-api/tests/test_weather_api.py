@@ -11,8 +11,8 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
+from kortravelcommon.secrets import SecretCipher
 from kortravelweather_api.app import create_app
 from sqlalchemy import text
 
@@ -712,7 +712,7 @@ def test_production_rejects_weak_admin_token() -> None:
 
 
 def test_provider_credential_admin_api_encrypts_and_redacts() -> None:
-    encryption_key = Fernet.generate_key().decode("ascii")
+    encryption_key = SecretCipher.generate_key()
     settings = WeatherSettings(
         _env_file=None,
         environment="development",
@@ -743,7 +743,7 @@ def test_provider_credential_admin_api_encrypts_and_redacts() -> None:
             )
         ).scalar_one()
     assert secret not in ciphertext
-    assert repository.get_provider_credential("weatherapi", encryption_key) == secret
+    assert repository.get_provider_credential("weatherapi", settings.credential_cipher()) == secret
 
     listed = client.get("/v1/admin/provider-credentials")
     assert listed.status_code == 200
@@ -810,12 +810,13 @@ def test_provider_credential_environment_fallback_and_missing_encryption_key() -
         "/v1/admin/provider-credentials/weatherapi", json={"api_key": "must-not-persist"}
     )
     assert response.status_code == 503
+    assert response.json()["code"] == "SECRET_KEY_MISSING"
     assert "must-not-persist" not in response.text
     assert repository.get_provider_credential_metadata("weatherapi") is None
 
 
 def test_provider_credential_rejects_short_key() -> None:
-    encryption_key = Fernet.generate_key().decode("ascii")
+    encryption_key = SecretCipher.generate_key()
     settings = WeatherSettings(
         _env_file=None,
         environment="development",

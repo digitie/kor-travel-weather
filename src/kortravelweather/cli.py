@@ -64,6 +64,23 @@ def _ops_console_reset() -> int:
     return 0
 
 
+def _rotate_credentials() -> int:
+    """DB provider 키를 첫 암호화 key로 다시 암호화한다(key 교체 3단계, common AC-16).
+
+    ① 새 key를 목록 맨 뒤에 더해 API·Dagster 모두 배포 → ② 맨 앞으로 옮겨 배포 → ③ 이 명령
+    → ④ 옛 key 제거. key가 없으면 ``SecretKeyMissing``으로 멈춘다. 출력은 바꾼 행 수뿐이다.
+    """
+    settings = get_settings()
+    cipher = settings.require_credential_cipher()
+    repository = repository_from_settings(settings)
+    try:
+        result = repository.rotate_provider_credentials(cipher)
+    finally:
+        repository.engine.dispose()
+    print(json.dumps({"provider_credentials": result}))
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ktwctl")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -72,11 +89,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         "ops-console-reset",
         help="DB 복원 뒤 운영 콘솔 원장 ledger_id 재발급(구독자가 스냅샷부터 다시 읽는다)",
     )
+    subparsers.add_parser(
+        "rotate-credentials",
+        help="DB provider 키를 첫 암호화 key로 다시 암호화(key 교체 3단계)",
+    )
     args = parser.parse_args(argv)
     if args.command == "init-db":
         return _init_db()
     if args.command == "ops-console-reset":
         return _ops_console_reset()
+    if args.command == "rotate-credentials":
+        return _rotate_credentials()
     parser.error(f"알 수 없는 명령: {args.command}")
     return 2
 

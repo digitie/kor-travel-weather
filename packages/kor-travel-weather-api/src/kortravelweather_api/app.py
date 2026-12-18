@@ -17,6 +17,13 @@ from fastapi.responses import JSONResponse, Response
 from kortravelcommon.health import liveness, readiness_status_code
 from kortravelcommon.ops.context import bind_call_context
 from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
+from kortravelcommon.secrets import (
+    SECRET_DECRYPT_FAILED,
+    SECRET_KEY_MISSING,
+    SecretCipherError,
+    SecretDecryptError,
+    SecretKeyMissing,
+)
 from kortravelcommon.validation import safe_validation_errors
 from kortravelcommon.web.db_errors import driver_error_name, is_connection_loss, sqlstate
 from sqlalchemy.exc import SQLAlchemyError
@@ -191,6 +198,9 @@ def create_app(
         runtime_settings.require_admin_token()
         runtime_settings.require_metrics_token()
         runtime_settings.require_service_read_token()
+    # provider 키 암호화 key 형식을 시작 시 확인한다(값이 있을 때만). 틀린 key를 "없음"으로
+    # 넘기지 않고 SecretKeyInvalid로 멈춘다 — 메시지에는 변수 이름과 항목 순번만 있다.
+    runtime_settings.credential_cipher()
     runtime_repository = repository or repository_from_settings(runtime_settings)
     # 수집 정지 경보: 한 번도 성공하지 못한 정규 수집의 "켠 시각" 하한(sync_freshness_exposition).
     observed_since = kst_now()
@@ -307,6 +317,21 @@ def create_app(
         )
         response.headers["x-request-id"] = rid
         return response
+
+    @api.exception_handler(SecretCipherError)
+    async def secret_cipher_error(request: Request, exc: SecretCipherError) -> JSONResponse:
+        # 평문·암호문·key는 응답·로그에 싣지 않는다(예외 메시지에도 없다). 저장한 provider 키를
+        # 읽을 수 없을 때 env 자격 증명으로 대신하지 않고 503으로 멈춘다(common AC-16).
+        if isinstance(exc, SecretKeyMissing):
+            code = SECRET_KEY_MISSING
+            detail = "암호화 key가 설정되지 않아 provider 키를 저장할 수 없습니다."
+        elif isinstance(exc, SecretDecryptError):
+            code = SECRET_DECRYPT_FAILED
+            detail = "저장된 provider 키를 지금 암호화 key로 읽을 수 없습니다."
+        else:
+            code, detail = "SECRET_KEY_INVALID", "암호화 key 설정이 올바르지 않습니다."
+        logger.warning("weather secret cipher unavailable code=%s", code)
+        return _problem(request, 503, "provider 키 저장소 사용 불가", detail, code)
 
     @api.exception_handler(DagsterUnavailable)
     async def dagster_unavailable(request: Request, _exc: DagsterUnavailable) -> JSONResponse:
