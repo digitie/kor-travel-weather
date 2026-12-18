@@ -194,3 +194,58 @@ def test_rotate_without_key_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli, "get_settings", lambda: _settings(None))
     with pytest.raises(SecretKeyMissing):
         cli.main(["rotate-credentials"])
+
+
+def test_rotate_check_finds_rows_the_primary_key_cannot_read(
+    repository: WeatherRepository, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """③ 뒤 옛 설정 프로세스가 옛 key로 쓴 행은 ④ 전에 ``--check``가 이름으로 잡는다."""
+    old = SecretCipher.generate_key()
+    new = SecretCipher.generate_key()
+    _store_legacy_row(repository, "weatherapi", _legacy_encrypt(new, "fresh-0001"))
+    _store_legacy_row(repository, "kakao", _legacy_encrypt(old, "late-writer-0002"))
+    monkeypatch.setattr(cli, "get_settings", lambda: _settings(f"{new},{old}"))
+    assert cli.main(["rotate-credentials", "--check"]) == 1
+    out = capsys.readouterr().out
+    assert '"needs_rotation": ["kakao"]' in out
+    assert "late-writer-0002" not in out and new not in out and old not in out
+    assert cli.main(["rotate-credentials"]) == 0
+    capsys.readouterr()
+    assert cli.main(["rotate-credentials", "--check"]) == 0
+    assert '"needs_rotation": []' in capsys.readouterr().out
+
+
+def test_rotate_names_unreadable_rows_and_changes_nothing(
+    repository: WeatherRepository, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    key = SecretCipher.generate_key()
+    _store_legacy_row(repository, "kakao", _legacy_encrypt(key, "keep-0001"))
+    _store_legacy_row(repository, "weatherapi", _legacy_encrypt(SecretCipher.generate_key(), "x"))
+    monkeypatch.setattr(cli, "get_settings", lambda: _settings(key))
+    assert cli.main(["rotate-credentials"]) == 1
+    assert '"unreadable": ["weatherapi"]' in capsys.readouterr().out
+    assert repository.get_provider_credential("kakao", _settings(key).credential_cipher()) == (
+        "keep-0001"
+    )
+
+
+@pytest.mark.parametrize(
+    "decorate",
+    [
+        lambda k: f'"{k}"',  # 따옴표째 들어간 값(systemd EnvironmentFile·docker --env-file)
+        lambda k: f"{k}=",  # 덧붙은 '='
+        lambda k: f"{k[:20]} {k[20:]}",  # 가운데 공백
+        lambda k: f"{k},",  # 끝 쉼표
+        lambda k: f"{k} # 주석",  # 줄 끝 주석
+    ],
+)
+def test_env_values_the_old_code_tolerated_now_stop_startup_but_lose_nothing(decorate) -> None:
+    """옛 코드(``Fernet(value)``)는 이 값들을 느슨하게 받아 같은 32바이트로 풀었다. 새 코드는 시작에서
+    거절한다 — 정리한 key로 고치면 옛 token이 그대로 읽힌다(값을 잃지 않는다). 배포 전 점검 대상."""
+    key = SecretCipher.generate_key()
+    token = _legacy_encrypt(key, "keep-0001")
+    with pytest.raises(SecretKeyInvalid) as caught:
+        _settings(decorate(key)).credential_cipher()
+    assert key not in str(caught.value)
+    cipher = _settings(key).credential_cipher()
+    assert cipher is not None and cipher.decrypt(token) == "keep-0001"

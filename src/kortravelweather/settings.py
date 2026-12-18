@@ -879,12 +879,29 @@ class WeatherSettings(BaseSettings):
         ``.env``를 대소문자 무시로 읽는 설정 모델 값을 쓰므로 ``from_env``가 아니라
         ``from_value``다. 오류 문구에는 변수 이름만 싣는다.
         """
-        raw = (
+        # 값을 지역 변수에 두지 않는다 — 오류 traceback의 frame locals에 key가 남지 않게(common도
+        # 자기 지역 변수를 지운 뒤 던진다).
+        return SecretCipher.from_value(
             self.credential_encryption_key.get_secret_value()
             if self.credential_encryption_key
-            else None
+            else None,
+            required=False,
+            env_name=CREDENTIAL_KEY_ENV,
         )
-        return SecretCipher.from_value(raw, required=False, env_name=CREDENTIAL_KEY_ENV)
+
+    def primary_credential_cipher(self) -> SecretCipher | None:
+        """목록의 첫 key만 가진 암호화기 — 옛 key를 빼기 전(교체 ④) 점검용.
+
+        모든 저장 행이 이것으로 읽혀야 옛 key를 뺄 수 있다. 목록 형식 검사는
+        :meth:`credential_cipher`와 같다(먼저 그것으로 검사한다).
+        """
+        if self.credential_cipher() is None or self.credential_encryption_key is None:
+            return None
+        return SecretCipher.from_value(
+            self.credential_encryption_key.get_secret_value().split(",", 1)[0].strip(),
+            required=True,
+            env_name=CREDENTIAL_KEY_ENV,
+        )
 
     def require_credential_cipher(self) -> SecretCipher:
         """:meth:`credential_cipher`와 같되 설정이 없으면 ``SecretKeyMissing``이다."""
