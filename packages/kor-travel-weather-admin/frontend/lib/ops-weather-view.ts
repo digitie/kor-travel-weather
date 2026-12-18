@@ -8,7 +8,9 @@ import type {
 export const weatherStatusRegistry: OpsStatusRegistry = {
   ...opsStatusRegistry,
   get(domain, value) {
-    const registered = value && Object.hasOwn(opsStatusRegistry.table[domain], value);
+    // ui 1.6.0부터 앱 domain(`app:<이름>`)은 표에 없을 수 있다 — 없으면 미등록 값으로 본다.
+    const entries = opsStatusRegistry.table[domain];
+    const registered = value && entries !== undefined && Object.hasOwn(entries, value);
     return opsStatusRegistry.get(domain, registered ? value : null);
   },
 };
