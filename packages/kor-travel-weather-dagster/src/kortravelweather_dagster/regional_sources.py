@@ -70,7 +70,7 @@ from kortravelweather.providers.krforest_dust import (
 )
 from kortravelweather.repository import WeatherRepository
 from kortravelweather.settings import WeatherSettings
-from kortravelweather.sync_failure import error_with_signature
+from kortravelweather.sync_catalog import WEATHER_CAUSES
 
 from . import chunked_publish
 from .transient_retry import FINAL_TRANSIENT_ATTEMPT, is_transient_network_error
@@ -90,8 +90,8 @@ initialize_schema_drift(
 
 
 def _failed_run_error(exc: BaseException) -> str:
-    """failed run의 ``error``: ``[원인 서명] 가린 메시지``(1000자 상한)."""
-    return error_with_signature(exc, str(redact_secrets(str(exc))))[:1000]
+    """failed run의 ``error``: ``[원인 라벨] 가린 메시지``(1000자 상한)."""
+    return WEATHER_CAUSES.with_prefix(exc, str(redact_secrets(str(exc))))[:1000]
 
 
 def _record_fetch_failure(
@@ -109,7 +109,7 @@ def _record_fetch_failure(
     실패마다 failed run을 하나씩 남긴다(감사 기록). 같은 원인이 이어져도 다시 울리지 않게 하는 것은
     상태 경보(``ktw_sync_failing``, API가 최신 run에서 계산)의 몫이다 — 여기서 같은 원인을 건너뛰면
     최근 48시간 창 밖으로 마지막 failed run이 밀려나 성공 없이 경보가 풀린다. 오류는
-    ``[원인 서명] 가린 메시지``로 남는다(:mod:`kortravelweather.sync_failure`).
+    ``[원인 라벨] 가린 메시지``로 남는다(:data:`kortravelweather.sync_catalog.WEATHER_CAUSES`).
     """
     error = _failed_run_error(exc)
     try:

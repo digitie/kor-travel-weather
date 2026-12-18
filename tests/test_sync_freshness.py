@@ -11,6 +11,14 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from kortravelcommon.sync_freshness import (
+    ScheduledDataset,
+    SyncFreshness,
+    SyncStateSnapshot,
+    scheduled_datasets,
+    skipping_reason,
+    validate_stall_window,
+)
 from kortravelweather_api.app import create_app
 from sqlalchemy import text
 
@@ -22,14 +30,10 @@ from kortravelweather.metrics import (
 )
 from kortravelweather.repository import WeatherRepository
 from kortravelweather.settings import WeatherSettings
-from kortravelweather.sync_freshness import (
+from kortravelweather.sync_catalog import (
     FIRST_RUN_WINDOW_HOURS,
     SCHEDULED_DATASETS,
-    ScheduledDataset,
-    SyncFreshness,
-    SyncStateSnapshot,
-    scheduled_datasets,
-    skipping_reason,
+    SKIP_REASONS,
 )
 
 TEST_DATABASE_URL = os.environ.get(
@@ -85,6 +89,7 @@ def test_the_window_outlasts_every_threshold() -> None:
     """창이 임계보다 짧으면 정지가 임계에 닿기 전에 "켠 시각" 기준으로 바뀐다."""
     longest = max(entry.stall_threshold_seconds for entry in SCHEDULED_DATASETS)
     assert longest < FIRST_RUN_WINDOW_HOURS * 3600
+    validate_stall_window(SCHEDULED_DATASETS, window_seconds=FIRST_RUN_WINDOW_HOURS * 3600)
 
 
 def test_every_scheduled_pair_has_a_real_metric_label() -> None:
@@ -95,13 +100,14 @@ def test_every_scheduled_pair_has_a_real_metric_label() -> None:
 
 
 def test_only_enabled_providers_are_watched() -> None:
-    watched = scheduled_datasets(["python-kma-api", "open_meteo"])
+    watched = scheduled_datasets(SCHEDULED_DATASETS, ["python-kma-api", "open_meteo"])
     assert {entry.provider for entry in watched} == {"python-kma-api", "open_meteo"}
-    assert not scheduled_datasets([])
+    assert not scheduled_datasets(SCHEDULED_DATASETS, [])
     # 기본값에서 꺼진 휴게소(krex)는 켜지 않으면 보지 않는다.
-    defaults = scheduled_datasets(WeatherSettings.model_fields["enabled_providers"].get_default(
-        call_default_factory=True
-    ))
+    defaults = scheduled_datasets(
+        SCHEDULED_DATASETS,
+        WeatherSettings.model_fields["enabled_providers"].get_default(call_default_factory=True),
+    )
     assert "krex_restarea_weather" not in {entry.dataset for entry in defaults}
     # schedule이 없는 외부 provider(기본 켜짐)는 표에 없다.
     assert "tomorrow_io_forecast" not in {entry.dataset for entry in defaults}
@@ -203,26 +209,32 @@ def _skipped(exposition: bytes) -> dict[tuple[str, str, str], float]:
 
 def test_skipping_reason_is_the_latest_sign_of_life() -> None:
     hour = timedelta(hours=1)
-    assert skipping_reason(None) is None
-    assert skipping_reason(_row("a", "b", alive=NOW)) is None
+    assert skipping_reason(None, reasons=SKIP_REASONS) is None
+    assert skipping_reason(_row("a", "b", alive=NOW), reasons=SKIP_REASONS) is None
     # 건너뜀만 있다(키 없음).
     assert skipping_reason(
-        _row("a", "b", skipped=NOW, reason="credential_missing")
+        _row("a", "b", skipped=NOW, reason="credential_missing"),
+        reasons=SKIP_REASONS,
     ) == "credential_missing"
     # 건너뜀이 살아 있는 run보다 나중이다(key를 잃었다).
     assert skipping_reason(
-        _row("a", "b", alive=NOW - hour, skipped=NOW, reason="credential_missing")
+        _row("a", "b", alive=NOW - hour, skipped=NOW, reason="credential_missing"),
+        reasons=SKIP_REASONS,
     ) == "credential_missing"
     # key를 돌려놓아 run이 건너뜀보다 나중이다.
     assert skipping_reason(
-        _row("a", "b", alive=NOW, skipped=NOW - hour, reason="credential_missing")
+        _row("a", "b", alive=NOW, skipped=NOW - hour, reason="credential_missing"),
+        reasons=SKIP_REASONS,
     ) is None
     # key를 넣었는데 틀려 실패만 이어진다: 건너뜀 뒤 run이 있으면 "credential 없음"이 아니다.
     assert skipping_reason(
-        _row("a", "b", skipped=NOW - hour, reason="credential_missing", run_after_skip=NOW)
+        _row("a", "b", skipped=NOW - hour, reason="credential_missing", run_after_skip=NOW),
+        reasons=SKIP_REASONS,
     ) is None
     # 모르는 이유는 label이 늘지 않게 other로.
-    assert skipping_reason(_row("a", "b", skipped=NOW, reason="new thing")) == "other"
+    assert skipping_reason(
+        _row("a", "b", skipped=NOW, reason="new thing"), reasons=SKIP_REASONS
+    ) == "other"
 
 
 def test_skipped_gauge_names_the_reason_or_none() -> None:
@@ -371,10 +383,10 @@ def test_a_failing_run_after_a_skip_ends_the_skipping_state() -> None:
     by_pair = {(row.provider, row.dataset): row for row in read.freshness}
     current = by_pair[("weatherapi", "weatherapi_current")]
     assert abs(_hours_ago(current.run_after_skip_at) - 1) < 0.05
-    assert skipping_reason(current) is None
+    assert skipping_reason(current, reasons=SKIP_REASONS) is None
     forecast = by_pair[("weatherapi", "weatherapi_forecast")]
     assert forecast.run_after_skip_at is None
-    assert skipping_reason(forecast) == "credential_missing"
+    assert skipping_reason(forecast, reasons=SKIP_REASONS) == "credential_missing"
 
 
 def test_snapshot_skips_the_first_run_scan_when_every_pair_is_alive() -> None:

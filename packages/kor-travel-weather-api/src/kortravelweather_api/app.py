@@ -24,6 +24,7 @@ from kortravelcommon.secrets import (
     SecretDecryptError,
     SecretKeyMissing,
 )
+from kortravelcommon.sync_freshness import scheduled_datasets
 from kortravelcommon.validation import safe_validation_errors
 from kortravelcommon.web.db_errors import driver_error_name, is_connection_loss, sqlstate
 from sqlalchemy.exc import SQLAlchemyError
@@ -53,7 +54,7 @@ from kortravelweather.models import kst_now
 from kortravelweather.read_performance import ReadTrace, read_trace
 from kortravelweather.repository import WeatherRepository, repository_from_settings
 from kortravelweather.settings import WeatherSettings, get_settings
-from kortravelweather.sync_freshness import scheduled_datasets
+from kortravelweather.sync_catalog import SCHEDULED_DATASETS
 
 from . import __version__
 from .auth import SERVICE_READ_TOKEN_HEADER
@@ -204,7 +205,7 @@ def create_app(
     runtime_repository = repository or repository_from_settings(runtime_settings)
     # 수집 정지 경보: 한 번도 성공하지 못한 정규 수집의 "켠 시각" 하한(sync_freshness_exposition).
     observed_since = kst_now()
-    scheduled = scheduled_datasets(runtime_settings.enabled_providers)
+    scheduled = scheduled_datasets(SCHEDULED_DATASETS, runtime_settings.enabled_providers)
     detail_store = _detail_store(runtime_settings)
     prewarm_state = WarmupState()
     request_activity = RequestActivity()

@@ -45,7 +45,7 @@ from kortravelweather.providers.krforest_dust import KRFOREST_DUST_DATASET
 from kortravelweather.providers.sampling import spatially_even_subset
 from kortravelweather.repository import SyncRunAlreadyActive, WeatherRepository
 from kortravelweather.settings import WeatherSettings
-from kortravelweather.sync_freshness import SKIP_CREDENTIAL_MISSING, SKIP_MID_TARGETS_MISSING
+from kortravelweather.sync_catalog import SKIP_CREDENTIAL_MISSING, SKIP_MID_TARGETS_MISSING
 
 from .address_refresh import address_refresh_job, address_refresh_sensor
 from .airkorea_weather import run_airkorea_weather_sync

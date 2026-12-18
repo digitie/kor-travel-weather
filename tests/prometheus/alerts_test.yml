@@ -116,14 +116,14 @@ tests:
               description: "The latest python-kma-api/kma_ultra_short_nowcast sync run ended failed or partial (cause partial) and no run has succeeded since. Inspect weather_sync_runs.error and provider coverage."
 
   # 같은 원인으로 매시 실패가 이어져도(산악기상 형식 변경, :30마다 failed run) 상태는 1에
-  # 머물러 경보가 한 번 울리고 꺼지지 않는다. 원인 서명이 바뀌면(3h) 옛 경보는 풀리고 새
+  # 머물러 경보가 한 번 울리고 꺼지지 않는다. 원인 라벨이 바뀌면(3h) 옛 경보는 풀리고 새
   # cause로 다시 울린다. 성공 run(5h, 값 0·cause none)이 끝나면 모두 풀린다. 형식 변경
   # 상태 동안은 KorTravelWeatherProviderSchemaDrift도 counter 창(30분)과 무관하게 켜져 있다.
   - interval: 1m
     input_series:
-      - series: 'ktw_sync_failing{job="kor-travel-weather-api",provider="python-krforest-api",dataset="krforest_mountain_weather",cause="ForestSchemaDriftError:schema_drift"}'
+      - series: 'ktw_sync_failing{job="kor-travel-weather-api",provider="python-krforest-api",dataset="krforest_mountain_weather",cause="schema_drift"}'
         values: '1x179 _x180'
-      - series: 'ktw_sync_failing{job="kor-travel-weather-api",provider="python-krforest-api",dataset="krforest_mountain_weather",cause="ForestParseError:envelope"}'
+      - series: 'ktw_sync_failing{job="kor-travel-weather-api",provider="python-krforest-api",dataset="krforest_mountain_weather",cause="parse"}'
         values: '_x180 1x119 _x60'
       - series: 'ktw_sync_failing{job="kor-travel-weather-api",provider="python-krforest-api",dataset="krforest_mountain_weather",cause="none"}'
         values: '_x300 0x60'
@@ -140,10 +140,10 @@ tests:
               severity: warning
               provider: python-krforest-api
               dataset: krforest_mountain_weather
-              cause: "ForestSchemaDriftError:schema_drift"
+              cause: "schema_drift"
             exp_annotations:
               summary: "A weather sync run failed or was partial"
-              description: "The latest python-krforest-api/krforest_mountain_weather sync run ended failed or partial (cause ForestSchemaDriftError:schema_drift) and no run has succeeded since. Inspect weather_sync_runs.error and provider coverage."
+              description: "The latest python-krforest-api/krforest_mountain_weather sync run ended failed or partial (cause schema_drift) and no run has succeeded since. Inspect weather_sync_runs.error and provider coverage."
       # 두 시간 반이 지나도 같은 경보 하나가 그대로 켜져 있다.
       - eval_time: 2h50m
         alertname: KorTravelWeatherSyncFailed
@@ -152,10 +152,10 @@ tests:
               severity: warning
               provider: python-krforest-api
               dataset: krforest_mountain_weather
-              cause: "ForestSchemaDriftError:schema_drift"
+              cause: "schema_drift"
             exp_annotations:
               summary: "A weather sync run failed or was partial"
-              description: "The latest python-krforest-api/krforest_mountain_weather sync run ended failed or partial (cause ForestSchemaDriftError:schema_drift) and no run has succeeded since. Inspect weather_sync_runs.error and provider coverage."
+              description: "The latest python-krforest-api/krforest_mountain_weather sync run ended failed or partial (cause schema_drift) and no run has succeeded since. Inspect weather_sync_runs.error and provider coverage."
       - eval_time: 2h50m
         alertname: KorTravelWeatherProviderSchemaDrift
         exp_alerts:
@@ -175,11 +175,11 @@ tests:
               severity: warning
               provider: python-krforest-api
               dataset: krforest_mountain_weather
-              cause: "ForestParseError:envelope"
+              cause: "parse"
             exp_annotations:
               summary: "A weather sync run failed or was partial"
-              description: "The latest python-krforest-api/krforest_mountain_weather sync run ended failed or partial (cause ForestParseError:envelope) and no run has succeeded since. Inspect weather_sync_runs.error and provider coverage."
-      # envelope 실패는 형식 변경 클래스가 아니다: drift 경보는 counter 창이 지나면 풀린다.
+              description: "The latest python-krforest-api/krforest_mountain_weather sync run ended failed or partial (cause parse) and no run has succeeded since. Inspect weather_sync_runs.error and provider coverage."
+      # envelope 실패(parse)는 형식 변경이 아니다: drift 경보는 counter 창이 지나면 풀린다.
       - eval_time: 3h40m
         alertname: KorTravelWeatherProviderSchemaDrift
         exp_alerts: []
@@ -192,7 +192,7 @@ tests:
   # 켜져 있다(keep_firing_for 15m). 빠짐이 15분을 넘으면 그때 풀린다.
   - interval: 1m
     input_series:
-      - series: 'ktw_sync_failing{job="kor-travel-weather-api",provider="python-krex-api",dataset="krex_restarea_weather",cause="KrexSchemaDriftError:ENVELOPE_DRIFT"}'
+      - series: 'ktw_sync_failing{job="kor-travel-weather-api",provider="python-krex-api",dataset="krex_restarea_weather",cause="schema_drift"}'
         values: '1x30 _x8 1x30'
       - series: 'ktw_sync_state_pairs{job="kor-travel-weather-api"}'
         values: '1x30 _x8 1x30'
@@ -204,10 +204,10 @@ tests:
               severity: warning
               provider: python-krex-api
               dataset: krex_restarea_weather
-              cause: "KrexSchemaDriftError:ENVELOPE_DRIFT"
+              cause: "schema_drift"
             exp_annotations:
               summary: "A weather sync run failed or was partial"
-              description: "The latest python-krex-api/krex_restarea_weather sync run ended failed or partial (cause KrexSchemaDriftError:ENVELOPE_DRIFT) and no run has succeeded since. Inspect weather_sync_runs.error and provider coverage."
+              description: "The latest python-krex-api/krex_restarea_weather sync run ended failed or partial (cause schema_drift) and no run has succeeded since. Inspect weather_sync_runs.error and provider coverage."
       - eval_time: 37m
         alertname: KorTravelWeatherProviderSchemaDrift
         exp_alerts:

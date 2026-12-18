@@ -43,12 +43,15 @@ from prometheus_client.core import GaugeMetricFamily
 from prometheus_client.mmap_dict import MmapedDict
 from prometheus_client.multiprocess import MultiProcessCollector
 
-from kortravelweather.sync_freshness import (
+from kortravelcommon.failure_cause import CAUSE_NONE
+from kortravelcommon.sync_freshness import (
     ScheduledDataset,
     SyncFreshness,
+    last_alive_age_seconds,
     skipping_reason,
-    stalled_since,
 )
+
+from kortravelweather.sync_catalog import SKIP_REASONS, WEATHER_CAUSES
 
 _MULTIPROCESS_DIR = os.getenv("PROMETHEUS_MULTIPROC_DIR", "").strip()
 _LIVE_GAUGE_FILE = re.compile(
@@ -1013,27 +1016,25 @@ def sync_failing_exposition(
 
     상태 gauge다: provider/dataset의 가장 최근에 끝난 run이 failed·partial이면 1, 아니면 0.
     같은 원인으로 실패가 이어지는 동안 1로 머물러 경보가 한 번 울리고 계속 켜져 있으며, 성공
-    run이 끝나면 0이 되어 풀린다. ``cause``는 run 오류 앞의 원인 서명
-    (:mod:`kortravelweather.sync_failure`)이라 원인이 바뀌면 다른 series — 새 경보 — 가 된다.
-    서명 없는 failed run은 ``unclassified``, partial은 ``partial``, 정상은 ``none``이다.
+    run이 끝나면 0이 되어 풀린다. ``cause``는 run 오류 앞의 닫힌 어휘 원인 라벨
+    (:data:`kortravelweather.sync_catalog.WEATHER_CAUSES`, common ``failure_cause``)이라 원인이
+    바뀌면 다른 series — 새 경보 — 가 된다. 라벨 없는 failed run은 ``unclassified``, partial은
+    ``partial``, 정상은 ``none``이다. common 1.8.1 이전의 ``[클래스:종류]`` 서명 행은 옛 서명
+    해석(``weather_legacy_cause``)으로 같은 라벨이 된다.
     run 행(DB)에서 매 scrape 계산하므로 Dagster 재시작·worker 교체와 무관하다.
     ``forward_partition_days_exposition``과 같은 이유로 공유 registry의 Gauge가 아니다.
     ``ktw_sync_state_pairs``는 읽은 provider/dataset 수로, 조회가 실패해 둘 다 빠지면
     ``absent()`` 경보가 잡는다.
     """
-    from kortravelweather.sync_failure import UNCLASSIFIED, signature_of
-
     merged: dict[tuple[str, str, str], int] = {}
     pairs = 0
     for provider, dataset, status, error in states:
         pairs += 1
         if status in _FAILING_STATUSES:
-            cause = (
-                "partial" if status == "partial" else (signature_of(error) or UNCLASSIFIED)
-            )
+            cause = WEATHER_CAUSES.failing_cause(error, partial=status == "partial")
             value = 1
         else:
-            cause, value = "none", 0
+            cause, value = CAUSE_NONE, 0
         key = (provider_label(provider), dataset_label(dataset), cause)
         merged[key] = max(merged.get(key, 0), value)
     registry = CollectorRegistry(auto_describe=False)
@@ -1043,7 +1044,7 @@ def sync_failing_exposition(
             family = GaugeMetricFamily(
                 SYNC_FAILING_METRIC,
                 "1 while the latest finished sync run of a provider/dataset failed or was "
-                "partial, labelled with its failure signature; 0 after a success.",
+                "partial, labelled with its failure cause label; 0 after a success.",
                 labels=("provider", "dataset", "cause"),
             )
             for (provider, dataset, cause), value in sorted(merged.items()):
@@ -1074,11 +1075,12 @@ def sync_freshness_exposition(
 ) -> bytes:
     """One scrape's ``ktw_sync_last_success_age_seconds``·``ktw_sync_stall_threshold_seconds``.
 
-    ``scheduled``는 켜진 정규 수집(:func:`kortravelweather.sync_freshness.scheduled_datasets`),
+    ``scheduled``는 켜진 정규 수집(``SCHEDULED_DATASETS`` 중 켜진 provider —
+    :func:`kortravelcommon.sync_freshness.scheduled_datasets`),
     ``rows``는 그 pair들의 원천(``WeatherRepository.sync_state_snapshot``)이다. 나이는 마지막으로
     살아 있던 때 — ``success``·``partial`` run 시작 또는 의도된 건너뜀 — 뒤 지난 초다. 그 시각이
     ``window_start``보다 오래됐거나 없으면 "켠 시각"부터 센다
-    (:func:`kortravelweather.sync_freshness.stalled_since`).
+    (:func:`kortravelcommon.sync_freshness.stalled_since`).
     임계 gauge는 표의 값을 그대로 싣는다 — 경보 규칙은 둘을 비교만 하고 숫자를 갖지 않는다.
     ``sync_failing_exposition``과 같은 이유로 공유 registry의 Gauge가 아니다.
 
@@ -1092,15 +1094,14 @@ def sync_freshness_exposition(
     ages: dict[tuple[str, str], float] = {}
     thresholds: dict[tuple[str, str], float] = {}
     for entry in scheduled:
-        since = stalled_since(
-            found.get((entry.provider, entry.dataset)),
-            window_start=window_start,
-            observed_since=observed_since,
+        row = found.get((entry.provider, entry.dataset))
+        age_seconds = last_alive_age_seconds(
+            row, now=now, window_start=window_start, observed_since=observed_since
         )
         key = (provider_label(entry.provider), dataset_label(entry.dataset))
-        ages[key] = max(ages.get(key, 0.0), max(0.0, (now - since).total_seconds()))
+        ages[key] = max(ages.get(key, 0.0), age_seconds)
         thresholds[key] = float(entry.stall_threshold_seconds)
-        reason = skipping_reason(found.get((entry.provider, entry.dataset)))
+        reason = skipping_reason(row, reasons=SKIP_REASONS)
         skip_key = (*key, reason or "none")
         skipped[skip_key] = max(skipped.get(skip_key, 0), 1 if reason else 0)
     registry = CollectorRegistry(auto_describe=False)

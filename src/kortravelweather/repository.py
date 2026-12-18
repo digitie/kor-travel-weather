@@ -27,6 +27,7 @@ from kortravelcommon.backoff import exponential_delay
 from kortravelcommon.pg_errors import original_sqlstate
 from kortravelcommon.reverse_address import reverse_address_tables
 from kortravelcommon.secrets import SecretCipher, SecretDecryptError, SecretKeyMissing
+from kortravelcommon.sync_freshness import SyncFreshness, SyncStateSnapshot
 from psycopg.types.json import Json as PsycopgJson
 from sqlalchemy import (
     JSON,
@@ -184,7 +185,7 @@ from .retention import (
     short_forecast_cutoff,
 )
 from .settings import CREDENTIAL_KEY_ENV, WeatherSettings, get_settings
-from .sync_freshness import FIRST_RUN_WINDOW_HOURS, SyncFreshness, SyncStateSnapshot
+from .sync_catalog import FIRST_RUN_WINDOW_HOURS
 
 
 class Base(DeclarativeBase):
@@ -6521,7 +6522,7 @@ class WeatherRepository:
         ``budget_seconds``(5초) 안에 끝나거나 실패한다 — 조회가 둘이라도 scrape timeout(10초)을
         넘지 않는다.
 
-        ``pairs``(켜진 정규 수집)마다 :class:`~kortravelweather.sync_freshness.SyncFreshness`:
+        ``pairs``(켜진 정규 수집)마다 :class:`~kortravelcommon.sync_freshness.SyncFreshness`:
 
         - 마지막 살아 있는 run(``success``·``partial``)의 **시작** 시각. 창 없이 pair마다
           ``ix_weather_sync_runs_alive_started`` 맨 앞 한 행이다. 시작 시각이라 긴 run(단기예보
