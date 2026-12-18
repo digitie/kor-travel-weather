@@ -33,8 +33,9 @@ export function weatherOpsGroups(capabilities: readonly string[]) {
       schedules: icon(CalendarClockIcon), datasets: icon(HeartPulseIcon),
       resources: icon(ChartNoAxesCombinedIcon), calls: icon(NetworkIcon), logs: icon(ListTreeIcon),
     },
-    // 수집 실행은 운영 콘솔과 별개인 기존 관리자 업무다.
+    // 수집 실행은 운영 콘솔과 별개인 기존 관리자 업무다. 그룹 id는 공용 `ops-extensions` 그대로다.
     extensions: [{ id: "sync-runs", href: "/sync-runs", label: "수집 실행", icon: icon(ActivityIcon) }],
+    extensionsLabel: "수집 도구",
   });
 }
 
@@ -53,7 +54,7 @@ const weather: AppMenuGroup = {
 };
 const system = { settings: systemLink("/settings", KeyRoundIcon), apiCheck: systemLink("/api-test", CodeIcon) };
 
-/** 공용 표준 순서(홈 → 날씨 → 수집 파이프라인 → 모니터링 → 앱 확장 칸 → 시스템)의 주 메뉴. */
+/** 공용 표준 순서(홈 → 날씨 → 수집 파이프라인 → 모니터링 → 수집 도구(앱 확장) → 시스템)의 주 메뉴. */
 export function weatherAdminMenu(capabilities: readonly string[]): AppMenuGroup[] {
   return buildAdminMenu({ home, domains: [weather], ops: weatherOpsGroups(capabilities), system });
 }

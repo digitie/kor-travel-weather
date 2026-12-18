@@ -367,3 +367,31 @@ test("설정 화면은 공용 설정 구역과 브랜드 rail·계정 표시를 
   await page.goto("/settings/providers");
   await expect.poll(() => new URL(page.url()).pathname).toBe("/settings");
 });
+
+test("역할 없는 /me 응답은 최소 권한·권한 확인 불가·다시 시도 안내로 셸을 유지한다(AC-17)", async ({ page }) => {
+  test.skip(!process.env.E2E_UI_PASSWORD, "전용 로컬 UI 암호 필요");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  let meCalls = 0;
+  await page.route("**/api/weather/v1/admin/me", (route) => {
+    meCalls += 1;
+    return route.fulfill({ json: { data: { actor: "admin" }, meta: {} } });
+  });
+  await page.route("**/api/weather/v1/admin/settings", (route) => route.fulfill({ json: { data: {
+    writable: true,
+    provider_keys: { kakao: {
+      configured: false, hint: null, source: "none", label: "카카오 로컬 REST API",
+      env_var: "KOR_TRAVEL_WEATHER_KAKAO_REST_API_KEY", updated_at: null, updated_by: null,
+    } },
+  }, meta: {} } }));
+  await login(page, "/settings");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("날씨 - 설정");
+  const notice = page.getByTestId("weather-admin-roles-notice");
+  await expect(notice).toHaveAttribute("role", "alert");
+  await expect(notice).toContainText("권한 정보를 받지 못했습니다");
+  await expect(page.locator('[data-slot="admin-shell-rail"] [data-slot="admin-identity"]')).toContainText("권한 확인 불가");
+  // 최소 권한: 관리자 쓰기는 잠긴다.
+  await expect(page.getByText("관리자만 변경할 수 있습니다.")).toBeVisible();
+  const before = meCalls;
+  await notice.getByRole("button", { name: "다시 시도" }).click();
+  await expect.poll(() => meCalls).toBeGreaterThan(before);
+});

@@ -6,13 +6,14 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useRef, useState, type ReactNode } from "react";
 import { AdminIdentity } from "@kor-travel/ui/admin-identity";
+import { AdminRolesNotice } from "@kor-travel/ui/admin-roles-notice";
 import { AdminBrandLink, AdminLogoutButton, AdminShell as CommonAdminShell } from "@kor-travel/ui/admin-shell";
 import { AppMenu } from "@kor-travel/ui/app-menu";
 
 import { DrawerFocus, WeatherMenuLink } from "@/components/weather-ops-menu";
 import { activeWeatherMenuId, useWeatherOpsCapabilities, weatherAdminMenu } from "@/lib/ops-menu";
 import { HelpTip } from "@/components/help-tip";
-import { identityRoles, useAdminIdentity } from "@/lib/admin-identity";
+import { identityRoles, useWeatherAdminRoles } from "@/lib/admin-identity";
 import {
   beginAdminLogout,
   cancelPendingAdminLogout,
@@ -116,16 +117,42 @@ export function AdminShell({
       title={title}
     >
       <DrawerFocus pathname={pathname} />
+      <WeatherRolesNotice />
       {children}
     </CommonAdminShell>
   );
 }
 
-/** rail 하단 계정·권한(`GET /v1/admin/me`). 조회 전이나 실패하면 비워 두고 로그아웃만 남긴다. */
+/**
+ * rail 하단 계정·권한(`GET /v1/admin/me`). 조회 전이나 조회 실패면 비워 두고 로그아웃만 남긴다. 응답은 왔지만 역할 형식이
+ * 틀리면 "권한 확인 불가"로 보인다(최소 권한 — 로딩 중에 관리자로 미리 보이지 않는다).
+ */
 function WeatherIdentity({ collapsed }: { collapsed: boolean }) {
-  const { data } = useAdminIdentity();
-  if (!data) return null;
-  return <AdminIdentity collapsed={collapsed} name={data.actor} roles={identityRoles(data)} testId="weather-admin-identity" />;
+  const { roles, actor } = useWeatherAdminRoles();
+  if (roles.status === "pending") return null;
+  return (
+    <AdminIdentity
+      collapsed={collapsed}
+      name={actor}
+      roles={identityRoles(roles)}
+      rolesStatus={roles.status}
+      testId="weather-admin-identity"
+    />
+  );
+}
+
+/** 역할 응답 형식 오류 안내(AC-17). 셸·로그아웃·읽기 화면은 그대로 두고 다시 받기만 제안한다. */
+function WeatherRolesNotice() {
+  const { identity, roles } = useWeatherAdminRoles();
+  return (
+    <AdminRolesNotice
+      status={roles.status}
+      onRetry={() => void identity.refetch()}
+      retrying={identity.isFetching}
+      testId="weather-admin-roles-notice"
+      className="mb-3"
+    />
+  );
 }
 
 /** 세션 보호와 다른 탭 통지는 앱에서 처리하고 표시 상태는 공용 버튼에 전달한다. */

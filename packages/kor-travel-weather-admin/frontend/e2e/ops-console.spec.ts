@@ -79,7 +79,7 @@ async function checkOpsGroups(nav: Locator) {
     "운영 개요", "Dagster 카탈로그", "실패 알림", "스케줄·센서", "데이터셋 신선도", "자원·실시간 지표",
   ]);
   await expect(groupLinks(nav, "모니터링")).toHaveText(["API 호출", "로그·요청 타임라인"]);
-  await expect(groupLinks(nav, "앱 확장 칸")).toHaveText(["수집 실행"]);
+  await expect(groupLinks(nav, "수집 도구")).toHaveText(["수집 실행"]);
   await expect(nav.getByRole("link", { name: "수집 실행" })).toHaveCount(1);
   expect(await nav.locator('a[href^="/admin/ops"]').evaluateAll((links) =>
     links.map((link) => link.getAttribute("href")))).toEqual([
