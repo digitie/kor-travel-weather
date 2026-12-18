@@ -1,3 +1,22 @@
+## 2026-12-18 — [향후] 자격증명 암호화 key를 URL-safe Fernet 형식으로 정규화
+
+- [x] `W-CREDKEY-URLSAFE-20261218` — **완료(2026-12-18, 배포에서 적용)**: odroid `.env` 백업(`.env.bak-wxkeyurlsafe-20261218T115936Z`, root 0600) 뒤 값 비출력 스크립트로 한 줄만 치환(32바이트 digest 일치), weather `fe1e0dcf` 배포(13:12Z API·13:17Z CS)로 반영. 새 API·CS 컨테이너 키 검사 OK(1개, URL-safe), 설정 화면 읽을 수 없음 0. 저장된 DB credential은 0행이라 재암호화 대상 없음. 아래는 원래 계획: odroid 공용 env의
+  `KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY`를 URL-safe Fernet 문자(`-`·`_`)로 바꿔 쓴다.
+  - 사실(2026-12-18, 값은 출력하지 않고 확인): `/opt/kor-travel-odroid/.env`에 이 변수가 1개, 44자, 표준 base64
+    문자(`+` 또는 `/` 포함)이고 디코드하면 32바이트다. common 1.8.1 `SecretCipher`가 받는 형식(정규식
+    `[A-Za-z0-9_+/-]{43}=`)이고, #391의 `tests/test_credential_cipher.py`가 이런 key로 옛 token이 복호화됨을 증명한다.
+  - 이유: concierge·transport key(URL-safe Fernet)와 형식을 맞춰 문서화된 형식 하나·검사 명령 하나로 두고,
+    URL-safe 문자만 받는 비 Python Fernet 라이브러리에서도 안전하게 한다. 오늘 동작상 문제는 없다.
+  - 핵심: `+`→`-`, `/`→`_` 치환은 **같은 32바이트**, 즉 같은 key다. key 교체(rotation)가 아니며 DB에 저장된 값을
+    다시 암호화하지 않는다. 기존 token은 그대로 복호화된다.
+  - 절차: (1) env 파일을 권한·소유자를 보존해 백업한다. (2) 값을 절대 출력하지 않는 스크립트(예: 파일을 읽고 쓰는
+    python)로 그 한 줄의 값만 제자리에서 바꾼다. (3) 재시작 전에 새 형식으로 저장된 token 하나(또는 알려진 시험
+    token)를 복호화해 확인한다. (4) weather API·Dagster 서비스를 재시작한다. (5) 확인이 끝날 때까지 백업을 둔다.
+  - 쉼표로 구분한 여러 key 목록을 쓰게 되면 항목마다 정규화한다.
+  - 시점: transport key를 같은 odroid 공용 `.env`로 옮기는 작업(digitie/kor-travel-transport draft PR #423)과 함께
+    해 파일을 한 번만 건드린다.
+  - 선택: weather 쪽 문서(`deploy/README.md` 형식 검사 명령)나 검사에 URL-safe가 아닌 key를 **경고만** 하는 항목을 더한다.
+
 ## 2026-12-12 — 단기예보 승인 만료(W9), PR 리뷰 대기
 
 - [ ] `W-KMA-GRID-PARTIAL-DEPLOY-20261212` — API·CS 재빌드 → 0062 적용 확인 → 두 서비스 교체 순서다.
