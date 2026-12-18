@@ -1,3 +1,11 @@
+## 2026-12-18 — common 1.8.1·ui 1.6.1 정식 고정, 실패 원인 라벨·수집 정지 판정을 common으로
+
+- **고정**: Python `kor-travel-common` @ `ca529b50`(태그 `py-v1.8.1`, 백엔드 정책은 40자리 SHA만 인정), ui·tokens·toast 1.6.1 Release asset(카탈로그 SRI 대조, UI 의존성 차이는 tokens 피어뿐), 정책 guard·재사용 workflow는 카탈로그 `16147592`. secrets extra 상한이 `<51`로 풀려 `cryptography`가 47.0.0 → 50.0.2로 돌아왔다. vworld-map 1.1.0은 그대로.
+- **실패 원인 라벨**: `sync_failure.py`를 지우고 common `failure_cause`(닫힌 어휘)로. 판정기 `sync_catalog.WEATHER_CAUSES`는 common 설계 문서 §7.1 권장 선언 + `KrexError` 기반 클래스 선언 하나(코드 없는 krex 오류가 `unknown`으로 뭉개지지 않게, 옛 서명 해석과 같은 `upstream_error`). `ktw_sync_failing`의 metric·label 이름과 상태 값(`none`·`partial`·`unclassified`, 0/1)은 그대로이고 **cause 값만 바뀐다**(`ForestParseError:envelope` → `parse`, `…SchemaDriftError…` → `schema_drift`). 배포 전 행은 `weather_legacy_cause`로 같은 라벨로 읽어 배포 때 한 번만 바뀐다. 경보 `KorTravelWeatherProviderSchemaDrift` 둘째 갈래를 `cause="schema_drift"`로(같은 배포).
+- **수집 정지·신선도**: `sync_freshness.py`를 지우고 common `sync_freshness`로. Weather 데이터(정규 수집 표·건너뜀 이유·7일 창)는 `sync_catalog.py`. 운영 콘솔 데이터셋 상태는 `freshness_state`(Weather 계약의 다섯 값만 받는다). 옛 코드를 oracle로 둔 비교 시험(`test_sync_freshness_parity.py`·`test_sync_failure.py`)이 임계·나이·건너뜀·exposition·운영 상태 동일성과 실제 lib 클래스 라벨을 고정한다.
+- **관리 UI**: `/v1/admin/me` 역할을 common `useAdminRoles`로 읽고 형식 오류면 최소 권한 + `AdminRolesNotice`(다시 시도), rail 계정은 "권한 확인 불가", 설정 쓰기는 `hasAdminRole`. 응답 전 관리자 미리 표시 없음. 운영 메뉴 앱 전용 그룹 이름은 `extensionsLabel: "수집 도구"`(id `ops-extensions` 그대로).
+- 남은 차이(의도): cause 라벨 값 변경, 형식 변경 판정이 `provider_errors.find_schema_drift`를 따름(한도 소진이 먼저, `__context__`도 봄), 원인 정보 없는 옛 서명(`CredentialError:credential_missing` 등)은 `unclassified`.
+
 ## 2026-12-18 — common 1.8.0·ui 1.6.0 재고정, provider 키 암호화를 common SecretCipher로
 
 - **고정**: origin/main(#392 공용 설정 채택) 병합. Python `kor-travel-common`(extra에 `secrets` 추가)과 ui·tokens·toast 1.6.0, `vworld-map-web`·`core`·`rn` 1.1.0(release asset). 릴리스 태그가 나올 때까지는 릴리스 PR #257 커밋 `7a6c193`과 그 커밋에서 Linux 컨테이너로 `npm pack`한 tgz(임시)다. `cryptography`는 secrets extra 상한(<48) 때문에 50 → 47로 내려간다.
