@@ -35,13 +35,15 @@ groups:
       # 원천 응답 형식 변경(schema drift). 한 번이라도 보이면 원천이 필드를 바꿨다는 뜻이라
       # `for:` 없이 바로 울린다 — 격리된 한 위치·격자, warn 모드로 게시된 응답도 센다.
       # 두 번째 갈래: 형식 변경으로 run이 실패한 상태(ktw_sync_failing의 cause가
-      # schema_drift — common failure_cause 닫힌 어휘)가 이어지는 동안은 counter 창과 무관하게 켜져 있다 — 지역 원천처럼
+      # schema_drift — common failure_cause 닫힌 어휘)가 이어지는 동안은. 옛 서명
+      # *SchemaDriftError도 함께 본다: 규칙 파일·API·Dagster는 따로 배포·reload되고 되돌림도 있어
+      # 옛 API가 옛 서명을 내는 창이 생긴다(옛 서명 갈래는 1.8.1 API가 정착한 뒤 지운다). counter 창과 무관하게 켜져 있다 — 지역 원천처럼
       # 하루 몇 번 도는 수집이 실패를 이어가도 매시 울렸다 풀렸다 하지 않는다.
       - alert: KorTravelWeatherProviderSchemaDrift
         expr: |
           (sum by (provider, dataset) (increase(ktw_provider_schema_drift_total[30m])) > 0)
           or
-          (max by (provider, dataset) (ktw_sync_failing{job="kor-travel-weather-api",cause="schema_drift"}) == 1)
+          (max by (provider, dataset) (ktw_sync_failing{job="kor-travel-weather-api",cause=~"schema_drift|.*SchemaDriftError.*"}) == 1)
         # scrape 하나가 빠져도(상태 조회 5초 timeout, API 재시작) 풀렸다 다시 울리지 않게 한다.
         keep_firing_for: 15m
         labels:

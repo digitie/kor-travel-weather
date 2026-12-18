@@ -43,6 +43,36 @@ from kortravelcommon.sync_freshness import ScheduledDataset
 #: Weather 확장 라벨: data.ex.co.kr edge 차단(403이어도 자격 증명 문제가 아니다).
 CAUSE_UPSTREAM_BLOCKED: Final = "upstream_blocked"
 
+#: ``failure_kind``를 HTTP 상태보다 먼저 보는 provider lib(최상위 모듈).
+_KIND_FIRST_MODULES: Final = frozenset({"khoa", "krforest"})
+#: Weather 자체 ``failure_kind`` → 라벨.
+_WEATHER_KIND_LABELS: Final[dict[str, str]] = {
+    # 청정넷 빈 page(``DustPageEmpty``).
+    "empty_page": "upstream_empty",
+    # 수집이 값을 하나도 게시하지 못했다(``regional_sources.NothingPublished``).
+    "nothing_published": "upstream_empty",
+}
+
+
+def _lib_failure_kind_first(exc: BaseException) -> str | None:
+    """khoa·krforest 예외는 lib가 정한 ``failure_kind``로 판정한다(HTTP 상태보다 먼저).
+
+    두 lib는 HTTP 오류에도 ``status_code``와 함께 종류(``rate_limit``·``request``·``server``)를
+    싣는다. common 기본 순서(HTTP 상태 먼저)를 따르면 같은 실패가 배포 전 행(옛 서명
+    ``KhoaRateLimitError:rate_limit`` → ``quota``)과 배포 뒤 run(429 → ``rate_limited``)에서 다른
+    라벨이 되어 경보가 한 번 더 울린다. 옛 서명 해석(``weather_legacy_cause``)과 같은 표로 읽어
+    둘을 맞춘다. 표에 없는 종류는 None(다음 신호로).
+    """
+    module = getattr(type(exc), "__module__", "") or ""
+    if module.split(".", 1)[0] not in _KIND_FIRST_MODULES:
+        return None
+    kind = getattr(exc, "failure_kind", None)
+    if not isinstance(kind, str):
+        return None
+    kind = kind.strip()
+    return _WEATHER_KIND_LABELS.get(kind) or DEFAULT_KIND_LABELS.get(kind)
+
+
 #: 형식 선언만 둔 판정기(옛 행 해석 없음). krforest·khoa는 모든 예외에 ``failure_kind``가 있어
 #: 기본 표로 충분하다. krex는 ``failure_kind``가 없고 ``raise … from None``으로 원인을 지우므로
 #: 클래스를 선언한다(MRO 전체를 본다). ``KrexParseError``를 ``parse``로 선언해도 그 하위
@@ -68,8 +98,8 @@ WEATHER_CAUSES_BASE: Final[CauseLabeler] = DEFAULT_LABELER.extend(
         # 위의 하위 클래스 선언이 먼저다.
         ("krex", "KrexError"): "upstream_error",
     },
-    # 청정넷 빈 page(``DustPageEmpty``).
-    kind_labels={"empty_page": "upstream_empty"},
+    kind_labels=_WEATHER_KIND_LABELS,
+    rules=[_lib_failure_kind_first],
 )
 
 #: 옛 서명의 클래스 이름 → 새 라벨. ``WEATHER_CAUSES_BASE``의 형식 선언과 같은 대응에, 선언하지

@@ -152,6 +152,36 @@ def test_forest_and_khoa_labels_follow_the_failure_kind(kind: str | None) -> Non
             assert label != "unknown", (cls, kind)
 
 
+@pytest.mark.parametrize(
+    ("kind", "status"),
+    [("rate_limit", 429), ("request", 400), ("redirect", 302), ("server", 500), ("server", 503),
+     ("auth", 401), ("auth", 403), ("no_data", 200), ("parse", 200)],
+)
+def test_forest_and_khoa_http_errors_keep_the_old_row_label(kind: str, status: int) -> None:
+    """lib가 HTTP 상태와 종류를 함께 싣는 실제 오류(``_raise_for_status``)도 배포 전 행과 같은 라벨이다.
+
+    common 기본 순서는 HTTP 상태가 먼저라(429 → ``rate_limited``, 5xx → ``http_5xx``) 옛 서명
+    (``…:rate_limit`` → ``quota``)과 어긋나 경보가 한 번 더 울렸다 — 종류 우선 규칙이 맞춘다.
+    """
+    for cls in (*FOREST_CLASSES, *KHOA_CLASSES):
+        if cls.__name__.endswith("SchemaDriftError"):
+            continue
+        for attribute in ("status_code", "http_status"):
+            exc = _make(cls, failure_kind=kind, **{attribute: status})
+            label = WEATHER_CAUSES.label(exc)
+            assert label == weather_legacy_cause(old_failure_signature(exc)), (cls, kind, status)
+            assert label not in {"unknown", "http_4xx", "http_5xx", "rate_limited"}, (cls, kind)
+
+
+def test_nothing_published_is_upstream_empty() -> None:
+    from kortravelweather_dagster.regional_sources import NothingPublished
+
+    exc = NothingPublished("게시 0건")
+    assert old_failure_signature(exc) == "NothingPublished:nothing_published"
+    assert WEATHER_CAUSES.label(exc) == "upstream_empty"
+    assert weather_legacy_cause("NothingPublished:nothing_published") == "upstream_empty"
+
+
 def test_every_installed_schema_drift_class_is_schema_drift() -> None:
     """설치된 provider lib의 모든 ``*SchemaDriftError``(Weather 자체 포함)가 ``schema_drift``다."""
     drift: list[type[BaseException]] = [ProviderSchemaDriftError]

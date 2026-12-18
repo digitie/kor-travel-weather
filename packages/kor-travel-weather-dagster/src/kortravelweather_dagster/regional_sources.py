@@ -226,7 +226,8 @@ def skipped_when_disabled(provider: str, settings: WeatherSettings) -> dict[str,
 class NothingPublished(RuntimeError):
     """수집이 값을 하나도 게시하지 못했다(``fail_if_nothing``).
 
-    원인 서명의 종류는 ``nothing_published``다.
+    ``failure_kind``는 ``nothing_published``이고 원인 라벨은 ``upstream_empty``다
+    (:data:`kortravelweather.sync_catalog.WEATHER_CAUSES`).
     """
 
     failure_kind = "nothing_published"
