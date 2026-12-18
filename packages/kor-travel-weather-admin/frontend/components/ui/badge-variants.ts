@@ -3,9 +3,9 @@ import { cva, type VariantProps } from "class-variance-authority";
 
 /**
  * Badge recipe — 상태 칩 전용(design.md §Status colour semantics). count/version/key 같은 정적
- * metadata는 badge가 아니라 muted inline text로 표기한다(M22). tone 변형(success/warning/info/
- * destructive/neutral)은 불투명 `*-tint` 토큰 위에 tone 잉크(각각 AA ≥ 4.5:1) — alpha 팔레트
- * 금지(M4/C2). 한글 라벨이므로 uppercase/tracking 없음(m3), 숫자는 tabular-nums(M24).
+ * metadata는 badge가 아니라 muted inline text로 표기한다(M22). 상태 tone(success/warning/info/
+ * neutral)은 common 상태 variant(불투명 `kt-*-tint` 위 tone 잉크, AA ≥ 4.5:1)에 맡긴다 — alpha
+ * 팔레트 금지(M4/C2). 한글 라벨이므로 uppercase/tracking 없음(m3), 숫자는 tabular-nums(M24).
  *
  * 컴포넌트 파일(`badge.tsx`)은 컴포넌트만 export한다(react-refresh only-export-components) —
  * recipe는 button-variants.ts와 같은 방식으로 여기 둔다.
@@ -28,11 +28,12 @@ export const badgeVariants = cva(
         ghost:
           "text-text-secondary [a]:hover:bg-surface-subtle [a]:hover:text-text-primary",
         link: "text-brand underline-offset-4 hover:underline",
-        success: "bg-success-tint text-success [a]:hover:border-success",
-        warning: "bg-warning-tint text-warning [a]:hover:border-warning",
-        info: "bg-info-tint text-info [a]:hover:border-info",
-        neutral:
-          "bg-surface-subtle text-text-secondary [a]:hover:bg-surface-muted [a]:hover:text-text-primary",
+        // 상태 tone(success·warning·info·neutral)은 common `badgeVariants`(ui 1.6.0)가 그린다 —
+        // 불투명 `kt-*-tint` 토큰이 tokens.css에서 Weather 색으로 이어진다. 여기는 크기·모양만.
+        success: "",
+        warning: "",
+        info: "",
+        neutral: "[a]:hover:bg-surface-muted [a]:hover:text-text-primary",
       },
     },
     defaultVariants: {

@@ -14,7 +14,9 @@ import type {
   PointLike,
   PositionAnchor,
 } from "maplibre-gl";
-import { DEFAULT_MAPLIBRE_WORKER_URL } from "@kor-travel/ui/map-engine";
+import {
+  DEFAULT_MAPLIBRE_WORKER_URL, MapStatusOverlay, mapStatusFallback, useMapRetry,
+} from "@kor-travel/ui/map-engine";
 import { MAP_MARKERS, clusterFlyZoom } from "@kor-travel/ui/map-markers";
 import {
   focusClusterCanvas, mapTileState, updateClusterBubble, type MapTileState,
@@ -124,15 +126,33 @@ function rasterTileKey(event: { sourceId?: string; tile?: { tileID?: { key?: str
   return event.sourceId && event.tile?.tileID?.key ? `${event.sourceId}/${event.tile.tileID.key}` : null;
 }
 
+/** 엔진 스타일 load 상한(vworld-map-web 1.1.0 `loadTimeoutMs`). 넘으면 `load-timeout` 판이다. */
+const MAP_LOAD_TIMEOUT_MS = 15_000;
+
 export function VWorldMapView({ apiKey, center, zoom, layerType = "Base", minZoom = 6,
   maxZoom = 19, navigation = true, scale = false, className, style, testId, containerRef, children,
   onLoad, onMoveEnd, onTileStateChange,
 }: VWorldMapViewProps) {
   const configured = isVWorldApiKeyConfigured(apiKey);
-  const recovery = useMemo<TileRecoveryState>(() => ({ failedTiles: new Set(), notice: null, blocked: false }), []);
-  return <div ref={containerRef} aria-label="VWorld 날씨 지도" role="application" className={className} style={style} data-testid={testId}
+  // 지연 안내의 다시 시도는 지도를 다시 마운트한다(타일 복구 상태도 새로 시작).
+  const { attempt, retry } = useMapRetry();
+  const recovery = useMemo<TileRecoveryState>(
+    () => ({ failedTiles: new Set(), notice: null, blocked: false }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- attempt마다 새 지도
+    [attempt],
+  );
+  // 로딩·실패 판(common MapStatusOverlay)은 가장 가까운 위치 지정 조상을 덮으므로 이 영역은
+  // 위치 지정 요소여야 한다 — 호출부 className이 absolute를 주지 않으면 relative를 더한다.
+  // tabIndex=-1이면 다시 시도 뒤 판이 사라질 때 초점이 이 영역으로 돌아온다.
+  // 키 없는 배경은 공개 표식 키 + 로컬 타일이라 `missing-api-key` 판은 오지 않는다.
+  const positioned = /(^|\s)(absolute|fixed|relative|sticky)(\s|$)/.test(className ?? "");
+  return <div ref={containerRef} aria-label="VWorld 날씨 지도" role="application" tabIndex={-1}
+    className={positioned ? className : `relative ${className ?? ""}`.trim()} style={style} data-testid={testId}
     data-vworld-basemap={configured ? layerType : "fallback"} data-vworld-key={configured ? "configured" : "missing"}>
-    <UpstreamMapView apiKey={configured ? apiKey.trim() : "weather-neutral-basemap"}
+    <UpstreamMapView key={attempt} apiKey={configured ? apiKey.trim() : "weather-neutral-basemap"}
+      loadTimeoutMs={MAP_LOAD_TIMEOUT_MS}
+      loadingSkeleton={<MapStatusOverlay state="loading" onRetry={retry} />}
+      errorFallback={mapStatusFallback}
       center={center} zoom={zoom} layerType={layerType} minZoom={minZoom} maxZoom={maxZoom}
       navigation={navigation} scale={scale} geolocate={false}
       transformRequest={configured ? undefined : keylessTransformRequest}
@@ -147,7 +167,7 @@ export function VWorldMapView({ apiKey, center, zoom, layerType = "Base", minZoo
           type: "failure", threshold: 1,
         }), onTileStateChange);
       }}
-      fallback={<p role="alert">지도를 초기화하지 못했습니다. 위치 목록을 이용해 주세요.</p>}>
+      >
       <TileRecovery state={recovery} onTileStateChange={onTileStateChange} />
       {children}
     </UpstreamMapView>

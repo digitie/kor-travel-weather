@@ -37,6 +37,13 @@ describe("설정 API → 공용 설정 구역 어댑터", () => {
     expect(toSecretStatus({ configured: false, hint: "***9999" })).toEqual({ configured: false, hint: null });
   });
 
+  it("읽을 수 없는 저장 값은 공용 SecretStatus.error로 넘긴다", () => {
+    expect(toSecretStatus({ configured: true, hint: "***1234", error: "SECRET_DECRYPT_FAILED" }))
+      .toEqual({ configured: true, hint: "1234", error: "SECRET_DECRYPT_FAILED" });
+    expect(toSecretStatus({ configured: true, hint: "***1234", error: null })).toEqual({ configured: true, hint: "1234" });
+    expect(toSecretStatus({ configured: true, hint: "***1234", error: null })).not.toHaveProperty("error");
+  });
+
   it("서버 순서를 유지해 입력 칸을 만들고 출처와 환경 변수를 설명에 남긴다", () => {
     const fields = secretFieldSpecs(providerKeyEntries(settings));
     expect(fields.map((field) => field.key)).toEqual(["kma", "vworld", "kakao"]);
