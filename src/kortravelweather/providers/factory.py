@@ -30,7 +30,7 @@ def create_configured_provider(
     spec = provider_spec(provider_key)
     database_key = (
         repository.get_provider_credential(
-            provider_key, runtime.optional_credential_encryption_key()
+            provider_key, runtime.credential_cipher()
         )
         if repository
         else None

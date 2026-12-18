@@ -13,49 +13,45 @@ gzip은 ``Accept-Encoding``이 허용하고 본문이 :data:`GZIP_MINIMUM_BYTES`
 thread에서 한다(event loop에서 압축하는 ``GZipMiddleware``는 쓰지 않는다). 압축 여부와 관계없이
 ``Vary: Accept-Encoding``을 붙인다.
 
-내용 ETag(:func:`data_etag`)를 쓰는 handler는 ``If-None-Match``가 맞으면 :class:`NotModified`를
-돌려주고, :func:`respond`가 본문 없는 304로 바꾼다(위치 카탈로그, 호출 검토 B12).
+내용 ETag(:func:`data_etag`)를 쓰는 handler는 ``If-None-Match``가 맞으면
+``kortravelcommon.web.conditional.NotModified``를 **올리고**, :func:`respond`가 본문 없는 304로
+바꾼다(위치 카탈로그, 호출 검토 B12).
+
+직렬화·gzip·304의 정본은 common ``kortravelcommon.web.offload``·``web.conditional``이다(2026-12
+이관). 이 모듈은 앱 봉투(``Envelope``·``Meta``)와 ``read_stage("render")`` 관측만 더한다. 이관으로
+``accepts_gzip``이 ``*``도 허용하고, :func:`data_etag` digest가 common 정규 JSON digest로 바뀌었다.
 """
 
 from __future__ import annotations
 
-import gzip
-import hashlib
-from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from functools import cache
 from time import perf_counter
 from typing import Any
 
-from fastapi import Request, Response
+from fastapi import Request
+from kortravelcommon.web.conditional import NotModified, weak_etag
+from kortravelcommon.web.offload import GZIP_MINIMUM_BYTES, Rendered, accepts_gzip, render_json
+from kortravelcommon.web.offload import respond as respond
 from pydantic import BaseModel, TypeAdapter
-from starlette.concurrency import run_in_threadpool
 
 from kortravelweather.models import kst_now
 from kortravelweather.read_performance import read_stage
 
 from .response import BundleMeta, Meta, PageMeta, request_id
 
-#: 이보다 작은 본문은 압축하지 않는다(한 패킷 안이라 이득보다 CPU가 크다).
-GZIP_MINIMUM_BYTES = 1024
-#: service export와 같은 수준. 압축률보다 worker 점유 시간을 줄인다.
-_GZIP_LEVEL = 4
-
-Rendered = tuple[bytes, dict[str, str]]
-
-
-def accepts_gzip(header: str) -> bool:
-    """``Accept-Encoding``이 gzip을 ``q=0`` 없이 허용하면 참이다."""
-    for token in header.lower().split(","):
-        parts = [part.strip() for part in token.split(";")]
-        if parts[0] != "gzip":
-            continue
-        try:
-            return all(float(part[2:]) > 0 for part in parts[1:] if part.startswith("q="))
-        except ValueError:
-            return False
-    return False
+__all__ = [
+    "GZIP_MINIMUM_BYTES",
+    "NotModified",
+    "PublicRequest",
+    "Rendered",
+    "accepts_gzip",
+    "data_etag",
+    "read_scope",
+    "render",
+    "respond",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,28 +95,18 @@ class PublicRequest:
         )
 
 
-@dataclass(frozen=True, slots=True)
-class NotModified:
-    """``If-None-Match``가 지금 ETag와 같아 본문 없이 304로 답한다(오류가 아니다)."""
-
-    etag: str
-
-
 @cache
 def _adapter(model: Any) -> TypeAdapter[Any]:
     return TypeAdapter(model)
 
 
 def data_etag(data_type: Any, data: Any, *parts: Any) -> str:
-    """``data``와 페이지 식별 ``parts``만으로 만든 약한 ETag.
+    """``data``와 페이지 식별 ``parts``만으로 만든 약한 ETag(common :func:`weak_etag`).
 
     요청마다 바뀌는 meta(``request_id``·``generated_at``·``duration_ms``)는 넣지 않는다. gzip
     여부와 무관한 의미 validator라 약한(``W/``) ETag다. 같은 URL의 본문 내용이 같으면 같다.
     """
-    digest = hashlib.blake2b(_adapter(data_type).dump_json(data), digest_size=16)
-    for part in parts:
-        digest.update(b"\x00" + str(part).encode())
-    return f'W/"{digest.hexdigest()}"'
+    return weak_etag(_adapter(data_type).dump_python(data, mode="json"), *parts)
 
 
 def render(
@@ -133,24 +119,10 @@ def render(
 ) -> Rendered:
     """``model``(``Envelope[...]``) 본문을 JSON bytes로 만들고 필요하면 gzip한다."""
     with read_stage("render"):
-        body = model(data=data, meta=meta)
-        payload = _adapter(model).dump_json(body)
-        headers = {"vary": "Accept-Encoding"}
-        if etag is not None:
-            headers["etag"] = etag
-        if len(payload) >= GZIP_MINIMUM_BYTES and accepts_gzip(public.accept_encoding):
-            payload = gzip.compress(payload, compresslevel=_GZIP_LEVEL, mtime=0)
-            headers["content-encoding"] = "gzip"
-        return payload, headers
-
-
-async def respond(work: Callable[[], Rendered | NotModified]) -> Response:
-    """``work``(DB 읽기·변환·직렬화)를 worker thread에서 실행해 응답으로 만든다."""
-    result = await run_in_threadpool(work)
-    if isinstance(result, NotModified):
-        return Response(status_code=304, headers={"etag": result.etag, "vary": "Accept-Encoding"})
-    payload, headers = result
-    return Response(payload, media_type="application/json", headers=headers)
+        return render_json(
+            model, model(data=data, meta=meta),
+            accept_encoding=public.accept_encoding, etag=etag,
+        )
 
 
 def read_scope(repo: Any) -> AbstractContextManager[Any]:

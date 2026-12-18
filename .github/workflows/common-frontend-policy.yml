@@ -7,9 +7,9 @@ permissions:
   contents: read
 jobs:
   common-policy:
-    uses: digitie/kor-travel-common/.github/workflows/frontend-consumer-guard.yml@36d305bfbc091f011ca37a8d2de949c47095c438
+    uses: digitie/kor-travel-common/.github/workflows/frontend-consumer-guard.yml@16147592bdc30fef2ced74b69162579edeb1498e
     with:
-      common-ref: 36d305bfbc091f011ca37a8d2de949c47095c438
+      common-ref: 16147592bdc30fef2ced74b69162579edeb1498e
       frontends: >-
         [{"package":"packages/kor-travel-weather-admin/frontend/package.json","lock":"packages/kor-travel-weather-admin/frontend/package-lock.json","workspace":"","profile":"web"}]
       toolchain-manifests: '[]'

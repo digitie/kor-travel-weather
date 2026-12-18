@@ -6,8 +6,8 @@ import socket
 
 import pytest
 from fastapi.testclient import TestClient
+from kortravelcommon.web.db_errors import is_connection_loss, is_transient_db_error, sqlstate
 from kortravelweather_api.app import create_app
-from kortravelweather_api.db_errors import is_connection_loss, is_transient_db_error, sqlstate
 from sqlalchemy import URL, create_engine, make_url, text
 from sqlalchemy.exc import (
     DBAPIError,
@@ -92,6 +92,8 @@ CONNECTION_LOSS = [
     pytest.param(
         _connect_failure("FATAL:  sorry, too many clients already"), id="connect-too-many-clients",
     ),
+    # common web.db_errors: 접속 수 초과(53300)는 읽기 경합이 아니라 "지금 연결을 받을 수 없음"이다.
+    pytest.param(OperationalError("SELECT 1", {}, _Orig("53300")), id="53300-too-many-connections"),
 ]
 
 NOT_TRANSIENT = [
@@ -101,6 +103,8 @@ NOT_TRANSIENT = [
     # SQLSTATE가 채워진 경우의 분류다. 실제 접속 단계 인증 실패는 아래 connect-* 모양으로 온다.
     pytest.param(OperationalError("SELECT 1", {}, _Orig("28P01")), id="28P01-with-sqlstate"),
     pytest.param(OperationalError("SELECT 1", {}, _Orig("53100")), id="53100-disk-full"),
+    # class 08이지만 driver·서버 protocol 불일치(08P01)는 다시 불러도 같다(common web.db_errors).
+    pytest.param(OperationalError("SELECT 1", {}, _Orig("08P01")), id="08P01-protocol-violation"),
     pytest.param(InterfaceError("SELECT 1", {}, _Orig(None)), id="interface-not-invalidated"),
     # 접속 단계 설정 오류(SQLSTATE 없음)는 기다려도 같으므로 500으로 남는다.
     pytest.param(
@@ -185,7 +189,7 @@ def test_connection_loss_is_also_transient_for_service_exports(error):
     assert is_transient_db_error(error)
 
 
-@pytest.mark.parametrize("state", ["57014", "55P03", "40P01", "40001", "53300"])
+@pytest.mark.parametrize("state", ["57014", "55P03", "40P01", "40001"])
 def test_contention_is_transient_but_not_connection_loss(state):
     error = DBAPIError("SELECT 1", {}, _Orig(state))
     assert is_transient_db_error(error)

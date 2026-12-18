@@ -974,8 +974,8 @@ wheels = [
 
 [[package]]
 name = "kor-travel-common"
-version = "1.7.0"
-source = { git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=ddee2322418d5e71678e5dc9947d2cf1d15fc7d3#ddee2322418d5e71678e5dc9947d2cf1d15fc7d3" }
+version = "1.8.1"
+source = { git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=ca529b50ebd9927924f54f7bb13b8f7bb27dd29f#ca529b50ebd9927924f54f7bb13b8f7bb27dd29f" }
 
 [package.optional-dependencies]
 dagster = [
@@ -992,6 +992,9 @@ ops = [
     { name = "pydantic" },
     { name = "sqlalchemy", extra = ["asyncio"] },
 ]
+pg = [
+    { name = "sqlalchemy" },
+]
 prometheus = [
     { name = "prometheus-client" },
 ]
@@ -999,6 +1002,14 @@ reverse-address = [
     { name = "httpx" },
     { name = "python-vworld-api" },
     { name = "sqlalchemy" },
+]
+secrets = [
+    { name = "cryptography" },
+]
+web = [
+    { name = "fastapi" },
+    { name = "pydantic" },
+    { name = "sqlalchemy", extra = ["asyncio"] },
 ]
 
 [[package]]
@@ -1011,7 +1022,7 @@ dependencies = [
     { name = "cryptography" },
     { name = "fastapi" },
     { name = "httpx" },
-    { name = "kor-travel-common", extra = ["ops", "prometheus", "reverse-address"] },
+    { name = "kor-travel-common", extra = ["ops", "pg", "prometheus", "reverse-address", "secrets", "web"] },
     { name = "prometheus-client" },
     { name = "psycopg", extra = ["binary"] },
     { name = "pydantic" },
@@ -1033,7 +1044,7 @@ dagster = [
     { name = "dagster" },
     { name = "dagster-postgres" },
     { name = "dagster-webserver" },
-    { name = "kor-travel-common", extra = ["dagster", "grpc-health", "ops", "prometheus", "reverse-address"] },
+    { name = "kor-travel-common", extra = ["dagster", "grpc-health", "ops", "pg", "prometheus", "reverse-address", "secrets", "web"] },
 ]
 dev = [
     { name = "httpx" },
@@ -1056,8 +1067,8 @@ requires-dist = [
     { name = "fastapi", specifier = "==0.165.0" },
     { name = "httpx", specifier = "==0.28.1" },
     { name = "httpx", marker = "extra == 'dev'", specifier = "==0.28.1" },
-    { name = "kor-travel-common", extras = ["dagster", "grpc-health", "ops", "prometheus", "reverse-address"], marker = "extra == 'dagster'", git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=ddee2322418d5e71678e5dc9947d2cf1d15fc7d3" },
-    { name = "kor-travel-common", extras = ["ops", "prometheus", "reverse-address"], git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=ddee2322418d5e71678e5dc9947d2cf1d15fc7d3" },
+    { name = "kor-travel-common", extras = ["dagster", "grpc-health", "ops", "pg", "prometheus", "reverse-address", "secrets", "web"], marker = "extra == 'dagster'", git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=ca529b50ebd9927924f54f7bb13b8f7bb27dd29f" },
+    { name = "kor-travel-common", extras = ["ops", "pg", "prometheus", "reverse-address", "secrets", "web"], git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=ca529b50ebd9927924f54f7bb13b8f7bb27dd29f" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.13" },
     { name = "prometheus-client", specifier = ">=0.20,<1" },
     { name = "psycopg", extras = ["binary"], specifier = "==3.3.9" },

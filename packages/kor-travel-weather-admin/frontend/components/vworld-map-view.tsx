@@ -14,6 +14,9 @@ import type {
   PointLike,
   PositionAnchor,
 } from "maplibre-gl";
+import {
+  DEFAULT_MAPLIBRE_WORKER_URL, MapStatusOverlay, mapStatusFallback, useMapRetry,
+} from "@kor-travel/ui/map-engine";
 import { MAP_MARKERS, clusterFlyZoom } from "@kor-travel/ui/map-markers";
 import {
   focusClusterCanvas, mapTileState, updateClusterBubble, type MapTileState,
@@ -22,10 +25,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { CSSProperties, ReactNode, Ref } from "react";
 import { abbreviateWeatherRegionName } from "@/lib/weather-regions";
 
-import {
-  isVWorldApiKeyConfigured,
-  type VWorldLayerType,
-} from "@/lib/vworld-style";
+import { isVWorldApiKeyConfigured, keylessTransformRequest } from "@kor-travel/ui/vworld-key";
+import type { VWorldLayerType } from "@/lib/vworld-style";
 import { VWorldMapView as UpstreamMapView, Marker as UpstreamMarker, useMap } from "vworld-map-web";
 
 import {
@@ -41,11 +42,11 @@ import "maplibre-gl/dist/maplibre-gl.css";
 
 // Next.js's asset handling hashes the worker without its `maplibre-gl-shared.mjs`
 // sibling, so the auto-detected worker URL 404s and every map mounts with no
-// tiles. `scripts/copy-maplibre-worker.mjs` (predev/prebuild) copies both files
+// tiles. common `@kor-travel/ui/copy-maplibre-worker.mjs` (predev/prebuild) copies both files
 // to public/maplibre; this points the client at them. Must run before the first
 // `new maplibregl.Map(...)`, which is why it sits at module scope in the one file
 // that constructs one, rather than inside the component.
-maplibregl.setWorkerUrl("/maplibre/maplibre-gl-worker.mjs");
+maplibregl.setWorkerUrl(DEFAULT_MAPLIBRE_WORKER_URL);
 
 // 지도 생성·제거·카메라·스타일·마커 생명주기는 GitHub 고정 산출물이 소유한다.
 // 이 어댑터는 Weather의 무키 중립 배경과 타일 오류 회복 표시만 연결한다.
@@ -73,8 +74,8 @@ export type VWorldMapViewProps = {
 export const useVWorldMap = useMap;
 
 // API 키가 없을 때도 위치 마커·이동·확대는 제공한다. upstream의 hasApiKey 경계에는
-// 공개 sentinel을 넘기고 모든 raster 요청은 로컬 data URI로 바꿔 외부 요청을 막는다.
-const NEUTRAL_TILE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGN4+e4LAAWPAsxuc85WAAAAAElFTkSuQmCC";
+// 공개 sentinel을 넘기고 모든 raster 요청은 로컬 data URI로 바꿔 외부 요청을 막는다
+// (common `keylessTransformRequest`).
 
 type TileRecoveryState = {
   failedTiles: Set<string>;
@@ -125,18 +126,36 @@ function rasterTileKey(event: { sourceId?: string; tile?: { tileID?: { key?: str
   return event.sourceId && event.tile?.tileID?.key ? `${event.sourceId}/${event.tile.tileID.key}` : null;
 }
 
+/** 엔진 스타일 load 상한(vworld-map-web 1.1.0 `loadTimeoutMs`). 넘으면 `load-timeout` 판이다. */
+const MAP_LOAD_TIMEOUT_MS = 15_000;
+
 export function VWorldMapView({ apiKey, center, zoom, layerType = "Base", minZoom = 6,
   maxZoom = 19, navigation = true, scale = false, className, style, testId, containerRef, children,
   onLoad, onMoveEnd, onTileStateChange,
 }: VWorldMapViewProps) {
   const configured = isVWorldApiKeyConfigured(apiKey);
-  const recovery = useMemo<TileRecoveryState>(() => ({ failedTiles: new Set(), notice: null, blocked: false }), []);
-  return <div ref={containerRef} aria-label="VWorld 날씨 지도" role="application" className={className} style={style} data-testid={testId}
+  // 지연 안내의 다시 시도는 지도를 다시 마운트한다(타일 복구 상태도 새로 시작).
+  const { attempt, retry } = useMapRetry();
+  const recovery = useMemo<TileRecoveryState>(
+    () => ({ failedTiles: new Set(), notice: null, blocked: false }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- attempt마다 새 지도
+    [attempt],
+  );
+  // 로딩·실패 판(common MapStatusOverlay)은 가장 가까운 위치 지정 조상을 덮으므로 이 영역은
+  // 위치 지정 요소여야 한다 — 호출부 className이 absolute를 주지 않으면 relative를 더한다.
+  // tabIndex=-1이면 다시 시도 뒤 판이 사라질 때 초점이 이 영역으로 돌아온다.
+  // 키 없는 배경은 공개 표식 키 + 로컬 타일이라 `missing-api-key` 판은 오지 않는다.
+  const positioned = /(^|\s)(absolute|fixed|relative|sticky)(\s|$)/.test(className ?? "");
+  return <div ref={containerRef} aria-label="VWorld 날씨 지도" role="application" tabIndex={-1}
+    className={positioned ? className : `relative ${className ?? ""}`.trim()} style={style} data-testid={testId}
     data-vworld-basemap={configured ? layerType : "fallback"} data-vworld-key={configured ? "configured" : "missing"}>
-    <UpstreamMapView apiKey={configured ? apiKey.trim() : "weather-neutral-basemap"}
+    <UpstreamMapView key={attempt} apiKey={configured ? apiKey.trim() : "weather-neutral-basemap"}
+      loadTimeoutMs={MAP_LOAD_TIMEOUT_MS}
+      loadingSkeleton={<MapStatusOverlay state="loading" onRetry={retry} />}
+      errorFallback={mapStatusFallback}
       center={center} zoom={zoom} layerType={layerType} minZoom={minZoom} maxZoom={maxZoom}
       navigation={navigation} scale={scale} geolocate={false}
-      transformRequest={configured ? undefined : () => ({ url: NEUTRAL_TILE })}
+      transformRequest={configured ? undefined : keylessTransformRequest}
       onLoad={onLoad} onMoveEnd={event => onMoveEnd?.(event.target, event)}
       onError={event => {
         if (event.error && "name" in event.error && event.error.name === "AbortError") return;
@@ -148,7 +167,7 @@ export function VWorldMapView({ apiKey, center, zoom, layerType = "Base", minZoo
           type: "failure", threshold: 1,
         }), onTileStateChange);
       }}
-      fallback={<p role="alert">지도를 초기화하지 못했습니다. 위치 목록을 이용해 주세요.</p>}>
+      >
       <TileRecovery state={recovery} onTileStateChange={onTileStateChange} />
       {children}
     </UpstreamMapView>

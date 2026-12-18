@@ -35,13 +35,15 @@ groups:
       # 원천 응답 형식 변경(schema drift). 한 번이라도 보이면 원천이 필드를 바꿨다는 뜻이라
       # `for:` 없이 바로 울린다 — 격리된 한 위치·격자, warn 모드로 게시된 응답도 센다.
       # 두 번째 갈래: 형식 변경으로 run이 실패한 상태(ktw_sync_failing의 cause가
-      # *SchemaDriftError)가 이어지는 동안은 counter 창과 무관하게 켜져 있다 — 지역 원천처럼
+      # schema_drift — common failure_cause 닫힌 어휘)가 이어지는 동안은. 옛 서명
+      # *SchemaDriftError도 함께 본다: 규칙 파일·API·Dagster는 따로 배포·reload되고 되돌림도 있어
+      # 옛 API가 옛 서명을 내는 창이 생긴다(옛 서명 갈래는 1.8.1 API가 정착한 뒤 지운다). counter 창과 무관하게 켜져 있다 — 지역 원천처럼
       # 하루 몇 번 도는 수집이 실패를 이어가도 매시 울렸다 풀렸다 하지 않는다.
       - alert: KorTravelWeatherProviderSchemaDrift
         expr: |
           (sum by (provider, dataset) (increase(ktw_provider_schema_drift_total[30m])) > 0)
           or
-          (max by (provider, dataset) (ktw_sync_failing{job="kor-travel-weather-api",cause=~".*SchemaDriftError.*"}) == 1)
+          (max by (provider, dataset) (ktw_sync_failing{job="kor-travel-weather-api",cause=~"schema_drift|.*SchemaDriftError.*"}) == 1)
         # scrape 하나가 빠져도(상태 조회 5초 timeout, API 재시작) 풀렸다 다시 울리지 않게 한다.
         keep_firing_for: 15m
         labels:
@@ -91,7 +93,7 @@ groups:
 
       # 상태 경보: provider/dataset의 가장 최근에 끝난 run이 failed·partial인 동안 켜져 있다
       # (API가 weather_sync_runs에서 매 scrape 계산하는 ktw_sync_failing). 같은 원인이 이어지면
-      # 한 번 울리고 그대로 머문다. 원인 서명(cause)이 바뀌면 다른 series라 새로 울리고, 성공
+      # 한 번 울리고 그대로 머문다. 원인 라벨(cause)이 바뀌면 다른 series라 새로 울리고, 성공
       # run이 끝나면 풀린다. 예전 counter 증가 규칙은 매시 실패마다 울렸다 풀렸다 했다.
       - alert: KorTravelWeatherSyncFailed
         expr: |
@@ -123,7 +125,7 @@ groups:
       # 정지(schedule·daemon·code-server가 멈춤)는 이것만 잡는다. 살아 있던 적이 없거나 7일 넘게
       # 꺼졌다 다시 켠 수집은 켠 뒤(창 안 첫 run 또는 API 시작 중 이른 쪽) 임계가 지나면 울린다.
       # 임계는 API가 같이 내는 ktw_sync_stall_threshold_seconds다 — 정본은
-      # src/kortravelweather/sync_freshness.py 표 하나(정규 tick 최대 간격 × 3, 최소 90분)이고
+      # src/kortravelweather/sync_catalog.py 표 하나(정규 tick 최대 간격 × 3, 최소 90분)이고
       # 여기에는 숫자를 두지 않는다. 끈 provider는 두 gauge가 모두 없어 울리지 않는다.
       # 나이는 살아 있는 run이 시작되면 곧바로 줄어 풀린다(keep_firing_for 15m 뒤).
       - alert: KorTravelWeatherCollectionStalled

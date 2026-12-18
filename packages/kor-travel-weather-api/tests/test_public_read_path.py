@@ -111,6 +111,8 @@ def test_gzip_only_when_accepted_and_large_and_decompresses_to_the_same_body(rep
     ("gzip", True), ("GZIP, br", True), ("br;q=1.0, gzip;q=0.5", True),
     ("gzip;q=0", False), ("gzip; q=0.0", False), ("identity", False), ("", False),
     ("gzip;q=x", False), ("x-gzip", False),
+    # common web.offload: ``*``도 gzip 허용으로 본다(명시한 gzip;q=0이 우선).
+    ("*", True), ("*;q=0", False), ("gzip;q=0, *", False),
 ])
 def test_accepts_gzip(header, expected):
     assert public_response.accepts_gzip(header) is expected

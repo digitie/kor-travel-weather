@@ -7,6 +7,7 @@ import {
   durableRevokeSession,
   revokeSessionValue,
   SESSION_COOKIE,
+  sessionCookieOptions,
   sessionSecret,
   verifySessionValue,
 } from "@/lib/session";
@@ -50,18 +51,13 @@ export async function POST(request: NextRequest) {
     await recordLogout("success", null);
   }
   const response = NextResponse.json({ ok: true }, { headers: { "cache-control": "no-store" } });
-  const forwardedProtocol =
-    request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() ??
-    new URL(request.url).protocol.replace(":", "");
+  // 쿠키 속성은 발급 때와 같아야 지워진다(common `cookieOptions`, maxAge 0).
   response.cookies.set({
     name: SESSION_COOKIE,
     value: "",
     expires: new Date(0),
-    httpOnly: true,
+    ...sessionCookieOptions(request),
     maxAge: 0,
-    path: "/",
-    sameSite: "strict",
-    secure: process.env.NODE_ENV === "production" || forwardedProtocol === "https",
   });
   return response;
 }

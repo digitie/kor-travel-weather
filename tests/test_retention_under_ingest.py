@@ -882,7 +882,8 @@ def test_the_short_forecast_guard_runs_before_the_exclusive_locks(
     def budget_before(tx: list[str], position: int) -> str:
         return [sql for sql in tx[:position] if sql.startswith("SET LOCAL statement_timeout")][-1]
 
-    detach = only(f"DETACH PARTITION {expired}")
+    # common pg_partitions는 DDL에 스키마 한정·인용 이름을 쓴다(``"public"."weather_values_…"``).
+    detach = only(f'DETACH PARTITION "public"."{expired}"')
     locks = where(detach, "LOCK TABLE")
     guards = where(detach, "SELECT EXISTS (SELECT 1 FROM")
     assert [detach[index] for index in locks] == [
@@ -895,7 +896,7 @@ def test_the_short_forecast_guard_runs_before_the_exclusive_locks(
     assert budget_before(detach, guards[1]) == "SET LOCAL statement_timeout = '300ms'"
     assert f"SET LOCAL lock_timeout = '{BRIEF_DDL_LOCK_TIMEOUT_MS}ms'" in detach
 
-    drop = only(f"DROP TABLE {expired}")
+    drop = only(f'DROP TABLE "public"."{expired}"')
     locks = where(drop, "LOCK TABLE")
     guards = where(drop, "SELECT EXISTS (SELECT 1 FROM")
     assert [drop[index] for index in locks] == [

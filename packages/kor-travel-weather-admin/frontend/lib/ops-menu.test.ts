@@ -10,8 +10,11 @@ describe("날씨 운영 메뉴", () => {
     expect(full.map((group) => [group.label, group.items.map((item) => item.label)])).toEqual([
       ["수집 파이프라인", ["운영 개요", "Dagster 카탈로그", "실패 알림", "스케줄·센서", "데이터셋 신선도", "자원·실시간 지표"]],
       ["모니터링", ["API 호출", "로그·요청 타임라인"]],
-      ["앱 확장 칸", ["수집 실행"]],
+      ["수집 도구", ["수집 실행"]],
     ]);
+    // 앱 전용 그룹은 라벨이 아니라 공용 id로 찾는다.
+    expect(full.map((group) => group.id)).toContain("ops-extensions");
+    expect(full.find((group) => group.id === "ops-extensions")?.label).toBe("수집 도구");
     expect(full.flatMap((group) => group.items.map((item) => item.href))).toEqual([
       "/admin/ops", "/admin/ops/dagster", "/admin/ops/failures", "/admin/ops/schedules",
       "/admin/ops/datasets", "/admin/ops/resources", "/admin/ops/calls", "/admin/ops/logs", "/sync-runs",

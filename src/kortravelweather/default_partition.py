@@ -38,7 +38,7 @@ from .partitions import (
     ddl_lock_timeout_ms,
     default_partition_floor,
     detached_default_present,
-    drop_detached_partition,
+    drop_detached_default,
     drop_foreign_keys_into_facts,
     drop_unvalidated_floor,
     ensure_default_partition,
@@ -692,7 +692,7 @@ def drop_old_default(connection: Connection) -> bool:
 
     lock_for_old_default_drop(connection)
     WeatherRepository._preserve_short_forecast_partition(connection, DETACHED_DEFAULT)
-    drop_detached_partition(connection, DETACHED_DEFAULT)
+    drop_detached_default(connection)
     return True
 
 

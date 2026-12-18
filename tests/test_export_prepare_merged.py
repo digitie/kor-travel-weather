@@ -314,13 +314,15 @@ def test_prepare_lock_timeout_does_not_displace_the_live_owner(repository, tmp_p
     import threading
     import time
 
+    from kortravelcommon import pg_guc
     from sqlalchemy import create_engine, text
 
-    from kortravelweather import export_collector, guc
+    from kortravelweather import export_collector
 
     monkeypatch.setattr(export_collector, "EXPORT_LOCK_STEP_SECONDS", 1.0)
     monkeypatch.setattr(export_collector, "EXPORT_LOCK_PAUSE_SECONDS", (0.05, 0.1))
-    monkeypatch.setattr(guc, "_DDL_LOCK_TIMEOUT_MS", 200)
+    # lock 상한 SQL은 common pg_guc가 소유한다(weather guc는 재수출).
+    monkeypatch.setattr(pg_guc, "_DDL_LOCK_TIMEOUT_MS", 200)
     nx, ny = 61, 125
     keys = sorted("rev-" + uuid.uuid4().hex for _ in range(2))
     for key in keys:

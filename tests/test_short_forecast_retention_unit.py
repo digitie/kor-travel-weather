@@ -156,7 +156,7 @@ def test_manual_default_guard_runs_before_any_destructive_ddl(monkeypatch, opera
     monkeypatch.setattr(default, "detached_default_present", lambda *args: True)
     monkeypatch.setattr(default, "drop_foreign_keys_into_facts",
                         lambda *args: pytest.fail("guard 이전 destructive DDL"))
-    monkeypatch.setattr(default, "drop_detached_partition",
+    monkeypatch.setattr(default, "drop_detached_default",
                         lambda *args: pytest.fail("guard 이전 DROP"))
     def hold(connection, name):
         calls.append(name)

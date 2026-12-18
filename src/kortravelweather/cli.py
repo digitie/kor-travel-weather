@@ -64,6 +64,35 @@ def _ops_console_reset() -> int:
     return 0
 
 
+def _rotate_credentials(*, check: bool = False) -> int:
+    """DB provider 키를 첫 암호화 key로 다시 암호화한다(key 교체 3단계, common AC-16).
+
+    ① 새 key를 목록 맨 뒤에 더해 API·Dagster 모두 배포 → ② 맨 앞으로 옮겨 배포 → ③ 이 명령
+    → ③' ``--check``로 모든 행이 첫 key만으로 읽히는지 확인(③ 뒤에 옛 설정 프로세스가 쓴 행을
+    잡는다) → ④ 옛 key 제거. key가 없으면 ``SecretKeyMissing``으로 멈춘다. 지금 key 목록으로 읽을 수
+    없는 행이 있으면 아무것도 바꾸지 않고 그 provider 이름만 알린다. 출력에 키·암호문은 없다.
+    """
+    settings = get_settings()
+    cipher = settings.require_credential_cipher()
+    repository = repository_from_settings(settings)
+    try:
+        if check:
+            primary = settings.primary_credential_cipher()
+            assert primary is not None  # require_credential_cipher가 막았다
+            stale = sorted(repository.unreadable_provider_credentials(primary))
+            print(json.dumps({"provider_credentials": {"needs_rotation": stale}}))
+            return 1 if stale else 0
+        unreadable = sorted(repository.unreadable_provider_credentials(cipher))
+        if unreadable:
+            print(json.dumps({"provider_credentials": {"unreadable": unreadable}}))
+            return 1
+        result = repository.rotate_provider_credentials(cipher)
+    finally:
+        repository.engine.dispose()
+    print(json.dumps({"provider_credentials": result}))
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ktwctl")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -72,11 +101,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         "ops-console-reset",
         help="DB 복원 뒤 운영 콘솔 원장 ledger_id 재발급(구독자가 스냅샷부터 다시 읽는다)",
     )
+    rotate = subparsers.add_parser(
+        "rotate-credentials",
+        help="DB provider 키를 첫 암호화 key로 다시 암호화(key 교체 3단계)",
+    )
+    rotate.add_argument(
+        "--check",
+        action="store_true",
+        help="바꾸지 않고 모든 행이 첫 key만으로 읽히는지 확인(옛 key 제거 전, 아니면 종료 코드 1)",
+    )
     args = parser.parse_args(argv)
     if args.command == "init-db":
         return _init_db()
     if args.command == "ops-console-reset":
         return _ops_console_reset()
+    if args.command == "rotate-credentials":
+        return _rotate_credentials(check=args.check)
     parser.error(f"알 수 없는 명령: {args.command}")
     return 2
 

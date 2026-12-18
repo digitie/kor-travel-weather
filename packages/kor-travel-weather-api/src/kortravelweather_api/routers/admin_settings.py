@@ -1,8 +1,10 @@
 """관리자 "설정" 화면 API: provider 키 상태·쓰기와 로그인 기록.
 
-모양은 ``kortravelcommon.settings``(kor-travel-common 1.7.0 예정) 공용 계약에 맞춘다.
+모양은 ``kortravelcommon.settings`` 공용 계약에 맞춘다.
 
-- ``SecretStatus`` = ``{configured, hint}``
+- ``SecretStatus`` = ``{configured, hint, error?}`` — ``error``는 DB에 저장한 값을 지금 읽을 수
+  없을 때(``SECRET_KEY_MISSING``·``SECRET_DECRYPT_FAILED``)만 싣는다(common
+  ``SecretStatus.unreadable``). 이때도 500이 아니고 env 키로 조용히 넘어가지 않는다.
 - ``AuthEventRecord`` = ``{id, at, type, outcome, username?, reason?, client?}``
 
 모든 경로는 ``require_admin``(admin token, 설정돼 있으면 fail-closed) 뒤에 있고, 역할은
@@ -18,7 +20,10 @@ from datetime import UTC, datetime
 from time import perf_counter
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, Query, Request, status
+from kortravelcommon.secrets import SecretDecryptError, SecretKeyMissing
+from kortravelcommon.settings import SecretStatus as CommonSecretStatus
+from kortravelcommon.settings import SecretStatusError
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
@@ -54,6 +59,8 @@ class SecretStatus(BaseModel):
 
     configured: bool
     hint: str | None = None
+    #: 저장한 값을 읽을 수 없는 이유. 읽을 수 있으면 ``null``(UI는 이때 필드를 읽기 전용으로 둔다).
+    error: SecretStatusError | None = None
 
 
 class ProviderKeySetting(SecretStatus):
@@ -147,7 +154,13 @@ async def _repository(request: Request) -> WeatherRepository:
     return repo
 
 
-def _settings_out(request: Request, rows: list[dict[str, Any]]) -> AdminSettingsOut:
+def _settings_out(
+    request: Request,
+    rows: list[dict[str, Any]],
+    unreadable: dict[str, SecretKeyMissing | SecretDecryptError],
+    *,
+    writable: bool,
+) -> AdminSettingsOut:
     runtime = request.app.state.settings
     database = {row["provider"]: row for row in rows}
     provider_keys: dict[str, ProviderKeySetting] = {}
@@ -164,19 +177,31 @@ def _settings_out(request: Request, rows: list[dict[str, Any]]) -> AdminSettings
             source = "none"
             last4 = None
         configured = source != "none"
+        error: SecretStatusError | None = None
+        failure = unreadable.get(spec.key) if row is not None else None
+        if failure is not None:
+            # 저장할 때 남긴 끝 4자만 힌트로 쓴다(평문·암호문은 넘기지 않는다).
+            common = CommonSecretStatus.unreadable(failure, hint=last4)
+            last4, error = common.hint, common.error
         provider_keys[spec.key] = ProviderKeySetting(
             configured=configured,
             hint=secret_hint(last4, configured=configured),
+            error=error,
             label=spec.label,
             source=source,
             env_var=spec.env_var,
             updated_at=row["updated_at"] if row else None,
             updated_by=row["updated_by"] if row else None,
         )
-    return AdminSettingsOut(
-        provider_keys=provider_keys,
-        writable=runtime.optional_credential_encryption_key() is not None,
-    )
+    return AdminSettingsOut(provider_keys=provider_keys, writable=writable)
+
+
+def _read_settings(request: Request, repo: WeatherRepository) -> AdminSettingsOut:
+    """메타데이터와 행별 복호화 가능 여부를 읽어 상태를 만든다(평문은 이 밖으로 나가지 않는다)."""
+    cipher = request.app.state.settings.credential_cipher()
+    rows = repo.list_provider_credential_metadata()
+    unreadable = repo.unreadable_provider_credentials(cipher)
+    return _settings_out(request, rows, unreadable, writable=cipher is not None)
 
 
 @settings_router.get(
@@ -187,8 +212,8 @@ async def get_admin_settings(
 ) -> dict[str, Any]:
     """provider 키마다 설정 여부·가림 hint·출처(db|env|none)를 돌려준다."""
     started = perf_counter()
-    rows = await run_in_threadpool(repo.list_provider_credential_metadata)
-    return envelope(request, started, _settings_out(request, rows).model_dump(mode="json"))
+    out = await run_in_threadpool(_read_settings, request, repo)
+    return envelope(request, started, out.model_dump(mode="json"))
 
 
 @settings_router.patch(
@@ -207,25 +232,14 @@ async def patch_admin_settings(
         if value is None or value.strip()
     }
     if changes:
-        runtime = request.app.state.settings
-        encryption_key = runtime.optional_credential_encryption_key()
-        if encryption_key is None and any(value is not None for value in changes.values()):
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="provider 키 저장 기능이 설정되지 않았습니다.",
-            )
-        try:
-            await run_in_threadpool(
-                repo.apply_secret_settings, changes, encryption_key, actor=admin_actor(request)
-            )
-        except RuntimeError as exc:
-            # Fernet 검증 세부나 키 재료를 응답에 넣지 않는다.
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="provider 키 저장 기능이 설정되지 않았습니다.",
-            ) from exc
-    rows = await run_in_threadpool(repo.list_provider_credential_metadata)
-    return envelope(request, started, _settings_out(request, rows).model_dump(mode="json"))
+        # 저장이 하나라도 있는데 key가 없으면 repository가 SecretKeyMissing을 올리고 app 예외
+        # 처리기가 503 SECRET_KEY_MISSING으로 바꾼다. 삭제만 있는 변경은 key 없이도 된다.
+        cipher = request.app.state.settings.credential_cipher()
+        await run_in_threadpool(
+            repo.apply_secret_settings, changes, cipher, actor=admin_actor(request)
+        )
+    out = await run_in_threadpool(_read_settings, request, repo)
+    return envelope(request, started, out.model_dump(mode="json"))
 
 
 def _auth_event_out(row: dict[str, Any]) -> dict[str, Any]:

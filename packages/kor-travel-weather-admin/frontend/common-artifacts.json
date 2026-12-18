@@ -1,24 +1,24 @@
 {
   "status": "CANDIDATE_NOT_RELEASED",
-  "candidate": "ops-console-ui-1.5.0-main-ddee2322418d",
+  "candidate": "ops-console-ui-1.6.1-main-ca529b50ebd9",
   "sources": {
-    "common": "ddee2322418d5e71678e5dc9947d2cf1d15fc7d3",
-    "maplibre-vworld-react": "79b70997de8dd4a6bcc9630233f14f273cb27991",
+    "common": "ca529b50ebd9927924f54f7bb13b8f7bb27dd29f",
+    "maplibre-vworld-react": "34b6b8be140d0256253eb7a631480c52b4ac6de2",
     "lightningcss": "748651cbd845971e65c411166ddee101745dab21",
     "serde-content": "18e53fcf6f8ace093a292891b34fa3411192617d",
     "radix-ui-primitives": "1752a539c8d5ae57961a0fa2702d2573d48fefe7",
-    "kor-travel-toast": "ddee2322418d5e71678e5dc9947d2cf1d15fc7d3"
+    "kor-travel-toast": "ca529b50ebd9927924f54f7bb13b8f7bb27dd29f"
   },
   "packages": {
     "@kor-travel/tokens": {
-      "version": "1.5.0",
-      "filename": "kor-travel-tokens-1.5.0.tgz",
-      "integrity": "sha512-X9RYEzcWQ4YcHXzeWwneMkYIzG5luhENd7tQMXm9rAssuV2F4yd+dmWq3Erh1+8O84L552a4tKksOFhDnCgBFA=="
+      "version": "1.6.1",
+      "filename": "kor-travel-tokens-1.6.1.tgz",
+      "integrity": "sha512-fLKL0W3rSW4kTvR9L24q18hhpx2/F5/lRGlVWF1m60og3zDZ3XZcI37OvEyhv7bRyvHqGG5PwImUSqsIEmhBeQ=="
     },
     "@kor-travel/ui": {
-      "version": "1.5.0",
-      "filename": "kor-travel-ui-1.5.0.tgz",
-      "integrity": "sha512-I6CASyA+dkSP9zDKztrHHk7XVTuGrfPj3Vxhu/BzhEpZv63nFomG+fS+0d7lixeL0XazDJZXLevnvWTl3KO6ZQ=="
+      "version": "1.6.1",
+      "filename": "kor-travel-ui-1.6.1.tgz",
+      "integrity": "sha512-Y5TdF8N4Y06DjpNY/fkQl+sDTd6FHrKAGRwBSlGgheWIXo9nDtSj6O1QIIhBiWHOzhM5kbq8GXjILMDzrhRzlA=="
     },
     "lightningcss": {
       "version": "1.33.0+nativecss.fix.4",
@@ -26,19 +26,19 @@
       "integrity": "sha512-zDQ03VJE37OlyBrLsRcsEdIVu0T4BXJKDH5y9//To6GlGN2UrKQGERFVAFblkPQ5ZEbhuOp5wpXxGARZNdbQLA=="
     },
     "vworld-map-core": {
-      "version": "1.0.1",
-      "filename": "vworld-map-core-1.0.1.tgz",
-      "integrity": "sha512-Djm14Arr7U0r7Sabj6P0V57CdzWIGaJmecklmY1hwrq1QUZJjMUFgkZfGRFalUo6AFzHEwwzOEzbJPMifGhINw=="
+      "version": "1.1.0",
+      "filename": "vworld-map-core-1.1.0.tgz",
+      "integrity": "sha512-4tQdN9zGF18vhViBBV2nTzDgKucKd1z9NW8Du9ZmZa+b3WhVHqkG5qwBt+n0rMd3q3ySVgjr9+W8JRGs2zebJg=="
     },
     "vworld-map-rn": {
-      "version": "1.0.2",
-      "filename": "vworld-map-rn-1.0.2.tgz",
-      "integrity": "sha512-ZJ6WmcABs8Jia6VZUOKutSYBPaWp7Ws/9wEMEcHwrVlpUwiBysCYOmvaUDtBj2HaSN3CgUMjzRQW2KlJs4yElQ=="
+      "version": "1.1.0",
+      "filename": "vworld-map-rn-1.1.0.tgz",
+      "integrity": "sha512-iN8xptQvvoeuZkCZCrzrV8iyqOq+xEft6EaX1W4plPLYvxSHNqkUrv5gvcKpdQYUwoHpDaBN41+11OS0A0wVcA=="
     },
     "vworld-map-web": {
-      "version": "1.0.4",
-      "filename": "vworld-map-web-1.0.4.tgz",
-      "integrity": "sha512-yuie33P42nb6pHoR+rI3OTNzXmW/HdIbh6RCEWEooaVTg2lNax8NkakTiadZR/Osw34a6IO0jRxANaE16g6mKA=="
+      "version": "1.1.0",
+      "filename": "vworld-map-web-1.1.0.tgz",
+      "integrity": "sha512-ckEkhjzyjvBIqFnRPhFSGAynkKF2GukXqzWt/d8wwbAzojmiZJqftkanYc+B5VYRv9ydpbOngqDDtvX+Yp5ogA=="
     },
     "@radix-ui/react-focus-scope": {
       "version": "1.3.1+kortravel.fix.2",
@@ -46,9 +46,9 @@
       "integrity": "sha512-v3XweXrUSZ/QfrMVvYmsAkVNDnvcN21QKbSrViXYf0OQf5Ue9xSgqQIukgGjsYMEBQ5qxQW8fnOC9t1Y0ENPXw=="
     },
     "@kor-travel/toast": {
-      "version": "1.5.0",
-      "filename": "kor-travel-toast-1.5.0.tgz",
-      "integrity": "sha512-EpRA2ACrCjT6RhcHBEOXucguF9P2fh4W4Ca+SadPCsaFSAweD/yhgDEjJ1v3EtyWX2LPLGms30G/X/dmznkutw=="
+      "version": "1.6.1",
+      "filename": "kor-travel-toast-1.6.1.tgz",
+      "integrity": "sha512-6CGgMB9L7zPcyVECGWy1fE8jTNIqOAiFHxf+FtMrJoQeslLi0FqN8crmPUu4by6kLSHdP7xVA40oPcbiuEN4qQ=="
     }
   }
 }

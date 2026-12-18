@@ -4,8 +4,10 @@
 The upgrade freezes Common ``store_patch_sql`` at py-v1.7.0 (ddee2322418d): operator resolution
 columns (``resolution_actor``, ``resolution_reason``), the widened ``resolved_by`` check, the
 operator-resolution constraint, the target history index and the matching audit guard.
-Downgrade restores the 0061 guard first, then removes the added objects. The narrowed
-``resolved_by`` check is added ``NOT VALID`` so rows already resolved by an operator do not block it.
+Downgrade freezes Common ``store_patch_downgrade_sql`` (py 1.8.0): it locks ``ops_action``, refuses
+(SQLSTATE 55000) while any operator-resolved row exists — their actor/reason have nowhere to go in the
+older schema and relabelling them ``requery`` would forge the audit record — then restores the 0061
+guard and removes the added objects.
 The application database owner runs this migration (no separate runtime role).
 """
 
@@ -104,6 +106,16 @@ $fn$""",
 )
 
 DOWNGRADE_SQL: tuple[str, ...] = (
+    """LOCK TABLE ops_console.ops_action IN ACCESS EXCLUSIVE MODE""",
+    """DO $guard$
+BEGIN
+  IF EXISTS (SELECT 1 FROM ops_console.ops_action WHERE resolved_by = 'operator') THEN
+    RAISE EXCEPTION 'ops_action: 운영자 확정 행이 있어 1.7.0 패치를 되돌릴 수 없다(감사 기록 손실)'
+      USING ERRCODE = 'object_not_in_prerequisite_state',
+            HINT = '운영자 확정 행(resolved_by = operator)을 보존·정리한 뒤 다시 실행한다';
+  END IF;
+END
+$guard$""",
     """CREATE OR REPLACE FUNCTION ops_console.ops_action_guard() RETURNS trigger LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp AS $fn$
 BEGIN
@@ -161,8 +173,8 @@ END
 $fn$""",
     """DROP INDEX IF EXISTS ops_console.ops_action_target_idx""",
     """ALTER TABLE ops_console.ops_action DROP CONSTRAINT IF EXISTS ops_action_operator_resolution""",
+    """ALTER TABLE ops_console.ops_action DROP CONSTRAINT IF EXISTS ops_action_resolved_by_check""",
+    """ALTER TABLE ops_console.ops_action ADD CONSTRAINT ops_action_resolved_by_check CHECK (resolved_by IN ('requery'))""",
     """ALTER TABLE ops_console.ops_action DROP COLUMN IF EXISTS resolution_reason""",
     """ALTER TABLE ops_console.ops_action DROP COLUMN IF EXISTS resolution_actor""",
-    """ALTER TABLE ops_console.ops_action DROP CONSTRAINT IF EXISTS ops_action_resolved_by_check""",
-    """ALTER TABLE ops_console.ops_action ADD CONSTRAINT ops_action_resolved_by_check CHECK (resolved_by IN ('requery')) NOT VALID""",
 )

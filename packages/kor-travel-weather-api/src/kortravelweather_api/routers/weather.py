@@ -637,7 +637,7 @@ async def list_locations(
     if weather_only:
         filters["weather_only"] = True
 
-    def build() -> Rendered | NotModified:
+    def build() -> Rendered:
         with read_scope(repo):
             rows = repo.list_locations(
                 enabled_only=True,
@@ -653,8 +653,8 @@ async def list_locations(
         # 관리 지도는 화면 진입·필터 변경마다 같은 카탈로그를 다시 받는다. 내용 ETag로 바뀌지 않은
         # 페이지는 본문 없이 304로 돌려준다(호출 검토 B12).
         etag = data_etag(list[LocationOut], data, limit, offset, total)
-        if matches_etag(if_none_match or "", etag):
-            return NotModified(etag)
+        if matches_etag(if_none_match, etag):
+            raise NotModified(etag)
         meta = public.meta(limit=limit, offset=offset, total=total, returned=len(rows))
         return render(public, LocationListResponse, data, meta, etag=etag)
 
@@ -1421,20 +1421,15 @@ async def put_provider_credential(
     spec = _credential_provider_spec(provider)
     started = perf_counter()
     runtime_settings = request.app.state.settings
-    try:
-        encryption_key = runtime_settings.require_credential_encryption_key()
-        metadata = await run_in_threadpool(
-            partial(
-                repo.set_provider_credential, spec.key, body.api_key, encryption_key,
-                actor=admin_actor(request),
-            )
+    # key가 없으면 SecretKeyMissing → 503 SECRET_KEY_MISSING(app 예외 처리기). 키 재료나
+    # Fernet 검증 세부는 응답에 넣지 않는다.
+    cipher = runtime_settings.require_credential_cipher()
+    metadata = await run_in_threadpool(
+        partial(
+            repo.set_provider_credential, spec.key, body.api_key, cipher,
+            actor=admin_actor(request),
         )
-    except RuntimeError as exc:
-        # Do not return Fernet validation details or any key material.
-        raise HTTPException(
-            status_code=503,
-            detail="provider credential 저장 기능이 설정되지 않았습니다.",
-        ) from exc
+    )
     result = _credential_out(spec.key, database=metadata, environment_key=None)
     return envelope(request, started, result.model_dump(mode="json"))
 

@@ -1,4 +1,4 @@
-"""수집 정지 경보의 표(``kortravelweather.sync_freshness``)가 실제 정규 schedule과 같은지 본다.
+"""수집 정지 경보의 표(``kortravelweather.sync_catalog``)가 실제 정규 schedule과 같은지 본다.
 
 API는 Dagster를 import하지 않으므로 "어느 provider/dataset이 얼마 간격으로 도는가"를 core 표에
 따로 둔다. schedule을 더하거나 cron을 바꾸고 표를 그대로 두면 경보가 틀린 임계로 울리거나
@@ -23,7 +23,7 @@ from kortravelweather_dagster.definitions import (
 
 from kortravelweather.alert_events import ALERT_DATASET, ALERT_PROVIDER
 from kortravelweather.providers.airkorea import AIRKOREA_PROVIDER
-from kortravelweather.sync_freshness import SCHEDULED_DATASETS
+from kortravelweather.sync_catalog import SCHEDULED_DATASETS
 
 KMA = "python-kma-api"
 

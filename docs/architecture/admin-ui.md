@@ -107,6 +107,8 @@ Provider API key override는 시스템 › 설정(`/settings`)에서 관리한�
   비워 둔 칸은 유지한다. 관리자(`admin`)가 아니거나 `writable=false`(API와 Dagster가 공유하는
   `KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY`가 없음)면 상태만 읽기 전용으로 보인다.
   API hint(`***1234`)는 공용 배지의 끝 4자로 바꾸고 끝자리를 숨기는 짧은 키(`***`)는 상태만 보인다.
+  저장한 값을 읽을 수 없으면(API `error`) 공용 `SecretStatus.error`로 넘겨 "읽을 수 없음" 배지와 이유를
+  보이고 그 칸은 읽기 전용·저장 제외다(키 출처 표의 삭제는 된다).
 - 키 출처 표: 키마다 상태, 출처(관리 화면에서 저장·환경 변수·미설정), 환경 변수 이름, 저장 시각·저장자를
   보인다. 관리 화면에서 저장한 키만 확인 후 삭제(`PATCH`의 `null`)해 환경 변수로 되돌린다.
   행 anchor `#provider-key-<키>`는 데이터셋 화면의 키 링크가 쓴다. 예전 화면의 fingerprint 앞자리와

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from "vitest";
 
-import { identityHasRole, identityRoles, topAdminRole, validIdentity } from "./admin-identity";
+import { hasAdminRole, parseAdminIdentity } from "@kor-travel/ui/admin-identity";
+
+import { identityActor, identityRoles, topAdminRole } from "./admin-identity";
 import {
   providerKeyAnchor,
   providerKeyEntries,
@@ -37,6 +39,13 @@ describe("설정 API → 공용 설정 구역 어댑터", () => {
     expect(toSecretStatus({ configured: false, hint: "***9999" })).toEqual({ configured: false, hint: null });
   });
 
+  it("읽을 수 없는 저장 값은 공용 SecretStatus.error로 넘긴다", () => {
+    expect(toSecretStatus({ configured: true, hint: "***1234", error: "SECRET_DECRYPT_FAILED" }))
+      .toEqual({ configured: true, hint: "1234", error: "SECRET_DECRYPT_FAILED" });
+    expect(toSecretStatus({ configured: true, hint: "***1234", error: null })).toEqual({ configured: true, hint: "1234" });
+    expect(toSecretStatus({ configured: true, hint: "***1234", error: null })).not.toHaveProperty("error");
+  });
+
   it("서버 순서를 유지해 입력 칸을 만들고 출처와 환경 변수를 설명에 남긴다", () => {
     const fields = secretFieldSpecs(providerKeyEntries(settings));
     expect(fields.map((field) => field.key)).toEqual(["kma", "vworld", "kakao"]);
@@ -66,19 +75,30 @@ describe("rail 계정 표시 역할", () => {
   it("펼친 역할 중 가장 높은 기준 역할 하나만 표시한다", () => {
     expect(topAdminRole(["viewer", "operator"])).toBe("operator");
     expect(topAdminRole([])).toBeNull();
-    expect(identityRoles({ actor: "ops", roles: ["viewer", "operator", "admin"] })).toEqual([{ key: "admin", label: "관리자" }]);
-    expect(identityRoles(undefined)).toEqual([]);
+    expect(identityRoles(parseAdminIdentity({ actor: "ops", roles: ["viewer", "operator", "admin"] })))
+      .toEqual([{ key: "admin", label: "관리자" }]);
+    expect(identityRoles({ roles: [], status: "pending", issues: [], dropped: 0 })).toEqual([]);
   });
 
-  it("모양이 틀린 /me 응답은 계정 없음으로 보고 모르는 역할은 버린다", () => {
-    expect(validIdentity([])).toBeNull();
-    expect(validIdentity({ actor: "ops" })).toBeNull();
-    expect(validIdentity({ actor: "ops", roles: ["viewer", "root"] })).toEqual({ actor: "ops", roles: ["viewer"] });
+  it("모양이 틀린 /me 응답은 최소 권한이고 모르는 역할은 버린다(AC-17)", () => {
+    const missing = parseAdminIdentity({ actor: "ops" });
+    expect(missing.status).toBe("malformed");
+    expect(identityRoles(missing)).toEqual([]);
+    expect(hasAdminRole(missing, "viewer")).toBe(false);
+    expect(parseAdminIdentity([]).status).toBe("malformed");
+    const partial = parseAdminIdentity({ actor: "ops", roles: ["viewer", "root"] });
+    expect(partial.status).toBe("partial");
+    expect(partial.roles).toEqual(["viewer"]);
+    expect(identityActor({ actor: "ops" })).toBe("ops");
+    expect(identityActor({ actor: 3 })).toBeNull();
+    expect(identityActor(null)).toBeNull();
   });
 
-  it("역할 판정 전에는 권한이 없다", () => {
-    expect(identityHasRole(undefined, "viewer")).toBe(false);
-    expect(identityHasRole({ actor: "ops", roles: ["viewer"] }, "admin")).toBe(false);
-    expect(identityHasRole({ actor: "ops", roles: ["viewer", "operator", "admin"] }, "admin")).toBe(true);
+  it("역할 판정 전이나 응답 본문을 그대로 넘기면 권한이 없다", () => {
+    expect(hasAdminRole(undefined, "viewer")).toBe(false);
+    expect(hasAdminRole(parseAdminIdentity({ actor: "ops", roles: ["viewer"] }), "admin")).toBe(false);
+    expect(hasAdminRole(parseAdminIdentity({ actor: "ops", roles: ["admin"] }), "operator")).toBe(true);
+    // 파서가 만들지 않은 객체(응답 본문)는 권한 없음이다.
+    expect(hasAdminRole({ roles: ["viewer", "operator", "admin"] }, "admin")).toBe(false);
   });
 });

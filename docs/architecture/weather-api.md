@@ -89,13 +89,16 @@ ops `capabilities.actions`는 역할로 좁힌 동작만 보여 준다. 주소 �
 로그인 기록의 정수 `id`는 기존 응답을 유지하고, 관리 웹 어댑터가 공용 UI 모양으로 바꾼다.
 모든 경로가 `x-admin-token` 뒤에 있고 token이 설정돼 있으면 없거나 틀린 요청은 401이다.
 
-- `GET /v1/admin/settings` → `{provider_keys: {키: {configured, hint, label, source, env_var,
-  updated_at, updated_by}}, writable}`. `configured`·`hint`가 공용 `SecretStatus`다. `hint`는
+- `GET /v1/admin/settings` → `{provider_keys: {키: {configured, hint, error, label, source, env_var,
+  updated_at, updated_by}}, writable}`. `configured`·`hint`·`error`가 공용 `SecretStatus`다. `error`는
+  DB에 저장한 값을 지금 읽을 수 없을 때만 `SECRET_KEY_MISSING`(key 없음)·`SECRET_DECRYPT_FAILED`(지금 key
+  목록으로 복호화 불가)이고 평소에는 `null`이다(500 아님, env 값으로 대체하지 않음). `hint`는
   `***1234`처럼 끝 4자만 보이고(8자 미만 키는 `***`), 값이 없으면 `null`이다. `source`는 `db|env|none`.
   `writable=false`면 `KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY`가 없어 DB 저장이 불가능하다.
+  key 없이 저장하면 503 problem `code=SECRET_KEY_MISSING`(예전 `PUT /v1/admin/provider-credentials/*`도 같다).
 - `PATCH /v1/admin/settings` 본문 `{provider_keys: {키: 값}}`. 문자열은 저장·교체(8~4096자),
   빈 문자열은 유지, `null`은 DB 값 삭제(환경변수로 복귀). 허용 목록 밖의 키는 422이고 오류에 값을
-  담지 않는다. 저장은 기존 암호화 표(`weather_provider_credentials`, Fernet)에 하며, 한 요청의
+  담지 않는다. 저장은 기존 암호화 표(`weather_provider_credentials`, common `SecretCipher`·Fernet)에 하며, 한 요청의
   변경 전체가 한 transaction과 감사 기록 한 줄(`weather_admin_audit_events`, 값은 `"***"`)이다.
   actor는 관리 웹 proxy가 붙이는 `x-weather-admin-actor`(세션 사용자)이고 없으면 `admin-token`이다.
 - `GET /v1/admin/auth-events?limit=&offset=` 로그인·로그아웃 기록 최신순. 행은 공용

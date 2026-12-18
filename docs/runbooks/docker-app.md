@@ -3,7 +3,7 @@
 1. Compose 환경 파일에 PostgreSQL/UI secret,
    `KOR_TRAVEL_WEATHER_ADMIN_TOKEN`, 별도의 16자 이상
    `KOR_TRAVEL_WEATHER_METRICS_TOKEN`,
-   `KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY`(Fernet URL-safe key)를 주입한다.
+   `KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY`(Fernet key, 교체 중에는 쉼표 목록 — `deploy/README.md`)를 주입한다.
    VWorld 지도 타일을 사용하려면 공개 타일 식별자
    `NEXT_PUBLIC_VWORLD_API_KEY`도 주입한다(Next.js 빌드 시 고정되며, 빈 값이면
    중립 배경 fallback).

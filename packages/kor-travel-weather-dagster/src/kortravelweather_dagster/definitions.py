@@ -20,17 +20,20 @@ from dagster import (
 )
 from kma.exceptions import KmaError
 from kortravelcommon.dagster import RecoveryPolicy
+from kortravelcommon.dagster_catch_up import CatchUpCron, catch_up_schedule, scheduled_tick
 from kortravelcommon.dagster_jobs import JobFactory, asset_job_resolver
 from kortravelcommon.dagster_runtime import SINGLE_PROCESS_EXECUTOR
 from kortravelcommon.deadline import DeadlineExceeded
 from kortravelcommon.process_role import is_code_server_process
 from kortravelcommon.scheduling import staggered_cron
+from kortravelcommon.secrets import SecretCipher
 
 from kortravelweather.metrics import start_metrics_server
 from kortravelweather.models import kst_now
 from kortravelweather.ops_telemetry import purge_operational_telemetry
 from kortravelweather.providers import (
     PROVIDER_CATALOG,
+    CredentialError,
     ProviderError,
     ProviderLocation,
     create_configured_provider,
@@ -43,8 +46,8 @@ from kortravelweather.providers.krforest import KRFOREST_MOUNTAIN_DATASET, KRFOR
 from kortravelweather.providers.krforest_dust import KRFOREST_DUST_DATASET
 from kortravelweather.providers.sampling import spatially_even_subset
 from kortravelweather.repository import SyncRunAlreadyActive, WeatherRepository
-from kortravelweather.settings import WeatherSettings
-from kortravelweather.sync_freshness import SKIP_CREDENTIAL_MISSING, SKIP_MID_TARGETS_MISSING
+from kortravelweather.settings import CREDENTIAL_KEY_ENV, WeatherSettings
+from kortravelweather.sync_catalog import SKIP_CREDENTIAL_MISSING, SKIP_MID_TARGETS_MISSING
 
 from .address_refresh import address_refresh_job, address_refresh_sensor
 from .airkorea_weather import run_airkorea_weather_sync
@@ -106,7 +109,6 @@ from .retention import (
     run_export_attempt_prune,
     run_weather_retention_purge,
 )
-from .schedule_catch_up import CatchUpCron, catch_up_schedule, scheduled_tick
 from .sync_recovery import terminal_worker, weather_sync_recovery_sensor
 from .transient_retry import retries_transient_network
 
@@ -140,6 +142,21 @@ def _start_metrics_server_from_env() -> None:
 
 
 _start_metrics_server_from_env()
+
+
+def _check_credential_key_from_env() -> None:
+    """provider 키 암호화 key 형식을 code location 적재 때 확인한다(API 시작 검사와 같은 규칙).
+
+    틀린 key는 DB 키가 없어도 provider 생성(``credential_cipher()``)에서 터진다. 적재 때 보지 않으면
+    배포는 멀쩡해 보이고 첫 run이 resource 설정에서 실패한다. 오류에는 변수 이름과 항목 순번만 있다.
+    값은 compose가 env로 넘긴다(``.env`` 파일만 쓰는 개발 실행은 run 시점 검사가 같은 일을 한다).
+    """
+    SecretCipher.from_value(
+        os.environ.get(CREDENTIAL_KEY_ENV), required=False, env_name=CREDENTIAL_KEY_ENV
+    )
+
+
+_check_credential_key_from_env()
 
 
 def _is_kma_target_location(location: object) -> bool:
@@ -1167,7 +1184,11 @@ def _make_external_provider_asset(collection: ExternalCollection):
         except Exception as exc:
             # A paid provider without a key is switched off, not broken, and a
             # schedule that goes red for it trains people to ignore red.
-            if spec.auth_required and "credential" in str(exc).lower():
+            # 형식으로만 본다: 암호화 key가 없거나 틀리거나(SecretKeyMissing·SecretKeyInvalid)
+            # 저장 키를 못 읽는(SecretDecryptError) 것은 "키 없음"이 아니라 고장이다(AC-16) — run을
+            # 실패시켜 SyncFailed가 말하게 한다. 메시지 문구로 판정하면 변수 이름의 "CREDENTIAL"에
+            # 걸려 건너뜀으로 숨는다.
+            if spec.auth_required and isinstance(exc, CredentialError):
                 missing = {
                     "provider": provider_key,
                     "skipped": True,
@@ -2132,7 +2153,8 @@ daily_weather_retention_schedule = _weather_schedule(
 )
 
 
-# 놓친 정규 tick 보충(``schedule_catch_up``). 배포 중 Weather schedule pause처럼 정규 tick이
+# 놓친 정규 tick 보충(common ``kortravelcommon.dagster_catch_up``, 원천은 옛 ``schedule_catch_up``).
+# 배포 중 Weather schedule pause처럼 정규 tick이
 # 아예 평가되지 않았을 때만 보충 schedule이 run을 만든다. 정규 schedule의 cron은 그대로 둔다 —
 # Manager plane watchdog이 "k주기 동안 성공 없음"의 창을 cron 최대 간격으로 잡으므로, 단기예보
 # cron에 보충 시각을 섞으면 그 창이 9.5시간에서 3.5시간으로 줄어 실패 한 번에 경보가 난다.

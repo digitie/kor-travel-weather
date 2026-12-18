@@ -6,7 +6,7 @@ import os
 from types import SimpleNamespace
 
 import pytest
-from cryptography.fernet import Fernet
+from kortravelcommon.secrets import SecretCipher
 from sqlalchemy import text
 
 from kortravelweather import address_refresh
@@ -44,7 +44,7 @@ def _settings(**values: object) -> WeatherSettings:
         _env_file=None,
         environment="development",
         database_url=TEST_DATABASE_URL,
-        credential_encryption_key=Fernet.generate_key().decode("ascii"),
+        credential_encryption_key=SecretCipher.generate_key(),
         **values,
     )
 
@@ -74,7 +74,7 @@ def test_database_override_wins_and_clear_returns_to_env(
     repository: WeatherRepository,
 ) -> None:
     settings = _settings(weatherapi_api_key="env-weatherapi-0001")
-    key = settings.optional_credential_encryption_key()
+    key = settings.credential_cipher()
     repository.apply_secret_settings(
         {"weatherapi": "db-weatherapi-0002", "kakao": "db-kakao-key-0003"}, key
     )
@@ -97,7 +97,7 @@ def test_database_override_wins_and_clear_returns_to_env(
 
 def test_provider_factory_reads_override_at_run_time(repository: WeatherRepository) -> None:
     settings = _settings(weatherapi_api_key="env-weatherapi-0001", enabled_providers=["weatherapi"])
-    key = settings.optional_credential_encryption_key()
+    key = settings.credential_cipher()
     first = create_configured_provider("weatherapi", settings=settings, repository=repository)
     assert first.api_key == "env-weatherapi-0001"
     # 같은 settings 객체(재시작 없음)로 다음 실행이 새 DB 값을 쓴다.
@@ -115,7 +115,7 @@ def test_address_refresh_uses_database_keys(
     assert address_refresh.run_address_refresh(holder, settings) == {"status": "not_configured"}
 
     repository.apply_secret_settings(
-        {"vworld": "db-vworld-key-0004"}, settings.optional_credential_encryption_key()
+        {"vworld": "db-vworld-key-0004"}, settings.credential_cipher()
     )
     assert address_refresh.configured(settings, repository.engine) is True
     seen: dict[str, object] = {}

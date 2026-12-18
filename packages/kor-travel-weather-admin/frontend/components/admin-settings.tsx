@@ -12,7 +12,7 @@ import { useConfirm } from "@/components/confirm-dialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { DataTable } from "@/components/ui/data-table";
-import { identityHasRole, useAdminIdentity } from "@/lib/admin-identity";
+import { useWeatherAdminRoles } from "@/lib/admin-identity";
 import {
   providerKeyAnchor,
   providerKeyEntries,
@@ -24,7 +24,8 @@ import {
   type ProviderKeyEntry,
 } from "@/lib/admin-settings";
 import { getAdminSettings, getAuthEvents, updateAdminSettings, type AdminSettings } from "@/lib/api";
-import { formatDateTime } from "@/lib/format";
+import { formatDateTime } from "@kor-travel/ui/admin-format";
+import { hasAdminRole } from "@kor-travel/ui/admin-identity";
 
 const settingsKey = ["weather-admin", "settings"] as const;
 const authEventsKey = ["weather-admin", "auth-events"] as const;
@@ -32,8 +33,9 @@ const authEventsKey = ["weather-admin", "auth-events"] as const;
 /** 관리자 "설정": provider 키 상태·쓰기와 로그인 기록. 공용 설정 구역(`@kor-travel/ui/settings`)을 쓴다. */
 export function AdminSettingsView() {
   const client = useQueryClient();
-  const identity = useAdminIdentity();
-  const isAdmin = identityHasRole(identity.data, "admin");
+  const { roles } = useWeatherAdminRoles();
+  // 해석 결과를 그대로 넘긴다(응답 본문·복사본은 권한 없음). 대기 중·형식 오류면 읽기 전용이다.
+  const isAdmin = hasAdminRole(roles, "admin");
   const settings = useQuery({
     queryKey: settingsKey,
     queryFn: async () => (await getAdminSettings()).data,

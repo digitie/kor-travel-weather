@@ -155,3 +155,52 @@ def test_a_keyless_provider_skip_is_recorded_for_the_stall_alert(monkeypatch) ->
         result = definitions._make_external_provider_asset(collection)(context)
     assert result["skipped"] is True
     assert skips == [("weatherapi", ("weatherapi_current",), "credential_missing")]
+
+
+@pytest.mark.parametrize("error", ["missing", "invalid", "decrypt"])
+def test_an_encryption_key_failure_fails_the_run_instead_of_skipping(monkeypatch, error) -> None:
+    """암호화 key가 없거나 틀리거나 저장 키를 못 읽는 것은 "키 없음" 건너뜀이 아니다(AC-16).
+
+    예외 문구에 변수 이름(``…CREDENTIAL_ENCRYPTION_KEY``)이 들어 있어 문구로 판정하면 건너뜀으로
+    숨었다 — run이 실패해야 SyncFailed가 말한다.
+    """
+    from kortravelcommon.secrets import SecretDecryptError, SecretKeyInvalid, SecretKeyMissing
+
+    from kortravelweather.settings import CREDENTIAL_KEY_ENV
+
+    exc = {
+        "missing": SecretKeyMissing(CREDENTIAL_KEY_ENV),
+        "invalid": SecretKeyInvalid(CREDENTIAL_KEY_ENV, 1),
+        "decrypt": SecretDecryptError(),
+    }[error]
+    assert error == "decrypt" or "credential" in str(exc).lower()
+
+    def broken(*_a, **_kw):
+        raise exc
+
+    skips: list[tuple] = []
+    repository = SimpleNamespace(record_sync_skip=lambda *args: skips.append(args))
+    monkeypatch.setattr(definitions, "skipped_when_disabled", lambda *a: None)
+    monkeypatch.setattr(definitions, "_external_targets", lambda *a: [])
+    monkeypatch.setattr(definitions, "create_configured_provider", broken)
+    resource = SimpleNamespace(create_repository=lambda: repository)
+    collection = definitions.ExternalCollection("weatherapi", "current")
+    with (
+        build_asset_context(resources={"weather_repository": resource}) as context,
+        pytest.raises(type(exc)),
+    ):
+        definitions._make_external_provider_asset(collection)(context)
+    assert skips == []
+
+
+def test_the_code_location_checks_the_encryption_key_format_at_load(monkeypatch) -> None:
+    from kortravelcommon.secrets import SecretKeyInvalid
+
+    from kortravelweather.settings import CREDENTIAL_KEY_ENV
+
+    monkeypatch.delenv(CREDENTIAL_KEY_ENV, raising=False)
+    definitions._check_credential_key_from_env()
+    monkeypatch.setenv(CREDENTIAL_KEY_ENV, "not-a-fernet-key")
+    with pytest.raises(SecretKeyInvalid) as caught:
+        definitions._check_credential_key_from_env()
+    assert "not-a-fernet-key" not in str(caught.value)

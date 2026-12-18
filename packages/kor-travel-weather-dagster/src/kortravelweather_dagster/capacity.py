@@ -16,12 +16,15 @@ location 상한보다 하나 작게 묶어(odroid: location 4·batch 3), weather
   함께 쓰는 자리다.
 - ``address_refresh_job``은 common이 정의해 tag를 달 수 없다 — 6개월 주기·대상 있을 때만이라
   예약 슬롯을 드물게 쓴다.
+- tag 계산은 common ``kortravelcommon.dagster_capacity.CapacityClasses``가 한다(2026-12 이관,
+  원천은 이 모듈). 예약 job 목록과 tag 이름은 앱이 소유한다.
 """
 
 from __future__ import annotations
 
+from kortravelcommon.dagster_capacity import BATCH, CapacityClasses
+
 CAPACITY_TAG = "kortravelweather/capacity"
-BATCH = "batch"
 #: batch 상한을 받지 않는 job. 늘리면 예약 슬롯을 나눠 쓰게 된다 — 짧고 지연에 민감한 것만.
 #: ``kma_weather_alerts_job``(매시 :05 기상특보 전체, 평균 약 6분)도 특보라 넣는다 — batch로 두면
 #: 큐 대기 p50이 502초였다(2026-12-03 odroid). 매시 약 6분 예약 슬롯을 쓰는 대가는 받아들인다.
@@ -32,5 +35,10 @@ RESERVED_JOBS = frozenset({
 })
 
 
+CAPACITY = CapacityClasses(CAPACITY_TAG, RESERVED_JOBS)
+
+__all__ = ["BATCH", "CAPACITY", "CAPACITY_TAG", "RESERVED_JOBS", "capacity_tags"]
+
+
 def capacity_tags(job_name: str) -> dict[str, str]:
-    return {} if job_name in RESERVED_JOBS else {CAPACITY_TAG: BATCH}
+    return CAPACITY.tags(job_name)

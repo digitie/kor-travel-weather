@@ -154,13 +154,14 @@ def test_only_top_level_observation_ids_get_the_pii_exception():
     redaction = WeatherRedaction()
     row = redaction.observation({
         "request_id": rid, "log_id": row_id, "message": rid,
-        "detail": [{"request_id": rid, "log_id": row_id, "note": "[SQL: private]",
+        "detail": [{"request_id": rid, "log_id": row_id, "plain": row_id, "note": "[SQL: private]",
                     "url": "https://user:private@fixture.test/a?x=private#private"}],
     })
     assert row["request_id"] == rid and row["log_id"] == row_id
-    assert "[REDACTED:pii]" in row["message"]
-    assert "[REDACTED:pii]" in row["detail"][0]["request_id"]
-    assert "[REDACTED:pii]" in row["detail"][0]["log_id"]
+    # 예외는 최상위 관측 id뿐: 중첩된 같은 꼴의 id는 일반 필드와 같은 가림을 받는다(가림 결과 자체는
+    # common 규칙이 정한다 — 1.8.0부터 UUID 안 숫자열은 전화번호로 보지 않는다).
+    assert row["detail"][0]["request_id"] == row["message"]
+    assert row["detail"][0]["log_id"] == row["detail"][0]["plain"]
     assert "private" not in str(row)
     assert row["detail"][0]["url"] == "https://fixture.test/a"
 

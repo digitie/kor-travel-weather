@@ -12,11 +12,16 @@ export const SOURCE_LABELS: Record<ProviderKeySetting["source"], string> = {
 
 /**
  * API hint(`***` + 저장한 끝 4자, 짧은 키는 `***`)를 공용 `SecretStatus` hint(끝 4자)로 바꾼다.
- * 끝자리를 보이지 않는 짧은 키는 hint 없이 설정 여부만 보인다.
+ * 끝자리를 보이지 않는 짧은 키는 hint 없이 설정 여부만 보인다. 저장한 값을 읽을 수 없으면
+ * `error`를 넘긴다 — 공용 폼이 그 칸을 읽기 전용으로 두고 이유를 보이며 저장에서 뺀다.
  */
-export function toSecretStatus(setting: Pick<ProviderKeySetting, "configured" | "hint">): SecretStatus {
+export function toSecretStatus(
+  setting: Pick<ProviderKeySetting, "configured" | "hint" | "error">,
+): SecretStatus {
   const hint = setting.configured ? setting.hint?.replace(/^\*+/, "").trim() : "";
-  return { configured: setting.configured, hint: hint || null };
+  const status: SecretStatus = { configured: setting.configured, hint: hint || null };
+  if (setting.configured && setting.error) status.error = setting.error;
+  return status;
 }
 
 export type ProviderKeyEntry = ProviderKeySetting & { key: string };

@@ -15,6 +15,20 @@ Three callers share this module rather than each spelling the DDL out --
 ``create_schema`` for development and tests, the revision that converts the
 table, and the nightly maintenance job.  A partition that exists in one of those
 and not the others is an insert that fails at midnight.
+
+범용 일별 파티션 동작(이름·KST 경계·생성·경계 읽기·만료·DETACH/DROP·DEFAULT floor·감시 수치)의
+정본은 common ``kortravelcommon.pg_partitions``(extra ``pg``)다(2026-12 이관, 원천은 이 모듈).
+여기서는 :data:`SPEC`으로 그 함수를 감싸고, lock 순서·autovacuum 양보·FK 떼기·보류 표식 같은
+weather 고유 절차만 소유한다. 이관으로 바뀐 점:
+
+- ``expired_partitions``·``drop_partitions_before``는 이름이 ``weather_values_YYYYMMDD``인 날짜
+  파티션만 보고, "첫 날 + 1일 ≤ cutoff" 대신 **상한 경계 ≤ cutoff의 KST 자정**으로 판정한다.
+  KST 하루 파티션은 결과가 같다. 옛 UTC 경계 파티션(상한이 KST 09시)은 하루 늦게 만료된다 —
+  범위 전체가 cutoff 전이어야 한다는 원래 규칙에 맞는 쪽이다.
+- ``ensure_partitions``는 이미 있는 이름을 다시 CREATE하지 않고, 같은 이름의 떨어진 표가 있으면
+  조용히 넘어가지 않고 ``ValueError``다. 상한까지 기존 파티션이 덮는 날은 목록에서 빠진다.
+- ``drop_detached_partition``은 부모에 붙지 않은 보통 날짜 표만 지운다(붙은 파티션이면
+  ``ValueError``). 떨어진 옛 DEFAULT는 :func:`drop_detached_default`가 지운다.
 """
 
 from __future__ import annotations
@@ -24,6 +38,7 @@ from collections.abc import Iterable
 from datetime import date, datetime, timedelta
 from typing import NamedTuple
 
+from kortravelcommon import pg_partitions as pgp
 from kortravelcommon.pg_errors import original_sqlstate
 from sqlalchemy import Connection, text
 from sqlalchemy.exc import OperationalError
@@ -41,8 +56,13 @@ VALUES_TABLE = "weather_values"
 DEFAULT_PARTITION = f"{VALUES_TABLE}_default"
 
 
+#: common ``pg_partitions``에 넘기는 fact 표 설정. floor 제약 이름
+#: (``weather_values_default_known_at_floor``)과 파티션 이름은 이관 전과 같다.
+SPEC = pgp.DailyPartitions(parent=VALUES_TABLE, column="known_at", tz=KST)
+
+
 def partition_name(day: date) -> str:
-    return f"{VALUES_TABLE}_{day:%Y%m%d}"
+    return SPEC.partition_name(day)
 
 
 def _kst_midnight(day: date) -> datetime:
@@ -51,71 +71,14 @@ def _kst_midnight(day: date) -> datetime:
     A bare ``'2026-09-11'`` literal is cast to ``timestamptz`` using the
     session's timezone -- UTC on this deployment -- so the boundary actually
     sat at UTC midnight, nine hours before the KST day it was named for
-    started.  Any row collected between midnight and 09:00 KST (still the
-    previous day in UTC) landed in the wrong partition, invisible until
-    retention dropped -- or failed to drop -- the day it should have been in.
-    Spelling out the offset anchors the boundary to KST regardless of what
-    timezone the connection happens to default to.
+    started.  Spelling out the offset anchors the boundary to KST regardless of
+    what timezone the connection happens to default to (common ``day_start``).
     """
-    return datetime(day.year, day.month, day.day, tzinfo=KST)
-
-
-def _existing_partition_bounds(connection: Connection) -> list[tuple[datetime, datetime]]:
-    """Every dated partition's ``(lower, upper)`` bound, in whatever timezone
-    PostgreSQL happens to echo it back in. The DEFAULT partition has no bound
-    and is skipped."""
-    rows = connection.execute(
-        text(
-            "SELECT pg_get_expr(c.relpartbound, c.oid) "
-            "FROM pg_class c "
-            "JOIN pg_inherits i ON i.inhrelid = c.oid "
-            "JOIN pg_class p ON p.oid = i.inhparent "
-            "WHERE p.relname = :parent"
-        ),
-        {"parent": VALUES_TABLE},
-    ).scalars().all()
-    bounds: list[tuple[datetime, datetime]] = []
-    for bound in rows:
-        if not bound or "FROM (" not in bound or " TO (" not in bound:
-            continue  # the DEFAULT partition has no FROM/TO to parse.
-        try:
-            lower_literal = bound.split("FROM (", 1)[1].split(")", 1)[0].strip().strip("'")
-            upper_literal = bound.split(" TO (", 1)[1].split(")", 1)[0].strip().strip("'")
-            bounds.append(
-                (datetime.fromisoformat(lower_literal), datetime.fromisoformat(upper_literal))
-            )
-        except (ValueError, IndexError):
-            continue
-    return bounds
-
-
-def _overlapping_upper_bound(
-    bounds: list[tuple[datetime, datetime]], *, lower: datetime, upper: datetime
-) -> datetime | None:
-    """Among existing partitions, the upper bound of one that would overlap
-    the candidate ``[lower, upper)`` range, or ``None`` if none does.
-
-    Two ranges overlap exactly when each starts before the other ends.
-    Scoping the check to genuine overlap -- not merely "some other partition
-    ends later than this range starts" -- matters because a shared table can
-    hold partitions for entirely unrelated periods (a historical backfill, a
-    test fixture); those must never inflate a day nowhere near them.
-    """
-    overlapping = [
-        existing_upper
-        for existing_lower, existing_upper in bounds
-        if existing_lower < upper and existing_upper > lower
-    ]
-    return max(overlapping) if overlapping else None
+    return SPEC.day_start(day)
 
 
 def ensure_default_partition(connection: Connection) -> None:
-    connection.execute(
-        text(
-            f"CREATE TABLE IF NOT EXISTS {DEFAULT_PARTITION} "
-            f"PARTITION OF {VALUES_TABLE} DEFAULT"
-        )
-    )
+    pgp.ensure_default_partition(connection, SPEC)
 
 
 #: The DEFAULT partition's upper bound: ``CHECK (known_at < floor)``.
@@ -493,62 +456,25 @@ def default_partition_floor(connection: Connection) -> datetime | None:
     A floor added ``NOT VALID`` and not yet validated proves nothing to the
     planner, so it counts as absent here.
     """
-    row = connection.execute(
-        text(
-            "SELECT c.convalidated, "
-            "  substring(pg_get_constraintdef(c.oid) from $re$'([^']+)'$re$)::timestamptz "
-            "FROM pg_constraint c "
-            "WHERE c.conrelid = to_regclass(:table) AND c.conname = :name"
-        ),
-        {"table": DEFAULT_PARTITION, "name": DEFAULT_FLOOR_CONSTRAINT},
-    ).first()
-    if row is None or not row[0]:
-        return None
-    return row[1]
+    return pgp.default_partition_floor(connection, SPEC)
 
 
 def add_default_floor(connection: Connection, floor: datetime) -> bool:
     """Add the floor ``NOT VALID``; return whether it was added.
 
-    ``NOT VALID`` makes this a catalog change: new rows are checked from now
-    on, existing ones are not read.  It still needs ACCESS EXCLUSIVE on DEFAULT
-    for that instant.  An existing floor -- validated or not -- is left alone:
-    the floor never moves.
+    An existing floor -- validated or not -- is left alone: the floor never moves.
     """
-    exists = connection.execute(
-        text(
-            "SELECT 1 FROM pg_constraint "
-            "WHERE conrelid = to_regclass(:table) AND conname = :name"
-        ),
-        {"table": DEFAULT_PARTITION, "name": DEFAULT_FLOOR_CONSTRAINT},
-    ).first()
-    if exists is not None:
-        return False
-    connection.execute(
-        text(
-            f"ALTER TABLE {DEFAULT_PARTITION} ADD CONSTRAINT {DEFAULT_FLOOR_CONSTRAINT} "
-            f"CHECK (known_at < '{floor.isoformat()}') NOT VALID"
-        )
-    )
-    return True
+    return pgp.add_default_floor(connection, SPEC, floor)
 
 
 def validate_default_floor(connection: Connection) -> None:
-    """Prove the floor against every existing DEFAULT row.
-
-    ``VALIDATE CONSTRAINT`` takes only SHARE UPDATE EXCLUSIVE: inserts and
-    reads carry on while it scans, which on a large DEFAULT is the whole cost.
-    """
-    connection.execute(
-        text(f"ALTER TABLE {DEFAULT_PARTITION} VALIDATE CONSTRAINT {DEFAULT_FLOOR_CONSTRAINT}")
-    )
+    """Prove the floor against every existing DEFAULT row (SHARE UPDATE EXCLUSIVE)."""
+    pgp.validate_default_floor(connection, SPEC)
 
 
 def default_partition_is_empty(connection: Connection) -> bool:
     """Cheap even on a huge DEFAULT: it stops at the first visible row."""
-    return not connection.execute(
-        text(f"SELECT EXISTS (SELECT 1 FROM ONLY {DEFAULT_PARTITION})")
-    ).scalar_one()
+    return pgp.default_partition_is_empty(connection, SPEC)
 
 
 def missing_forward_days(
@@ -571,174 +497,64 @@ def ensure_forward_partitions(
     """Create the missing partitions at or after the floor; return their names.
 
     Only days the floor proves DEFAULT-free are touched, so nothing here scans
-    DEFAULT.  Days before the floor are left to DEFAULT: creating one would
-    need exactly the scan this exists to avoid, and they are past days.
+    DEFAULT.  Days before the floor are left to DEFAULT.
     """
-    created: list[str] = []
-    for day in missing_forward_days(connection, floor=floor, start=start, end=end):
-        created.extend(ensure_partitions(connection, start=day, end=day))
-    return created
+    return pgp.ensure_forward_partitions(connection, SPEC, floor=floor, start=start, end=end)
 
 
 def ensure_partitions(connection: Connection, *, start: date, end: date) -> list[str]:
-    """Create the daily partitions covering ``[start, end]`` inclusive.
+    """Create the daily partitions covering ``[start, end]`` inclusive (common).
 
     Idempotent, so the maintenance job can run it every night and the migration
     can run it over whatever range the existing data occupies.
 
-    Every partition this function has ever created for this deployment used a
-    UTC midnight boundary, not the KST one ``_kst_midnight`` computes
-    now -- that KST fix landed after partitions already existed out to
-    ``weather_values_20260917``, and ``CREATE TABLE IF NOT EXISTS`` silently
-    no-ops on an existing name without checking whether its bounds match what
-    was asked for.  So every night since, the *next* new day -- the first one
-    whose partition does not already exist -- computed a KST-aligned lower
-    bound nine hours earlier than the old UTC scheme's boundary, which
-    overlapped it, and PostgreSQL refused the whole statement:
-    ``partition "weather_values_20260918" would overlap partition
-    "weather_values_20260917"``.  The maintenance job has been failing outright
-    on this every night since, which means nothing has been purged either --
-    ``ensure_partitions`` runs first in that job, and the exception aborts
-    before ``drop_partitions_before`` is ever reached.
-
-    The fix does not touch existing partitions -- rewriting a live partition's
-    bounds means moving its rows, and that is not something to do implicitly
-    inside a nightly maintenance call.  Instead, a new day's lower bound is
-    clamped to the upper bound of any *existing* partition it would otherwise
-    overlap, so it can never collide with what is already there.  A table that
-    shares storage across unrelated periods (a historical backfill, a test
-    fixture) must not have those inflate a day nowhere near them -- the check
-    is genuine overlap, not merely "something else in the table ends later."
-    In production this clamp only ever fires once, on the first genuinely new
-    day right after the legacy ones; that one partition ends up covering fewer
-    than 24 hours (nine, for this exact transition), and every partition after
-    it is a clean, fully KST-aligned day.
+    Partitions created before the KST fix used UTC-midnight bounds (up to
+    ``weather_values_20260917``).  A new day's lower bound is clamped to the
+    upper bound of any existing partition it would genuinely overlap, so it
+    never collides with the legacy ones (``partition ... would overlap``
+    aborted the nightly job before this).  Existing partitions are never
+    rewritten.
     """
-    if end < start:
-        raise ValueError("end는 start 이후여야 합니다.")
-    existing_bounds = _existing_partition_bounds(connection)
-    created: list[str] = []
-    day = start
-    while day <= end:
-        name = partition_name(day)
-        lower = _kst_midnight(day)
-        upper = _kst_midnight(day + timedelta(days=1))
-        clamp = _overlapping_upper_bound(existing_bounds, lower=lower, upper=upper)
-        if clamp is not None and clamp > lower:
-            lower = clamp
-        # ``IF NOT EXISTS`` is not available for ATTACH-style partition
-        # creation in every supported server, but it is for CREATE TABLE ...
-        # PARTITION OF, which is what this is.
-        connection.execute(
-            text(
-                f"CREATE TABLE IF NOT EXISTS {name} PARTITION OF {VALUES_TABLE} "
-                f"FOR VALUES FROM ('{lower.isoformat()}') "
-                f"TO ('{upper.isoformat()}')"
-            )
-        )
-        created.append(name)
-        existing_bounds.append((lower, upper))
-        day += timedelta(days=1)
-    return created
+    return pgp.ensure_partitions(connection, SPEC, start=start, end=end)
 
 
 def existing_partitions(connection: Connection) -> list[tuple[str, date | None]]:
-    """Return ``(name, first day covered)`` for each partition, oldest first.
+    """Return ``(name, first KST day covered)`` for each partition, oldest first.
 
-    The DEFAULT partition has no bound and sorts last with ``None``.
+    The DEFAULT partition has no bound and sorts last with ``None``.  Bounds are
+    read back as UTC by PostgreSQL itself, so the session's display timezone
+    cannot shift the day (common ``existing_partitions``).
     """
-    rows = connection.execute(
-        text(
-            "SELECT c.relname, pg_get_expr(c.relpartbound, c.oid) "
-            "FROM pg_class c "
-            "JOIN pg_inherits i ON i.inhrelid = c.oid "
-            "JOIN pg_class p ON p.oid = i.inhparent "
-            "WHERE p.relname = :parent"
-        ),
-        {"parent": VALUES_TABLE},
-    ).all()
-    parsed: list[tuple[str, date | None]] = []
-    for name, bound in rows:
-        parsed.append((name, _lower_bound(bound)))
-    parsed.sort(key=lambda item: (item[1] is None, item[1]))
-    return parsed
-
-
-def _lower_bound(bound: str | None) -> date | None:
-    """Read the first KST day a partition covers out of its bound expression.
-
-    PostgreSQL echoes ``pg_get_expr``'s ``timestamptz`` literal back in the
-    connection's own timezone, not the KST offset it was created with, so a
-    partition named for a KST day can come back stamped with the *previous*
-    UTC day for the hours before 09:00 KST.  Parsing it as an aware instant
-    and converting to KST -- rather than trusting whatever calendar day the
-    string happens to start with -- is what keeps this agreeing with
-    ``partition_name`` regardless of the session's display timezone.
-    """
-    if not bound or "FROM (" not in bound:
-        return None
-    fragment = bound.split("FROM (", 1)[1].split(")", 1)[0]
-    literal = fragment.strip().strip("'").strip()
-    try:
-        parsed = datetime.fromisoformat(literal)
-    except ValueError:
-        return None
-    if parsed.tzinfo is not None:
-        parsed = parsed.astimezone(KST)
-    return parsed.date()
+    return pgp.existing_partitions(connection, SPEC)
 
 
 def drop_partitions_before(connection: Connection, cutoff: date) -> list[str]:
-    """Drop every daily partition whose whole range precedes ``cutoff``.
+    """Drop every dated partition whose whole range precedes ``cutoff``.
 
-    A partition is dropped only when its *last* day is also before the cutoff,
-    so the day the cutoff falls in is kept whole.  Callers must have removed the
+    The day the cutoff falls in is kept whole.  Callers must have removed the
     projection rows pointing into it first, or the detach is refused -- which is
-    the behaviour we want: a fact must never vanish from under a pointer.
-
-    The detach takes a brief ``ACCESS EXCLUSIVE`` on the parent.  It is a
-    catalog change, so it is held for milliseconds, but waiting for it is not
-    bounded -- which is why the maintenance job runs at a quiet hour and after
-    the ingest schedules.
+    the behaviour we want: a fact must never vanish from under a pointer.  The
+    detach takes a brief ``ACCESS EXCLUSIVE`` on the parent, so the maintenance
+    job runs at a quiet hour and after the ingest schedules.
     """
-    dropped: list[str] = []
-    for name, lower in existing_partitions(connection):
-        if lower is None or lower + timedelta(days=1) > cutoff:
-            continue
-        # DROP alone is refused while a foreign key references the parent:
-        # the constraint depends on every partition, whether or not any row
-        # points into this one.  Detaching first turns it into an ordinary
-        # table, and the detach itself checks that nothing still references it
-        # -- which is the guard we want, and why the caller clears the
-        # projection's pointers before getting here.
-        detach_partition(connection, name)
-        drop_detached_partition(connection, name)
-        dropped.append(name)
-    return dropped
+    return pgp.drop_partitions_before(connection, SPEC, cutoff)
 
 
 def expired_partitions(connection: Connection, cutoff: date) -> list[tuple[str, date]]:
     """Dated partitions whose whole range precedes ``cutoff``, oldest first."""
-    return [
-        (name, lower)
-        for name, lower in existing_partitions(connection)
-        if lower is not None and lower + timedelta(days=1) <= cutoff
-    ]
+    return pgp.expired_partitions(connection, SPEC, cutoff)
 
 
 def detach_partition(connection: Connection, name: str) -> None:
     """Detach one dated partition.  A plain DETACH, not ``CONCURRENTLY``.
 
-    ``DETACH ... CONCURRENTLY`` would take only SHARE UPDATE EXCLUSIVE on the
-    parent, which no writer conflicts with -- but PostgreSQL refuses it while
-    the table has a DEFAULT partition ("cannot detach partitions concurrently
-    when a default partition exists", PostgreSQL 14-16), and this table has
-    one by design: DEFAULT's floor is what lets a partition be created without
-    scanning it, and what the ingest's expired-replay skip reads.  So the
-    detach takes ACCESS EXCLUSIVE on the parent and the caller keeps that
-    window to one partition, after locking in the ingest's order.
+    PostgreSQL refuses ``DETACH ... CONCURRENTLY`` while the table has a DEFAULT
+    partition, and this table has one by design (its floor is what lets a
+    partition be created without scanning it).  So the detach takes ACCESS
+    EXCLUSIVE on the parent and the caller keeps that window to one partition,
+    after locking in the ingest's order.
     """
-    connection.execute(text(f"ALTER TABLE {VALUES_TABLE} DETACH PARTITION {name}"))
+    pgp.detach_partition(connection, SPEC, name)
 
 
 def lock_for_detached_drop(connection: Connection, *, brief: bool = False) -> None:
@@ -754,7 +570,8 @@ def lock_for_detached_drop(connection: Connection, *, brief: bool = False) -> No
 
 
 def drop_detached_partition(connection: Connection, name: str) -> None:
-    connection.execute(text(f"DROP TABLE {name}"))
+    """Drop a detached dated table (common: refuses one still attached)."""
+    pgp.drop_detached_partition(connection, SPEC, name)
 
 
 #: The old DEFAULT between the operator swap's two transactions
@@ -762,6 +579,11 @@ def drop_detached_partition(connection: Connection, name: str) -> None:
 #: dropped in the second.  Found again by this name when the second one did
 #: not commit; until then its facts still cite source records.
 DETACHED_DEFAULT = f"{DEFAULT_PARTITION}_detached"
+
+
+def drop_detached_default(connection: Connection) -> None:
+    """Drop the old DEFAULT the swap detached and renamed (not a dated table)."""
+    connection.execute(text(f"DROP TABLE {DETACHED_DEFAULT}"))
 
 
 def detached_default_present(connection: Connection) -> bool:
@@ -777,9 +599,6 @@ def detached_default_present(connection: Connection) -> bool:
     )
 
 
-_DATED_NAME = rf"^{VALUES_TABLE}_[0-9]{{8}}$"
-
-
 def detached_leftovers(connection: Connection) -> list[tuple[str, date]]:
     """Dated tables no longer attached: a drop that lost its lock race.
 
@@ -787,23 +606,7 @@ def detached_leftovers(connection: Connection) -> list[tuple[str, date]]:
     in between.  The table is then invisible to ``existing_partitions``; this
     is how the next run finds it.
     """
-    rows = connection.execute(
-        text(
-            "SELECT c.relname FROM pg_class c "
-            "WHERE c.relkind = 'r' AND NOT c.relispartition "
-            "AND c.relnamespace = current_schema()::regnamespace "
-            "AND c.relname ~ :pattern ORDER BY 1"
-        ),
-        {"pattern": _DATED_NAME},
-    ).scalars().all()
-    leftovers: list[tuple[str, date]] = []
-    for name in rows:
-        try:
-            day = datetime.strptime(str(name)[len(VALUES_TABLE) + 1 :], "%Y%m%d").date()
-        except ValueError:
-            continue
-        leftovers.append((str(name), day))
-    return leftovers
+    return pgp.detached_leftovers(connection, SPEC)
 
 
 def other_sessions_locking(connection: Connection, tables: tuple[str, ...]) -> int:
@@ -829,17 +632,10 @@ def other_sessions_locking(connection: Connection, tables: tuple[str, ...]) -> i
 def oldest_partition_age_days(connection: Connection, *, today: date) -> int | None:
     """Whole days from the oldest dated partition's first day to ``today``.
 
-    The retention staleness signal.  Right after a nightly drop it equals
-    the retention window; it grows by one for every night nothing is dropped.
-    ``None`` when there is no dated partition.
+    The retention staleness signal; a detached table whose drop keeps losing
+    counts too.  ``None`` when there is no dated partition.
     """
-    days = [day for _, day in existing_partitions(connection) if day is not None]
-    # A detached table whose drop keeps losing still holds the day's rows and
-    # the space: it counts, or a drop failing every night would look healthy.
-    days += [day for _, day in detached_leftovers(connection)]
-    if not days:
-        return None
-    return (today - min(days)).days
+    return pgp.oldest_partition_age_days(connection, SPEC, today=today)
 
 
 #: Retention's mark on a day that was due and not done: tried and lost, or
@@ -885,20 +681,10 @@ DEFAULT_ROWS_COUNT_CAP = 100_000
 def default_partition_rows(connection: Connection) -> int:
     """How many rows are in DEFAULT, counted up to ``DEFAULT_ROWS_COUNT_CAP``.
 
-    With a floor in place every one of them is dated before it -- a backfill
-    into a day nobody partitioned, or what was there before the floor existed
-    -- and none can be dated after it.  Retention never drops them; only
-    ``scripts/weather_values_purge_default.py`` does.  The count is capped so
-    the nightly job reads at most that many rows, not the whole partition.
+    Retention never drops them; only ``scripts/weather_values_purge_default.py``
+    does.  The count is capped so the nightly job reads at most that many rows.
     """
-    return int(
-        connection.execute(
-            text(
-                f"SELECT count(*) FROM (SELECT 1 FROM ONLY {DEFAULT_PARTITION} "
-                f"LIMIT {DEFAULT_ROWS_COUNT_CAP}) capped"
-            )
-        ).scalar_one()
-    )
+    return pgp.default_partition_rows(connection, SPEC, cap=DEFAULT_ROWS_COUNT_CAP)
 
 
 #: The end-of-run VALIDATE reads the whole projection.  Past this it is
@@ -930,49 +716,23 @@ def forward_partition_days(connection: Connection, *, today: date) -> int | None
     0 means today's partition is the last one: tomorrow's facts have nowhere
     to go -- with a floor they are refused, without one they sink into DEFAULT.
     """
-    days = [day for _, day in existing_partitions(connection) if day is not None]
-    if not days:
-        return None
-    return (max(days) - today).days
+    return pgp.forward_partition_days(connection, SPEC, today=today)
 
 
 def dated_partition_bounds(connection: Connection) -> list[tuple[datetime, datetime]]:
-    """``(lower, upper)`` of every dated partition."""
-    return _existing_partition_bounds(connection)
+    """``(lower, upper)`` of every bounded partition (UTC-aware)."""
+    return [(bound.lower, bound.upper) for bound in pgp.partition_bounds(connection, SPEC)]
 
 
 def drop_unvalidated_floor(connection: Connection) -> bool:
     """Drop the floor if it exists but was never validated; return whether it did.
 
-    An unvalidated floor still refuses every new DEFAULT row dated from it on,
-    yet proves nothing to the planner, so no partition can be created for those
-    days without the scan the floor exists to avoid.  It is only ever a step
-    in progress; anywhere else it is a leftover, and a harmful one.
+    An unvalidated floor refuses new DEFAULT rows from it on yet proves nothing
+    to the planner -- only ever a step in progress; anywhere else a harmful leftover.
     """
-    row = connection.execute(
-        text(
-            "SELECT convalidated FROM pg_constraint "
-            "WHERE conrelid = to_regclass(:table) AND conname = :name"
-        ),
-        {"table": DEFAULT_PARTITION, "name": DEFAULT_FLOOR_CONSTRAINT},
-    ).first()
-    if row is None or row[0]:
-        return False
-    connection.execute(
-        text(f"ALTER TABLE {DEFAULT_PARTITION} DROP CONSTRAINT {DEFAULT_FLOOR_CONSTRAINT}")
-    )
-    return True
+    return pgp.drop_unvalidated_floor(connection, SPEC)
 
 
 def floor_constraint_present(connection: Connection) -> bool:
     """Whether DEFAULT has the floor constraint at all, validated or not."""
-    return (
-        connection.execute(
-            text(
-                "SELECT 1 FROM pg_constraint "
-                "WHERE conrelid = to_regclass(:table) AND conname = :name"
-            ),
-            {"table": DEFAULT_PARTITION, "name": DEFAULT_FLOOR_CONSTRAINT},
-        ).first()
-        is not None
-    )
+    return pgp.floor_constraint_present(connection, SPEC)

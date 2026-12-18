@@ -28,7 +28,10 @@ middleware는 모든 관리 요청에서 서명 쿠키를 확인한 뒤 `POST /v
 로그아웃 여부를 확인한다. 지도는 마커 묶음·상세·worker 등 여러 요청을 동시에 보내므로 요청마다
 API 왕복과 `auth_limiter` 대기가 생기고, 저장소가 5초 안에 답하지 못하면 503이었다.
 
-`lib/session.ts`의 `checkDurableSession`은 이제 다음을 지킨다.
+`lib/session.ts`의 `checkDurableSession`은 이제 다음을 지킨다. 구현은 common
+`@kor-travel/ui/admin-session`의 `createCachedRevocationStore`(읽기 캐시)·`createHttpRevocationStore`(Weather API
+폐기 저장소)이고 Weather는 TTL·경로·토큰만 넘긴다(2026-12 이관). 쿠키 서명·검증도 같은 모듈의
+`createAdminSession`이며 형식이 같아 이관 전 쿠키가 그대로 검증된다.
 
 - **GET/HEAD 요청의 active 판정만** 프로세스 메모리에 TTL 동안 재사용한다. 기본 10초,
   `WEATHER_UI_SESSION_CHECK_CACHE_SECONDS`로 바꾼다(최대 60초로 자른다). `0`은 캐시와 동시 확인
@@ -68,7 +71,7 @@ API 왕복과 `auth_limiter` 대기가 생기고, 저장소가 5초 안에 답�
 
 ## B2. 공개 정적 자산은 middleware를 거치지 않는다
 
-`public/maplibre/`(maplibre-gl worker 복사본, `scripts/copy-maplibre-worker.mjs`)는 공개 라이브러리
+`public/maplibre/`(maplibre-gl worker 복사본, common `@kor-travel/ui/copy-maplibre-worker.mjs`)는 공개 라이브러리
 코드다. matcher를 `/((?!_next/static|_next/image|favicon.ico|maplibre/).*)`로 바꿔 인증 저장소가 느릴
 때 worker가 503을 받아 지도가 타일을 하나도 요청하지 못하는 일을 없앤다. 접두사는 `maplibre/`까지
 맞추므로 `/maplibre`, `/maplibre-x`, `/api/maplibre/...` 같은 다른 경로는 계속 middleware를 거친다
@@ -133,7 +136,7 @@ SQLSTATE만 보면 DB 비밀번호 회전 누락 같은 영구 설정 오류도 
 `503 DB_UNAVAILABLE` + `retry-after: 1`로 브라우저·PinVi가 계속 재시도하게 된다.
 
 그래서 SQLSTATE 없는 `OperationalError` 가운데 원문에 다음 조각이 있으면
-(`db_errors.PERMANENT_CONNECT_FAILURE_MARKERS`, 소문자 비교) 단절에서 빼고 처리되지 않은 오류(500,
+(common `kortravelcommon.web.db_errors.PERMANENT_CONNECT_FAILURE_MARKERS`, 소문자 비교) 단절에서 빼고 처리되지 않은 오류(500,
 traceback 로그)로 남긴다.
 
 | 조각 | 원인 |
@@ -150,10 +153,13 @@ traceback 로그)로 남긴다.
 (`test_public_db_unavailable.py`의 `test_real_connect_misconfiguration_stays_500`·
 `test_real_refused_connect_is_retryable_503`)이 이 경계를 고정한다.
 
-분류는 `kortravelweather_api/db_errors.py` 하나로 모았고 service export의 일시 장애
-(`EXPORT_TEMPORARILY_UNAVAILABLE`) 판정도 같은 함수를 쓴다. 그래서 접속 설정 오류는 service export에서도
+분류는 common `kortravelcommon.web.db_errors` 하나를 쓰고(2026-12 이관, 원천은 이 저장소의 옛
+`kortravelweather_api/db_errors.py`), service export의 일시 장애(`EXPORT_TEMPORARILY_UNAVAILABLE`)
+판정과 export 내부 재시도(`detail_builder`·`export_page_liveness`)도 같은 `is_transient_db_error`를 쓴다.
+이관으로 바뀐 점: 접속 수 초과 `53300`은 읽기 경합이 아니라 연결 불가로 보아 공개 조회도 503이고,
+`08P01`(protocol violation)은 다시 불러도 같으므로 500이며, pool checkout timeout은 항상 일시 장애다. 그래서 접속 설정 오류는 service export에서도
 일시 경합이 아니라 다른 영구 DB 오류와 같은 `EXPORT_NOT_READY`다. service export는 여기에 읽기 경합
-SQLSTATE(57014·55P03·40P01·40001·53300)를 더 본다. 응답과 503 로그에는 원인 문장·SQL·주소·계정을 넣지
+SQLSTATE(57014·55P03·40P01·40001)를 더 본다. 응답과 503 로그에는 원인 문장·SQL·주소·계정을 넣지
 않고, 로그에는 SQLSTATE, 예외 타입 이름, DBAPI 예외 class 이름(`driver=ConnectionTimeout`·
 `AdminShutdown`·`OperationalError` 등)만 남겨 지연·거부·종료를 구분한다. 읽기 단계 지표(`read_stage`
 outcome)는 연결 단절을 `timeout`이 아니라 `error`로 남긴다.

@@ -75,7 +75,7 @@ process.on("SIGINT", cleanup);
 process.on("SIGTERM", cleanup);
 try {
   if (tileFixture) {
-    const copy = start(["scripts/copy-maplibre-worker.mjs"]);
+    const copy = start(["node_modules/@kor-travel/ui/copy-maplibre-worker.mjs"]);
     if ((await once(copy, "exit"))[0] !== 0) throw new Error("지도 worker 복사 실패");
     const build = start(["node_modules/next/dist/bin/next", "build"]);
     if ((await once(build, "exit"))[0] !== 0) throw new Error("공개 fixture 지도 빌드 실패");

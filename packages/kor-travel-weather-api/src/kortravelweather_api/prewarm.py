@@ -27,6 +27,11 @@
 - 종료 시 취소는 worker thread에도 전해 다음 문장을 보내지 않는다.
 - 예외는 로그·지표로만 남기고 앱 기동·요청 처리에 영향을 주지 않는다. 지도 엔드포인트에는
   결과 캐시가 없으므로 warmup이 오래된 데이터를 남기지 않는다.
+
+단계 실행기·예산·양보·종료와 ``/ready`` 상태는 common ``kortravelcommon.web.warmup``
+(:class:`StartupWarmup`·:class:`WarmupState`)이 소유한다(2026-12 이관, 원천은 이 모듈). 이 모듈은
+단계 본문(위 안전 장치)·문장 마감·thread 취소 신호·단계 지표만 더한다. 이관으로 완료 요약 줄은
+성공도 WARNING이다.
 """
 
 from __future__ import annotations
@@ -36,7 +41,6 @@ import importlib
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import ExitStack
-from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from datetime import time as day_time
 from functools import partial
@@ -46,6 +50,15 @@ from typing import Any, Literal, TypeVar, get_args
 from uuid import uuid4
 
 from anyio import CapacityLimiter, move_on_after, to_thread
+from kortravelcommon.web.db_errors import driver_error_name, sqlstate
+from kortravelcommon.web.warmup import (
+    RequestActivity,
+    StartupWarmup,
+    StepResult,
+    WarmupState,
+    WarmupStep,
+    stop_warmup,
+)
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -54,7 +67,6 @@ from kortravelweather.metrics import observe_api_prewarm_step
 from kortravelweather.models import WeatherKind, WeatherLocation, kst_now
 from kortravelweather.repository import WeatherRepository
 
-from .db_errors import driver_error_name, sqlstate
 from .public_response import read_scope
 from .read_limits import PublicReadTimeout, public_read_deadline
 
@@ -108,55 +120,8 @@ DETAIL_READS: tuple[DetailRead, ...] = get_args(DetailRead)
 _T = TypeVar("_T")
 
 
-class RequestActivity:
-    """처리 중인 사용자 요청(``/v1/*``) 수. event loop에서만 바뀌므로 잠금이 없다."""
-
-    def __init__(self) -> None:
-        self.active = 0
-
-
-@dataclass(frozen=True)
-class StepItems:
-    """나눠 읽는 단계의 진행. 마커는 위치 수, 상세는 하위 읽기 수다."""
-
-    warmed: int
-    planned: int
-
-
-#: 단계 함수의 반환값. 나눠 읽는 단계(마커·상세)는 진행(:class:`StepItems`)을 같이 돌려준다.
-StepReport = StepOutcome | tuple[StepOutcome, StepItems]
-
-
-@dataclass
-class StepResult:
-    name: StepName
-    outcome: StepOutcome
-    elapsed_ms: int
-    items: StepItems | None = None
-
-
-@dataclass
-class PrewarmState:
-    """프로세스 하나의 warmup 상태. ``/ready``가 읽는다."""
-
-    status: WarmStatus = "disabled"
-    reason: SkipReason | None = None
-    started_at: float | None = None
-    finished_at: float | None = None
-    steps: list[StepResult] = field(default_factory=list)
-
-    @property
-    def ready(self) -> bool:
-        """warmup이 끝났거나(완료·생략) 꺼져 있으면 참이다."""
-        return self.status != "running"
-
-    def elapsed_ms(self, now: float | None = None) -> int | None:
-        if self.started_at is None:
-            return None
-        end = self.finished_at
-        if end is None:
-            end = monotonic() if now is None else now
-        return max(0, int((end - self.started_at) * 1000))
+#: 단계 함수의 반환값. 나눠 읽는 단계(마커·상세)는 진행 ``(warmed, planned)``을 같이 돌려준다.
+StepReport = StepOutcome | tuple[StepOutcome, tuple[int, int]]
 
 
 class ReadinessStepOut(BaseModel):
@@ -195,21 +160,8 @@ class ReadinessOut(BaseModel):
     steps: list[ReadinessStepOut] = Field(description="끝난 단계(생략 포함)의 결과")
 
     @classmethod
-    def from_state(cls, state: PrewarmState) -> ReadinessOut:
-        return cls(
-            ready=state.ready,
-            warm=state.status,
-            reason=state.reason,
-            elapsed_ms=state.elapsed_ms(),
-            steps=[
-                ReadinessStepOut(
-                    name=step.name, outcome=step.outcome, elapsed_ms=step.elapsed_ms,
-                    warmed=None if step.items is None else step.items.warmed,
-                    planned=None if step.items is None else step.items.planned,
-                )
-                for step in state.steps
-            ],
-        )
+    def from_state(cls, state: WarmupState) -> ReadinessOut:
+        return cls.model_validate(state.readiness())
 
 
 def _forecast_detail_window(now: datetime) -> tuple[datetime, datetime]:
@@ -219,14 +171,14 @@ def _forecast_detail_window(now: datetime) -> tuple[datetime, datetime]:
     return start, end
 
 
-class ApiPrewarm:
-    """``create_app``의 lifespan이 시작하는 1회 warmup."""
+class ApiPrewarm(StartupWarmup):
+    """``create_app``의 lifespan이 시작하는 1회 warmup(common :class:`StartupWarmup`의 단계)."""
 
     def __init__(
         self,
         repository: WeatherRepository,
         *,
-        state: PrewarmState,
+        state: WarmupState,
         activity: RequestActivity,
         marker_limiter: CapacityLimiter,
         auth_limiter: CapacityLimiter,
@@ -235,11 +187,9 @@ class ApiPrewarm:
         finish_margin_seconds: float | None = None,
     ) -> None:
         self.repository = repository
-        self.state = state
         self.activity = activity
         self.marker_limiter = marker_limiter
         self.auth_limiter = auth_limiter
-        self.budget_seconds = PREWARM_BUDGET_SECONDS if budget_seconds is None else budget_seconds
         self.statement_seconds = (
             PREWARM_STATEMENT_SECONDS if statement_seconds is None else statement_seconds
         )
@@ -247,99 +197,49 @@ class ApiPrewarm:
             PREWARM_FINISH_MARGIN_SECONDS if finish_margin_seconds is None
             else finish_margin_seconds
         )
+        steps: dict[StepName, Callable[[], Awaitable[StepReport]]] = {
+            "connections": self._connections,
+            "session_check": self._session_check,
+            "regions": self._regions,
+            "locations": self._catalog,
+            "markers": self._markers,
+            "location_detail": self._location_detail,
+        }
+        super().__init__(
+            # 연결도 못 여는 DB에 나머지 단계를 보내 봐야 예산만 쓴다(fatal).
+            [WarmupStep(name, steps[name], fatal=name == "connections") for name in STEP_NAMES],
+            state=state,
+            budget_seconds=(
+                PREWARM_BUDGET_SECONDS if budget_seconds is None else budget_seconds
+            ),
+            busy=lambda: self.activity.active >= BUSY_REQUESTS,
+            name="weather_api_prewarm",
+        )
         # 문장 마감. 전체 예산 끝에서 마감 여유를 뺀 시각이며, 단계·묶음·하위 읽기도 이때까지만
-        # 시작한다.
-        self._deadline = 0.0
+        # 시작한다(common의 단계 시간 상한은 예산 끝이다).
+        self._read_deadline = 0.0
         self._locations: list[WeatherLocation] = []
         # 종료 취소를 worker thread에 전한다. 켜지면 다음 문장을 보내지 않는다.
         self._cancelled = Event()
 
     def start(self) -> asyncio.Task[None]:
         """상태를 running으로 두고 warmup task를 만든다. 포트 열기를 기다리게 하지 않는다."""
-        self.state.status = "running"
-        self.state.reason = None
-        self.state.started_at = monotonic()
-        self.state.finished_at = None
-        self.state.steps = []
-        self._deadline = (
-            self.state.started_at + self.budget_seconds - self.finish_margin_seconds
-        )
-        return asyncio.create_task(self.run(), name="weather-api-prewarm")
-
-    async def run(self) -> None:
-        steps: tuple[tuple[StepName, Callable[[], Awaitable[StepReport]]], ...] = (
-            ("connections", self._connections),
-            ("session_check", self._session_check),
-            ("regions", self._regions),
-            ("locations", self._catalog),
-            ("markers", self._markers),
-            ("location_detail", self._location_detail),
-        )
-        reason: SkipReason | None = None
-        try:
-            for index, (name, step) in enumerate(steps):
-                reason = self._stop_reason()
-                if reason is not None:
-                    self._skip(steps[index:])
-                    break
-                outcome = await self._run_step(name, step)
-                if outcome == "failed" and name == "connections":
-                    # 연결도 못 여는 DB에 나머지 단계를 보내 봐야 예산만 쓴다.
-                    reason = "error"
-                    self._skip(steps[index + 1:])
-                    break
-        except asyncio.CancelledError:
-            reason = "shutdown"
-            raise
-        finally:
-            self._finish(reason)
-
-    def _skip(self, steps: tuple[tuple[StepName, object], ...]) -> None:
-        for name, _ in steps:
-            self._record(name, "skipped", 0.0)
-
-    def _finish(self, reason: SkipReason | None) -> None:
-        state = self.state
-        state.finished_at = monotonic()
-        state.reason = reason
-        state.status = "done" if reason is None else "skipped"
-        counts = {outcome: 0 for outcome in get_args(StepOutcome)}
-        for step in state.steps:
-            counts[step.outcome] += 1
-        log = logger.info if reason in (None, "busy", "shutdown") else logger.warning
-        log(
-            "weather_api_prewarm_finished warm=%s reason=%s elapsed_ms=%s ok=%d failed=%d "
-            "skipped=%d",
-            state.status, reason or "-", state.elapsed_ms(), counts["ok"], counts["failed"],
-            counts["skipped"],
-        )
+        task = super().start()
+        started = self.state.started_at
+        assert started is not None
+        self._read_deadline = started + self.budget_seconds - self.finish_margin_seconds
+        return task
 
     def _stop_reason(self) -> SkipReason | None:
-        if monotonic() >= self._deadline:
+        if monotonic() >= self._read_deadline:
             return "budget"
         if self.activity.active >= BUSY_REQUESTS:
             return "busy"
         return None
 
-    def _record(
-        self, name: StepName, outcome: StepOutcome, seconds: float,
-        items: StepItems | None = None,
-    ) -> None:
-        elapsed_ms = max(0, int(seconds * 1000))
-        self.state.steps.append(
-            StepResult(name=name, outcome=outcome, elapsed_ms=elapsed_ms, items=items),
-        )
-        observe_api_prewarm_step(name, outcome, seconds)
-        if items is None:
-            logger.info(
-                "weather_api_prewarm_step step=%s outcome=%s elapsed_ms=%d",
-                name, outcome, elapsed_ms,
-            )
-        else:
-            logger.info(
-                "weather_api_prewarm_step step=%s outcome=%s elapsed_ms=%d warmed=%d planned=%d",
-                name, outcome, elapsed_ms, items.warmed, items.planned,
-            )
+    def _record(self, result: StepResult) -> None:
+        super()._record(result)
+        observe_api_prewarm_step(result.name, result.outcome, result.elapsed_ms / 1000)
 
     @staticmethod
     def _log_failure(name: StepName, exc: Exception, *, part: str | None = None) -> None:
@@ -353,21 +253,6 @@ class ApiPrewarm:
             exc_info=not isinstance(exc, (SQLAlchemyError, PublicReadTimeout)),
         )
 
-    async def _run_step(
-        self, name: StepName, step: Callable[[], Awaitable[StepReport]],
-    ) -> StepOutcome:
-        started = monotonic()
-        items: StepItems | None = None
-        try:
-            report = await step()
-        except Exception as exc:
-            outcome: StepOutcome = "failed"
-            self._log_failure(name, exc)
-        else:
-            outcome, items = report if isinstance(report, tuple) else (report, None)
-        self._record(name, outcome, monotonic() - started, items)
-        return outcome
-
     async def _call(
         self,
         function: Callable[..., _T],
@@ -379,7 +264,7 @@ class ApiPrewarm:
         """남은 예산(``deadline``이 있으면 그 시각까지)을 마감으로, 5초를 문장 상한으로 걸고
         worker thread에서 실행한다."""
         started, finished = Event(), Event()
-        until = self._deadline if deadline is None else min(deadline, self._deadline)
+        until = self._read_deadline if deadline is None else min(deadline, self._read_deadline)
 
         def bounded() -> _T:
             # 취소 확인보다 먼저 켠다. 취소 쪽은 신호를 켠 뒤 이 값을 보므로, 이 thread가 신호를
@@ -484,7 +369,7 @@ class ApiPrewarm:
                 warmed += len(chunk)
             finally:
                 self.marker_limiter.release()
-        items = StepItems(warmed=warmed, planned=len(ids))
+        items = (warmed, len(ids))
         if failed:
             return "failed", items
         return ("ok" if attempted else "skipped"), items
@@ -495,10 +380,10 @@ class ApiPrewarm:
         마감에 잘린 마커 묶음도 취소·rollback에 마감 여유만큼 더 쓸 수 있으므로 그 몫도 뺀다.
         그래야 상세 단계가 시작할 때 첫 하위 읽기를 시작할 시간(문장 상한 하나)이 남는다.
         """
-        return self._deadline - self.statement_seconds - self.finish_margin_seconds
+        return self._read_deadline - self.statement_seconds - self.finish_margin_seconds
 
     def _remaining(self) -> float:
-        return self._deadline - monotonic()
+        return self._read_deadline - monotonic()
 
     async def _acquire_marker_slot(self, until: float) -> bool:
         """마커 자리를 ``until``까지만 기다린다. 그때까지 못 얻으면 거짓이다."""
@@ -544,7 +429,7 @@ class ApiPrewarm:
                 self._log_failure("location_detail", exc, part=f"read={name}")
             else:
                 warmed += 1
-        items = StepItems(warmed=warmed, planned=len(reads))
+        items = (warmed, len(reads))
         if failed:
             return "failed", items
         return ("ok" if attempted else "skipped"), items
@@ -568,24 +453,18 @@ class ApiPrewarm:
 
 
 async def stop_prewarm(task: asyncio.Task[None]) -> None:
-    """종료 시 warmup task를 취소하고 최대 6초 기다린다.
+    """종료 시 warmup task를 취소하고 최대 6초 기다린다(common :func:`stop_warmup`).
 
     취소는 worker thread에도 전해져 다음 문장을 보내지 않고, task는 실행 중이던 문장(5초 상한)이
     끝나 thread가 돌아온 뒤 끝난다.
     """
-    if task.done():
-        return
-    task.cancel()
-    done, _ = await asyncio.wait({task}, timeout=SHUTDOWN_GRACE_SECONDS)
-    if not done:
-        logger.warning("weather_api_prewarm_shutdown_pending grace_seconds=%s",
-                       SHUTDOWN_GRACE_SECONDS)
+    await stop_warmup(task, grace_seconds=SHUTDOWN_GRACE_SECONDS)
 
 
 __all__ = [
     "STEP_NAMES",
     "ApiPrewarm",
-    "PrewarmState",
+    "WarmupState",
     "ReadinessOut",
     "RequestActivity",
     "stop_prewarm",

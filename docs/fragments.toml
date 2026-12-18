@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Youn-sok Choi (digitie)
+# kor-travel-weather: docs/fragments.toml 로 복사한다. 기존 scripts/assemble_fragments.py·
+# check_fragment_policy.py 동작(모든 PR에 조각 필수, resume 단독 PR)을 옮긴 것이다.
+version = 1
+
+[policy]
+require_fragment = ["journal"]
+
+[[target]]
+name = "journal"
+directory = "docs/journal.d"
+document = "docs/journal.md"
+first_line = '^## \d{4}-\d{2}-\d{2} — \S'
+date = true
+insert = "after-h1"
+direct_edit = "forbid"
+
+[[companion]]
+path = "docs/resume.md"
+rule = "standalone"
+non_empty = true

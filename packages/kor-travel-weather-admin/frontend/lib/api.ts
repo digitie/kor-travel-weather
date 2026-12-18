@@ -1,3 +1,4 @@
+import type { SecretStatusError } from "@kor-travel/ui/settings";
 import type { RegionalAlertEvents } from "@/lib/alert-event-types";
 import { failureMessage, readBody } from "@/lib/http";
 
@@ -711,10 +712,14 @@ export function deleteProviderCredential(
   );
 }
 
-/** 공용 설정 계약(`kortravelcommon.settings`)의 비밀값 상태. hint는 끝 4자만 보이는 가림 문자열이다. */
+/**
+ * 공용 설정 계약(`kortravelcommon.settings`)의 비밀값 상태. hint는 끝 4자만 보이는 가림 문자열이다.
+ * `error`는 DB에 저장한 값을 지금 읽을 수 없을 때(key 없음·복호화 실패)만 온다.
+ */
 export type SecretStatus = {
   configured: boolean;
   hint: string | null;
+  error?: SecretStatusError | null;
 };
 
 export type ProviderKeySetting = SecretStatus & {

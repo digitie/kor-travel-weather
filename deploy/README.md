@@ -21,8 +21,21 @@ binding은 모두 `127.0.0.1`이다. n150처럼 gateway가 Docker 호스트 외�
 Compose의 API/Dagster 컨테이너는 `KOR_TRAVEL_WEATHER_ENV=production`을 고정해
 `.env.example`의 개발 프로파일이 인증을 우회하지 않도록 한다.
 `KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY`는 API 키 설정 화면의 DB override를
-암호화하는 Fernet URL-safe key이며 API와 Dagster에 동일하게 전달해야 한다. 이 값이
-없으면 환경변수 credential만 사용할 수 있고 설정 화면 저장은 503으로 거부된다.
+암호화하는 Fernet key(common `kortravelcommon.secrets.SecretCipher`)이며 API와 Dagster에
+동일하게 전달해야 한다. 쉼표로 구분한 key 목록도 받는다(첫 key로 암호화, 모두로 복호화 — 교체 중).
+기존 단일 key(URL-safe 또는 `openssl rand -base64 32`의 표준 base64)는 그대로 읽힌다. 형식이
+틀리면 API가 시작하지 않고 Dagster code location도 적재되지 않는다(`SecretKeyInvalid`, 메시지에는
+변수 이름·항목 순번만). 형식은 항목마다 정확히 `[A-Za-z0-9_+/-]{43}=`(44자, 앞뒤 공백만 허용)이고
+따옴표·덧붙은 `=`·가운데 공백·끝 쉼표·줄 끝 주석은 거절한다(옛 코드는 느슨하게 받았다 — 정리한
+key로 고치면 저장 값은 그대로 읽힌다). 배포 전 값 출력 없이 점검:
+`docker exec <api> python -c 'import os,re;v=os.environ.get("KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY","");ks=[p.strip() for p in v.split(",")] if v.strip() else [];ok=bool(ks) and len(set(ks))==len(ks) and all(re.fullmatch(r"[A-Za-z0-9_+/-]{43}=",k) for k in ks);print(("OK" if ok else "FAIL")+" keys=%d"%len(ks))'`
+(Dagster code-server 컨테이너에서도 같게). 이 값이
+없으면 환경변수 credential만 사용할 수 있고 설정 화면 저장은 503 `SECRET_KEY_MISSING`으로
+거부된다. DB에 저장한 키가 있는데 key가 없거나 맞지 않으면 그 provider는 환경변수로 넘어가지
+않고 실패한다(설정 화면에는 "읽을 수 없음"). key 교체는 ① 새 key를 목록 맨 뒤에 더해 API·Dagster
+배포 → ② 맨 앞으로 옮겨 배포 → ③ `ktwctl rotate-credentials`(API 컨테이너, 지금 목록으로 못 읽는 행이
+있으면 바꾸지 않고 provider 이름만 알린다) → ③' `ktwctl rotate-credentials --check`가 종료 코드 0(모든
+행이 첫 key만으로 읽힘 — ③ 뒤에 옛 설정 프로세스가 쓴 행이 있으면 1과 provider 이름) → ④ 옛 key 제거다.
 metrics token은 admin token과 달라야 하며 Prometheus API scrape에만 사용한다. 비어
 있으면 Compose interpolation 단계에서 실패한다.
 지도 타일은 VWorld WMTS를 사용하므로 `NEXT_PUBLIC_VWORLD_API_KEY`를 함께 설정한다.

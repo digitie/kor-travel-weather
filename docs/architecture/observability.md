@@ -115,7 +115,15 @@ rule·알람을 새 이름으로 함께 전환한다.
 - `ktw_provider_request_duration_seconds{provider,dataset}`
 - `ktw_sync_failing{provider,dataset,cause}`(API, 매 scrape `weather_sync_runs` 최근 48시간에서 계산) — provider/
   dataset의 가장 최근에 끝난 run이 failed·partial이면 1, 성공이면 0(`cause="none"`). `cause`는 run 오류 앞의 원인
-  서명(`[예외클래스:failure_kind|code]`; 서명 없는 failed는 `unclassified`, partial은 `partial`).
+  라벨 — common `failure_cause`의 닫힌 어휘(`timeout`·`network`·`quota`·`auth`·`parse`·`schema_drift`·
+  `upstream_error`·`upstream_empty`·`unknown` … + Weather 확장 `upstream_blocked`, 판정기는
+  `kortravelweather.sync_catalog.WEATHER_CAUSES`)이고, 라벨 없는 failed는 `unclassified`, partial은 `partial`이다.
+  common 1.8.1 이전 행의 `[예외클래스:failure_kind|code]` 서명은 `weather_legacy_cause`로 같은 라벨로 읽는다(48시간 창
+  이관용 — `…SchemaDriftError…`는 `schema_drift`). 라벨 값은 1.8.1 배포 때 바뀐다(예: `ForestParseError:envelope`
+  → `parse`). khoa·krforest는 HTTP 상태보다 lib `failure_kind`를 먼저 봐 옛 행과 새 run이 같은 라벨이다. 옛 서명에
+  원인 정보가 없던 실패(DB 오류 `OperationalError`, `gaierror`, `CredentialError:credential_missing` 등)는 옛 행
+  `unclassified` → 새 run `db_transient`·`network` 등으로 한 번 더 바뀌어 pair당 `SyncFailed`가 한 번 더 울릴 수 있다.
+  형식 변경 경보는 배포 창(규칙·API·Dagster 따로 반영, 되돌림) 동안 옛 서명(`.*SchemaDriftError.*`)도 함께 본다.
   KMA 격자 일부를 미룬 실행은 정상 격자를 공개해도 `partial`이므로 이 지표가 1이다. 운영 콘솔은
   부분 완료를 표시하고 마지막 전체 성공 시각을 유지한다.
   부분 완료는 Dagster `kortravel/collection-outcome=partial` 태그로 확인한다. 격자 유예는 실행 메모
@@ -128,7 +136,7 @@ rule·알람을 새 이름으로 함께 전환한다.
 - `ktw_sync_last_success_age_seconds{provider,dataset}`·`ktw_sync_stall_threshold_seconds{provider,dataset}`(API,
   매 scrape) — **수집 정지**. 상태 경보는 끝난 run이 실패해야 울리므로 run이 아예 생기지 않는 정지(schedule·daemon·
   code-server 멈춤)는 보지 못하고, 48시간 뒤엔 그 pair가 상태 gauge에서 사라진다. 그래서 켜진 provider의 정규
-  수집(`kortravelweather.sync_freshness.SCHEDULED_DATASETS`)마다 **마지막으로 살아 있던 때** 뒤 지난 초를 낸다.
+  수집(`kortravelweather.sync_catalog.SCHEDULED_DATASETS`, 판정은 common `sync_freshness`)마다 **마지막으로 살아 있던 때** 뒤 지난 초를 낸다.
   살아 있던 때 = `success`·`partial` run의 **시작** 시각(창 없이 pair마다 `ix_weather_sync_runs_alive_started`
   맨 앞 한 행, migration 0046) 또는 의도된 건너뜀(`weather_sync_skips`, migration 0047 — credential 없는 외부
   provider·중기 지역 target 없음처럼 run 행 없이 끝나는 tick을 Dagster가 덮어쓴다; run 행이 아니라 export·상태

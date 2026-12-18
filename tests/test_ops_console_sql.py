@@ -87,8 +87,12 @@ def test_revision_0064_freezes_common_store_patch() -> None:
     # 핀한 Common(py-v1.7.0)의 patch와 같다. 핀을 올려 patch가 바뀌면 새 revision으로 옮긴다.
     frozen, expected = migration.UPGRADE_SQL, tuple(store_patch_sql(generator.ledger_config()))
     assert frozen == expected
-    # 내림은 0061의 감사 보호 함수로 먼저 되돌린 뒤 늘어난 열·제약·색인을 지운다.
-    assert migration.DOWNGRADE_SQL[0] == _migration_0061().UPGRADE_SQL[2]
+    # 내림은 Common store_patch_downgrade_sql과 같다: 운영자 확정 행이 있으면 거절하고,
+    # 0061의 감사 보호 함수로 되돌린 뒤 늘어난 열·제약·색인을 지운다.
+    from kortravelcommon.ops.store import store_patch_downgrade_sql
+
+    assert tuple(store_patch_downgrade_sql(generator.ledger_config())) == migration.DOWNGRADE_SQL
+    assert migration.DOWNGRADE_SQL[2] == _migration_0061().UPGRADE_SQL[2]
 
 
 def test_fresh_init_and_migration_use_the_same_action_audit_guard() -> None:

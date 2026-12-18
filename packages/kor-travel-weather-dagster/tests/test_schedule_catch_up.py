@@ -1,4 +1,4 @@
-"""멈춘 동안 놓친 정규 tick의 보충 schedule(``schedule_catch_up``).
+"""멈춘 동안 놓친 정규 tick의 보충 schedule(common ``kortravelcommon.dagster_catch_up``).
 
 2026-11-30 odroid: Weather 배포 절차가 schedule을 pause했다가 되돌리자 Dagster가 시작 시각을
 재개 시각으로 잡아 그 사이 tick을 따라잡지 않았다(16:00–17:59, 19:47–20:16 KST).
@@ -13,8 +13,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from dagster import DagsterInstance, DagsterRunStatus, DefaultScheduleStatus, build_schedule_context
 from dagster._core.storage.dagster_run import DagsterRun
-from kortravelweather_dagster import definitions
-from kortravelweather_dagster.schedule_catch_up import (
+from kortravelcommon.dagster_catch_up import (
     CATCH_UP_SUFFIX,
     COVERING_RUN_LOOKUP_LIMIT,
     CatchUpCron,
@@ -22,6 +21,7 @@ from kortravelweather_dagster.schedule_catch_up import (
     covers_regular_tick,
     missed_tick_gate,
 )
+from kortravelweather_dagster import definitions
 
 SEOUL = ZoneInfo("Asia/Seoul")
 MID = definitions.MISSED_TICK_CATCH_UPS["kma_mid_forecast_publish_hours"]
@@ -128,11 +128,16 @@ def test_last_regular_tick_crosses_midnight() -> None:
 
 
 LOCATION = "kortravelweather_dagster.definitions"
+#: common 보충 gate는 이 project·location이 소유한 run만 덮은 run으로 센다(공유 plane의 다른 앱
+#: 동명 job은 보충을 막지 않는다). 가짜 run은 location origin 없이 project tag로 소유를 밝힌다.
+PROJECT = "weather"
+OWNED_TAGS = {"kortravelcommon/project": PROJECT}
 
 
 def _gate(default_running: bool = True):
     return missed_tick_gate(
-        MID, "kma_mid_forecast_job", regular_schedule_name="kma_mid_forecast_publish_hours",
+        MID, "kma_mid_forecast_job", project=PROJECT,
+        regular_schedule_name="kma_mid_forecast_publish_hours",
         location_name=LOCATION, regular_default_running=default_running,
     )
 
@@ -154,7 +159,7 @@ class _Records:
     def all_instigator_state(self):
         return self.states
 
-    def get_run_records(self, *, filters, limit):
+    def get_run_records(self, *, filters, limit, cursor=None):
         self.calls.append((filters, limit))
         return self.records
 
@@ -168,10 +173,18 @@ def _context(instance, scheduled):
     ), logs
 
 
+def _run(tags=None, **fields):
+    return SimpleNamespace(**{
+        "remote_job_origin": None, "root_run_id": None,
+        "tags": {**OWNED_TAGS, **(tags or {})}, **fields,
+    })
+
+
 def _record(created: datetime, ended: datetime | None = None):
     return SimpleNamespace(
         create_timestamp=created.astimezone(UTC),
         end_time=ended.timestamp() if ended else None,
+        dagster_run=_run(),
     )
 
 
@@ -221,16 +234,19 @@ def test_delayed_catch_up_does_not_cover_the_next_regular_tick():
     from dagster._core.storage.tags import SCHEDULED_EXECUTION_TIME_TAG
 
     gate = missed_tick_gate(
-        SHORT, "kma_short_forecast_job", regular_schedule_name="kma_short_forecast_publish_hours",
+        SHORT, "kma_short_forecast_job", project=PROJECT,
+        regular_schedule_name="kma_short_forecast_publish_hours",
         location_name=LOCATION, regular_default_running=True,
     )
     record = _record(_at(5, 20))
     tags = {SCHEDULED_EXECUTION_TIME_TAG: _at(4, 15).astimezone(UTC).isoformat()}
-    record.dagster_run = SimpleNamespace(tags=tags)
+    record.dagster_run = _run()
+    record.dagster_run.tags.update(tags)
+    tags = record.dagster_run.tags
     context, _ = _context(_Records([record]), _at(6, 15))
     assert gate(context) is True
     retry = _record(_at(5, 45))
-    retry.dagster_run = SimpleNamespace(root_run_id="original", tags={})
+    retry.dagster_run = _run(root_run_id="original")
     context.instance.records = [retry]
     context.instance.get_run_record_by_id = lambda _: record
     assert gate(context) is True
@@ -243,7 +259,8 @@ def test_run_still_going_at_the_regular_tick_does_not_count() -> None:
     # 2시간 안팎이라 14:15 정규 tick 때도 돌고 있으면 coalescing이 그 tick을 합친다. 그 run은 11시
     # 발표분만 받았으므로 15:15 보충이 14시 발표분을 받아야 한다(아니면 17:15 정규 tick까지 없다).
     gate = missed_tick_gate(
-        SHORT, "kma_short_forecast_job", regular_schedule_name="kma_short_forecast_publish_hours",
+        SHORT, "kma_short_forecast_job", project=PROJECT,
+        regular_schedule_name="kma_short_forecast_publish_hours",
         location_name=LOCATION, regular_default_running=True,
     )
     catch_up_run = _record(_at(12, 15), _at(14, 27))
@@ -259,7 +276,7 @@ def test_run_still_going_at_the_regular_tick_does_not_count() -> None:
 
 def test_naive_run_timestamps_are_read_as_utc() -> None:
     created = (REGULAR + timedelta(minutes=1)).astimezone(UTC).replace(tzinfo=None)
-    record = SimpleNamespace(create_timestamp=created, end_time=None)
+    record = SimpleNamespace(create_timestamp=created, end_time=None, dagster_run=_run())
     assert covers_regular_tick(record, REGULAR.timestamp(), MID) is True
 
 
@@ -315,7 +332,12 @@ def test_gate_reads_real_run_storage() -> None:
         other = DagsterRun(job_name="kma_short_forecast_job", status=DagsterRunStatus.SUCCESS)
         instance.add_run(other)
         assert gate(context) is True
-        failed = DagsterRun(job_name="kma_mid_forecast_job", status=DagsterRunStatus.FAILURE)
+        foreign = DagsterRun(job_name="kma_mid_forecast_job", status=DagsterRunStatus.FAILURE,
+                             tags={"kortravelcommon/project": "other"})
+        instance.add_run(foreign)
+        assert gate(context) is True  # 다른 앱의 동명 job run은 덮지 않는다(common 소유권).
+        failed = DagsterRun(job_name="kma_mid_forecast_job", status=DagsterRunStatus.FAILURE,
+                            tags=OWNED_TAGS)
         instance.add_run(failed)
         assert gate(context) is False
 

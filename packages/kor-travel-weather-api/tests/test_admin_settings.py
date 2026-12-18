@@ -5,8 +5,8 @@ from __future__ import annotations
 import os
 
 import pytest
-from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
+from kortravelcommon.secrets import SecretCipher
 from kortravelweather_api.app import create_app
 from sqlalchemy import text
 
@@ -31,18 +31,25 @@ def _repository() -> WeatherRepository:
     return repository
 
 
-def _client(*, encryption: bool = True, token: str | None = ADMIN_TOKEN, **env: object):
+def _client(
+    *,
+    encryption: bool = True,
+    key: str | None = None,
+    token: str | None = ADMIN_TOKEN,
+    keep_rows: bool = False,
+    **env: object,
+):
     settings = WeatherSettings(
         _env_file=None,
         environment="development",
         database_url=TEST_DATABASE_URL,
         admin_token=token,
         credential_encryption_key=(
-            Fernet.generate_key().decode("ascii") if encryption else None
+            (key or SecretCipher.generate_key()) if encryption else None
         ),
         **env,
     )
-    repository = _repository()
+    repository = WeatherRepository(TEST_DATABASE_URL) if keep_rows else _repository()
     client = TestClient(create_app(settings, repository))
     if token:
         client.headers["x-admin-token"] = token
@@ -93,6 +100,7 @@ def test_get_settings_reports_secret_status_without_values() -> None:
     assert keys["weatherapi"] == {
         "configured": True,
         "hint": "***9876",
+        "error": None,
         "label": "WeatherAPI",
         "source": "env",
         "env_var": "KOR_TRAVEL_WEATHER_WEATHERAPI_API_KEY",
@@ -121,7 +129,7 @@ def test_patch_sets_replaces_keeps_and_clears_with_masked_audit() -> None:
     assert keys["weatherapi"]["hint"] == "***1234"
     assert keys["weatherapi"]["updated_by"] == "operator"
     assert keys["vworld"]["source"] == "db"
-    encryption_key = settings.optional_credential_encryption_key()
+    encryption_key = settings.credential_cipher()
     assert repository.get_provider_credential("weatherapi", encryption_key) == db_secret
 
     # 빈 값은 유지다. 저장된 값도 감사 기록도 바뀌지 않는다.
@@ -185,6 +193,7 @@ def test_patch_write_needs_encryption_key_but_clear_does_not() -> None:
         "/v1/admin/settings", json={"provider_keys": {"weatherapi": "must-not-persist-1"}}
     )
     assert blocked.status_code == 503
+    assert blocked.json()["code"] == "SECRET_KEY_MISSING"
     assert "must-not-persist-1" not in blocked.text
     assert repository.list_provider_credential_metadata() == []
     assert client.patch(
@@ -248,3 +257,57 @@ def test_auth_events_record_and_page_newest_first() -> None:
 def test_auth_event_rejects_invalid_shapes(body) -> None:
     client, _, _ = _client()
     assert client.post("/v1/admin/auth-events", json=body).status_code == 422
+
+
+def test_legacy_put_without_key_is_secret_key_missing() -> None:
+    client, repository, _ = _client(encryption=False)
+    blocked = client.put(
+        "/v1/admin/provider-credentials/weatherapi", json={"api_key": "must-not-persist-2"}
+    )
+    assert blocked.status_code == 503
+    assert blocked.json()["code"] == "SECRET_KEY_MISSING"
+    assert "must-not-persist-2" not in blocked.text
+    assert repository.list_provider_credential_metadata() == []
+
+
+def test_unreadable_stored_values_are_reported_not_replaced_by_env() -> None:
+    """저장한 값을 읽을 수 없으면 상태에 error를 싣는다(500 아님, env로 대체하지 않음)."""
+    env_secret = "env-weatherapi-secret-9876"
+    db_secret = "db-weatherapi-secret-1234"
+    old_key = SecretCipher.generate_key()
+    client, repository, _ = _client(key=old_key, weatherapi_api_key=env_secret)
+    assert client.patch(
+        "/v1/admin/settings", json={"provider_keys": {"weatherapi": db_secret}}
+    ).status_code == 200
+
+    # key를 잃음: 상태는 SECRET_KEY_MISSING, 쓰기는 503, 값·env 힌트는 싣지 않는다.
+    missing, _, _ = _client(
+        encryption=False, keep_rows=True, weatherapi_api_key=env_secret
+    )
+    status_missing = missing.get("/v1/admin/settings")
+    assert status_missing.status_code == 200
+    item = status_missing.json()["data"]["provider_keys"]["weatherapi"]
+    assert item["error"] == "SECRET_KEY_MISSING"
+    assert item["configured"] is True and item["source"] == "db"
+    assert item["hint"] == "***1234"
+    assert status_missing.json()["data"]["writable"] is False
+    assert db_secret not in status_missing.text and env_secret not in status_missing.text
+
+    # 다른 key: 상태는 SECRET_DECRYPT_FAILED, provider 경계는 env로 넘어가지 않고 실패한다.
+    wrong, _, wrong_settings = _client(keep_rows=True, weatherapi_api_key=env_secret)
+    item = wrong.get("/v1/admin/settings").json()["data"]["provider_keys"]["weatherapi"]
+    assert item["error"] == "SECRET_DECRYPT_FAILED"
+    assert item["hint"] == "***1234"
+    from kortravelcommon.secrets import SecretDecryptError
+
+    with pytest.raises(SecretDecryptError):
+        repository.get_provider_credential("weatherapi", wrong_settings.credential_cipher())
+
+    # 새 key를 앞에 두고 옛 key를 뒤에 둔 목록(교체 2단계)이면 다시 읽힌다.
+    rotated, _, rotated_settings = _client(
+        key=f"{SecretCipher.generate_key()},{old_key}", keep_rows=True
+    )
+    item = rotated.get("/v1/admin/settings").json()["data"]["provider_keys"]["weatherapi"]
+    assert item["error"] is None
+    cipher = rotated_settings.require_credential_cipher()
+    assert repository.get_provider_credential("weatherapi", cipher) == db_secret

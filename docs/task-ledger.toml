@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Youn-sok Choi (digitie)
+# common templates/task-ledger/weather.toml 사본(common 1.8.0). task ID는 `T-…`가 아니라 굵게(`**ID**`)나
+# backtick(`` `ID` ``)으로 쓴 대문자·하이픈 이름이다(transport `PARKING-…`, weather `W-KMA-…`).
+# 표시 없는 맨 이름(`H1-REPIN:`)은 ID로 읽지 않는다 — `UTF-8` 같은 낱말을 ID로 오인하지 않게.
+version = 1
+
+[ids]
+task = '(?<=[*`])[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+'
+
+[ledger]
+active = "docs/tasks.md"
+done = "docs/tasks-done.md"
+# 2026-12-18 weather origin/main 활성 원장에 `[x]` 항목 3개가 남아 있어 허용한다(옮긴 뒤 빼도 된다).
+active_markers = [" ", "x", "~"]

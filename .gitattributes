@@ -18,3 +18,6 @@
 *.sh text eol=lf
 *.sql text eol=lf
 *.py text eol=lf
+
+# common 원본과 바이트 동일해야 하는 사본(kor-travel-common.vendored.json)
+scripts/_common/** -text

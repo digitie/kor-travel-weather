@@ -24,10 +24,10 @@ from sqlalchemy import event
 from sqlalchemy.engine import Connection, Engine, ExceptionContext, ExecutionContext
 from sqlalchemy.exc import SQLAlchemyError
 
-from kortravelweather.read_deadline import PUBLIC_READ_DEADLINE
+from kortravelweather.read_deadline import READ_DEADLINE
 from kortravelweather.read_performance import read_stage
 
-_DEADLINE = PUBLIC_READ_DEADLINE
+_DEADLINE = READ_DEADLINE
 #: 문장 하나의 statement_timeout 상한(초). 남은 마감보다 짧을 때만 쓴다(API 시작 warmup 전용).
 _STATEMENT_CAP: ContextVar[float | None] = ContextVar("weather_read_statement_cap", default=None)
 #: 켜지면 다음 문장부터 보내지 않는다(API 시작 warmup 전용). asyncio 취소는 worker thread를

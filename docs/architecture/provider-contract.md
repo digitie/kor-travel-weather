@@ -103,8 +103,10 @@ AirKorea는 시도 묶음 응답(17개 안팎)이 단위다. 라이브러리 형
 run 행을 게시 단계에서야 만들므로, 그 앞 fetch 실패는 `_record_fetch_failure`가 failed run 행을 따로
 남긴다. 같은 원인이 이어져도 실패마다 남긴다(감사 기록) — 다시 울리지 않게 하는 것은 상태 경보다.
 DNS·연결·timeout 같은 일시 오류는 재시도를 다 쓴 마지막 시도에서만 남긴다. 지역 원천의 failed run 오류는
-늘 **원인 서명**(`[예외클래스:failure_kind|code]`, `kortravelweather.sync_failure`)으로 시작하고 그 뒤에 가린
-메시지가 온다 — 메시지에는 행 수·page가 섞여 매번 달라 서명으로 원인을 묶는다.
+늘 **원인 라벨**(`[parse]`·`[schema_drift]` 등 common `failure_cause` 닫힌 어휘, 판정기
+`kortravelweather.sync_catalog.WEATHER_CAUSES`)로 시작하고 그 뒤에 가린 메시지가 온다 — 메시지에는 행 수·page가 섞여
+매번 달라 라벨로 원인을 묶는다. krex는 `failure_kind`가 없어 클래스로 선언했고, edge 차단 `UpstreamBlocked`는 403이어도
+`auth`가 아닌 `upstream_blocked`다.
 
 라이브러리별 분류: `*SchemaDriftError`(krex `ENVELOPE_DRIFT` 포함)는 형식 변경이다. krforest envelope
 (`ForestParseError(failure_kind="envelope")`, `totalCount>0`인데 page가 빔)은 AirKorea envelope처럼 형식 변경이
@@ -132,10 +134,10 @@ logger를 꺼 두었거나(`disable_existing_loggers`) level을 올렸으면 fet
   지역 원천 수집이 그 예외로 **실패할 때만** 센다 — warn 모드에서 라이브러리가 경고로 넘긴 형식 변경은
   라이브러리 logger(`krforest`·`krex`·`kma` …) WARNING에만 남는다. 예외: 늘 warn인 청정넷은 그 WARNING을
   센다(위). 경보 `KorTravelWeatherProviderSchemaDrift`는
-  `for:` 없이 30분 창에 한 번이라도 늘거나, `ktw_sync_failing`의 cause가 `*SchemaDriftError`인 실패 상태가
+  `for:` 없이 30분 창에 한 번이라도 늘거나, `ktw_sync_failing`의 cause가 `schema_drift`인 실패 상태가
   이어지는 동안 켜져 있다.
 - run을 실패시킨 경우 `weather_sync_runs.error`에 원인이 남고, 상태 경보 `KorTravelWeatherSyncFailed`
-  (`ktw_sync_failing{provider,dataset,cause}` — 가장 최근에 끝난 run이 failed·partial이면 1)가 원인 서명별로
+  (`ktw_sync_failing{provider,dataset,cause}` — 가장 최근에 끝난 run이 failed·partial이면 1)가 원인 라벨별로
   한 번 울려 성공 run까지 켜져 있다(`keep_firing_for: 15m` — scrape 하나가 빠져도 풀리지 않는다). 다른
   provider·job은 영향받지 않는다.
 

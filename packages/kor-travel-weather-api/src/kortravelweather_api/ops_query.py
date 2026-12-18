@@ -13,11 +13,12 @@ from kortravelcommon.ops.cursor import CursorCodec, CursorTampered, query_finger
 from kortravelcommon.ops.events import read_live_position
 from kortravelcommon.ops.models import OpsMeta, OpsPageMeta, OpsSourceStatus, to_kst_iso
 from kortravelcommon.ops.redaction import redact_url
+from kortravelcommon.sync_freshness import FreshnessInputs, freshness_state, scheduled_datasets
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from kortravelweather.ops_telemetry import LEDGER
-from kortravelweather.sync_freshness import scheduled_datasets
+from kortravelweather.sync_catalog import SCHEDULED_DATASETS
 
 from .ops_live import OpsHttpError
 from .ops_models import OpsDataset
@@ -172,9 +173,20 @@ LEFT JOIN weather_sync_skips skip ON skip.provider=key.provider AND skip.dataset
 """
 
 
+OpsDatasetState = Literal["fresh", "due", "stale", "failing", "unknown"]
+#: common ``freshness_state``의 값 중 Weather 운영 콘솔 계약(``OpsDataset.state``)에 있는 다섯 값.
+_OPS_STATES: dict[str, OpsDatasetState] = {
+    "fresh": "fresh",
+    "due": "due",
+    "stale": "stale",
+    "failing": "failing",
+    "unknown": "unknown",
+}
+
+
 async def datasets(conn: AsyncConnection, settings: WeatherSettings) -> list[OpsDataset]:
     now = datetime.now(UTC)
-    entries = scheduled_datasets(settings.enabled_providers)
+    entries = scheduled_datasets(SCHEDULED_DATASETS, settings.enabled_providers)
     evidence = {
         row["dataset"]: row
         for row in await rows(
@@ -189,30 +201,28 @@ async def datasets(conn: AsyncConnection, settings: WeatherSettings) -> list[Ops
     values = []
     for entry in entries:
         current = evidence[entry.dataset]
-        skipped = current["skipped_at"] and (
+        skipped = bool(current["skipped_at"]) and (
             current["started_at"] is None or current["skipped_at"] > current["started_at"]
         )
         complete = current["complete_at"]
-        age = (now - complete).total_seconds() if complete else None
         interval = entry.interval_seconds
         sla = entry.stall_threshold_seconds
         status = current["status"]
         failed = status in {"failed", "abandoned", "canceled"}
         updated = current["updated_at"]
         partial = status == "partial" or bool(updated and (complete is None or updated > complete))
-        state: Literal["fresh", "due", "stale", "failing", "unknown"]
-        if skipped:
-            state = "stale" if age is not None and age >= sla else "unknown"
-        elif failed and (age is None or age >= sla):
-            state = "failing"
-        elif age is None:
-            state = "unknown"
-        elif age >= sla:
-            state = "stale"
-        elif age >= interval or partial or failed:
-            state = "due"
-        else:
-            state = "fresh"
+        # common 판정(enabled·ever_attempted를 넘기지 않으므로 never_run·disabled는 나오지 않는다 —
+        # 나오면 _OPS_STATES가 KeyError로 드러낸다).
+        state = _OPS_STATES[
+            freshness_state(
+                FreshnessInputs(
+                    last_success_at=complete, failed=failed, partial=partial, skipped=skipped
+                ),
+                now=now,
+                interval_seconds=interval,
+                sla_seconds=sla,
+            )
+        ]
         values.append(
             OpsDataset(
                 dataset_key=entry.dataset,

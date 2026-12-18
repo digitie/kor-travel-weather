@@ -5,8 +5,8 @@ from __future__ import annotations
 import os
 
 import pytest
-from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
+from kortravelcommon.secrets import SecretCipher
 from kortravelweather_api.app import create_app
 from kortravelweather_api.roles import ADMIN_ROLES_HEADER, expand_roles, parse_roles
 from sqlalchemy import text
@@ -27,7 +27,7 @@ def _client(*, production: bool) -> TestClient:
         environment="development",
         database_url=TEST_DATABASE_URL,
         admin_token=ADMIN_TOKEN,
-        credential_encryption_key=Fernet.generate_key().decode("ascii"),
+        credential_encryption_key=SecretCipher.generate_key(),
     )
     repository = WeatherRepository(TEST_DATABASE_URL)
     repository.create_schema()
