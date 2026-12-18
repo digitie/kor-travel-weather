@@ -1,3 +1,16 @@
+# Common 1.6.1 프런트·Python 1.8.1 전환
+
+- 프런트 제작 커밋 ca529b50ebd9927924f54f7bb13b8f7bb27dd29f(태그 `ui-v1.6.1`·`tokens-v1.6.1`·`toast-v1.6.1`, Release asset)
+- 카탈로그·프런트 CI 정책·백엔드 정책 16147592bdc30fef2ced74b69162579edeb1498e
+- Python 1.8.1 · 태그 `py-v1.8.1`(ca529b50ebd9927924f54f7bb13b8f7bb27dd29f)
+- Release asset을 받아 카탈로그 SHA-512 SRI와 대조했다. UI 1.6.0 → 1.6.1 의존성 차이는 tokens 피어(1.6.1)뿐이다.
+- 1.6.0(1.8.0 릴리스 PR 임시 고정)은 정식 릴리스 없이 건너뛰었다.
+- kor-travel-tokens-1.6.1.tgz SHA-256 ad155b20d974091f036c5cac8842058bf4841daa845a0f02765abacba9e04cf9
+- kor-travel-ui-1.6.1.tgz SHA-256 c672ba079b85f1580bef83c8f4006878c8b08b9fe2629623624f0c7be0dbb7c7
+- kor-travel-toast-1.6.1.tgz SHA-256 93b1f37c6ff845351bb01a29dd3c898ca6702263c75811187f3494780575f6ca
+
+## 이전 적용 기록
+
 # Common 1.5.0 프런트·Python 1.7.0 전환
 
 - 프런트 제작 커밋 ddee2322418d5e71678e5dc9947d2cf1d15fc7d3(태그 `ui-v1.5.0`·`tokens-v1.5.0`·`toast-v1.5.0`, CI 제작 실행 50096754889)
