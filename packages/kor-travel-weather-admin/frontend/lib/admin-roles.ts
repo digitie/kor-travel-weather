@@ -1,8 +1,10 @@
+import { ADMIN_BASELINE_ROLES, type AdminBaselineRole } from "@kor-travel/ui/admin-identity";
+
 type Env = Record<string, string | undefined>;
 
-/** 공용 역할 계층. 뒤의 역할이 앞의 역할을 모두 포함한다(admin ⊇ operator ⊇ viewer). */
-export const ADMIN_ROLE_ORDER = ["viewer", "operator", "admin"] as const;
-export type AdminRole = (typeof ADMIN_ROLE_ORDER)[number];
+/** 공용 기준 역할 계층(`@kor-travel/ui/admin-identity`). 뒤의 역할이 앞의 역할을 모두 포함한다(admin ⊇ operator ⊇ viewer). */
+export const ADMIN_ROLE_ORDER = ADMIN_BASELINE_ROLES;
+export type AdminRole = AdminBaselineRole;
 
 /** 백엔드가 admin token과 함께만 믿는 세션 역할 header. */
 export const ADMIN_ROLES_HEADER = "x-kor-travel-weather-roles";

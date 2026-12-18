@@ -100,10 +100,27 @@ Origin 검증에 사용하지 않는다. 로그아웃한 세션 cookie는 서버
 저장소에서 확인하고, 저장소 장애(확인 실패)는 캐시하지 않고 계속 503으로 닫힌다. 자세한 계약은
 [관리 지도 호출 무실패화](weather-admin-map-call-resilience.md)를 따른다.
 
-Provider API key override는 `/settings/providers`에서 관리한다. API와 Dagster가
-공유하는 `KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY`(Fernet URL-safe key)가
-설정된 경우에만 키를 암호화해 저장하며, 화면에는 source·fingerprint·마지막 4자리만
-표시한다. 환경변수로 주입된 키는 이 화면에서 삭제할 수 없다.
+Provider API key override는 시스템 › 설정(`/settings`)에서 관리한다(예전 `/settings/providers`는
+`/settings`로 영구 이동한다). 화면은 공용 설정 구역(`@kor-travel/ui/settings`)으로 이루어진다.
+
+- 제공처 API 키(`SecretSettingsForm`): `GET/PATCH /v1/admin/settings`. 여러 키를 한 번에 저장하고
+  비워 둔 칸은 유지한다. 관리자(`admin`)가 아니거나 `writable=false`(API와 Dagster가 공유하는
+  `KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY`가 없음)면 상태만 읽기 전용으로 보인다.
+  API hint(`***1234`)는 공용 배지의 끝 4자로 바꾸고 끝자리를 숨기는 짧은 키(`***`)는 상태만 보인다.
+- 키 출처 표: 키마다 상태, 출처(관리 화면에서 저장·환경 변수·미설정), 환경 변수 이름, 저장 시각·저장자를
+  보인다. 관리 화면에서 저장한 키만 확인 후 삭제(`PATCH`의 `null`)해 환경 변수로 되돌린다.
+  행 anchor `#provider-key-<키>`는 데이터셋 화면의 키 링크가 쓴다. 예전 화면의 fingerprint 앞자리와
+  제공처 base URL은 표시하지 않는다(base URL은 데이터셋 화면에 있다).
+- 로그인 기록(`AuthEventTable`): `GET /v1/admin/auth-events` 최근 50건. 관리자에게만 보인다.
+
+## 관리자 rail·메뉴
+
+- 공용 `AdminShell railTone="brand"`(브랜드 색 어두운 rail, 공용 AC-7)를 쓴다. rail 안 브랜드 링크·로그아웃은
+  공용 기본 `kt-` 토큰만 쓰며 앱 접두 토큰 덮어쓰기를 두지 않는다.
+- rail 하단에 공용 `AdminIdentity`로 `GET /v1/admin/me`의 actor와 가장 높은 역할(조회자·운영자·관리자)을
+  보이고 그 아래에 로그아웃을 둔다. 조회 전이나 실패하면 계정 표시를 생략한다.
+- 주 메뉴는 공용 `buildAdminMenu`로 만든다: 홈 → 날씨(날씨 지도·위치 카탈로그·데이터셋) → 수집 파이프라인 →
+  모니터링 → 앱 확장 칸(수집 실행) → 시스템(설정·API 점검).
 
 ## 날씨 지도 제공처 다중 선택
 

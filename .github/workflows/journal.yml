@@ -13,11 +13,17 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # 같은 PR의 이전 실행은 새 push가 오면 취소한다. main 등 push 실행은 취소하지 않는다.
+  # 그룹은 대기 중인 실행도 교체하므로 push 실행은 run_id로 그룹을 따로 둔다.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # 조각 형식·PR 규칙은 common tools/fragments.py(docs/fragments.toml)가 판정한다.
   journal:
-    uses: digitie/kor-travel-common/.github/workflows/fragments-check.yml@8b0797fe765762623ac8b14041634a75d29638a1
+    uses: digitie/kor-travel-common/.github/workflows/fragments-check.yml@7a6c193550fc4e905316aeb62b5dfa46ada08380
     with:
       name: journal
-      common-ref: 8b0797fe765762623ac8b14041634a75d29638a1
+      common-ref: 7a6c193550fc4e905316aeb62b5dfa46ada08380
       config: docs/fragments.toml

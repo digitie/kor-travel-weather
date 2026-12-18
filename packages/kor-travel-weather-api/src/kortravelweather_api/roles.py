@@ -1,6 +1,7 @@
 """관리자 역할(viewer ⊂ operator ⊂ admin)과 관리 경로 가드.
 
-공용 모델(kor-travel-common의 역할 계약, 미배포)과 같은 이름·계층을 쓴다. 배포되면 import만 바꾼다.
+역할 이름·계층·해석은 공용 ``kortravelcommon.admin_roles``(ADR-024)를 쓴다. 이 모듈은 Weather의
+header 이름, 길이 상한, 개발 환경 단일 관리자 fallback만 더한다.
 
 - ``viewer``: 조회
 - ``operator``: 수집 실행·운영 조작(위치 추가·비활성화, Dagster 실행·일정 조작)
@@ -15,15 +16,17 @@ production에서 header가 없거나 형식이 틀리면 403이다. 개발 환�
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import Literal
+from typing import Literal, cast
 
 from fastapi import HTTPException, Request
+from kortravelcommon import admin_roles
 
 from .auth import require_admin
 
 AdminRole = Literal["viewer", "operator", "admin"]
-#: 낮은 권한부터. 뒤의 역할은 앞의 역할을 모두 포함한다.
-ROLE_ORDER: tuple[AdminRole, ...] = ("viewer", "operator", "admin")
+#: 낮은 권한부터. 뒤의 역할은 앞의 역할을 모두 포함한다(공용 ``BASELINE_ROLES``).
+ROLE_ORDER = cast(tuple[AdminRole, ...], admin_roles.BASELINE_ROLES)
+#: 기존 header 이름을 유지한다(공용 M8.1 형식 ``X-<AppId>-Roles``와 같은 모양).
 ADMIN_ROLES_HEADER = "x-kor-travel-weather-roles"
 _MAX_HEADER_LENGTH = 128
 
@@ -32,16 +35,17 @@ def parse_roles(raw: str | None) -> frozenset[AdminRole] | None:
     """쉼표로 구분한 역할 목록을 읽는다. 비었거나 모르는 역할이 있으면 ``None``이다."""
     if raw is None or len(raw) > _MAX_HEADER_LENGTH:
         return None
-    parts = {part.strip().lower() for part in raw.split(",") if part.strip()}
-    if not parts or not parts <= set(ROLE_ORDER):
+    try:
+        roles = admin_roles.parse_roles_header(raw, allowed=ROLE_ORDER)
+    except ValueError:
         return None
-    return frozenset(parts)  # type: ignore[arg-type]
+    return cast(frozenset[AdminRole], roles) if roles else None
 
 
 def expand_roles(roles: frozenset[AdminRole]) -> tuple[AdminRole, ...]:
     """계층을 펼친다. ``admin``이면 세 역할 모두를 낮은 순서로 돌려준다."""
-    top = max(ROLE_ORDER.index(role) for role in roles) if roles else -1
-    return ROLE_ORDER[: top + 1]
+    expanded = admin_roles.expand_roles(roles)
+    return tuple(role for role in ROLE_ORDER if role in expanded)
 
 
 def request_roles(request: Request) -> tuple[AdminRole, ...]:
@@ -61,7 +65,7 @@ def require_role(required: AdminRole) -> Callable[[Request], Awaitable[tuple[Adm
     async def dependency(request: Request) -> tuple[AdminRole, ...]:
         await require_admin(request)
         roles = request_roles(request)
-        if required not in roles:
+        if not admin_roles.has_role(roles, required):
             raise HTTPException(status_code=403, detail="이 작업을 할 권한이 없습니다.")
         return roles
 

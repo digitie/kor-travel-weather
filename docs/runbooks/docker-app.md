@@ -7,7 +7,7 @@
    VWorld 지도 타일을 사용하려면 공개 타일 식별자
    `NEXT_PUBLIC_VWORLD_API_KEY`도 주입한다(Next.js 빌드 시 고정되며, 빈 값이면
    중립 배경 fallback).
-   API와 Dagster에 같은 encryption key를 전달해야 `/settings/providers`에서
+   API와 Dagster에 같은 encryption key를 전달해야 시스템 › 설정(`/settings`)에서
    provider key override를 저장·복호화할 수 있다. `POSTGRES_PASSWORD`는
    `PGPASSWORD`로 전달되므로 URL-unsafe punctuation도 허용한다.
    Compose의 API/Dagster는 production profile을 강제로 사용하므로 admin token이
@@ -56,7 +56,7 @@
    http://127.0.0.1:14101/metrics`와 `curl http://127.0.0.1:14104/-/ready`로 scrape를
    확인하고 public gateway에는 14104를 연결하지 않는다.
 
-현재 migration head는 `0060_ops_console_bridge`다. 장시간 KMA 실행은 그룹마다
+현재 migration head는 `0064_ops_operator_resolve`다. 장시간 KMA 실행은 그룹마다
 heartbeat를 갱신하므로, 180분 동안 heartbeat가 없는 running row만 자동으로 failed
 회수된다.
 
@@ -169,3 +169,14 @@ immutable facts를 삭제하거나 부분 publish하지 않는다. MVP는 durabl
   WS에서 받으려면 API의 브리지와 실시간 채널도 켜야 한다.
 - 기존 Next Dagster 경로에서 공용 REST로 전환하는 작업은 PR⑥에서 한다. 이 단계의 확인은
   격리 환경에서 수행한다. 되돌릴 때는 이전 API와 code-server/worker 이미지로 재생성한다.
+
+## Common Python 1.7.0 운영자 확정 (`0064_ops_operator_resolve`)
+
+- Common `py-v1.7.0`은 운영 동작 원장 `ops_console.ops_action`에 운영자 확정 열(`resolution_actor`,
+  `resolution_reason`)·제약(`ops_action_operator_resolution`, `resolved_by`에 `operator` 허용)·대상 이력
+  색인(`ops_action_target_idx`)과 새 감사 보호 함수를 요구한다. API·Dagster 이미지를 바꾸기 전에
+  `migrate`(`alembic upgrade head`)로 `0063_admin_settings` → `0064`를 적용한다. 문장은 Common
+  `store_patch_sql`을 revision 파일에 얼렸고 `lock_timeout`은 5초다.
+- 되돌리기는 이전 이미지로 재생성한 뒤 `alembic downgrade 0063_admin_settings`다. 0061 감사 보호
+  함수를 먼저 되돌리고 늘어난 열·제약·색인을 지운다. 운영자가 확정한 행이 있으면 좁힌 `resolved_by`
+  제약은 `NOT VALID`로 걸린다.

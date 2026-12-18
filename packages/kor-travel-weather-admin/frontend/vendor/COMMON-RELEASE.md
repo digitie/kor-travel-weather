@@ -1,12 +1,12 @@
-# 임시: common 통합 브랜치 1.4.0 tgz(2단계 공용화 사전 채택)
+# Common 1.5.0 프런트·Python 1.7.0 전환
 
-- **릴리스 아님.** common `claude/commonize-integration` 통합 커밋 8b0797fe765762623ac8b14041634a75d29638a1에서
-  `npm pack`한 tgz다(버전 문자열은 발행된 1.4.0과 같고 SHA-512 SRI로 구분된다). common 릴리스가 나오면
-  릴리스 tgz로 다시 바꾸고 이 절을 지운다.
-- Python도 같은 통합 커밋에 고정했다(`pyproject.toml`).
-- kor-travel-tokens-1.4.0.tgz SHA-256 fdc68b6a080479cd86452cf66c945d6f4a8250a1be07956a01f284ee446f409c
-- kor-travel-ui-1.4.0.tgz SHA-256 6491caef1dc8f724ec876fd66a12be645c94f1f3104f0cf8f1411a1d4a4763ce
-- kor-travel-toast-1.4.0.tgz SHA-256 8701d17c85939c6b2cc7e3719983b765a5d6b7f71bf0e2e410e854e1d1c6fcfe
+- 프런트 제작 커밋 ddee2322418d5e71678e5dc9947d2cf1d15fc7d3(태그 `ui-v1.5.0`·`tokens-v1.5.0`·`toast-v1.5.0`, CI 제작 실행 50096754889)
+- 카탈로그·프런트 CI 정책·백엔드 정책 36d305bfbc091f011ca37a8d2de949c47095c438
+- Python 1.7.0 · 태그 `py-v1.7.0`(ddee2322418d5e71678e5dc9947d2cf1d15fc7d3)
+- `update_frontend_artifacts.py`로 카탈로그 SHA-512 SRI와 CI 제작본 SHA-256을 대조해 바꿨다.
+- kor-travel-tokens-1.5.0.tgz SHA-256 fe5d6cbf7f5b1fb4ccad89a72afd712df8051a917a083e49013f53ccc1e2d53e
+- kor-travel-ui-1.5.0.tgz SHA-256 800bae176e978b4eeaa7e266d882ae448999d79c2b1f1b78999ffed230a87d63
+- kor-travel-toast-1.5.0.tgz SHA-256 ed98c94e0d534331c136ceaff1071a0f33bf95b4f58ac0cc94d2440fae799002
 
 ## 이전 적용 기록
 
