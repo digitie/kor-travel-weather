@@ -1465,4 +1465,4 @@ def test_a_dust_run_that_publishes_nothing_is_a_failed_run(monkeypatch) -> None:
         )
     runs = repository.list_sync_runs(limit=5, provider=krforest_dust.KRFOREST_PROVIDER)
     assert [run.status for run in runs] == ["failed"]
-    assert (runs[0].error or "").startswith("[NothingPublished:nothing_published] ")
+    assert (runs[0].error or "").startswith("[upstream_empty] ")
