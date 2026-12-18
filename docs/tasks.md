@@ -1,6 +1,6 @@
 ## 2026-12-18 — [향후] 자격증명 암호화 key를 URL-safe Fernet 형식으로 정규화
 
-- [ ] `W-CREDKEY-URLSAFE-20261218`(후속, 기능 문제 없음·이득 작음): odroid 공용 env의
+- [x] `W-CREDKEY-URLSAFE-20261218` — **완료(2026-12-18, 배포에서 적용)**: odroid `.env` 백업(`.env.bak-wxkeyurlsafe-20261218T115936Z`, root 0600) 뒤 값 비출력 스크립트로 한 줄만 치환(32바이트 digest 일치), weather `fe1e0dcf` 배포(13:12Z API·13:17Z CS)로 반영. 새 API·CS 컨테이너 키 검사 OK(1개, URL-safe), 설정 화면 읽을 수 없음 0. 저장된 DB credential은 0행이라 재암호화 대상 없음. 아래는 원래 계획: odroid 공용 env의
   `KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY`를 URL-safe Fernet 문자(`-`·`_`)로 바꿔 쓴다.
   - 사실(2026-12-18, 값은 출력하지 않고 확인): `/opt/kor-travel-odroid/.env`에 이 변수가 1개, 44자, 표준 base64
     문자(`+` 또는 `/` 포함)이고 디코드하면 32바이트다. common 1.8.1 `SecretCipher`가 받는 형식(정규식
