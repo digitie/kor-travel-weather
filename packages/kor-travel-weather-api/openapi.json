@@ -12026,6 +12026,21 @@
             ],
             "title": "Hint"
           },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "SECRET_KEY_MISSING",
+                  "SECRET_DECRYPT_FAILED"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
           "label": {
             "type": "string",
             "title": "Label"

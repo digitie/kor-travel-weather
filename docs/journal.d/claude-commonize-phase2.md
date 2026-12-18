@@ -1,3 +1,16 @@
+## 2026-12-18 — common 1.8.0·ui 1.6.0 재고정, provider 키 암호화를 common SecretCipher로
+
+- **고정**: origin/main(#392 공용 설정 채택) 병합. Python `kor-travel-common`(extra에 `secrets` 추가)과 ui·tokens·toast 1.6.0, `vworld-map-web`·`core`·`rn` 1.1.0(release asset). 릴리스 태그가 나올 때까지는 릴리스 PR #257 커밋 `7a6c193`과 그 커밋에서 Linux 컨테이너로 `npm pack`한 tgz(임시)다. `cryptography`는 secrets extra 상한(<48) 때문에 50 → 47로 내려간다.
+- **암호화**: `repository.py`·`settings.py`의 자체 Fernet을 `kortravelcommon.secrets.SecretCipher.from_value`로 바꿨다(.env를 대소문자 무시로 읽는 설정 값을 쓰므로 `from_env` 아님). 변수 이름 `KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY`는 그대로이고 저장된 token도 그대로 읽힌다(옛 코드 token 호환 시험, `openssl rand -base64 32` 표준 base64 key 포함). 이제 쉼표 key 목록을 받는다(첫 key로 암호화). 형식이 틀린 key는 API 시작에서 멈춘다.
+- **실패 경계(AC-16)**: DB에 저장한 키가 있는데 key가 없거나 맞지 않으면 provider 생성은 env 키로 넘어가지 않고 `SecretKeyMissing`·`SecretDecryptError`로 실패한다. key 없이 저장하면 503 problem `SECRET_KEY_MISSING`(설정 PATCH·예전 PUT 모두). 설정 상태는 `SecretStatus.unreadable`로 `error`(`SECRET_KEY_MISSING`·`SECRET_DECRYPT_FAILED`)를 싣고(OpenAPI에 `error` 추가), 관리 UI는 공용 `SecretStatus.error`로 "읽을 수 없음"·읽기 전용·저장 제외를 보인다.
+- **key 교체**: `ktwctl rotate-credentials`(행마다 쓰기와 같은 advisory lock, 하나라도 못 읽으면 아무것도 바꾸지 않음, 감사 기록 `provider_credential.rotate`).
+- **관리 UI**: 지도 실패·로딩을 common `MapStatusOverlay`·`mapStatusFallback`(엔진 `errorFallback`, `loadTimeoutMs` 15초, 지연 안내 다시 시도는 `useMapRetry` 재마운트)으로. 옛 `fallback` 문구를 지웠고 타일 복구 판정은 그대로다. badge 상태 tone은 common `badgeVariants`, 높이는 `size="md"`. ui 1.6.0의 앱 status domain에 맞춰 `ops-weather-view`가 표에 없는 domain을 미등록 값으로 본다.
+- **저장소 도구**: task 원장 검사를 common `task-ledger-check`(weather 템플릿 `docs/task-ledger.toml`)로.
+- **0064 내림**: Common `store_patch_downgrade_sql`과 같은 문장으로 얼렸다 — 운영자 확정 행이 있으면 내림을 거절한다(예전에는 `NOT VALID`로 남겨 확정 주체를 잃었다).
+- 고아 run 단일 닫기(`close_orphan_run`)는 1.8.0으로 올리는 것만으로 heartbeat reaper와 recovery sensor가 함께 쓴다(앱 코드 변경 없음).
+- 남김: `sync_failure.py`(Prometheus label용 짧은 원인 서명)·`sync_freshness.py`(정지 임계 표)는 common `ops.signature`(해시 v1 서명)와 계약이 달라 그대로 둔다.
+- 다음: 릴리스 태그 뒤 Python·tgz를 릴리스 커밋·CI 제작본으로 다시 고정하고 `ci.yml`의 정책 ref를 1.8.0 카탈로그로. 배포 전 odroid의 key가 새 형식 검사를 통과하는지 값 출력 없이 확인한다.
+
 ## 2026-12-17 — common 2단계 공용화 사전 채택(통합 브랜치 고정, draft)
 
 - **임시 고정**: Python `kor-travel-common`과 관리 UI tgz(ui·tokens·toast 1.4.0)를 common 통합 브랜치 커밋 `8b0797f`(#228·#229·#231·#232·#235·#236·#239·#243·#249 합본)에 맞췄다. 릴리스가 나오면 릴리스 커밋·tgz로 다시 고정하고 ready로 바꾼다. 그 전까지 CI의 common 정책 검사(`backend-dependency-policy`·`common-policy`)는 51a7a81 원장 기준이라 실패할 수 있다.
