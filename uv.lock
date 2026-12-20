@@ -975,7 +975,7 @@ wheels = [
 [[package]]
 name = "kor-travel-common"
 version = "1.9.0"
-source = { git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=8b67a15edb3a8b2644a0526f9d3950dddc027163#8b67a15edb3a8b2644a0526f9d3950dddc027163" }
+source = { git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=bb84a156bec1303ebc87a3ed6e4f478e58dcb6bb#bb84a156bec1303ebc87a3ed6e4f478e58dcb6bb" }
 
 [package.optional-dependencies]
 dagster = [
@@ -1068,8 +1068,8 @@ requires-dist = [
     { name = "fastapi", specifier = "==0.165.0" },
     { name = "httpx", specifier = "==0.28.1" },
     { name = "httpx", marker = "extra == 'dev'", specifier = "==0.28.1" },
-    { name = "kor-travel-common", extras = ["dagster", "grpc-health", "ops", "pg", "prometheus", "reverse-address", "secrets", "web"], marker = "extra == 'dagster'", git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=8b67a15edb3a8b2644a0526f9d3950dddc027163" },
-    { name = "kor-travel-common", extras = ["ops", "pg", "prometheus", "reverse-address", "secrets", "web"], git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=8b67a15edb3a8b2644a0526f9d3950dddc027163" },
+    { name = "kor-travel-common", extras = ["dagster", "grpc-health", "ops", "pg", "prometheus", "reverse-address", "secrets", "web"], marker = "extra == 'dagster'", git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=bb84a156bec1303ebc87a3ed6e4f478e58dcb6bb" },
+    { name = "kor-travel-common", extras = ["ops", "pg", "prometheus", "reverse-address", "secrets", "web"], git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=bb84a156bec1303ebc87a3ed6e4f478e58dcb6bb" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.13" },
     { name = "prometheus-client", specifier = ">=0.20,<1" },
     { name = "psycopg", extras = ["binary"], specifier = "==3.3.9" },
