@@ -56,7 +56,12 @@ const system = { settings: systemLink("/settings", KeyRoundIcon), apiCheck: syst
 
 /** 공용 표준 순서(홈 → 날씨 → 수집 파이프라인 → 모니터링 → 수집 도구(앱 확장) → 시스템)의 주 메뉴. */
 export function weatherAdminMenu(capabilities: readonly string[]): AppMenuGroup[] {
-  return buildAdminMenu({ home, domains: [weather], ops: weatherOpsGroups(capabilities), system });
+  return buildAdminMenu({ home, domains: [weather], ops: weatherOpsGroups(capabilities), system,
+    security: {
+      audit: systemLink("/settings/audit", ListTreeIcon),
+      credentials: systemLink("/settings/credentials", KeyRoundIcon),
+    },
+  });
 }
 
 export function activeWeatherMenuId(groups: readonly AppMenuGroup[], pathname: string) {

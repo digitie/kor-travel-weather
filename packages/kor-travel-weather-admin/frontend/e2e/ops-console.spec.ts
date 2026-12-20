@@ -145,7 +145,7 @@ for (const width of [320, 390, 1440]) test("홈과 공통 운영 메뉴·개요 
     "홈", "날씨 지도", "위치 카탈로그", "데이터셋",
     "운영 개요", "Dagster 카탈로그", "실패 알림", "스케줄·센서", "데이터셋 신선도",
     "자원·실시간 지표", "API 호출", "로그·요청 타임라인", "수집 실행",
-    "설정", "API 점검",
+    "설정", "API 점검", "로그인·관리자 감사", "비밀번호·키",
   ]);
   await expect(groupLinks(nav, "시스템")).toHaveText(["설정", "API 점검"]);
   const active = nav.locator('a[aria-current="page"]');
