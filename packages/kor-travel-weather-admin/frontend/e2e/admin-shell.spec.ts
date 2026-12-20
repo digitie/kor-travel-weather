@@ -36,6 +36,25 @@ async function routeWeather(page: Page) {
   });
 }
 
+async function routeAdminSettings(page: Page) {
+  const key = (configured: boolean, source: string, hint: string | null) => ({
+    configured, hint, source, label: source === "db" ? "기상청" : "카카오 로컬 REST API",
+    env_var: source === "db" ? "KOR_TRAVEL_WEATHER_KMA_API_KEY" : "KOR_TRAVEL_WEATHER_KAKAO_REST_API_KEY",
+    updated_at: source === "db" ? "2026-12-17T01:00:00Z" : null, updated_by: source === "db" ? "admin" : null,
+  });
+  const settings = { writable: true, provider_keys: { "python-kma-api": key(true, "db", "***1234"), kakao: key(false, "none", null) } };
+  const patches: unknown[] = [];
+  await page.route("**/api/weather/v1/admin/me", (route) => route.fulfill({ json: { data: { actor: "admin", roles: ["viewer", "operator", "admin"] }, meta: {} } }));
+  await page.route("**/api/weather/v1/admin/auth-events?*", (route) => route.fulfill({ json: { data: [
+    { id: 1, at: "2026-12-17T01:00:00Z", type: "login", outcome: "success", username: "admin", reason: null, client: "127.0.0.1" },
+  ], meta: {} } }));
+  await page.route("**/api/weather/v1/admin/settings", async (route) => {
+    if (route.request().method() === "PATCH") patches.push(route.request().postDataJSON());
+    await route.fulfill({ json: { data: settings, meta: {} } });
+  });
+  return patches;
+}
+
 async function login(page: Page, destination: string) {
   await page.goto(`/login?next=${destination}`);
   await page.locator('input[name="username"]').fill("admin");
@@ -141,9 +160,11 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
 
   test("Tab 포커스는 outline 2px 하나이고 누르면 테두리가 굵어지지 않는다", async ({ page }) => {
     test.skip(!process.env.E2E_UI_PASSWORD, "전용 로컬 UI 암호 필요");
+    await routeAdminSettings(page);
     await login(page, "/settings");
     const button = page.locator('[data-slot="admin-shell-actions"]').getByRole("button", { name: "새로고침" });
     await expect(button).toBeVisible();
+    await expect(button).toBeEnabled();
     await page.mouse.move(1, viewport.height - 1);
     const rest = await chrome(button);
     await tabTo(page, button);
@@ -347,21 +368,7 @@ for (const cleanupBetween of [false, true]) for (const userMoved of [false, true
 test("설정 화면은 공용 설정 구역과 브랜드 rail·계정 표시를 쓴다", async ({ page }) => {
   test.skip(!process.env.E2E_UI_PASSWORD, "전용 로컬 UI 암호 필요");
   await page.setViewportSize({ width: 1280, height: 800 });
-  const key = (configured: boolean, source: string, hint: string | null) => ({
-    configured, hint, source, label: source === "db" ? "기상청" : "카카오 로컬 REST API",
-    env_var: source === "db" ? "KOR_TRAVEL_WEATHER_KMA_API_KEY" : "KOR_TRAVEL_WEATHER_KAKAO_REST_API_KEY",
-    updated_at: source === "db" ? "2026-12-17T01:00:00Z" : null, updated_by: source === "db" ? "admin" : null,
-  });
-  const settings = { writable: true, provider_keys: { "python-kma-api": key(true, "db", "***1234"), kakao: key(false, "none", null) } };
-  const patches: unknown[] = [];
-  await page.route("**/api/weather/v1/admin/me", (route) => route.fulfill({ json: { data: { actor: "admin", roles: ["viewer", "operator", "admin"] }, meta: {} } }));
-  await page.route("**/api/weather/v1/admin/auth-events?*", (route) => route.fulfill({ json: { data: [
-    { id: 1, at: "2026-12-17T01:00:00Z", type: "login", outcome: "success", username: "admin", reason: null, client: "127.0.0.1" },
-  ], meta: {} } }));
-  await page.route("**/api/weather/v1/admin/settings", async (route) => {
-    if (route.request().method() === "PATCH") patches.push(route.request().postDataJSON());
-    await route.fulfill({ json: { data: settings, meta: {} } });
-  });
+  const patches = await routeAdminSettings(page);
   await login(page, "/settings");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("날씨 - 설정");
   // rail: 브랜드 어두운 면, 하단 계정·권한 뒤 로그아웃.
@@ -389,9 +396,34 @@ test("설정 화면은 공용 설정 구역과 브랜드 rail·계정 표시를 
   await expect.poll(() => patches.length).toBe(2);
   expect(patches[1]).toEqual({ provider_keys: { "python-kma-api": null } });
   await expect(page.locator('[data-slot="auth-event-row"]')).toHaveCount(1);
+  // 복원 직전 열어 둔 확인 창도 이전 세대의 저장을 실행할 수 없다.
+  await page.getByRole("button", { name: "기상청 저장한 키 삭제" }).click();
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/weather/v1/admin/me", async route => {
+    await delayed;
+    await route.fulfill({ json: { data: { actor: "next", roles: ["viewer"] }, meta: {} } });
+  });
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  await expect(page.locator('[data-slot="auth-event-row"]')).toHaveCount(0);
+  await expect(form).toHaveCount(0);
+  await page.getByRole("alertdialog").getByRole("button", { name: "삭제" }).click();
+  release();
+  await expect(rail.locator('[data-slot="admin-identity"]')).toContainText("next");
+  await expect(page.locator('[data-slot="auth-event-row"]')).toHaveCount(0);
+  await expect(form).toHaveAttribute("data-readonly", "true");
+  expect(patches).toHaveLength(2);
   // 예전 경로는 설정 화면으로 옮긴다.
   await page.goto("/settings/providers");
   await expect.poll(() => new URL(page.url()).pathname).toBe("/settings");
+});
+
+test("계정이 없는 응답에서는 설정 새로고침을 비활성화한다", async ({ page }) => {
+  test.skip(!process.env.E2E_UI_PASSWORD, "전용 로컬 UI 암호 필요");
+  await page.route("**/api/weather/v1/admin/me", (route) => route.fulfill({ json: { data: [], meta: {} } }));
+  await login(page, "/settings");
+  await expect(page.getByText("설정을 볼 권한이 없습니다.", { exact: true })).toBeVisible();
+  await expect(page.locator('[data-slot="admin-shell-actions"]').getByRole("button", { name: "새로고침" })).toBeDisabled();
 });
 
 test("역할 없는 /me 응답은 최소 권한·권한 확인 불가·다시 시도 안내로 셸을 유지한다(AC-17)", async ({ page }) => {
@@ -421,3 +453,42 @@ test("역할 없는 /me 응답은 최소 권한·권한 확인 불가·다시 �
   await notice.getByRole("button", { name: "다시 시도" }).click();
   await expect.poll(() => meCalls).toBeGreaterThan(before);
 });
+
+for (const event of ["active", "focus", "pageshow", "logout"]) {
+  test(`비밀번호 제출 직전 세션 확인: ${event}`, async ({ page }) => {
+    test.skip(!process.env.E2E_UI_PASSWORD, "전용 로컬 UI 암호 필요");
+    await routeAdminSettings(page);
+    await page.route("**/api/auth/password", route => route.fulfill({ json: { version: 1 } }));
+    await login(page, "/settings");
+    const current = page.locator('input[name="current"]');
+    await current.fill("fixture-current");
+    for (const name of ["next", "repeat"]) await page.locator(`input[name="${name}"]`).fill("fixture-replacement");
+    await page.route("**/api/weather/v1/admin/me", route =>
+      route.fulfill({ json: { data: { actor: "next", roles: ["viewer"] }, meta: {} } }));
+    // 네트워크 도착 전 취소된 요청도 잡도록 같은 작업에서 fetch 호출 자체를 센다.
+    const writes = await current.evaluate((element, cause) => {
+      const form = (element as HTMLInputElement).form!;
+      if (!form.checkValidity()) throw new Error("비밀번호 시험 입력 오류");
+      const calls: string[] = [];
+      const original = window.fetch;
+      window.fetch = (input, init) => {
+        if (init?.method === "POST" || init?.method === "PATCH") {
+          calls.push(init.method);
+          return Promise.resolve(Response.json({ version: 2 }));
+        }
+        return original(input, init);
+      };
+      try {
+        if (cause === "logout") window.dispatchEvent(new Event("ktm:admin-logout"));
+        if (cause === "focus") window.dispatchEvent(new Event("focus"));
+        if (cause === "pageshow") window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+        if (form.isConnected) form.requestSubmit();
+        return calls;
+      } finally {
+        window.fetch = original;
+      }
+    }, event);
+    expect(writes).toEqual(event === "active" ? ["POST"] : []);
+    if (event !== "active") await expect(current).toHaveCount(0);
+  });
+}
