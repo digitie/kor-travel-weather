@@ -147,7 +147,7 @@ def test_the_image_runs_a_digest_pinned_python_312() -> None:
     ]
     assert len(bases) == 1, f"expected one python base image, found {bases}"
     image = bases[0]
-    match = re.fullmatch(r"python:(\d+\.\d+)[0-9.]*-slim@sha256:[0-9a-f]{64}", image)
+    match = re.fullmatch(r"python:(\d+\.\d+)[0-9.]*-slim-trixie@sha256:[0-9a-f]{64}", image)
     assert match, f"{image!r} is not a digest-pinned python slim image"
     assert match.group(1) == PYTHON_MINOR, f"{image!r} is not Python {PYTHON_MINOR}"
 
