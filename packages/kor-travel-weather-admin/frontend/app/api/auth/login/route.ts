@@ -1,3 +1,4 @@
+import { verifyAdminLogin } from "@/lib/password-rotation";
 import { readBoundedJsonObject } from "@kor-travel/ui/admin-request";
 import { NextRequest, NextResponse } from "next/server";
 
@@ -14,7 +15,6 @@ import {
   SESSION_COOKIE,
   sessionCookieOptions,
   sessionSecret,
-  verifyAdminLogin,
   verifySessionValue,
 } from "@/lib/session";
 
@@ -58,7 +58,7 @@ export async function POST(request: NextRequest) {
   const configuredUsername = adminUsername();
   const configuredPassword = process.env.WEATHER_UI_PASSWORD ?? "";
   const passwordHash = process.env.WEATHER_UI_PASSWORD_HASH?.trim();
-  if ((!configuredPassword && !passwordHash) || !configuredUsername) {
+  if ((!configuredPassword && !passwordHash && process.env.WEATHER_UI_PASSWORD_DB === undefined) || !configuredUsername) {
     return reply("관리자 UI 인증 설정이 없습니다.", 503);
   }
   let secret: string;
