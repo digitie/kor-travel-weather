@@ -113,6 +113,7 @@ export function AdminShell({
         </>
       )}
       railTone="brand"
+      railService="weather"
       testId="weather-admin-shell"
       title={title}
     >

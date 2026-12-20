@@ -25,7 +25,6 @@ import {
 } from "@kor-travel/ui/map-controls";
 import { scheduleMapResize } from "@kor-travel/ui/map-engine";
 import { RefreshButton } from "@kor-travel/ui/refresh-button";
-import { MapTileNotice, type MapTileState } from "@kor-travel/ui/map-presentation";
 
 import {
   FORECAST_DETAIL_LIMIT,
@@ -620,7 +619,6 @@ function useWeatherMapModel({
   const [forecastLoading, setForecastLoading] = useState(false);
   const [forecastMessage, setForecastMessage] = useState("");
   const [message, setMessage] = useState("");
-  const [tileNotice, setTileNotice] = useState<MapTileState | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
   const [markerRetryToken, setMarkerRetryToken] = useState(0);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
@@ -1137,8 +1135,6 @@ function useWeatherMapModel({
     forecastLoading,
     forecastMessage,
     message,
-    tileNotice,
-    setTileNotice,
     markerError,
     setRefreshToken,
     setMarkerRetryToken,
@@ -1192,7 +1188,6 @@ function WeatherMapNotice({ model, inDetail = false }: { model: WeatherMapModel;
   const detailVisible = model.mode === "map" && model.detailOpen && Boolean(model.selected) && !model.detailCollapsed;
   if (inDetail !== detailVisible) return null;
   return <>
-    {model.mode === "map" && <MapTileNotice state={model.tileNotice} message="지도 표시 오류 · 목록 보기" />}
     <WeatherDataNotice model={model} />
   </>;
 }
@@ -1597,7 +1592,6 @@ export function WeatherMap(props: WeatherMapProps) {
     setSelectedSources,
     mode,
     setMode,
-    setTileNotice,
     sourceOptions,
     selectedKinds,
     setSelectedKinds,
@@ -1702,7 +1696,6 @@ export function WeatherMap(props: WeatherMapProps) {
                 syncViewport(instance);
               }}
               onMoveEnd={(instance) => syncViewport(instance)}
-              onTileStateChange={setTileNotice}
               zoom={initialCamera.zoom}
             >
               <WeatherRegionBoundary request={displayedBoundary} />
