@@ -27,7 +27,7 @@ const events: AuthEventRecord[] = [
   { id: 3, at: "2026-12-17T01:00:00Z", type: "login", outcome: "failure", username: "admin", reason: "bad_password", client: "127.0.0.1" },
 ];
 
-function render(identity: AdminIdentity, data: AdminSettings = settings, source = identity) {
+function render(identity: AdminIdentity, data: AdminSettings = settings, source = identity, view?: "audit" | "credentials") {
   const client = new QueryClient();
   client.setQueryData(["weather-ops", "capabilities"], { data: { capabilities: [], topics: [], actions: [] } });
   client.setQueryData(["weather-admin", "me"], identity);
@@ -36,7 +36,7 @@ function render(identity: AdminIdentity, data: AdminSettings = settings, source 
   client.setQueryData(["weather-admin", "auth-events", sessionKey], { sessionKey, rows: events });
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
-      <ConfirmDialogProvider><AdminSettingsView /></ConfirmDialogProvider>
+      <ConfirmDialogProvider><AdminSettingsView view={view} /></ConfirmDialogProvider>
     </QueryClientProvider>,
   );
 }
@@ -71,6 +71,7 @@ describe("관리자 설정 화면", () => {
     expect(html).toContain('data-readonly="true"');
     expect(html).toContain("관리자만 변경할 수 있습니다.");
     expect(html).not.toContain("저장한 키 삭제");
+    expect(html).not.toContain('data-section="audit"');
     expect(html).not.toContain('data-slot="auth-event-table"');
     expect(html).not.toContain('type="password"');
   });
@@ -90,4 +91,14 @@ it("계정이나 권한이 바뀌면 이전 캐시의 로그인 기록과 설정
     expect(html).not.toContain("bad_password");
     expect(html).not.toContain("····1234");
   }
+});
+
+it("감사 전용 화면은 조회 권한이 없으면 안내만 보이고 키 전용 화면은 기록을 마운트하지 않는다", () => {
+  const denied = render(operator, settings, admin, "audit");
+  expect(denied).toContain("로그인 기록은 관리자만 볼 수 있습니다.");
+  expect(denied).not.toContain("bad_password");
+  expect(denied).not.toContain('data-slot="secret-settings-form"');
+  const credentials = render(admin, settings, admin, "credentials");
+  expect(credentials).toContain("관리자 비밀번호");
+  expect(credentials).not.toContain('data-slot="auth-event-row"');
 });

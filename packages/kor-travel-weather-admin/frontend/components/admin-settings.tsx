@@ -23,7 +23,7 @@ import {
   toSecretStatus,
   type ProviderKeyEntry,
 } from "@/lib/admin-settings";
-import { getAdminSettings, getAuthEvents, updateAdminSettings, type AdminSettings } from "@/lib/api";
+import { getAdminSettings, getAuthEvents, updateAdminSettings, type AdminSettings, type AuthEventRecord } from "@/lib/api";
 import { formatDateTime } from "@kor-travel/ui/admin-format";
 
 /** 관리자 "설정": provider 키 상태·쓰기와 로그인 기록. 공용 설정 구역(`@kor-travel/ui/settings`)을 쓴다. */
@@ -79,19 +79,28 @@ export function AdminSettingsView({ view }: { view?: "audit" | "credentials" } =
           credentials: view !== "audit" && (
             <CredentialFields sessionKey={sessionKey} isAdmin={isAdmin} settings={settings} save={save} />
           ),
-          audit: view !== "credentials" && (isAdmin ? (
-            <SettingsBoundary sessionKey={sessionKey} state={authEvents.isError && !authEvents.data ? "error" : "ready"}
-              errorMessage="로그인 기록을 불러오지 못했습니다." onRetry={() => void authEvents.refetch()}>
-              <AuthEventSection sessionKey={sessionKey} rowsSessionKey={authEvents.data?.sessionKey ?? null}
-                title="로그인 기록" description="관리 화면 로그인·로그아웃 최근 50건(최신순, KST)"
-                rows={toAuthEventRows(authEvents.data?.rows)}
-                loading={authEvents.isFetching} error={authEvents.isError}
-                onRetry={() => void authEvents.refetch()} />
-            </SettingsBoundary>
-          ) : view === "audit" ? <p>로그인 기록은 관리자만 볼 수 있습니다.</p> : null),
+          audit: view !== "credentials" && (isAdmin
+            ? <LoginHistory sessionKey={sessionKey} query={authEvents} />
+            : view === "audit" ? <p>로그인 기록은 관리자만 볼 수 있습니다.</p> : null),
         }} />
       </SettingsBoundary>
     </AdminShell>
+  );
+}
+
+function LoginHistory({ sessionKey, query }: {
+  sessionKey: string | null;
+  query: UseQueryResult<{ sessionKey: string | null; rows: AuthEventRecord[] }>;
+}) {
+  const retry = () => void query.refetch();
+  return (
+    <SettingsBoundary sessionKey={sessionKey} state={query.isError && !query.data ? "error" : "ready"}
+      errorMessage="로그인 기록을 불러오지 못했습니다." onRetry={retry}>
+      <AuthEventSection sessionKey={sessionKey} rowsSessionKey={query.data?.sessionKey ?? null}
+        title="로그인 기록" description="관리 화면 로그인·로그아웃 최근 50건(최신순, KST)"
+        rows={toAuthEventRows(query.data?.rows)}
+        loading={query.isFetching} error={query.isError} onRetry={retry} />
+    </SettingsBoundary>
   );
 }
 
