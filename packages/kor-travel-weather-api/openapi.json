@@ -1988,6 +1988,64 @@
         ]
       }
     },
+    "/v1/admin/api-checks/{check_id}": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Run Admin Check",
+        "description": "서버에서 허용한 읽기 전용 점검만 실행한다.",
+        "operationId": "run_admin_check_v1_admin_api_checks__check_id__post",
+        "parameters": [
+          {
+            "name": "check_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Check Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Admin authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminToken": []
+          }
+        ]
+      }
+    },
     "/v1/service/exports/locations": {
       "get": {
         "tags": [
@@ -5519,6 +5577,35 @@
         ],
         "title": "BundleMeta",
         "description": "Per-location row caps a multi-location bundle actually applied.\n\nA whole-response row budget is shared across the returned locations, so a\nwide request returns fewer rows per location than a narrow one.  Publish\nthe effective caps instead of truncating silently: a client that needs the\nfull depth for one location can follow up on the per-location endpoints."
+      },
+      "CheckResult": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "failed",
+              "timeout",
+              "unconfigured"
+            ],
+            "title": "Status"
+          },
+          "elapsed_ms": {
+            "type": "number",
+            "title": "Elapsed Ms"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "elapsed_ms"
+        ],
+        "title": "CheckResult"
       },
       "ConsoleLogs": {
         "properties": {
