@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { ADMIN_ROLES_HEADER, sessionRolesHeader } from "@/lib/admin-roles";
+import { ADMIN_ROLES_HEADER, hasRole, sessionRolesHeader } from "@/lib/admin-roles";
 import { checkedBoundary, sdkLevel, parseBoundary, regionLookup, type BoundaryLevel, type WeatherBoundary } from "@/lib/weather-boundary";
 
 const headers = { "cache-control": "no-store, private" };
@@ -30,6 +30,7 @@ async function boundedJson(response: Response) {
 // react-doctor-disable-next-line react-doctor/nextjs-no-side-effect-in-get-handler -- Geo의 POST search/reverse는 읽기 전용이며 Map/Uint8Array 갱신은 상한 있는 로컬 메모리 캐시·복사다. 원천/도메인 DB write는 없다.
 export async function GET(request: NextRequest) {
   // 본 경로도 기존 session-only middleware와 durable revocation 검사를 거친다.
+  if (!hasRole("viewer")) return Response.json({ data: null, detail: "조회 권한이 없습니다." }, { status: 403, headers });
   const params = request.nextUrl.searchParams;
   const latitude = Number(params.get("lat")), longitude = Number(params.get("lon"));
   const level = params.get("level") as BoundaryLevel;
@@ -38,44 +39,62 @@ export async function GET(request: NextRequest) {
     || !["sido", "sigungu", "emd", "li"].includes(level)) {
     return Response.json({ detail: "경계 조회 위치를 확인해 주세요." }, { status: 400, headers });
   }
-  const endpoint = process.env.WEATHER_GEO_INTERNAL_URL;
-  const apiKey = process.env.WEATHER_GEO_API_KEY;
-  if (!endpoint || !apiKey) return Response.json({ data: null, detail: "행정 경계 연결이 설정되지 않았습니다." }, { status: 503, headers });
-  const cacheKey = JSON.stringify([endpoint, latitude, longitude, level]);
+  const endpoint = process.env.WEATHER_GEO_INTERNAL_URL?.trim();
+  const apiKey = process.env.WEATHER_GEO_API_KEY?.trim();
+  const useGeo = Boolean(endpoint && apiKey);
+  const token = process.env.WEATHER_ADMIN_TOKEN ?? process.env.KOR_TRAVEL_WEATHER_ADMIN_TOKEN;
+  if (!useGeo && !token) return Response.json({ data: null, detail: "행정 경계 연결이 설정되지 않았습니다." }, { status: 503, headers });
+  const api = process.env.WEATHER_API_INTERNAL_URL ?? "http://127.0.0.1:14101";
+  const cacheKey = JSON.stringify([useGeo ? "geo" : "vworld", useGeo ? endpoint : api, latitude, longitude, level]);
   const previous = cache.get(cacheKey);
   if (previous && previous.expires > Date.now()) return Response.json({ data: previous.value }, { headers });
   if (active >= 4) return Response.json({ data: null, detail: "행정 경계 조회가 많습니다. 잠시 후 다시 선택해 주세요." }, { status: 503, headers: { ...headers, "retry-after": "1" } });
   active += 1;
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(8_000)]);
-  const authentication = { "X-KTG-API-Key": apiKey };
+
   async function geo(path: string, body: Record<string, unknown>) {
+    if (!endpoint || !apiKey) throw new Error("configuration");
     const url = new URL(path, endpoint);
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("configuration");
-    const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json", ...authentication },
+    const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json", "X-KTG-API-Key": apiKey },
       body: JSON.stringify(body), cache: "no-store", redirect: "error", signal });
     if (!response.ok) throw new Error("upstream");
     return boundedJson(response);
   }
-  try {
-    const reverse = await geo("/v2/reverse", { lon: longitude, lat: latitude, include_region: true, include_zipcode: false });
-    const lookup = regionLookup(reverse, level);
-    if (!lookup) return Response.json({ data: null, detail: "이 위치의 행정 경계를 확인하지 못했습니다." }, { headers });
-    const token = process.env.WEATHER_ADMIN_TOKEN ?? process.env.KOR_TRAVEL_WEATHER_ADMIN_TOKEN;
-    let value: WeatherBoundary | null = null;
-    if (token) {
-      const url = new URL("/v1/admin/region-boundary", process.env.WEATHER_API_INTERNAL_URL ?? "http://127.0.0.1:14101");
-      url.search = new URLSearchParams({ level: sdkLevel[level], code: lookup.code }).toString();
-      const feature = await fetch(url, {
-        headers: { "x-admin-token": token, [ADMIN_ROLES_HEADER]: sessionRolesHeader() },
-        signal, redirect: "error", cache: "no-store",
-      }).then(response => response.ok ? boundedJson(response) : null).catch(() => null);
-      if (feature?.properties?.__vworld_code === lookup.code) {
-        value = checkedBoundary(feature.geometry, level, lookup.code, feature.properties.__vworld_full_name ?? lookup.query);
-      }
+  async function fromWeather(lookup?: { code: string; query: string }): Promise<WeatherBoundary | null> {
+    if (!token) return null;
+    const url = new URL("/v1/admin/region-boundary", api);
+    const query = new URLSearchParams({ level: sdkLevel[level] });
+    if (lookup) query.set("code", lookup.code);
+    else {
+      query.set("lat", String(latitude));
+      query.set("lon", String(longitude));
     }
-    if (!value) {
-      const result = await geo("/v2/search", { query: lookup.query, type: "district", include_geometry: true, size: 10, ...lookup.hint });
-      value = parseBoundary(result, level, lookup.code);
+    url.search = query.toString();
+    const response = await fetch(url, {
+      headers: { "x-admin-token": token, [ADMIN_ROLES_HEADER]: sessionRolesHeader() },
+      signal, redirect: "error", cache: "no-store",
+    });
+    if (!response.ok) throw new Error("upstream");
+    const feature = await boundedJson(response);
+    const code = feature?.properties?.__vworld_code;
+    if (feature?.properties?.__vworld_level !== sdkLevel[level] || (lookup && code !== lookup.code)) return null;
+    const name = feature?.properties?.__vworld_full_name ?? lookup?.query ?? code;
+    return checkedBoundary(feature.geometry, level, code, name);
+  }
+  try {
+    let value: WeatherBoundary | null;
+    if (useGeo) {
+      const reverse = await geo("/v2/reverse", { lon: longitude, lat: latitude, include_region: true, include_zipcode: false });
+      const lookup = regionLookup(reverse, level);
+      if (!lookup) return Response.json({ data: null, detail: "이 위치의 행정 경계를 확인하지 못했습니다." }, { headers });
+      value = await fromWeather(lookup).catch(() => null);
+      if (!value) {
+        const result = await geo("/v2/search", { query: lookup.query, type: "district", include_geometry: true, size: 10, ...lookup.hint });
+        value = parseBoundary(result, level, lookup.code);
+      }
+    } else {
+      value = await fromWeather();
     }
     if (!value) return Response.json({ data: null, detail: "해당 단계의 실제 경계 자료가 없습니다." }, { headers });
     const size = new TextEncoder().encode(JSON.stringify(value)).byteLength;

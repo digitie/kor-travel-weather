@@ -88,11 +88,77 @@ it("Geo 법정 코드 하나를 Python API에 보내고 VWorld 경계를 우선�
       { source: "local", region: { sido: "서울", bjd_cd: "1168010500" } },
     ] });
     expect(url.pathname + url.search).toBe("/v1/admin/region-boundary?level=emd&code=11680105");
-    return response({ properties: { __vworld_code: "11680105" },
+    return response({ properties: { __vworld_code: "11680105", __vworld_level: "emd" },
       geometry: { type: "Polygon", coordinates: [[[127,37],[127.1,37],[127.1,37.1],[127,37]]] } });
   });
   vi.stubGlobal("fetch", fetcher);
   const result = await (await GET(request(127.98))).json();
   expect(result.data.feature.properties.__vworld_code).toBe("11680105");
   expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+const parcelFeature = {
+  properties: { __vworld_code: "4182025021", __vworld_level: "ri", __vworld_full_name: "테스트리" },
+  geometry: { type: "Polygon", coordinates: [[[127,37],[127.1,37],[127.1,37.1],[127,37]]] },
+};
+const riRequest = (lon: number) => new NextRequest(`http://weather.test/api/region-boundary?lat=37&lon=${lon}&level=li`);
+
+it("Geo 없이 viewer 인증으로 좌표를 보내고 같은 표시 형식으로 캐시한다", async () => {
+  vi.stubEnv("WEATHER_GEO_INTERNAL_URL", undefined);
+  vi.stubEnv("WEATHER_GEO_API_KEY", undefined);
+  vi.stubEnv("WEATHER_API_INTERNAL_URL", "http://api.test");
+  vi.stubEnv("WEATHER_ADMIN_TOKEN", "test-only");
+  vi.stubEnv("KOR_TRAVEL_WEATHER_ADMIN_SESSION_ROLES", "viewer");
+  const upstream = vi.fn().mockResolvedValueOnce(response(parcelFeature));
+  vi.stubGlobal("fetch", upstream);
+  const result = await GET(riRequest(127));
+  expect(result.headers.get("cache-control")).toBe("no-store, private");
+  expect(await result.json()).toEqual({ data: {
+    name: "테스트리", level: "li", code: "4182025021", bbox: [127, 37, 127.1, 37.1],
+    feature: { type: "Feature", geometry: parcelFeature.geometry, properties: {
+      __vworld_level: "ri", __vworld_name: "테스트리", __vworld_code: "4182025021", code: "4182025021",
+    } },
+  } });
+  expect(upstream.mock.calls[0][0].toString()).toBe("http://api.test/v1/admin/region-boundary?level=ri&lat=37&lon=127");
+  expect(upstream.mock.calls[0][1]).toMatchObject({
+    headers: { "x-admin-token": "test-only", "x-kor-travel-weather-roles": "viewer" },
+    cache: "no-store", redirect: "error", signal: expect.any(AbortSignal),
+  });
+  expect((await GET(riRequest(127))).status).toBe(200);
+  vi.stubEnv("KOR_TRAVEL_WEATHER_ADMIN_SESSION_ROLES", "unknown");
+  expect((await GET(riRequest(127))).status).toBe(403);
+  expect(upstream).toHaveBeenCalledTimes(1);
+});
+
+it("리 미제공·단계 오류·잘못된 좌표·시간 초과는 캐시하지 않고 재시도한다", async () => {
+  vi.stubEnv("WEATHER_GEO_API_KEY", "");
+  vi.stubEnv("KOR_TRAVEL_WEATHER_ADMIN_TOKEN", "test-only");
+  const upstream = vi.fn()
+    .mockResolvedValueOnce(response(null))
+    .mockResolvedValueOnce(response({ ...parcelFeature, properties: { __vworld_level: "ri", __vworld_code: "4113511000" } }))
+    .mockResolvedValueOnce(response({ ...parcelFeature, properties: { __vworld_level: "emd", __vworld_code: "4182025021" } }))
+    .mockResolvedValueOnce(response({ ...parcelFeature, geometry: { type: "Polygon", coordinates: [[[0,0],[1,0],[1,1],[0,0]]] } }))
+    .mockRejectedValueOnce(new DOMException("private", "TimeoutError"))
+    .mockResolvedValueOnce(response(parcelFeature));
+  vi.stubGlobal("fetch", upstream);
+  for (let index = 0; index < 4; index++) expect((await (await GET(riRequest(127.01))).json()).data).toBeNull();
+  const failure = await GET(riRequest(127.01));
+  expect(failure.status).toBe(502);
+  expect(await failure.text()).not.toContain("private");
+  expect((await (await GET(riRequest(127.01))).json()).data.code).toBe("4182025021");
+});
+
+it("Geo 코드가 같아도 VWorld 단계가 다르면 캐시하지 않고 Geo 검색으로 이어간다", async () => {
+  vi.stubEnv("WEATHER_ADMIN_TOKEN", "test-only");
+  const reverse = { candidates: [{ source: "local", region: { sido: "서울", bjd_cd: "1168010500" } }] };
+  const upstream = vi.fn()
+    .mockResolvedValueOnce(response(reverse))
+    .mockResolvedValueOnce(response({ ...parcelFeature, properties: { __vworld_code: "11680105", __vworld_level: "sigg" } }))
+    .mockResolvedValueOnce(response({ candidates: [] }))
+    .mockResolvedValueOnce(response(reverse))
+    .mockResolvedValueOnce(response({ ...parcelFeature, properties: { __vworld_code: "11680105", __vworld_level: "emd" } }));
+  vi.stubGlobal("fetch", upstream);
+  expect((await (await GET(request(127.97))).json()).data).toBeNull();
+  expect(upstream.mock.calls[2][0].pathname).toBe("/v2/search");
+  expect((await (await GET(request(127.97))).json()).data.code).toBe("11680105");
 });

@@ -377,8 +377,10 @@ describe("weather BFF 위치 GET 전송 복구", () => {
 });
 
 
-describe("Map service API의 브라우저 대리 호출 차단", () => {
+describe("서비스 API와 전용 경계 API의 브라우저 대리 호출 차단", () => {
   const blocked = [
+    ["v1", "admin", "region-boundary"], ["v1", "admin", "region-boundary", ""],
+    ["v1", "admin", "region%2Dboundary"], ["v1", "admin/region-boundary"],
     ["v1", "service"], ["v1", "service", "exports"],
     ["v1", "service", "exports", "locations"],
     ["v1", "service", "exports", "current"],
@@ -424,6 +426,7 @@ describe("Map service API의 브라우저 대리 호출 차단", () => {
       await response.text();
       expect(fetcher).toHaveBeenCalledTimes(1);
       expect(fetcher.mock.calls[0][1].headers.get("x-admin-token")).toBe("server-token");
+      expect(fetcher.mock.calls[0][1].redirect).toBe("error");
       expect(String(fetcher.mock.calls[0][0])).toContain(path.join("/"));
     },
   );
