@@ -33,7 +33,7 @@ async function redirectAuthenticatedLogin(request: NextRequest) {
   const password = process.env.WEATHER_UI_PASSWORD ?? "";
   const passwordHash = process.env.WEATHER_UI_PASSWORD_HASH?.trim();
   const session = request.cookies.get(SESSION_COOKIE)?.value;
-  if ((!password && !passwordHash) || !session) return null;
+  if ((!password && !passwordHash && process.env.WEATHER_UI_PASSWORD_DB === undefined) || !session) return null;
   try {
     const secret = sessionSecret(username, password);
     if ((await verifySessionValue(session, secret, request, username)) === username) {
@@ -84,7 +84,7 @@ export async function middleware(request: NextRequest) {
   const username = adminUsername();
   const password = process.env.WEATHER_UI_PASSWORD ?? "";
   const passwordHash = process.env.WEATHER_UI_PASSWORD_HASH?.trim();
-  if ((!password && !passwordHash) || !username) {
+  if ((!password && !passwordHash && process.env.WEATHER_UI_PASSWORD_DB === undefined) || !username) {
     return new NextResponse(
       "WEATHER_UI_USER와 WEATHER_UI_PASSWORD 또는 WEATHER_UI_PASSWORD_HASH 설정이 필요합니다.",
       { status: 503 },

@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 
 // 전용 공개 fixture 키의 모든 타일 요청을 가로챈다. 운영 VWorld/API 키를 사용하지 않는다.
 const tileImage = readFileSync("e2e/fixtures/vworld-tile.png");
-const tileFailure = "지도 표시 오류 · 목록 보기";
+const tileFailure = "바탕지도 서비스가 일시 중단되었습니다";
 
 for (const { recover, initialFailure, moveAway, label } of [
   { recover: true, initialFailure: false, moveAway: null, label: "최초 load 뒤 타일 503→성공 회복" },
@@ -89,9 +89,9 @@ for (const { recover, initialFailure, moveAway, label } of [
     await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))));
     await expect(page.getByText(tileFailure, { exact: true })).toBeVisible();
   }
-  await expect(page.locator('[data-slot="map-tile-notice"]')).toHaveCount(recover ? 0 : 1);
+  await expect(page.locator('[data-slot="basemap-notice"]')).toHaveCount(recover ? 0 : 1);
   await page.getByRole("tab", { name: "목록", exact: true }).click();
-  await expect(page.locator('[data-slot="map-tile-notice"]')).toHaveCount(0);
+  await expect(page.locator('[data-slot="basemap-notice"]')).toBeHidden();
   await page.locator(".location-list").getByRole("button", { name: /타일 회복 시험/ }).click();
   const detail = page.getByRole("complementary", { name: "선택한 위치 상세" });
   await expect(recover ? detail.getByText("시험 날씨 요청 실패", { exact: true }) : detail.getByRole("region", { name: "현재 날씨", exact: true }).getByText("20°", { exact: true })).toBeVisible();

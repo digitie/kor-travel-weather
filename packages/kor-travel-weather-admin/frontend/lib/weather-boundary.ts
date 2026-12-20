@@ -1,4 +1,6 @@
-import type { Feature, Polygon, MultiPolygon } from "geojson";
+import type { AdminBoundaryFeature } from "vworld-map-core";
+
+export const sdkLevel = { sido: "sido", sigungu: "sigg", emd: "emd", li: "ri" } as const;
 
 export type BoundaryLevel = "sido" | "sigungu" | "emd" | "li";
 export type WeatherBoundary = {
@@ -6,7 +8,7 @@ export type WeatherBoundary = {
   code: string;
   name: string;
   bbox: [number, number, number, number];
-  feature: Feature<Polygon | MultiPolygon>;
+  feature: AdminBoundaryFeature;
 };
 export type BoundaryRequest = { latitude: number; longitude: number; level: BoundaryLevel };
 export function boundaryForSelection(request: BoundaryRequest | null, selected: { latitude: number; longitude: number } | null | undefined, detailOpen: boolean, mode: string): BoundaryRequest | null {
@@ -48,7 +50,10 @@ export function parseBoundary(payload: unknown, level: BoundaryLevel, code: stri
     && (level === "sido" || level === "sigungu" ? item.region?.sig_cd : item.region?.bjd_cd)?.slice(0, digits[level]) === code);
   if (matching.length !== 1) return null;
   const candidate = matching[0];
-  const geometry = candidate.geometry.geojson;
+  return checkedBoundary(candidate.geometry.geojson, level, code, candidate.address?.full ?? code);
+}
+
+export function checkedBoundary(geometry: AdminBoundaryFeature["geometry"], level: BoundaryLevel, code: string, name: string): WeatherBoundary | null {
   if (!geometry || !["Polygon", "MultiPolygon"].includes(geometry.type) || !Array.isArray(geometry.coordinates)) return null;
   const polygons = geometry.type === "Polygon" ? [geometry.coordinates] : geometry.coordinates;
   let count = 0;
@@ -65,10 +70,10 @@ export function parseBoundary(payload: unknown, level: BoundaryLevel, code: stri
         west = Math.min(west, point[0]); east = Math.max(east, point[0]);
         south = Math.min(south, point[1]); north = Math.max(north, point[1]);
       }
-      if (ring[0][0] !== ring.at(-1)[0] || ring[0][1] !== ring.at(-1)[1]) return null;
+      if (ring[0][0] !== ring[ring.length - 1][0] || ring[0][1] !== ring[ring.length - 1][1]) return null;
     }
   }
   if (west >= east || south >= north) return null;
-  return { level, code, name: candidate.address?.full ?? code, bbox: [west, south, east, north],
-    feature: { type: "Feature", properties: { code }, geometry } };
+  return { level, code, name, bbox: [west, south, east, north],
+    feature: { type: "Feature", properties: { code, __vworld_code: code, __vworld_name: name, __vworld_level: sdkLevel[level] }, geometry } };
 }

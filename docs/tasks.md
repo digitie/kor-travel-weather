@@ -1,3 +1,19 @@
+## 2026-12-18 — [향후] 컨테이너 베이스 이미지를 common T-510 권장안으로 통일
+
+- [ ] `W-BASE-IMAGE-UNIFY-20261218` — 모든 이미지를 common [컨테이너 베이스 이미지 권장안](https://github.com/digitie/kor-travel-common/blob/main/docs/standards/container-base-images.md)
+  (common T-510, 권장안·강제 아님)의 베이스로 통일하고, 발견 사항 최적화도 함께 진행한다. common §9 도입 순서 2번, 크기 S.
+  odroid(arm64) 이미지라 QEMU 빌드 비용이 줄어드는 쪽이다. 이 항목은 기록만이며 Dockerfile은 아직 바꾸지 않았다.
+  - python(`deploy/Dockerfile.python`): 이미 `python:3.12-slim@sha256:f77ac9e4…`(3.12.14/trixie), 단일 단계, root(`USER` 없음) →
+    권장 `python:3.12-slim-trixie@sha256:<multi-arch index digest>`(§3·§4). uv cache id
+    `weather-uv-py312-f77ac9e44ae9-uv01121-${TARGETARCH}`의 digest 앞자리도 함께 바꾼다. non-root 전환을 검토한다(§6.2).
+  - uv 단계: `ghcr.io/astral-sh/uv:0.11.21` tag만 → `@sha256:ff07b86a…` digest 병기(PinVi·transport와 같은 값).
+  - web(`deploy/Dockerfile.web`): `node:26.13.1-alpine@sha256:6bd9ab43…`, 전 단계가 대상 arch → `node:26.13.1-trixie-slim`.
+    `next build`는 `$BUILDPLATFORM`에서, 런타임 node_modules만 대상 arch로 설치(transport frontend 선례, §7.1).
+  - gateway(`deploy/Dockerfile.dagster-gateway`): `nginx:1.27-alpine` tag만 → digest 병기 + 권장 안정 줄(§3·§5.3).
+  - QEMU 팁(§7): JS는 `$BUILDPLATFORM`, Python 의존은 wheel, cache mount id에 `${TARGETARCH}`, buildx builder 하나 공유.
+  - 증거(§9 측정 항목): 두 arch 빌드 성공, 전후 이미지 크기, 같은 builder cold·warm 빌드 시간. 고른 digest는 common T-510
+    §최근 채택 digest 표에 남긴다. 권장과 다르게 남기는 것은 이유 한 줄(§10).
+
 ## 2026-12-18 — [향후] 자격증명 암호화 key를 URL-safe Fernet 형식으로 정규화
 
 - [x] `W-CREDKEY-URLSAFE-20261218` — **완료(2026-12-18, 배포에서 적용)**: odroid `.env` 백업(`.env.bak-wxkeyurlsafe-20261218T115936Z`, root 0600) 뒤 값 비출력 스크립트로 한 줄만 치환(32바이트 digest 일치), weather `fe1e0dcf` 배포(13:12Z API·13:17Z CS)로 반영. 새 API·CS 컨테이너 키 검사 OK(1개, URL-safe), 설정 화면 읽을 수 없음 0. 저장된 DB credential은 0행이라 재암호화 대상 없음. 아래는 원래 계획: odroid 공용 env의

@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
-import { parseBoundary, regionLookup, type BoundaryLevel, type WeatherBoundary } from "@/lib/weather-boundary";
+import { ADMIN_ROLES_HEADER, sessionRolesHeader } from "@/lib/admin-roles";
+import { checkedBoundary, sdkLevel, parseBoundary, regionLookup, type BoundaryLevel, type WeatherBoundary } from "@/lib/weather-boundary";
 
 const headers = { "cache-control": "no-store, private" };
 // Geo의 원 경계는 Geo DB에 저장되어 있다. 이 작은 BFF 캐시는 원본/새 DB를 복제하지 않는다.
@@ -59,8 +60,23 @@ export async function GET(request: NextRequest) {
     const reverse = await geo("/v2/reverse", { lon: longitude, lat: latitude, include_region: true, include_zipcode: false });
     const lookup = regionLookup(reverse, level);
     if (!lookup) return Response.json({ data: null, detail: "이 위치의 행정 경계를 확인하지 못했습니다." }, { headers });
-    const result = await geo("/v2/search", { query: lookup.query, type: "district", include_geometry: true, size: 10, ...lookup.hint });
-    const value = parseBoundary(result, level, lookup.code);
+    const token = process.env.WEATHER_ADMIN_TOKEN ?? process.env.KOR_TRAVEL_WEATHER_ADMIN_TOKEN;
+    let value: WeatherBoundary | null = null;
+    if (token) {
+      const url = new URL("/v1/admin/region-boundary", process.env.WEATHER_API_INTERNAL_URL ?? "http://127.0.0.1:14101");
+      url.search = new URLSearchParams({ level: sdkLevel[level], code: lookup.code }).toString();
+      const feature = await fetch(url, {
+        headers: { "x-admin-token": token, [ADMIN_ROLES_HEADER]: sessionRolesHeader() },
+        signal, redirect: "error", cache: "no-store",
+      }).then(response => response.ok ? boundedJson(response) : null).catch(() => null);
+      if (feature?.properties?.__vworld_code === lookup.code) {
+        value = checkedBoundary(feature.geometry, level, lookup.code, feature.properties.__vworld_full_name ?? lookup.query);
+      }
+    }
+    if (!value) {
+      const result = await geo("/v2/search", { query: lookup.query, type: "district", include_geometry: true, size: 10, ...lookup.hint });
+      value = parseBoundary(result, level, lookup.code);
+    }
     if (!value) return Response.json({ data: null, detail: "해당 단계의 실제 경계 자료가 없습니다." }, { headers });
     const size = new TextEncoder().encode(JSON.stringify(value)).byteLength;
     // upstream 대기 중 같은 키가 갱신됐을 수 있어 저장 직전의 항목만 차감한다.

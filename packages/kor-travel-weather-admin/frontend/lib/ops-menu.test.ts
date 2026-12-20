@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from "vitest";
 
-import { activeWeatherMenuId, weatherOpsGroups } from "./ops-menu";
+import { activeWeatherMenuId, weatherAdminMenu, weatherOpsGroups } from "./ops-menu";
 
 const full = weatherOpsGroups(["logs", "calls", "dagster", "overview", "datasets", "resources", "failures"]);
 
@@ -45,4 +45,11 @@ describe("날씨 운영 메뉴", () => {
     expect(activeWeatherMenuId(groups, "/admin/ops/schedules")).toBeNull();
     expect(weatherOpsGroups([]).map((group) => group.id)).toEqual(["ops-extensions"]);
   });
+});
+
+it("보안 메뉴에서 현재 설정 하위 경로를 선택한다", () => {
+  const groups = weatherAdminMenu([]);
+  for (const path of ["/settings/audit", "/settings/credentials"]) {
+    expect(activeWeatherMenuId(groups, path)).toBe(path);
+  }
 });

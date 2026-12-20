@@ -1,5 +1,9 @@
 "use client";
 
+import { hasAdminRole } from "@kor-travel/ui/admin-identity";
+import { ApiCheckList, SettingsSection } from "@kor-travel/ui/settings";
+import { useWeatherAdminRoles } from "@/lib/admin-identity";
+
 import { useMemo, useState } from "react";
 
 import { AdminShell } from "@/components/admin-shell";
@@ -29,6 +33,7 @@ const PRESETS: Preset[] = [
 ];
 
 export default function ApiTestPage() {
+  const { actor, roles } = useWeatherAdminRoles();
   const [method, setMethod] = useState<"GET" | "POST">("GET");
   const [path, setPath] = useState("/health");
   const [body, setBody] = useState("");
@@ -79,6 +84,19 @@ export default function ApiTestPage() {
       description="로그인한 관리자 세션으로 API를 직접 호출해서 응답을 확인하는 도구입니다."
       title="API 점검"
     >
+      {actor && roles.status !== "pending" && hasAdminRole(roles, "admin") ? (
+        <SettingsSection title="연결 점검">
+          <ApiCheckList
+            sessionKey={actor}
+            checks={[{ id: "database", label: "날씨 데이터베이스" }]}
+            run={async (_id, signal) => {
+              const response = await fetch("/api/weather/v1/admin/api-checks/database", { method: "POST", signal });
+              if (!response.ok) throw new Error("점검 실패");
+              return response.json();
+            }}
+          />
+        </SettingsSection>
+      ) : null}
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(16rem,20rem)_minmax(0,1fr)]">
         <SectionCard description="자주 쓰는 API 요청" title="빠른 요청">
           <SelectableRowGroup aria-label="빠른 요청 목록" className="flex flex-col gap-1">

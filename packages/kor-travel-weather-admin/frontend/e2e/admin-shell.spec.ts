@@ -14,6 +14,8 @@ const ADMIN_PAGES = [
   ["/admin/ops/schedules", "스케줄·센서"],
   ["/settings", "설정"],
   ["/api-test", "API 점검"],
+  ["/settings/audit", "로그인·관리자 감사"],
+  ["/settings/credentials", "비밀번호·키"],
 ] as const;
 
 const SIDO = ["서울특별시", "부산광역시", "대구광역시", "인천광역시", "광주광역시", "대전광역시", "울산광역시", "경기도", "강원특별자치도", "충청북도", "충청남도", "전북특별자치도", "전라남도", "경상북도", "경상남도", "제주특별자치도"];

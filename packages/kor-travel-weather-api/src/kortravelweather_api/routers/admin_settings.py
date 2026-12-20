@@ -20,11 +20,13 @@ from datetime import UTC, datetime
 from time import perf_counter
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from kortravelcommon.admin_checks import CheckRegistry, CheckResult
 from kortravelcommon.secrets import SecretDecryptError, SecretKeyMissing
 from kortravelcommon.settings import SecretStatus as CommonSecretStatus
 from kortravelcommon.settings import SecretStatusError
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import text
 from starlette.concurrency import run_in_threadpool
 
 from kortravelweather.repository import (
@@ -307,3 +309,23 @@ async def admin_me(
     started = perf_counter()
     identity = AdminIdentity(actor=admin_actor(request), roles=list(roles))
     return envelope(request, started, identity.model_dump(mode="json"))
+
+
+@settings_router.post("/api-checks/{check_id}", dependencies=[Depends(require_admin_role)])
+async def run_admin_check(
+    check_id: str,
+    repo: Annotated[WeatherRepository, Depends(_repository)],
+) -> CheckResult:
+    """서버에서 허용한 읽기 전용 점검만 실행한다."""
+
+    def query() -> bool:
+        with repo.engine.connect() as connection:
+            return connection.scalar(text("SELECT 1")) == 1
+
+    async def database() -> bool:
+        return await run_in_threadpool(query)
+
+    try:
+        return await CheckRegistry({"database": database}).run(check_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="등록되지 않은 점검입니다.") from None

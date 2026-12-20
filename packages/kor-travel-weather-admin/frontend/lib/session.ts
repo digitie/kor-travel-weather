@@ -14,9 +14,7 @@
  * - 로그인 실패 제한: production은 Weather API(`/v1/admin/login-rate-limit/*`) + 프로세스 메모리,
  *   개발은 메모리만. 저장소 장애는 fail-closed(503)다.
  */
-import { verifyAdminPassword } from "@kor-travel/ui/admin-password";
 import {
-  constantTimeEqual,
   createAdminSession,
   createCachedRevocationStore,
   createHttpRevocationStore,
@@ -304,27 +302,6 @@ export function adminUsername(env: Env = process.env): string {
   return env.WEATHER_UI_USER?.trim() || "admin";
 }
 
-/**
- * Verify the configured admin credentials without exposing the configured password.
- *
- * WEATHER_UI_PASSWORD_HASH(pbkdf2_sha256$iterations$salt$hash)가 있으면 그것이 우선이다.
- */
-export async function verifyAdminLogin(
-  input: { username: string; password: string },
-  env: Env = process.env,
-): Promise<"ok" | "invalid" | "misconfigured"> {
-  const expectedUsername = adminUsername(env);
-  const configuredPassword = env.WEATHER_UI_PASSWORD;
-  const passwordHash = env.WEATHER_UI_PASSWORD_HASH?.trim();
-  if (!passwordHash && !configuredPassword) return "misconfigured";
-
-  const usernameMatches = constantTimeEqual(input.username.trim(), expectedUsername);
-  const passwordMatches = passwordHash
-    ? await verifyAdminPassword(input.password, passwordHash)
-    : constantTimeEqual(input.password, configuredPassword ?? "");
-  return usernameMatches && passwordMatches ? "ok" : "invalid";
-}
-
 /** Create a Geo-compatible PBKDF2 password hash for secret-manager provisioning. */
 export async function hashAdminPasswordForEnv(
   password: string,
@@ -348,9 +325,9 @@ export async function hashAdminPasswordForEnv(
  */
 export function sessionSecret(username: string, password: string, env: Env = process.env): string {
   const configured = env.WEATHER_UI_SESSION_SECRET?.trim();
-  if (production(env) && !isStrongSessionSecret(configured, SESSION_SECRET_MIN_LENGTH)) {
+  if ((production(env) || env.WEATHER_UI_PASSWORD_DB !== undefined) && !isStrongSessionSecret(configured, SESSION_SECRET_MIN_LENGTH)) {
     throw new Error(
-      `production에서는 WEATHER_UI_SESSION_SECRET에 ${SESSION_SECRET_MIN_LENGTH}바이트 이상의 무작위 값을 설정해야 합니다.`,
+      `production 또는 비밀번호 저장소 사용 시 WEATHER_UI_SESSION_SECRET에 ${SESSION_SECRET_MIN_LENGTH}바이트 이상의 무작위 값을 설정해야 합니다.`,
     );
   }
   return configured || `${username}:${password}`;

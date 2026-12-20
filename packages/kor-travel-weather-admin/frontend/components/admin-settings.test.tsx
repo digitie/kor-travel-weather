@@ -46,6 +46,8 @@ const operator: AdminIdentity = { actor: "ops-user", roles: ["viewer", "operator
 describe("관리자 설정 화면", () => {
   it("관리자는 키 쓰기·저장 키 삭제·로그인 기록을 본다", () => {
     const html = render(admin);
+    expect(html).toContain("관리자 비밀번호");
+    expect(html).toContain('data-section="audit"');
     expect(html).toContain('data-slot="secret-settings-form"');
     expect(html).not.toContain('data-readonly="true"');
     expect(html.match(/data-slot="secret-field"/g)?.length).toBeGreaterThanOrEqual(2);
@@ -64,6 +66,7 @@ describe("관리자 설정 화면", () => {
 
   it("운영자는 키 상태만 읽고 로그인 기록을 보지 않는다", () => {
     const html = render(operator);
+    expect(html).not.toContain("관리자 비밀번호");
     expect(html).toContain('data-readonly="true"');
     expect(html).toContain("관리자만 변경할 수 있습니다.");
     expect(html).not.toContain("저장한 키 삭제");

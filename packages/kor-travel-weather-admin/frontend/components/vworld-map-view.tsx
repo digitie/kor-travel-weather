@@ -15,11 +15,11 @@ import type {
   PositionAnchor,
 } from "maplibre-gl";
 import {
-  DEFAULT_MAPLIBRE_WORKER_URL, MapStatusOverlay, mapStatusFallback, useMapRetry,
+  DEFAULT_MAPLIBRE_WORKER_URL, MapStatusOverlay, mapStatusFallback, useMapBasemap, useMapRetry,
 } from "@kor-travel/ui/map-engine";
 import { MAP_MARKERS, clusterFlyZoom } from "@kor-travel/ui/map-markers";
 import {
-  focusClusterCanvas, mapTileState, updateClusterBubble, type MapTileState,
+  focusClusterCanvas, updateClusterBubble,
 } from "@kor-travel/ui/map-presentation";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { CSSProperties, ReactNode, Ref } from "react";
@@ -68,7 +68,6 @@ export type VWorldMapViewProps = {
   children?: ReactNode;
   onLoad?: (map: MapLibreMap) => void;
   onMoveEnd?: (map: MapLibreMap, event: MapLibreEvent) => void;
-  onTileStateChange?: (state: MapTileState) => void;
 };
 
 export const useVWorldMap = useMap;
@@ -77,70 +76,17 @@ export const useVWorldMap = useMap;
 // 공개 sentinel을 넘기고 모든 raster 요청은 로컬 data URI로 바꿔 외부 요청을 막는다
 // (common `keylessTransformRequest`).
 
-type TileRecoveryState = {
-  failedTiles: Set<string>;
-  notice: MapTileState | null;
-  blocked: boolean;
-};
-
-function updateTileNotice(
-  state: TileRecoveryState,
-  next: MapTileState,
-  notify: VWorldMapViewProps["onTileStateChange"],
-) {
-  const changed = (state.notice?.visible ?? false) !== next.visible;
-  state.notice = next;
-  if (changed) notify?.(next);
-}
-
-function TileRecovery({ state, onTileStateChange }: Pick<VWorldMapViewProps, "onTileStateChange"> & { state: TileRecoveryState }) {
-  const map = useMap();
-  const notify = useRef(onTileStateChange);
-  useLayoutEffect(() => { notify.current = onTileStateChange; }, [onTileStateChange]);
-  useEffect(() => {
-    if (!map) return;
-    // 화면 밖으로 나간 실패 타일도 다시 들어올 수 있어 실제 재수신 때만 지운다.
-    const handleSourceData = (event: maplibregl.MapSourceDataEvent) => {
-      const key = rasterTileKey(event);
-      if (key && event.tile?.state === "loaded") state.failedTiles.delete(key);
-    };
-    const handleIdle = () => {
-      if (state.blocked || !map.isStyleLoaded() || !map.areTilesLoaded()) return;
-      const tiles = Object.entries(map.getStyle().sources).flatMap(([sourceId, source]) => source.type === "raster"
-        ? map.coveringTiles({ tileSize: source.tileSize ?? 512, minzoom: source.minzoom, maxzoom: source.maxzoom, roundZoom: true }).map(tile => `${sourceId}/${tile.key}`) : []);
-      updateTileNotice(state, mapTileState(state.notice, {
-        type: "idle", tiles, failed: state.failedTiles, policy: "any",
-      }), notify.current);
-    };
-    map.on("sourcedata", handleSourceData);
-    map.on("idle", handleIdle);
-    return () => {
-      map.off("sourcedata", handleSourceData);
-      map.off("idle", handleIdle);
-    };
-  }, [map, state]);
-  return null;
-}
-
-function rasterTileKey(event: { sourceId?: string; tile?: { tileID?: { key?: string } } }): string | null {
-  return event.sourceId && event.tile?.tileID?.key ? `${event.sourceId}/${event.tile.tileID.key}` : null;
-}
-
 /** 엔진 스타일 load 상한(vworld-map-web 1.1.0 `loadTimeoutMs`). 넘으면 `load-timeout` 판이다. */
 const MAP_LOAD_TIMEOUT_MS = 15_000;
 
 export function VWorldMapView({ apiKey, center, zoom, layerType = "Base", minZoom = 6,
   maxZoom = 19, navigation = true, scale = false, className, style, testId, containerRef, children,
-  onLoad, onMoveEnd, onTileStateChange,
+  onLoad, onMoveEnd,
 }: VWorldMapViewProps) {
   const configured = isVWorldApiKeyConfigured(apiKey);
   // 지연 안내의 다시 시도는 지도를 다시 마운트한다(타일 복구 상태도 새로 시작).
   const { attempt, retry } = useMapRetry();
-  const recovery = useMemo<TileRecoveryState>(
-    () => ({ failedTiles: new Set(), notice: null, blocked: false }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- attempt마다 새 지도
-    [attempt],
-  );
+  const basemap = useMapBasemap({ initialLayer: layerType });
   // 로딩·실패 판(common MapStatusOverlay)은 가장 가까운 위치 지정 조상을 덮으므로 이 영역은
   // 위치 지정 요소여야 한다 — 호출부 className이 absolute를 주지 않으면 relative를 더한다.
   // tabIndex=-1이면 다시 시도 뒤 판이 사라질 때 초점이 이 영역으로 돌아온다.
@@ -148,29 +94,19 @@ export function VWorldMapView({ apiKey, center, zoom, layerType = "Base", minZoo
   const positioned = /(^|\s)(absolute|fixed|relative|sticky)(\s|$)/.test(className ?? "");
   return <div ref={containerRef} aria-label="VWorld 날씨 지도" role="application" tabIndex={-1}
     className={positioned ? className : `relative ${className ?? ""}`.trim()} style={style} data-testid={testId}
-    data-vworld-basemap={configured ? layerType : "fallback"} data-vworld-key={configured ? "configured" : "missing"}>
+    data-vworld-basemap={configured ? basemap.mapProps.layerType : "fallback"} data-vworld-key={configured ? "configured" : "missing"}>
     <UpstreamMapView key={attempt} apiKey={configured ? apiKey.trim() : "weather-neutral-basemap"}
       loadTimeoutMs={MAP_LOAD_TIMEOUT_MS}
       loadingSkeleton={<MapStatusOverlay state="loading" onRetry={retry} />}
       errorFallback={mapStatusFallback}
-      center={center} zoom={zoom} layerType={layerType} minZoom={minZoom} maxZoom={maxZoom}
+      center={center} zoom={zoom} {...basemap.mapProps} minZoom={minZoom} maxZoom={maxZoom}
       navigation={navigation} scale={scale} geolocate={false}
       transformRequest={configured ? undefined : keylessTransformRequest}
       onLoad={onLoad} onMoveEnd={event => onMoveEnd?.(event.target, event)}
-      onError={event => {
-        if (event.error && "name" in event.error && event.error.name === "AbortError") return;
-        // 최초 load 전 오류도 표시한다. 원본 URL이나 오류 객체는 보관하지 않는다.
-        const key = rasterTileKey(event as unknown as maplibregl.MapSourceDataEvent);
-        if (key) recovery.failedTiles.add(key);
-        else recovery.blocked = true;
-        updateTileNotice(recovery, mapTileState(recovery.notice, {
-          type: "failure", threshold: 1,
-        }), onTileStateChange);
-      }}
-      >
-      <TileRecovery state={recovery} onTileStateChange={onTileStateChange} />
+    >
       {children}
     </UpstreamMapView>
+    {configured ? basemap.controls : null}
   </div>;
 }
 

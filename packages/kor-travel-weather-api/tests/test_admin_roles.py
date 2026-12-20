@@ -147,3 +147,13 @@ def test_parse_and_expand_roles() -> None:
     assert parse_roles("") is None
     assert parse_roles("viewer,root") is None
     assert expand_roles(frozenset({"operator"})) == ("viewer", "operator")
+
+
+def test_database_check() -> None:
+    client = _client(production=True)
+    path = "/v1/admin/api-checks/"
+    assert _call(client, "post", path + "database", None, "operator").status_code == 403
+    assert _call(client, "post", path + "Database", None, "admin").status_code == 404
+    result = _call(client, "post", path + "database", None, "admin").json()
+    assert result == {"id": "database", "status": "ok", "elapsed_ms": result["elapsed_ms"]}
+    assert result["elapsed_ms"] >= 0

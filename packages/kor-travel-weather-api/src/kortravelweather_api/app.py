@@ -73,6 +73,7 @@ from .read_limits import (
 from .response import Problem, request_id
 from .routers.admin_settings import settings_router as admin_settings_router
 from .routers.alert_events import router as alert_event_router
+from .routers.region_boundary import router as region_boundary_router
 from .routers.service_exports import router as service_export_router
 from .routers.service_weather import router as service_weather_router
 from .routers.weather import add_marker_compact_schema, admin_router, router
@@ -539,6 +540,7 @@ def create_app(
 
     api.include_router(router)
     api.include_router(admin_router)
+    api.include_router(region_boundary_router)
     api.include_router(admin_settings_router)
     api.include_router(service_export_router)
     api.include_router(service_weather_router)

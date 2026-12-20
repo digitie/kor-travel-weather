@@ -1,10 +1,10 @@
+import { verifyAdminLogin } from "@/lib/password-rotation";
 import { describe, expect, it } from "vitest";
 
 import {
   createSessionValue,
   hashAdminPasswordForEnv,
   revokeSessionValue,
-  verifyAdminLogin,
   verifySessionValue,
 } from "./session";
 
