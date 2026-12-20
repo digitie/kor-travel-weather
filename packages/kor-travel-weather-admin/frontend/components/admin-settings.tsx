@@ -3,7 +3,7 @@
 
 import { AdminPasswordSettings, SettingsWorkspace, AuthEventTable, SecretSettingsForm, SecretStatusBadge, SettingsSection } from "@kor-travel/ui/settings";
 import type { ColumnDef } from "@kor-travel/ui/virtual-table";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { RotateCcwIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
 
@@ -48,9 +48,6 @@ export function AdminSettingsView({ view }: { view?: "audit" | "credentials" } =
     enabled: view !== "credentials" && isAdmin,
     retry: false,
   });
-  const entries = providerKeyEntries(settings.data);
-  const readOnlyReason = providerKeyReadOnlyReason(settings.data, isAdmin);
-
   async function save(changes: Record<string, string | null>) {
     const updated = (await updateAdminSettings({ provider_keys: changes })).data;
     client.setQueryData<AdminSettings>(settingsKey, updated);
@@ -77,55 +74,88 @@ export function AdminSettingsView({ view }: { view?: "audit" | "credentials" } =
     >
       <SettingsWorkspace sections={{
         credentials: view !== "audit" && (
-          <div className="grid min-w-0 gap-5">
-            {isAdmin && actor ? (
-              <SettingsSection title="관리자 비밀번호" description="현재 비밀번호와 다른 12자 이상의 새 비밀번호를 입력하세요.">
-                <AdminPasswordSettings sessionKey={actor} />
-              </SettingsSection>
-            ) : null}
-            {settings.isError ? (
-              <Alert variant="destructive">
-                <AlertDescription>
-                  {settings.error instanceof Error ? settings.error.message : "설정을 불러오지 못했습니다."}
-                </AlertDescription>
-              </Alert>
-            ) : null}
-            {settings.isPending ? (
-              <p role="status" className="text-sm text-text-secondary">설정을 불러오는 중입니다.</p>
-            ) : null}
-            {settings.data ? (
-              <>
-                <SecretSettingsForm
-                  title="제공처 API 키"
-                  description="입력한 키는 암호화해 저장하고 다시 보여 주지 않습니다. 비워 둔 항목은 현재 값을 유지하며 다음 수집 실행부터 반영됩니다."
-                  fields={secretFieldSpecs(entries)}
-                  canEdit={readOnlyReason === null}
-                  readOnlyNotice={readOnlyReason ?? undefined}
-                  onSave={save}
-                />
-                <ProviderKeySources
-                  entries={entries}
-                  canEdit={readOnlyReason === null}
-                  onClear={(key) => save({ [key]: null })}
-                />
-              </>
-            ) : null}
-          </div>
+          <CredentialFields actor={actor} isAdmin={isAdmin} settings={settings} save={save} />
         ),
         audit: view !== "credentials" && (
-          isAdmin ? (
-            <SettingsSection title="로그인 기록" description="관리 화면 로그인·로그아웃 최근 50건(최신순, KST)">
-              <AuthEventTable
-                rows={toAuthEventRows(authEvents.data)}
-                loading={authEvents.isFetching}
-                error={authEvents.isError ? true : undefined}
-                onRetry={() => void authEvents.refetch()}
-              />
-            </SettingsSection>
-          ) : view === "audit" ? <p>로그인 기록은 관리자만 볼 수 있습니다.</p> : null
+          <LoginHistory
+            authorized={isAdmin}
+            direct={view === "audit"}
+            rows={authEvents.data}
+            loading={authEvents.isFetching}
+            failed={authEvents.isError}
+            retry={() => void authEvents.refetch()}
+          />
         ),
       }} />
     </AdminShell>
+  );
+}
+
+function CredentialFields({ actor, isAdmin, settings, save }: {
+  actor: ReturnType<typeof useWeatherAdminRoles>["actor"];
+  isAdmin: boolean;
+  settings: UseQueryResult<AdminSettings>;
+  save: (changes: Record<string, string | null>) => Promise<void>;
+}) {
+  const entries = providerKeyEntries(settings.data);
+  const readOnlyReason = providerKeyReadOnlyReason(settings.data, isAdmin);
+
+  return (
+    <div className="grid min-w-0 gap-5">
+      {isAdmin && actor ? (
+        <SettingsSection title="관리자 비밀번호" description="현재 비밀번호와 다른 12자 이상의 새 비밀번호를 입력하세요.">
+          <AdminPasswordSettings sessionKey={actor} />
+        </SettingsSection>
+      ) : null}
+      {settings.isError ? (
+        <Alert variant="destructive">
+          <AlertDescription>
+            {settings.error instanceof Error ? settings.error.message : "설정을 불러오지 못했습니다."}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      {settings.isPending ? (
+        <p role="status" className="text-sm text-text-secondary">설정을 불러오는 중입니다.</p>
+      ) : null}
+      {settings.data ? (
+        <>
+          <SecretSettingsForm
+            title="제공처 API 키"
+            description="입력한 키는 암호화해 저장하고 다시 보여 주지 않습니다. 비워 둔 항목은 현재 값을 유지하며 다음 수집 실행부터 반영됩니다."
+            fields={secretFieldSpecs(entries)}
+            canEdit={readOnlyReason === null}
+            readOnlyNotice={readOnlyReason ?? undefined}
+            onSave={save}
+          />
+          <ProviderKeySources
+            entries={entries}
+            canEdit={readOnlyReason === null}
+            onClear={(key) => save({ [key]: null })}
+          />
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+function LoginHistory({ authorized, direct, rows, loading, failed, retry }: {
+  authorized: boolean;
+  direct: boolean;
+  rows: Parameters<typeof toAuthEventRows>[0];
+  loading: boolean;
+  failed: boolean;
+  retry: () => void;
+}) {
+  if (!authorized) return direct ? <p>로그인 기록은 관리자만 볼 수 있습니다.</p> : null;
+  return (
+    <SettingsSection title="로그인 기록" description="관리 화면 로그인·로그아웃 최근 50건(최신순, KST)">
+      <AuthEventTable
+        rows={toAuthEventRows(rows)}
+        loading={loading}
+        error={failed ? true : undefined}
+        onRetry={retry}
+      />
+    </SettingsSection>
   );
 }
 
