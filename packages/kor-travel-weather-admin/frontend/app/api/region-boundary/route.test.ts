@@ -88,7 +88,7 @@ it("Geo 법정 코드 하나를 Python API에 보내고 VWorld 경계를 우선�
       { source: "local", region: { sido: "서울", bjd_cd: "1168010500" } },
     ] });
     expect(url.pathname + url.search).toBe("/v1/admin/region-boundary?level=emd&code=11680105");
-    return response({ properties: { __vworld_code: "11680105" },
+    return response({ properties: { __vworld_code: "11680105", __vworld_level: "emd" },
       geometry: { type: "Polygon", coordinates: [[[127,37],[127.1,37],[127.1,37.1],[127,37]]] } });
   });
   vi.stubGlobal("fetch", fetcher);
@@ -146,4 +146,19 @@ it("리 미제공·단계 오류·잘못된 좌표·시간 초과는 캐시하�
   expect(failure.status).toBe(502);
   expect(await failure.text()).not.toContain("private");
   expect((await (await GET(riRequest(127.01))).json()).data.code).toBe("4182025021");
+});
+
+it("Geo 코드가 같아도 VWorld 단계가 다르면 캐시하지 않고 Geo 검색으로 이어간다", async () => {
+  vi.stubEnv("WEATHER_ADMIN_TOKEN", "test-only");
+  const reverse = { candidates: [{ source: "local", region: { sido: "서울", bjd_cd: "1168010500" } }] };
+  const upstream = vi.fn()
+    .mockResolvedValueOnce(response(reverse))
+    .mockResolvedValueOnce(response({ ...parcelFeature, properties: { __vworld_code: "11680105", __vworld_level: "sigg" } }))
+    .mockResolvedValueOnce(response({ candidates: [] }))
+    .mockResolvedValueOnce(response(reverse))
+    .mockResolvedValueOnce(response({ ...parcelFeature, properties: { __vworld_code: "11680105", __vworld_level: "emd" } }));
+  vi.stubGlobal("fetch", upstream);
+  expect((await (await GET(request(127.97))).json()).data).toBeNull();
+  expect(upstream.mock.calls[2][0].pathname).toBe("/v2/search");
+  expect((await (await GET(request(127.97))).json()).data.code).toBe("11680105");
 });

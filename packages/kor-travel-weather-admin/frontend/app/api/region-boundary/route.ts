@@ -78,9 +78,9 @@ export async function GET(request: NextRequest) {
     if (!response.ok) throw new Error("upstream");
     const feature = await boundedJson(response);
     const code = feature?.properties?.__vworld_code;
-    if (lookup ? code !== lookup.code : feature?.properties?.__vworld_level !== sdkLevel[level]) return null;
+    if (feature?.properties?.__vworld_level !== sdkLevel[level] || (lookup && code !== lookup.code)) return null;
     const name = feature?.properties?.__vworld_full_name ?? lookup?.query ?? code;
-    return typeof name === "string" ? checkedBoundary(feature.geometry, level, code, name) : null;
+    return checkedBoundary(feature.geometry, level, code, name);
   }
   try {
     let value: WeatherBoundary | null;

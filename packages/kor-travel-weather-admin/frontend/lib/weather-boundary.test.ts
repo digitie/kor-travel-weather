@@ -29,3 +29,26 @@ describe("실제 Geo 행정 경계", () => {
     expect(parseBoundary({ candidates: [{ ...candidate, geometry: { ...candidate.geometry, geojson: { ...polygon, coordinates: [[[127, 37], [128, 38], [129, 39], [128, 38]]] } } }] }, "emd", "41110123")).toBeNull();
   });
 });
+
+describe("표시용 경계 정규화", () => {
+  function boundary(geojson: unknown) {
+    return parseBoundary({ candidates: [{ ...candidate, geometry: { ...candidate.geometry, geojson } }] }, "emd", "41110123");
+  }
+
+  it("Polygon과 MultiPolygon의 추가 필드와 고도를 제거하고 검증된 좌표만 복사한다", () => {
+    const elevated = polygon.coordinates.map(ring => ring.map(point => [...point, 15]));
+    const raw = { ...polygon, bbox: [0, 0, 1, 1], extra: { private: true }, coordinates: elevated };
+    const single = boundary(raw);
+    const multi = boundary({ ...raw, type: "MultiPolygon", coordinates: [elevated, elevated] });
+    elevated[0][0][0] = 0;
+    expect(single?.feature.geometry).toEqual(polygon);
+    expect(multi?.feature.geometry).toEqual({ type: "MultiPolygon", coordinates: [polygon.coordinates, polygon.coordinates] });
+    expect(multi?.bbox).toEqual([127, 37, 127.1, 37.1]);
+  });
+
+  it("잘못된 좌표 값과 차원을 거부한다", () => {
+    for (const point of [[127], [127, "37"], [127, 37, null], [127, 37, {}], [127, 37, Infinity], [127, 37, 0, 1]]) {
+      expect(boundary({ ...polygon, coordinates: [[point, ...polygon.coordinates[0].slice(1)]] })).toBeNull();
+    }
+  });
+});

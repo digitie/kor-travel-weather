@@ -54,28 +54,39 @@ export function parseBoundary(payload: unknown, level: BoundaryLevel, code: stri
 }
 
 export function checkedBoundary(geometry: AdminBoundaryFeature["geometry"], level: BoundaryLevel, code: string, name: string): WeatherBoundary | null {
-  if (typeof code !== "string" || code.length !== digits[level] || !/^\d+$/u.test(code)
+  if (typeof name !== "string" || typeof code !== "string" || code.length !== digits[level] || !/^\d+$/u.test(code)
     || code.startsWith("00") || (level === "li" && code.endsWith("00"))) return null;
   if (!geometry || !["Polygon", "MultiPolygon"].includes(geometry.type) || !Array.isArray(geometry.coordinates)) return null;
   const polygons = geometry.type === "Polygon" ? [geometry.coordinates] : geometry.coordinates;
+  // SDK의 선택적 고도는 검증만 하고 지도에는 경도·위도만 보낸다.
+  const coordinates: number[][][][] = [];
   let count = 0;
   let west = Infinity, south = Infinity, east = -Infinity, north = -Infinity;
   if (!polygons.length) return null;
   for (const polygon of polygons) {
     if (!Array.isArray(polygon) || !polygon.length) return null;
+    const rings: number[][][] = [];
     for (const ring of polygon) {
       if (!Array.isArray(ring) || ring.length < 4) return null;
+      const points: number[][] = [];
       for (const point of ring) {
-        if (++count > 100_000 || !Array.isArray(point) || point.length < 2
+        if (++count > 100_000 || !Array.isArray(point) || point.length < 2 || point.length > 3
+          || (point.length === 3 && !Number.isFinite(point[2]))
           || !Number.isFinite(point[0]) || !Number.isFinite(point[1])
           || point[0] < 124 || point[0] > 132 || point[1] < 32 || point[1] > 44) return null;
+        points.push([point[0], point[1]]);
         west = Math.min(west, point[0]); east = Math.max(east, point[0]);
         south = Math.min(south, point[1]); north = Math.max(north, point[1]);
       }
       if (ring[0][0] !== ring[ring.length - 1][0] || ring[0][1] !== ring[ring.length - 1][1]) return null;
+      rings.push(points);
     }
+    coordinates.push(rings);
   }
   if (west >= east || south >= north) return null;
+  const clean: AdminBoundaryFeature["geometry"] = geometry.type === "Polygon"
+    ? { type: "Polygon", coordinates: coordinates[0] }
+    : { type: "MultiPolygon", coordinates };
   return { level, code, name, bbox: [west, south, east, north],
-    feature: { type: "Feature", properties: { code, __vworld_code: code, __vworld_name: name, __vworld_level: sdkLevel[level] }, geometry } };
+    feature: { type: "Feature", properties: { code, __vworld_code: code, __vworld_name: name, __vworld_level: sdkLevel[level] }, geometry: clean } };
 }
