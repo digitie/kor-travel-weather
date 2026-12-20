@@ -4,6 +4,7 @@
 import { hasAdminRole } from "@kor-travel/ui/admin-identity";
 import type { SettingsState } from "@kor-travel/ui/settings";
 import { useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { useWeatherAdminRoles } from "@/lib/admin-identity";
 import { subscribeOpsSession } from "@/lib/ops-client";
@@ -12,15 +13,23 @@ import { subscribeOpsSession } from "@/lib/ops-client";
 export function useSettingsSession() {
   const { identity, roles, actor } = useWeatherAdminRoles();
   const [expired, setExpired] = useState(false);
+  const [revision, setRevision] = useState(0);
   const failed = identity.isError;
   const state: SettingsState = expired ? "denied" : failed ? "error"
-    : identity.isPending ? "loading" : actor?.trim() ? "ready" : "denied";
-  const sessionKey = state === "ready" ? JSON.stringify([actor, roles.status, roles.roles]) : null;
+    : identity.isPending || identity.fetchStatus !== "idle" ? "loading" : actor?.trim() ? "ready" : "denied";
+  const sessionKey = state === "ready" ? JSON.stringify([actor, roles.status, roles.roles, revision]) : null;
   // 같은 계정으로 돌아와도 이전 화면의 콜백은 다시 유효해지지 않는다.
   const generation = useMemo(() => ({ sessionKey }), [sessionKey]);
   const current = useRef<typeof generation | null>(null);
   const recheck = useEffectEvent(() => {
-    if (!expired && sessionKey) void identity.refetch();
+    if (expired) return;
+    // 다음 브라우저 이벤트 전에 이전 동작과 화면을 함께 폐기한다.
+    current.current = null;
+    // eslint-disable-next-line react-dom/no-flush-sync -- 복원 직후 이전 폼의 제출보다 먼저 DOM에서 제거한다.
+    flushSync(() => {
+      void identity.refetch();
+      setRevision(value => value + 1);
+    });
   });
   useLayoutEffect(() => {
     current.current = generation;

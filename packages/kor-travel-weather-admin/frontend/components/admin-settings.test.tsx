@@ -31,7 +31,7 @@ function render(identity: AdminIdentity, data: AdminSettings = settings, source 
   const client = new QueryClient();
   client.setQueryData(["weather-ops", "capabilities"], { data: { capabilities: [], topics: [], actions: [] } });
   client.setQueryData(["weather-admin", "me"], identity);
-  const sessionKey = JSON.stringify([source.actor, "ok", source.roles]);
+  const sessionKey = JSON.stringify([source.actor, "ok", source.roles, 0]);
   client.setQueryData(["weather-admin", "settings", sessionKey], data);
   client.setQueryData(["weather-admin", "auth-events", sessionKey], { sessionKey, rows: events });
   return renderToStaticMarkup(

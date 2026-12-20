@@ -389,6 +389,23 @@ test("설정 화면은 공용 설정 구역과 브랜드 rail·계정 표시를 
   await expect.poll(() => patches.length).toBe(2);
   expect(patches[1]).toEqual({ provider_keys: { "python-kma-api": null } });
   await expect(page.locator('[data-slot="auth-event-row"]')).toHaveCount(1);
+  // 복원 직전 열어 둔 확인 창도 이전 세대의 저장을 실행할 수 없다.
+  await page.getByRole("button", { name: "기상청 저장한 키 삭제" }).click();
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/weather/v1/admin/me", async route => {
+    await delayed;
+    await route.fulfill({ json: { data: { actor: "next", roles: ["viewer"] }, meta: {} } });
+  });
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  await expect(page.locator('[data-slot="auth-event-row"]')).toHaveCount(0);
+  await expect(form).toHaveCount(0);
+  await page.getByRole("alertdialog").getByRole("button", { name: "삭제" }).click();
+  release();
+  await expect(rail.locator('[data-slot="admin-identity"]')).toContainText("next");
+  await expect(page.locator('[data-slot="auth-event-row"]')).toHaveCount(0);
+  await expect(form).toHaveAttribute("data-readonly", "true");
+  expect(patches).toHaveLength(2);
   // 예전 경로는 설정 화면으로 옮긴다.
   await page.goto("/settings/providers");
   await expect.poll(() => new URL(page.url()).pathname).toBe("/settings");
