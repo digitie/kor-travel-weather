@@ -222,6 +222,30 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
   });
 });
 
+// 관리 홈은 `/`다. geo처럼 `/admin`으로 들어온 운영자가 로그인 뒤 404를 보지 않게 한다.
+// 안전한 로컬 next는 그대로 따르고, 외부·프로토콜 상대 next는 홈으로 막는다.
+test("로그인 복귀: next 없음·/admin은 홈 /, 안전한 next는 그대로, 외부 next는 /", async ({ page }) => {
+  test.skip(!process.env.E2E_UI_PASSWORD, "전용 로컬 UI 암호 필요");
+  const origin = new URL(test.info().project.use.baseURL!).origin;
+  for (const [entry, expected] of [
+    ["/admin", "/"],
+    ["/login", "/"],
+    ["/login?next=/admin", "/"],
+    ["/login?next=/locations", "/locations"],
+    ["/login?next=%2F%2Fevil.example%2Fadmin", "/"],
+    ["/login?next=https%3A%2F%2Fevil.example%2Fadmin", "/"],
+  ] as const) {
+    await page.context().clearCookies();
+    await page.goto(entry);
+    await expect(page).toHaveURL(/\/login(\?|$)/);
+    await page.locator('input[name="username"]').fill("admin");
+    await page.locator('input[name="password"]').fill(process.env.E2E_UI_PASSWORD!);
+    await page.getByRole("button", { name: "로그인", exact: true }).click();
+    await expect.poll(() => new URL(page.url()).pathname, { timeout: 30_000, message: entry }).toBe(expected);
+    expect(new URL(page.url()).origin, entry).toBe(origin);
+  }
+});
+
 test.describe("390px 메뉴 drawer", () => {
   // 위치 측정이 열림 애니메이션 시점에 좌우되지 않게 한다.
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, contextOptions: { reducedMotion: "reduce" } });
