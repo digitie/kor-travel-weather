@@ -3,7 +3,7 @@
 
 import { hasAdminRole } from "@kor-travel/ui/admin-identity";
 import type { SettingsState } from "@kor-travel/ui/settings";
-import { useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type SyntheticEvent, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { useWeatherAdminRoles } from "@/lib/admin-identity";
 import { subscribeOpsSession } from "@/lib/ops-client";
@@ -44,9 +44,16 @@ export function useSettingsSession() {
       unsubscribe();
     };
   }, [generation]);
+  const isCurrent = () => sessionKey !== null && current.current === generation;
+  // 공용 비밀번호 폼은 제출 즉시 전송한다. 이전 폼이 사라지기 전에도 제출을 차단한다.
+  function guardPasswordSubmit(event: SyntheticEvent) {
+    if (isCurrent()) return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
   return {
     sessionKey, state, retry: identity.refetch,
     isAdmin: sessionKey !== null && hasAdminRole(roles, "admin"),
-    isCurrent: () => sessionKey !== null && current.current === generation,
+    isCurrent, guardPasswordSubmit,
   };
 }

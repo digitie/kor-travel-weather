@@ -77,7 +77,7 @@ export function AdminSettingsView({ view }: { view?: "audit" | "credentials" } =
         errorFallback={<Button variant="outline" onClick={() => void access.retry()}>권한 확인 다시 시도</Button>}>
         <SettingsWorkspace sections={{
           credentials: view !== "audit" && (
-            <CredentialFields sessionKey={sessionKey} isAdmin={isAdmin} settings={settings} save={save} />
+            <CredentialFields access={access} settings={settings} save={save} />
           ),
           audit: view !== "credentials" && (isAdmin
             ? <LoginHistory sessionKey={sessionKey} query={authEvents} />
@@ -104,18 +104,22 @@ function LoginHistory({ sessionKey, query }: {
   );
 }
 
-function CredentialFields({ sessionKey, isAdmin, settings, save }: {
-  sessionKey: string | null;
-  isAdmin: boolean;
+function CredentialFields({ access, settings, save }: {
+  access: ReturnType<typeof useSettingsSession>;
   settings: UseQueryResult<AdminSettings>;
   save: (changes: Record<string, string | null>) => Promise<void>;
 }) {
+  const { sessionKey, isAdmin } = access;
   const entries = providerKeyEntries(settings.data);
   const readOnlyReason = providerKeyReadOnlyReason(settings.data, isAdmin);
 
   return (
     <div className="grid min-w-0 gap-5">
-      {isAdmin ? <AdminPasswordSection sessionKey={sessionKey} /> : null}
+      {isAdmin ? (
+        <div onSubmitCapture={access.guardPasswordSubmit}>
+          <AdminPasswordSection sessionKey={sessionKey} />
+        </div>
+      ) : null}
       {settings.isError ? (
         <Alert variant="destructive">
           <AlertDescription>

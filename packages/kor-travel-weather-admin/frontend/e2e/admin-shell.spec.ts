@@ -453,3 +453,42 @@ test("역할 없는 /me 응답은 최소 권한·권한 확인 불가·다시 �
   await notice.getByRole("button", { name: "다시 시도" }).click();
   await expect.poll(() => meCalls).toBeGreaterThan(before);
 });
+
+for (const event of ["active", "focus", "pageshow", "logout"]) {
+  test(`비밀번호 제출 직전 세션 확인: ${event}`, async ({ page }) => {
+    test.skip(!process.env.E2E_UI_PASSWORD, "전용 로컬 UI 암호 필요");
+    await routeAdminSettings(page);
+    await page.route("**/api/auth/password", route => route.fulfill({ json: { version: 1 } }));
+    await login(page, "/settings");
+    const current = page.locator('input[name="current"]');
+    await current.fill("fixture-current");
+    for (const name of ["next", "repeat"]) await page.locator(`input[name="${name}"]`).fill("fixture-replacement");
+    await page.route("**/api/weather/v1/admin/me", route =>
+      route.fulfill({ json: { data: { actor: "next", roles: ["viewer"] }, meta: {} } }));
+    // 네트워크 도착 전 취소된 요청도 잡도록 같은 작업에서 fetch 호출 자체를 센다.
+    const writes = await current.evaluate((element, cause) => {
+      const form = (element as HTMLInputElement).form!;
+      if (!form.checkValidity()) throw new Error("비밀번호 시험 입력 오류");
+      const calls: string[] = [];
+      const original = window.fetch;
+      window.fetch = (input, init) => {
+        if (init?.method === "POST" || init?.method === "PATCH") {
+          calls.push(init.method);
+          return Promise.resolve(Response.json({ version: 2 }));
+        }
+        return original(input, init);
+      };
+      try {
+        if (cause === "logout") window.dispatchEvent(new Event("ktm:admin-logout"));
+        if (cause === "focus") window.dispatchEvent(new Event("focus"));
+        if (cause === "pageshow") window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+        if (form.isConnected) form.requestSubmit();
+        return calls;
+      } finally {
+        window.fetch = original;
+      }
+    }, event);
+    expect(writes).toEqual(event === "active" ? ["POST"] : []);
+    if (event !== "active") await expect(current).toHaveCount(0);
+  });
+}
