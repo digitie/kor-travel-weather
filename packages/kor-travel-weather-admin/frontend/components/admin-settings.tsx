@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 "use client";
 
-import { AdminPasswordSettings, SettingsWorkspace, AuthEventTable, SecretSettingsForm, SecretStatusBadge, SettingsSection } from "@kor-travel/ui/settings";
+import { AdminPasswordSection, SettingsWorkspace, AuthEventSection, SettingsBoundary, SecretSettingsForm, SecretStatusBadge, SettingsSection } from "@kor-travel/ui/settings";
 import type { ColumnDef } from "@kor-travel/ui/virtual-table";
 import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { RotateCcwIcon, Trash2Icon } from "lucide-react";
@@ -12,7 +12,7 @@ import { useConfirm } from "@/components/confirm-dialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { DataTable } from "@/components/ui/data-table";
-import { useWeatherAdminRoles } from "@/lib/admin-identity";
+import { useSettingsSession } from "@/components/settings-session";
 import {
   providerKeyAnchor,
   providerKeyEntries,
@@ -25,32 +25,31 @@ import {
 } from "@/lib/admin-settings";
 import { getAdminSettings, getAuthEvents, updateAdminSettings, type AdminSettings } from "@/lib/api";
 import { formatDateTime } from "@kor-travel/ui/admin-format";
-import { hasAdminRole } from "@kor-travel/ui/admin-identity";
-
-const settingsKey = ["weather-admin", "settings"] as const;
-const authEventsKey = ["weather-admin", "auth-events"] as const;
 
 /** 관리자 "설정": provider 키 상태·쓰기와 로그인 기록. 공용 설정 구역(`@kor-travel/ui/settings`)을 쓴다. */
 export function AdminSettingsView({ view }: { view?: "audit" | "credentials" } = {}) {
   const client = useQueryClient();
-  const { roles, actor } = useWeatherAdminRoles();
-  // 해석 결과를 그대로 넘긴다(응답 본문·복사본은 권한 없음). 대기 중·형식 오류면 읽기 전용이다.
-  const isAdmin = hasAdminRole(roles, "admin");
+  const access = useSettingsSession();
+  const { sessionKey, isAdmin } = access;
+  const settingsKey = ["weather-admin", "settings", sessionKey] as const;
   const settings = useQuery({
     queryKey: settingsKey,
-    enabled: view !== "audit",
+    enabled: sessionKey !== null && view !== "audit",
     queryFn: async () => (await getAdminSettings()).data,
     retry: false,
+    gcTime: 0,
   });
   const authEvents = useQuery({
-    queryKey: authEventsKey,
-    queryFn: async () => (await getAuthEvents(50)).data,
+    queryKey: ["weather-admin", "auth-events", sessionKey],
+    queryFn: async () => ({ sessionKey, rows: (await getAuthEvents(50)).data }),
     enabled: view !== "credentials" && isAdmin,
     retry: false,
+    gcTime: 0,
   });
   async function save(changes: Record<string, string | null>) {
+    if (!isAdmin || !access.isCurrent()) throw new Error("세션이 만료되었습니다.");
     const updated = (await updateAdminSettings({ provider_keys: changes })).data;
-    client.setQueryData<AdminSettings>(settingsKey, updated);
+    if (access.isCurrent()) client.setQueryData<AdminSettings>(settingsKey, updated);
   }
 
   return (
@@ -61,8 +60,10 @@ export function AdminSettingsView({ view }: { view?: "audit" | "credentials" } =
         <Button
           type="button"
           variant="outline"
+          disabled={!sessionKey}
           loading={view === "audit" ? authEvents.isFetching : settings.isFetching}
           onClick={() => {
+            if (!access.isCurrent()) return;
             if (view !== "audit") void settings.refetch();
             if (view !== "credentials" && isAdmin) void authEvents.refetch();
           }}
@@ -72,27 +73,30 @@ export function AdminSettingsView({ view }: { view?: "audit" | "credentials" } =
         </Button>
       }
     >
-      <SettingsWorkspace sections={{
-        credentials: view !== "audit" && (
-          <CredentialFields actor={actor} isAdmin={isAdmin} settings={settings} save={save} />
-        ),
-        audit: view !== "credentials" && (
-          <LoginHistory
-            authorized={isAdmin}
-            direct={view === "audit"}
-            rows={authEvents.data}
-            loading={authEvents.isFetching}
-            failed={authEvents.isError}
-            retry={() => void authEvents.refetch()}
-          />
-        ),
-      }} />
+      <SettingsBoundary sessionKey={sessionKey} state={access.state}
+        errorFallback={<Button variant="outline" onClick={() => void access.retry()}>권한 확인 다시 시도</Button>}>
+        <SettingsWorkspace sections={{
+          credentials: view !== "audit" && (
+            <CredentialFields sessionKey={sessionKey} isAdmin={isAdmin} settings={settings} save={save} />
+          ),
+          audit: view !== "credentials" && (isAdmin ? (
+            <SettingsBoundary sessionKey={sessionKey} state={authEvents.isError && !authEvents.data ? "error" : "ready"}
+              errorMessage="로그인 기록을 불러오지 못했습니다." onRetry={() => void authEvents.refetch()}>
+              <AuthEventSection sessionKey={sessionKey} rowsSessionKey={authEvents.data?.sessionKey ?? null}
+                title="로그인 기록" description="관리 화면 로그인·로그아웃 최근 50건(최신순, KST)"
+                rows={toAuthEventRows(authEvents.data?.rows)}
+                loading={authEvents.isFetching} error={authEvents.isError}
+                onRetry={() => void authEvents.refetch()} />
+            </SettingsBoundary>
+          ) : view === "audit" ? <p>로그인 기록은 관리자만 볼 수 있습니다.</p> : null),
+        }} />
+      </SettingsBoundary>
     </AdminShell>
   );
 }
 
-function CredentialFields({ actor, isAdmin, settings, save }: {
-  actor: ReturnType<typeof useWeatherAdminRoles>["actor"];
+function CredentialFields({ sessionKey, isAdmin, settings, save }: {
+  sessionKey: string | null;
   isAdmin: boolean;
   settings: UseQueryResult<AdminSettings>;
   save: (changes: Record<string, string | null>) => Promise<void>;
@@ -102,15 +106,11 @@ function CredentialFields({ actor, isAdmin, settings, save }: {
 
   return (
     <div className="grid min-w-0 gap-5">
-      {isAdmin && actor ? (
-        <SettingsSection title="관리자 비밀번호" description="현재 비밀번호와 다른 12자 이상의 새 비밀번호를 입력하세요.">
-          <AdminPasswordSettings sessionKey={actor} />
-        </SettingsSection>
-      ) : null}
+      {isAdmin ? <AdminPasswordSection sessionKey={sessionKey} /> : null}
       {settings.isError ? (
         <Alert variant="destructive">
           <AlertDescription>
-            {settings.error instanceof Error ? settings.error.message : "설정을 불러오지 못했습니다."}
+            설정을 불러오지 못했습니다.
           </AlertDescription>
         </Alert>
       ) : null}
@@ -135,27 +135,6 @@ function CredentialFields({ actor, isAdmin, settings, save }: {
         </>
       ) : null}
     </div>
-  );
-}
-
-function LoginHistory({ authorized, direct, rows, loading, failed, retry }: {
-  authorized: boolean;
-  direct: boolean;
-  rows: Parameters<typeof toAuthEventRows>[0];
-  loading: boolean;
-  failed: boolean;
-  retry: () => void;
-}) {
-  if (!authorized) return direct ? <p>로그인 기록은 관리자만 볼 수 있습니다.</p> : null;
-  return (
-    <SettingsSection title="로그인 기록" description="관리 화면 로그인·로그아웃 최근 50건(최신순, KST)">
-      <AuthEventTable
-        rows={toAuthEventRows(rows)}
-        loading={loading}
-        error={failed ? true : undefined}
-        onRetry={retry}
-      />
-    </SettingsSection>
   );
 }
 

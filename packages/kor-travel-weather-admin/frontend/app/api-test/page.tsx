@@ -1,8 +1,7 @@
 "use client";
 
-import { hasAdminRole } from "@kor-travel/ui/admin-identity";
-import { ApiCheckList, SettingsSection } from "@kor-travel/ui/settings";
-import { useWeatherAdminRoles } from "@/lib/admin-identity";
+import { useSettingsSession } from "@/components/settings-session";
+import { ApiCheckSection, SettingsBoundary } from "@kor-travel/ui/settings";
 
 import { useMemo, useState } from "react";
 
@@ -33,7 +32,22 @@ const PRESETS: Preset[] = [
 ];
 
 export default function ApiTestPage() {
-  const { actor, roles } = useWeatherAdminRoles();
+  const access = useSettingsSession();
+  return (
+    <AdminShell
+      actions={<Badge variant="success">연결됨</Badge>}
+      description="로그인한 관리자 세션으로 API를 직접 호출해서 응답을 확인하는 도구입니다."
+      title="API 점검"
+    >
+      <SettingsBoundary sessionKey={access.sessionKey} state={access.state}
+        errorFallback={<Button type="button" variant="outline" onClick={() => void access.retry()}>권한 확인 다시 시도</Button>}>
+        <ApiRequests access={access} />
+      </SettingsBoundary>
+    </AdminShell>
+  );
+}
+
+function ApiRequests({ access }: { access: ReturnType<typeof useSettingsSession> }) {
   const [method, setMethod] = useState<"GET" | "POST">("GET");
   const [path, setPath] = useState("/health");
   const [body, setBody] = useState("");
@@ -45,6 +59,7 @@ export default function ApiTestPage() {
   const selectedPreset = useMemo(() => PRESETS.find((preset) => preset.path === path && preset.method === method), [method, path]);
 
   async function runRequest() {
+    if (!access.isCurrent()) return;
     setRunning(true);
     setError("");
     setResult(null);
@@ -79,23 +94,18 @@ export default function ApiTestPage() {
   }
 
   return (
-    <AdminShell
-      actions={<Badge variant="success">연결됨</Badge>}
-      description="로그인한 관리자 세션으로 API를 직접 호출해서 응답을 확인하는 도구입니다."
-      title="API 점검"
-    >
-      {actor && roles.status !== "pending" && hasAdminRole(roles, "admin") ? (
-        <SettingsSection title="연결 점검">
-          <ApiCheckList
-            sessionKey={actor}
-            checks={[{ id: "database", label: "날씨 데이터베이스" }]}
-            run={async (_id, signal) => {
-              const response = await fetch("/api/weather/v1/admin/api-checks/database", { method: "POST", signal });
-              if (!response.ok) throw new Error("점검 실패");
-              return response.json();
-            }}
-          />
-        </SettingsSection>
+    <>
+      {access.isAdmin ? (
+        <ApiCheckSection
+          sessionKey={access.sessionKey}
+          checks={[{ id: "database", label: "날씨 데이터베이스" }]}
+          run={async (_id, signal) => {
+            if (!access.isCurrent()) throw new Error("세션이 만료되었습니다.");
+            const response = await fetch("/api/weather/v1/admin/api-checks/database", { method: "POST", signal });
+            if (!response.ok) throw new Error("점검 실패");
+            return response.json();
+          }}
+        />
       ) : null}
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(16rem,20rem)_minmax(0,1fr)]">
         <SectionCard description="자주 쓰는 API 요청" title="빠른 요청">
@@ -184,6 +194,6 @@ export default function ApiTestPage() {
           </div>
         </SectionCard>
       </div>
-    </AdminShell>
+    </>
   );
 }

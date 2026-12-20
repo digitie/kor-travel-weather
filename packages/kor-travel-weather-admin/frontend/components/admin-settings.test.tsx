@@ -27,12 +27,13 @@ const events: AuthEventRecord[] = [
   { id: 3, at: "2026-12-17T01:00:00Z", type: "login", outcome: "failure", username: "admin", reason: "bad_password", client: "127.0.0.1" },
 ];
 
-function render(identity: AdminIdentity, data: AdminSettings = settings) {
+function render(identity: AdminIdentity, data: AdminSettings = settings, source = identity) {
   const client = new QueryClient();
   client.setQueryData(["weather-ops", "capabilities"], { data: { capabilities: [], topics: [], actions: [] } });
   client.setQueryData(["weather-admin", "me"], identity);
-  client.setQueryData(["weather-admin", "settings"], data);
-  client.setQueryData(["weather-admin", "auth-events"], events);
+  const sessionKey = JSON.stringify([source.actor, "ok", source.roles]);
+  client.setQueryData(["weather-admin", "settings", sessionKey], data);
+  client.setQueryData(["weather-admin", "auth-events", sessionKey], { sessionKey, rows: events });
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
       <ConfirmDialogProvider><AdminSettingsView /></ConfirmDialogProvider>
@@ -81,4 +82,12 @@ describe("관리자 설정 화면", () => {
     expect(html).not.toContain("저장한 키 삭제");
     expect(html).toContain('data-slot="auth-event-table"');
   });
+});
+
+it("계정이나 권한이 바뀌면 이전 캐시의 로그인 기록과 설정을 표시하지 않는다", () => {
+  for (const identity of [{ ...admin, actor: "other" }, operator]) {
+    const html = render(identity, settings, admin);
+    expect(html).not.toContain("bad_password");
+    expect(html).not.toContain("····1234");
+  }
 });
