@@ -12,7 +12,7 @@ license = { text = "GPL-3.0-or-later" }
 authors = [{ name = "digitie" }]
 keywords = ["weather", "korea", "kma", "dagster", "fastapi", "data-source"]
 dependencies = [
-  "kor-travel-common[ops,pg,prometheus,reverse-address,secrets,web] @ git+https://github.com/digitie/kor-travel-common.git@ca529b50ebd9927924f54f7bb13b8f7bb27dd29f#subdirectory=packages/py/kor-travel-common",
+  "kor-travel-common[ops,pg,prometheus,reverse-address,secrets,web] @ git+https://github.com/digitie/kor-travel-common.git@8b67a15edb3a8b2644a0526f9d3950dddc027163#subdirectory=packages/py/kor-travel-common",
   "pydantic==2.14.4",
   "pydantic-settings==2.16.3",
   "sqlalchemy==2.1.9",
@@ -29,8 +29,9 @@ dependencies = [
   "python-kma-api @ git+https://github.com/digitie/python-kma-api.git@666ad76f2593693c1cb6fe1bbfdcdd975d0bca00",
   "python-airkorea-api @ git+https://github.com/digitie/python-airkorea-api.git@62f9b316c68060ead7ba6ee30f53d04ef6d25aef",
   "python-khoa-api @ git+https://github.com/digitie/python-khoa-api.git@008f65ef3b9bf9bcee254c99f5227d85b1a0505d",
-  "python-krforest-api @ git+https://github.com/digitie/python-krforest-api.git@b9435e09863a3ad16bb0c0465a09ee720ae00530",
-  "python-krex-api @ git+https://github.com/digitie/python-krex-api.git@c5b31609006bdd96fba7e84fdd5abf39dca41957",
+  "python-krforest-api @ git+https://github.com/digitie/python-krforest-api.git@d88a87b76b7530db91698eed15042163dd540367",
+  "python-vworld-api @ git+https://github.com/digitie/python-vworld-api@f38411a5ef5e7ad72090d3bc74ef04d34f56cc20",
+  "python-krex-api @ git+https://github.com/digitie/python-krex-api.git@9ef46801ecff3009082bbddf4037130820a1ab94",
   "pyproj>=3.5",
 ]
 
@@ -54,7 +55,7 @@ dev = [
 # version bump done together with the shared host, never a side effect.
 # dagster-graphql/-pipes/-shared follow from dagster's own ``==`` requirements.
 dagster = [
-  "kor-travel-common[dagster,grpc-health,ops,pg,prometheus,reverse-address,secrets,web] @ git+https://github.com/digitie/kor-travel-common.git@ca529b50ebd9927924f54f7bb13b8f7bb27dd29f#subdirectory=packages/py/kor-travel-common",
+  "kor-travel-common[dagster,grpc-health,ops,pg,prometheus,reverse-address,secrets,web] @ git+https://github.com/digitie/kor-travel-common.git@8b67a15edb3a8b2644a0526f9d3950dddc027163#subdirectory=packages/py/kor-travel-common",
   "dagster==1.13.24",
   "dagster-webserver==1.13.24",
   "croniter>=6,<7",
