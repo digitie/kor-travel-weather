@@ -80,3 +80,19 @@ it("만료된 같은 항목의 동시 갱신 뒤에도 실제 16MiB 용량 상�
   // 가장 오래된1MiB 항목은 실제 용량이16MiB를 넘기 전에 퇴출되어 재조회된다.
   expect(upstream.mock.calls.length).toBe(count + 2);
 });
+
+it("Geo 법정 코드 하나를 Python API에 보내고 VWorld 경계를 우선한다", async () => {
+  vi.stubEnv("WEATHER_ADMIN_TOKEN", "test-only");
+  const fetcher = vi.fn(async (url: URL) => {
+    if (url.pathname.endsWith("reverse")) return response({ candidates: [
+      { source: "local", region: { sido: "서울", bjd_cd: "1168010500" } },
+    ] });
+    expect(url.pathname + url.search).toBe("/v1/admin/region-boundary?level=emd&code=11680105");
+    return response({ properties: { __vworld_code: "11680105" },
+      geometry: { type: "Polygon", coordinates: [[[127,37],[127.1,37],[127.1,37.1],[127,37]]] } });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const result = await (await GET(request(127.98))).json();
+  expect(result.data.feature.properties.__vworld_code).toBe("11680105");
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});

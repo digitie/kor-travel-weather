@@ -1,12 +1,18 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useVWorldMap } from "./vworld-map-view";
-import type { BoundaryRequest, WeatherBoundary } from "@/lib/weather-boundary";
+import { AdminBoundaryLayer } from "vworld-map-web";
+import { sdkLevel, type BoundaryRequest, type WeatherBoundary } from "@/lib/weather-boundary";
 
 export function WeatherRegionBoundary({ request }: { request: BoundaryRequest | null }) {
+  return request ? <SelectedBoundary key={JSON.stringify(request)} request={request} /> : null;
+}
+
+function SelectedBoundary({ request }: { request: BoundaryRequest }) {
   const map = useVWorldMap();
-  const id = `weather-boundary-${useId().replaceAll(":", "")}`;
+  const [boundary, setBoundary] = useState<WeatherBoundary | null>(null);
+  const data = useMemo(() => boundary ? { type: "FeatureCollection" as const, features: [boundary.feature] } : null, [boundary]);
   const [message, setMessage] = useState("");
   // react-doctor-disable-next-line react-doctor/no-set-state-after-await-in-effect -- JSON await 직후·catch의 모든 갱신은 signal.aborted를 검사하고 cleanup이 abort한다. 늦은 응답 회귀로 검산한다.
   useEffect(() => {
@@ -27,20 +33,7 @@ export function WeatherRegionBoundary({ request }: { request: BoundaryRequest | 
     compact();
     let manualMove = false;
     const move = (event: { originalEvent?: unknown }) => { if (event.originalEvent) manualMove = true; };
-    const remove = () => {
-      if (map.getLayer(`${id}-line`)) map.removeLayer(`${id}-line`);
-      if (map.getLayer(`${id}-fill`)) map.removeLayer(`${id}-fill`);
-      if (map.getSource(id)) map.removeSource(id);
-    };
-    const draw = () => {
-      if (!value || controller.signal.aborted || !map.isStyleLoaded()) return;
-      remove();
-      map.addSource(id, { type: "geojson", data: value.feature });
-      const before = map.getStyle().layers?.find(layer => layer.type === "symbol")?.id;
-      map.addLayer({ id: `${id}-fill`, type: "fill", source: id, paint: { "fill-color": "#2563eb", "fill-opacity": 0.1 } }, before);
-      map.addLayer({ id: `${id}-line`, type: "line", source: id, paint: { "line-color": "#2563eb", "line-width": 2 } }, before);
-    };
-    map.on("movestart", move); map.on("style.load", draw); map.on("resize", compact);
+    map.on("movestart", move); map.on("resize", compact);
     setMessage("행정 경계 확인 중");
     const params = new URLSearchParams({ lat: String(request.latitude), lon: String(request.longitude), level: request.level });
     void fetch(`/api/region-boundary?${params}`, { signal: controller.signal, cache: "no-store" })
@@ -49,7 +42,7 @@ export function WeatherRegionBoundary({ request }: { request: BoundaryRequest | 
         if (controller.signal.aborted) return;
         if (!response.ok || !result.data) { setMessage(result.detail ?? "행정 경계 자료가 없습니다."); return; }
         value = result.data as WeatherBoundary;
-        draw(); setMessage(`${value.name} 경계`);
+        setBoundary(value); setMessage(`${value.name} 경계`);
         const mobile = compact();
         if (manualMove) return;
         const bounds = root.getBoundingClientRect();
@@ -63,9 +56,14 @@ export function WeatherRegionBoundary({ request }: { request: BoundaryRequest | 
         });
       }).catch(() => { if (!controller.signal.aborted) setMessage("행정 경계를 읽지 못했습니다."); });
     return () => {
-      controller.abort(); map.off("movestart", move); map.off("style.load", draw); map.off("resize", compact); remove();
+      controller.abort(); map.off("movestart", move); map.off("resize", compact);
       stage?.removeAttribute("data-weather-boundary-compact");
     };
-  }, [id, map, request]);
-  return request && message ? <span className="weather-boundary-status" role="status">{message}</span> : null;
+  }, [map, request]);
+  return <>
+    {boundary && data && <AdminBoundaryLayer id="weather-boundary" level={sdkLevel[request.level]}
+      data={data} selectedCode={boundary.code}
+      selectedFillColor="rgba(37,99,235,0.20)" selectedLineWidth={3} />}
+    {message ? <span className="weather-boundary-status" role="status">{message}</span> : null}
+  </>;
 }
