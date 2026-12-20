@@ -71,17 +71,17 @@ n150(PinVi ETL code-server·pinvi-api 런타임)뿐이고, `12205`(web, Manager 
 없음). 아래 standalone override의 `14102`·`14105`는 Manager 운영에서 쓰지 않는다(Dagster는
 공용/자체 plane `11001`, web은 `12205`).
 
-**base image digest와 arm64(odroid 현지 빌드 전제).** `deploy/Dockerfile.python:6`의
-`python:3.12-slim@sha256:f77ac9e4…` 핀(그리고 `:1`의 `ghcr.io/astral-sh/uv:0.11.21`)은 그 참조가
-manifest list(`linux/arm64` 포함)인지 확인한 뒤에만 odroid에서 그대로 쓴다 — Dockerfile에서 파생한
-참조로
-`docker buildx imagetools inspect "$(grep -o 'python:3.12-slim@sha256:[0-9a-f]*' deploy/Dockerfile.python)"`
-의 platform 목록에 `linux/arm64`가 있어야 한다. 이 확인은 binfmt와 무관해 buildx가 있는 n150에서
-지금 할 수 있다(읽기 전용) — 2026-10-13 문서 PR에서는 **실행하지 않았다**(ADR-58 결정 9 끝 "남은
-미검증 = 이미지 내용물"의 open 항목, T-WEA-02가 결과를 기록한다). amd64 단일 manifest로 판명되면
-이 Dockerfile에는 base를 바꾸는 build arg가 **없으므로**(`ARG`는 `INSTALL_DAGSTER`·`GIT_COMMIT`뿐)
-`ARG PYTHON_BASE` 도입이 필요한 코드 변경이다(`deploy/n150.md` "후속 작업" T-WEA-03 후보) — 문서
-PR은 핀을 바꾸지 않는다. 빌드 결과는
+**베이스 이미지 확인(T-510).** WSL에서 다음 명령으로 Python·uv·Node·nginx의
+index digest와 linux/amd64·linux/arm64 지원을 확인한다.
+
+```bash
+awk '/^FROM / {print ($2 ~ /^--platform/ ? $3 : $2)}' deploy/Dockerfile.* |
+  grep '@sha256:' | sort -u | while read -r image; do
+    docker buildx imagetools inspect "$image"
+  done
+```
+
+Odroid용 이미지는 로컬 WSL에서 빌드한 뒤 운반한다. 빌드 결과는
 `docker image inspect <img> --format '{{.Os}}/{{.Architecture}}'` = `linux/arm64`로 확인한다.
 
 n150 배포(standalone override, 역사 기록)는 다음처럼 gateway가 접근할 LAN 주소를 명시한다.
