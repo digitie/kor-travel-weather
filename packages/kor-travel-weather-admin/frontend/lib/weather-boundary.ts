@@ -54,6 +54,8 @@ export function parseBoundary(payload: unknown, level: BoundaryLevel, code: stri
 }
 
 export function checkedBoundary(geometry: AdminBoundaryFeature["geometry"], level: BoundaryLevel, code: string, name: string): WeatherBoundary | null {
+  if (typeof code !== "string" || code.length !== digits[level] || !/^\d+$/u.test(code)
+    || code.startsWith("00") || (level === "li" && code.endsWith("00"))) return null;
   if (!geometry || !["Polygon", "MultiPolygon"].includes(geometry.type) || !Array.isArray(geometry.coordinates)) return null;
   const polygons = geometry.type === "Polygon" ? [geometry.coordinates] : geometry.coordinates;
   let count = 0;
