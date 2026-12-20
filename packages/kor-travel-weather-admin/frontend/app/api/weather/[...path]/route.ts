@@ -72,6 +72,8 @@ function browserProxyPathAllowed(path: string[], method: string): boolean {
     !part || part === "." || part === ".." || /[%\\/\s?#\u0000-\u001f\u007f]/u.test(part)
   )) return false;
   if (path[0] === "v1" && path[1] === "service") return false;
+  // 좌표·코드 조회는 동시성·응답 크기·도형 검사를 거치는 전용 BFF만 호출한다.
+  if (path[0] === "v1" && path[1] === "admin" && path[2] === "region-boundary") return false;
   // 로그인 경계(세션 폐기·로그인 rate-limit)는 역할 없이 token만 요구하는 서버 내부 경로다.
   if (path[0] === "v1" && path[1] === "admin"
       && (path[2] === "session-revocations" || path[2] === "login-rate-limit")) return false;
@@ -151,7 +153,7 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
       if (request.signal.aborted) { cleanup(); return unavailable(499); }
       if (expired()) { upstream.abort(); cleanup(); return unavailable(504); }
       const response = await fetch(target, {
-        method: request.method, headers, body, cache: "no-store", signal: upstream.signal,
+        method: request.method, headers, body, cache: "no-store", redirect: "error", signal: upstream.signal,
       });
       // HTTP status는 재시도하지 않는다. body를 받은 뒤에도 새 제한을 부과하지 않는다.
       clearTimeout(timer);
