@@ -2,10 +2,12 @@ groups:
   - name: kor-travel-weather
     rules:
       - alert: KorTravelWeatherScrapeDown
-        expr: up{job=~"kor-travel-weather-(api|dagster)"} == 0
+        expr: |
+          up{job=~"kor-travel-weather-(api|dagster)"} == 0
+          unless on(host) up{job="kor-travel-node-exporter"} == 0
         for: 5m
         labels:
-          severity: warning
+          severity: critical
         annotations:
           summary: "Weather metrics scrape target is down"
           description: "{{ $labels.job }} has not been scraped successfully for 5 minutes."
@@ -56,6 +58,7 @@ groups:
         expr: |
           max(ktw_forward_partition_days{job="kor-travel-weather-api"}) <= 3
         for: 30m
+        keep_firing_for: 15m
         labels:
           severity: warning
         annotations:
@@ -85,6 +88,7 @@ groups:
         expr: |
           max(ktw_oldest_partition_age_days{job="kor-travel-weather-api"}) > 9
         for: 30m
+        keep_firing_for: 15m
         labels:
           severity: warning
         annotations:

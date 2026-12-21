@@ -22,8 +22,8 @@ from threading import Lock
 from time import perf_counter
 from typing import Any, Protocol
 
-from kortravelcommon.failure_cause import CAUSE_NONE
-from kortravelcommon.prometheus_http import metric_method
+from kortravelcommon import sync_freshness_metrics
+from kortravelcommon.prometheus_http import initialize_closed_labels, metric_method, status_class
 from kortravelcommon.prometheus_multiprocess import (
     SingleFlightRegistry,
     compact_dead_multiprocess_files,
@@ -33,8 +33,6 @@ from kortravelcommon.prometheus_multiprocess import (
 from kortravelcommon.sync_freshness import (
     ScheduledDataset,
     SyncFreshness,
-    last_alive_age_seconds,
-    skipping_reason,
 )
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
@@ -538,12 +536,7 @@ def _export_gc_reclaimable_bytes() -> Gauge:
                 registry=_INSTRUMENTATION_REGISTRY,
             )
         return _EXPORT_GC_RECLAIMABLE_BYTES
-METRIC_ERRORS = Counter(
-    "ktw_metrics_errors_total",
-    "Instrumentation errors swallowed to keep the data path healthy.",
-    ("operation",),
-    registry=_INSTRUMENTATION_REGISTRY,
-)
+METRIC_ERRORS = sync_freshness_metrics.metrics_errors_counter("ktw", _INSTRUMENTATION_REGISTRY)
 METRICS_SERVER_UP = Gauge(
     "ktw_metrics_server_up",
     "Whether this process successfully bound its worker metrics listener.",
@@ -667,10 +660,6 @@ def route_label(route: object) -> str:
     return text
 
 
-def status_class(status_code: int) -> str:
-    return f"{status_code // 100}xx" if 100 <= status_code <= 599 else "other"
-
-
 def note_ops_call_records_dropped(process: str, count: int) -> None:
     _safe("ops_call_records_dropped", lambda: OPS_CALL_RECORDS_DROPPED.labels(process).inc(count))
 
@@ -778,8 +767,7 @@ def initialize_schema_drift(pairs: Iterable[tuple[object, object]]) -> None:
     )
 
     def create() -> None:
-        for provider, dataset in safe:
-            PROVIDER_SCHEMA_DRIFT.labels(provider=provider, dataset=dataset)
+        initialize_closed_labels(PROVIDER_SCHEMA_DRIFT, safe)
 
     _safe("schema_drift", create)
 
@@ -871,9 +859,14 @@ def initialize_sync_values_skipped(provider: object, datasets: Iterable[object])
     safe_datasets = sorted({dataset_label(dataset) for dataset in datasets})
 
     def create() -> None:
-        for dataset in safe_datasets:
-            for reason in SYNC_VALUES_SKIPPED_REASONS:
-                SYNC_VALUES_SKIPPED.labels(provider=safe_provider, dataset=dataset, reason=reason)
+        initialize_closed_labels(
+            SYNC_VALUES_SKIPPED,
+            {
+                "provider": [safe_provider],
+                "dataset": safe_datasets,
+                "reason": SYNC_VALUES_SKIPPED_REASONS,
+            },
+        )
 
     _safe("sync_values_skipped", create)
 
@@ -1005,58 +998,16 @@ def oldest_partition_age_exposition(days: int | None) -> bytes:
 
 SYNC_FAILING_METRIC = "ktw_sync_failing"
 SYNC_STATE_PAIRS_METRIC = "ktw_sync_state_pairs"
-_FAILING_STATUSES = frozenset({"failed", "partial"})
 
 
 def sync_failing_exposition(
     states: Iterable[tuple[str, str, str, str | None]],
 ) -> bytes:
-    """One scrape's ``ktw_sync_failing{provider,dataset,cause}``, for the API only.
-
-    상태 gauge다: provider/dataset의 가장 최근에 끝난 run이 failed·partial이면 1, 아니면 0.
-    같은 원인으로 실패가 이어지는 동안 1로 머물러 경보가 한 번 울리고 계속 켜져 있으며, 성공
-    run이 끝나면 0이 되어 풀린다. ``cause``는 run 오류 앞의 닫힌 어휘 원인 라벨
-    (:data:`kortravelweather.sync_catalog.WEATHER_CAUSES`, common ``failure_cause``)이라 원인이
-    바뀌면 다른 series — 새 경보 — 가 된다. 라벨 없는 failed run은 ``unclassified``, partial은
-    ``partial``, 정상은 ``none``이다. common 1.8.1 이전의 ``[클래스:종류]`` 서명 행은 옛 서명
-    해석(``weather_legacy_cause``)으로 같은 라벨이 된다.
-    run 행(DB)에서 매 scrape 계산하므로 Dagster 재시작·worker 교체와 무관하다.
-    ``forward_partition_days_exposition``과 같은 이유로 공유 registry의 Gauge가 아니다.
-    ``ktw_sync_state_pairs``는 읽은 provider/dataset 수로, 조회가 실패해 둘 다 빠지면
-    ``absent()`` 경보가 잡는다.
-    """
-    merged: dict[tuple[str, str, str], int] = {}
-    pairs = 0
-    for provider, dataset, status, error in states:
-        pairs += 1
-        if status in _FAILING_STATUSES:
-            cause = WEATHER_CAUSES.failing_cause(error, partial=status == "partial")
-            value = 1
-        else:
-            cause, value = CAUSE_NONE, 0
-        key = (provider_label(provider), dataset_label(dataset), cause)
-        merged[key] = max(merged.get(key, 0), value)
-    registry = CollectorRegistry(auto_describe=False)
-
-    class _SyncFailing:
-        def collect(self) -> Iterator[GaugeMetricFamily]:
-            family = GaugeMetricFamily(
-                SYNC_FAILING_METRIC,
-                "1 while the latest finished sync run of a provider/dataset failed or was "
-                "partial, labelled with its failure cause label; 0 after a success.",
-                labels=("provider", "dataset", "cause"),
-            )
-            for (provider, dataset, cause), value in sorted(merged.items()):
-                family.add_metric((provider, dataset, cause), value)
-            yield family
-            yield GaugeMetricFamily(
-                SYNC_STATE_PAIRS_METRIC,
-                "Provider/dataset pairs read for ktw_sync_failing in this scrape.",
-                value=pairs,
-            )
-
-    registry.register(_SyncFailing())
-    return generate_latest(registry)
+    """Weather의 기존 원인 서명과 닫힌 라벨을 유지한다."""
+    return sync_freshness_metrics.sync_failing_exposition(
+        "ktw", states, labeler=WEATHER_CAUSES,
+        provider_label=provider_label, dataset_label=dataset_label,
+    )
 
 
 SYNC_LAST_SUCCESS_AGE_METRIC = "ktw_sync_last_success_age_seconds"
@@ -1072,71 +1023,12 @@ def sync_freshness_exposition(
     window_start: datetime,
     observed_since: datetime,
 ) -> bytes:
-    """One scrape's ``ktw_sync_last_success_age_seconds``·``ktw_sync_stall_threshold_seconds``.
-
-    ``scheduled``는 켜진 정규 수집(``SCHEDULED_DATASETS`` 중 켜진 provider —
-    :func:`kortravelcommon.sync_freshness.scheduled_datasets`),
-    ``rows``는 그 pair들의 원천(``WeatherRepository.sync_state_snapshot``)이다. 나이는 마지막으로
-    살아 있던 때 — ``success``·``partial`` run 시작 또는 의도된 건너뜀 — 뒤 지난 초다. 그 시각이
-    ``window_start``보다 오래됐거나 없으면 "켠 시각"부터 센다
-    (:func:`kortravelcommon.sync_freshness.stalled_since`).
-    임계 gauge는 표의 값을 그대로 싣는다 — 경보 규칙은 둘을 비교만 하고 숫자를 갖지 않는다.
-    ``sync_failing_exposition``과 같은 이유로 공유 registry의 Gauge가 아니다.
-
-    ``ktw_sync_skipped{provider,dataset,reason}``: 마지막 생존 신호가 의도된 건너뜀이면 1(reason은
-    ``credential_missing``·``mid_targets_missing``), 아니면 0(``reason="none"``). 정지 경보는
-    건너뜀을 살아 있음으로 세므로, 운영 key를 잃어 run 없이 건너뛰는 상태가 조용하지 않게 따로
-    낸다.
-    """
-    found = {(row.provider, row.dataset): row for row in rows}
-    skipped: dict[tuple[str, str, str], int] = {}
-    ages: dict[tuple[str, str], float] = {}
-    thresholds: dict[tuple[str, str], float] = {}
-    for entry in scheduled:
-        row = found.get((entry.provider, entry.dataset))
-        age_seconds = last_alive_age_seconds(
-            row, now=now, window_start=window_start, observed_since=observed_since
-        )
-        key = (provider_label(entry.provider), dataset_label(entry.dataset))
-        ages[key] = max(ages.get(key, 0.0), age_seconds)
-        thresholds[key] = float(entry.stall_threshold_seconds)
-        reason = skipping_reason(row, reasons=SKIP_REASONS)
-        skip_key = (*key, reason or "none")
-        skipped[skip_key] = max(skipped.get(skip_key, 0), 1 if reason else 0)
-    registry = CollectorRegistry(auto_describe=False)
-
-    class _SyncFreshness:
-        def collect(self) -> Iterator[GaugeMetricFamily]:
-            age = GaugeMetricFamily(
-                SYNC_LAST_SUCCESS_AGE_METRIC,
-                "Seconds since a scheduled, enabled provider/dataset was last alive: the start "
-                "of its latest success or partial sync run, or its latest intended skip "
-                "(none within the window: since enable, approximated).",
-                labels=("provider", "dataset"),
-            )
-            threshold = GaugeMetricFamily(
-                SYNC_STALL_THRESHOLD_METRIC,
-                "Collection stall threshold of a scheduled, enabled provider/dataset: 3x its "
-                "longest regular schedule gap, at least 90 minutes.",
-                labels=("provider", "dataset"),
-            )
-            for key in sorted(ages):
-                age.add_metric(key, ages[key])
-                threshold.add_metric(key, thresholds[key])
-            yield age
-            yield threshold
-            skipping = GaugeMetricFamily(
-                SYNC_SKIPPED_METRIC,
-                "1 while a scheduled, enabled provider/dataset's latest sign of life is an "
-                "intended skip (no run: credential_missing, mid_targets_missing); 0 otherwise.",
-                labels=("provider", "dataset", "reason"),
-            )
-            for skip_key in sorted(skipped):
-                skipping.add_metric(skip_key, skipped[skip_key])
-            yield skipping
-
-    registry.register(_SyncFreshness())
-    return generate_latest(registry)
+    """의도된 건너뜀도 생존 신호다. 운영 임계와 수집 대상은 Weather에서 정한다."""
+    return sync_freshness_metrics.sync_freshness_exposition(
+        "ktw", scheduled, rows, now=now, window_start=window_start,
+        observed_since=observed_since, skip_reasons=SKIP_REASONS,
+        provider_label=provider_label, dataset_label=dataset_label,
+    )
 
 
 def metrics_payload() -> bytes:

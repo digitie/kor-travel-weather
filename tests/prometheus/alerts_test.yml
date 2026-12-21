@@ -3,7 +3,7 @@
 # Run locally from the repository root:
 #   docker run --rm --entrypoint promtool \
 #     -v "$PWD/deploy/prometheus:/etc/prometheus:ro" -v "$PWD/tests/prometheus:/tests:ro" \
-#     prom/prometheus:v3.5.0 test rules /tests/alerts_test.yml
+#     prom/prometheus:v2.53.1 test rules /tests/alerts_test.yml
 #
 # The KMA nowcast runs hourly ("20 * * * *"); an offline station drops 7 of
 # its 8 categories as Missing sentinels (seen on n150 2026-10-05).  Series
@@ -815,3 +815,131 @@ tests:
             exp_annotations:
               summary: "An enabled weather provider has been skipped for a missing credential for 24 hours"
               description: "openweathermap/openweathermap_forecast is in KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS and has been skipped every scheduled tick for 24 hours because no credential is configured (env or admin provider credentials). Restore the key, or remove the provider from KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS if it is meant to be off."
+
+  - interval: 1m
+    input_series:
+      - series: 'up{job="kor-travel-weather-api",host="odroid"}'
+        values: '0x12'
+      - series: 'up{job="kor-travel-node-exporter",host="odroid"}'
+        values: '1x6 0x5'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: KorTravelWeatherScrapeDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: KorTravelWeatherScrapeDown
+        exp_alerts:
+          - exp_labels: {severity: "critical", job: "kor-travel-weather-api", host: "odroid"}
+            exp_annotations:
+              summary: "Weather metrics scrape target is down"
+              description: "kor-travel-weather-api has not been scraped successfully for 5 minutes."
+      - eval_time: 8m
+        alertname: KorTravelWeatherScrapeDown
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'up{job="kor-travel-weather-dagster",host="odroid"}'
+        values: '0x12'
+      - series: 'up{job="kor-travel-node-exporter",host="odroid"}'
+        values: '1x6 0x5'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: KorTravelWeatherScrapeDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: KorTravelWeatherScrapeDown
+        exp_alerts:
+          - exp_labels: {severity: "critical", job: "kor-travel-weather-dagster", host: "odroid"}
+            exp_annotations:
+              summary: "Weather metrics scrape target is down"
+              description: "kor-travel-weather-dagster has not been scraped successfully for 5 minutes."
+      - eval_time: 8m
+        alertname: KorTravelWeatherScrapeDown
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'ktw_http_requests_total{job="kor-travel-weather-api",status_class="5xx"}'
+        values: '0+1x16 16x15'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: KorTravelWeatherApiErrors
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: KorTravelWeatherApiErrors
+        exp_alerts:
+          - exp_labels: {severity: "warning"}
+            exp_annotations:
+              summary: "Weather API is returning server errors"
+              description: "5xx responses have been observed for at least 10 minutes."
+      - eval_time: 30m
+        alertname: KorTravelWeatherApiErrors
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'ktw_provider_requests_total{job="kor-travel-weather-dagster",outcome="blocked"}'
+        values: '0+1x16 16x15'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: KorTravelWeatherProviderErrors
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: KorTravelWeatherProviderErrors
+        exp_alerts:
+          - exp_labels: {severity: "warning"}
+            exp_annotations:
+              summary: "Weather provider requests are failing"
+              description: "At least one provider request has failed for 10 minutes."
+      - eval_time: 30m
+        alertname: KorTravelWeatherProviderErrors
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'ktw_forward_partition_days{job="kor-travel-weather-api"}'
+        values: '4x31 3x32 4x20'
+    alert_rule_test:
+      - eval_time: 31m
+        alertname: KorTravelWeatherForwardPartitionsLow
+        exp_alerts: []
+      - eval_time: 61m
+        alertname: KorTravelWeatherForwardPartitionsLow
+        exp_alerts: []
+      - eval_time: 62m
+        alertname: KorTravelWeatherForwardPartitionsLow
+        exp_alerts:
+          - exp_labels: {severity: "warning"}
+            exp_annotations:
+              summary: "weather_values has 3 or fewer days of forward partitions"
+              description: "The nightly retention job extends the window. Facts dated past the last partition are refused once DEFAULT has a floor; check weather_retention_job."
+      - eval_time: 75m
+        alertname: KorTravelWeatherForwardPartitionsLow
+        exp_alerts:
+          - exp_labels: {severity: "warning"}
+            exp_annotations:
+              summary: "weather_values has 3 or fewer days of forward partitions"
+              description: "The nightly retention job extends the window. Facts dated past the last partition are refused once DEFAULT has a floor; check weather_retention_job."
+      - eval_time: 80m
+        alertname: KorTravelWeatherForwardPartitionsLow
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: KorTravelWeatherForwardPartitionsUnknown
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'up{job="kor-travel-weather-api"}'
+        values: '1x35'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: KorTravelWeatherForwardPartitionsUnknown
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: KorTravelWeatherForwardPartitionsUnknown
+        exp_alerts:
+          - exp_labels: {severity: "warning", job: "kor-travel-weather-api"}
+            exp_annotations:
+              summary: "The API has not reported the weather_values forward partition window"
+              description: "The API omits ktw_forward_partition_days (and ktw_oldest_partition_age_days, read from the same catalog) when its catalog read fails (see ktw_metrics_errors_total{operation=\"forward_partitions\"}), which would silence KorTravelWeatherForwardPartitionsLow and KorTravelWeatherRetentionStale."
