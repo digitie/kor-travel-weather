@@ -15,8 +15,8 @@ permissions:
 jobs:
   # scripts/_common/ 사본이 common main에 머지된 원본과 바이트까지 같은지 본다.
   vendored:
-    uses: digitie/kor-travel-common/.github/workflows/vendored-copies-check.yml@b55cb094a59d6e0e72d918ffd643a4b38a819600
+    uses: digitie/kor-travel-common/.github/workflows/vendored-copies-check.yml@167e20f0fa6000f9e4b76c7b4467a52db9d4f89b
     with:
       name: common copies
-      common-ref: b55cb094a59d6e0e72d918ffd643a4b38a819600
+      common-ref: 167e20f0fa6000f9e4b76c7b4467a52db9d4f89b
       manifest: kor-travel-common.vendored.json
