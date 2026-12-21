@@ -21,7 +21,7 @@ dependencies = [
   "anyio>=4,<5",
   "fastapi==0.165.0",
   "httpx==0.28.1",
-  "uvicorn[standard]==0.54.0",
+  "uvicorn[standard]==0.58.0",
   "cryptography>=42",
   "prometheus-client>=0.20,<1",
   # ADR-107 소비자 상세 상태 캐시(Valkey, Redis 프로토콜 호환). Map ADR-114와 같은 client다.
