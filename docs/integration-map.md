@@ -154,3 +154,15 @@ proposed, 미구현)의 범위에서 다룰 일이다). 두 ADR 번호는 2026-1
 - **경보**: 다섯 앱 공용 Telegram 운영 bot·그룹 하나(메시지에 앱 이름, 비밀은 Manager 주입).
 - **가림·보존**: 가림 규칙 정본은 common `kortravelcommon/ops/redaction.json`(앱은 더할 수만 있다), 저장 전·외부 전송 전·응답 직렬화 전 적용,
   원장에 자유 텍스트 없음. 보존: 원장 24시간·`ops_log` 14일·요청 로그 7일·호출 로그 30일·`ops_action` 400일.
+
+## Common 연결 경로
+
+관측 시점과 예보 발표 시점을 분리한다. 수집 작업이 저장한 기상 값을 지도와 여행 일정에서 읽는다.
+
+| 경계 | 확인 위치 | 확인할 동작 |
+|---|---|---|
+| 소비 범위 | [kor-travel-common.lock.json](../kor-travel-common.lock.json) | 패키지 버전과 잠금 파일 경로를 대조한다. |
+| API | [packages/kor-travel-weather-api/src/kortravelweather_api/app.py](../packages/kor-travel-weather-api/src/kortravelweather_api/app.py) | 잘못된 입력의 응답과 공개 필드, 관리자 권한을 확인한다. |
+| 관리 화면 | [packages/kor-travel-weather-admin/frontend/app/layout.tsx](../packages/kor-travel-weather-admin/frontend/app/layout.tsx) | 세션 변경 후 이전 데이터가 남는지 확인한다. |
+| 수집 | [packages/kor-travel-weather-dagster/src/kortravelweather_dagster/definitions.py](../packages/kor-travel-weather-dagster/src/kortravelweather_dagster/definitions.py) | 예약 상태와 실행 주체가 둘 이상 생기지 않는지 확인한다. |
+| 검사 | [.github/workflows/common-adoption.yml](../.github/workflows/common-adoption.yml) | 공용 검사기의 고정 리비전과 이 저장소의 실제 검사 범위를 확인한다. |
