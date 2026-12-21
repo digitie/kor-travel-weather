@@ -10,8 +10,8 @@ permissions:
 
 jobs:
   rules:
-    uses: digitie/kor-travel-common/.github/workflows/prometheus-rules-check.yml@3d279d7144474cfc58d89bba5af19a1e1973743b
+    uses: digitie/kor-travel-common/.github/workflows/prometheus-rules-check.yml@b55cb094a59d6e0e72d918ffd643a4b38a819600
     with:
       name: Weather alert rules
-      common-ref: 3d279d7144474cfc58d89bba5af19a1e1973743b
+      common-ref: b55cb094a59d6e0e72d918ffd643a4b38a819600
       promtool-image: prom/prometheus:v2.53.1
