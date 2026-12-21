@@ -536,5 +536,5 @@ export function VWorldWeatherClusters({
     };
   }, [begin, clusterMaxZoom, clusterRadius, map]);
 
-  return status;
+  return <>{status}</>;
 }
