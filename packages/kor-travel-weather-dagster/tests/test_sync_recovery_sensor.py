@@ -313,19 +313,54 @@ def test_no_page_budget_is_distinct_from_empty_page(harness, monkeypatch, caplog
 
     caplog.set_level("INFO", logger=sync_recovery.__name__)
     repo = harness.repository
-    for pages in (0, 1):
+    short = sync_recovery.build_sync_recovery_sensor(budget_seconds=1)
+    harness.tick(short)
+    harness.clock.now += sync_recovery.STALL_AFTER_SECONDS
+    alerted = harness.tick(short).cursor
+    assert sync_recovery._alerted_stall(alerted)
+    assert _stalled() == 1
+
+    pages = []
+
+    def empty_page(*args, **kwargs):
+        pages.append(kwargs["after"])
+        return 0, None, False
+
+    monkeypatch.setattr(repo, "_reconcile_interrupted_sync_runs_page", empty_page, raising=False)
+    monkeypatch.setattr(
+        repo, "reconcile_interrupted_sync_runs_within",
+        WeatherRepository.reconcile_interrupted_sync_runs_within.__get__(repo),
+    )
+    reconcile = sync_recovery.reconcile_sync_runs
+
+    def boundary_tick(*seconds):
+        budget = iter(seconds)
         monkeypatch.setattr(
-            repo, "_reconcile_interrupted_sync_runs_page", lambda *a, **kw: (0, None, False),
-            raising=False,
+            sync_recovery, "reconcile_sync_runs",
+            lambda context, remaining: reconcile(context, lambda: next(budget)),
         )
-        result = WeatherRepository.reconcile_interrupted_sync_runs_within(
-            repo, lambda _: False, remaining=lambda n=pages: n * 100,
-        )
-        assert result.pages_checked == pages
-        monkeypatch.setattr(
-            repo, "reconcile_interrupted_sync_runs_within", lambda *a, value=result, **kw: value
-        )
-        harness.tick()
+        return harness.tick(sync_recovery.build_sync_recovery_sensor())
+
+    reserve = sync_recovery.RECONCILE_PAGE_RESERVE_SECONDS
+    failed = boundary_tick(reserve + 0.001, reserve - 0.001, reserve - 0.01)
+    assert failed.skip_message == "회수 실패 기록: SyncRecoveryStarved"
+    assert failed.cursor == alerted
+    assert _stalled() == 1
+    assert pages == []
+
+    recovered = boundary_tick(reserve + 0.001, reserve, reserve - 0.01)
+    assert recovered.cursor == "stall:null"
+    assert _stalled() == 0
+    assert pages == [None]
     assert [m for m in caplog.messages if "회수 예산 소진" in m] == [
         "소유 실행 회수 예산 소진 pages=0 recovered=0"
     ]
+
+
+def test_stuck_has_priority_over_zero_page_progress(harness, monkeypatch):
+    harness.repository.stuck = [_stuck(5)]
+    monkeypatch.setattr(
+        harness.repository, "reconcile_interrupted_sync_runs_within",
+        lambda *a, **kw: InterruptedReconcileProgress(0, None, 0),
+    )
+    assert harness.tick().skip_message == "회수 실패 기록: SyncRunsStuck"

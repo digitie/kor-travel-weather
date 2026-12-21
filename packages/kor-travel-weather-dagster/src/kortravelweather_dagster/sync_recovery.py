@@ -144,7 +144,9 @@ def reconcile_sync_runs(context: Any, remaining: Callable[[], float]) -> int:
         )
         state.resume_after = progress.resume_after
         recovered += progress.recovered
-        if not progress.pages_checked or progress.resume_after is not None:
+        # 첫 예산 검사와 저장소의 첫 페이지 검사 사이에도 시간이 소진될 수 있다.
+        starved = progress.pages_checked == 0
+        if starved or progress.resume_after is not None:
             # 늦게 끝난 콜백에서도 Dagster context에 접근하지 않는다.
             logging.getLogger(__name__).info(
                 "소유 실행 회수 예산 소진 pages=%d recovered=%d",

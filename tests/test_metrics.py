@@ -666,6 +666,19 @@ def _alert_rules() -> dict[str, dict]:
     }
 
 
+def test_weather_alert_counters_select_only_their_producing_job() -> None:
+    alerts = _alert_rules()
+    for alert, selector in (
+        ("ApiErrors", 'ktw_http_requests_total{job="kor-travel-weather-api",'),
+        ("ProviderErrors", 'ktw_provider_requests_total{job="kor-travel-weather-dagster",'),
+        (
+            "ProviderSchemaDrift",
+            'ktw_provider_schema_drift_total{job="kor-travel-weather-dagster"}',
+        ),
+    ):
+        assert selector in alerts[f"KorTravelWeather{alert}"]["expr"]
+
+
 def test_skipped_values_alert_below_the_partial_threshold() -> None:
     """A run stays ``success`` until ~10% of its values are Missing (~137 per
     nowcast run), so an outage of 3 to 16 stations is silent without a rule on
@@ -687,10 +700,8 @@ def test_skipped_values_alert_below_the_partial_threshold() -> None:
     assert "increase(" not in expr
     # Each side smoothed over 10m: one stale scrape or a one-scrape dip on
     # either side must not resolve a firing alert or restart ``for``.
-    assert (
-        'max_over_time(ktw_sync_values_skipped_total{reason="missing"}[10m]) - '
-        'max_over_time(ktw_sync_values_skipped_total{reason="missing"}[10m] offset 3h30m)'
-    ) in expr
+    counter = 'ktw_sync_values_skipped_total{job="kor-travel-weather-dagster",reason="missing"}'
+    assert f"max_over_time({counter}[10m]) - max_over_time({counter}[10m] offset 3h30m)" in expr
     assert "sum by (provider, dataset)" in expr
     assert missing["for"] == "1h"
     assert missing["labels"]["severity"] == "warning"
@@ -705,10 +716,8 @@ def test_skipped_values_alert_below_the_partial_threshold() -> None:
     # ``other`` is counted as invalid by the run, so the rule reads both.
     # The children start at 0 (kma_weather import), so no ``unless`` branch
     # for new series: it fired an hour after any scrape gap.
-    assert (
-        'max_over_time(ktw_sync_values_skipped_total{reason!="missing"}[10m]) - '
-        'max_over_time(ktw_sync_values_skipped_total{reason!="missing"}[10m] offset 1h)'
-    ) in expr
+    counter = 'ktw_sync_values_skipped_total{job="kor-travel-weather-dagster",reason!="missing"}'
+    assert f"max_over_time({counter}[10m]) - max_over_time({counter}[10m] offset 1h)" in expr
     assert "unless" not in expr and "increase(" not in expr
     assert "for" not in invalid
     assert invalid["labels"]["severity"] == "warning"

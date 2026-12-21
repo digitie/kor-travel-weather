@@ -16,6 +16,36 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
+  # 다른 수집 대상에서 이름이 같은 지표만 증가해도 경보를 만들지 않는다.
+  - interval: 1m
+    input_series:
+      - series: 'ktw_http_requests_total{job="kor-travel-weather-dagster",status_class="5xx"}'
+        values: '0+1x300'
+      - series: 'ktw_provider_requests_total{job="kor-travel-weather-api",outcome="blocked"}'
+        values: '0+1x300'
+      - series: 'ktw_provider_schema_drift_total{job="kor-travel-weather-api",provider="weatherapi",dataset="weatherapi_current"}'
+        values: '0+1x300'
+      - series: 'ktw_sync_values_skipped_total{job="kor-travel-weather-api",provider="python-kma-api",dataset="kma_ultra_short_nowcast",reason="invalid"}'
+        values: '0+1x300'
+      - series: 'ktw_sync_values_skipped_total{job="kor-travel-weather-api",provider="python-kma-api",dataset="kma_ultra_short_nowcast",reason="missing"}'
+        values: '0+1x300'
+    alert_rule_test:
+      - eval_time: 5h
+        alertname: KorTravelWeatherApiErrors
+        exp_alerts: []
+      - eval_time: 5h
+        alertname: KorTravelWeatherProviderErrors
+        exp_alerts: []
+      - eval_time: 5h
+        alertname: KorTravelWeatherProviderSchemaDrift
+        exp_alerts: []
+      - eval_time: 5h
+        alertname: KorTravelWeatherValuesInvalid
+        exp_alerts: []
+      - eval_time: 5h
+        alertname: KorTravelWeatherValuesMissingHigh
+        exp_alerts: []
+
   # Two offline stations (14/h, at most 56 in the 3h30m window) never page,
   # so one does not either.  Nothing here is invalid.
   - interval: 30s

@@ -14,7 +14,7 @@ groups:
 
       - alert: KorTravelWeatherApiErrors
         expr: |
-          sum(rate(ktw_http_requests_total{status_class="5xx"}[5m])) > 0
+          sum(rate(ktw_http_requests_total{job="kor-travel-weather-api",status_class="5xx"}[5m])) > 0
         for: 10m
         labels:
           severity: warning
@@ -26,7 +26,7 @@ groups:
       # is a failed request too; it has its own outcome only to say which kind.
       - alert: KorTravelWeatherProviderErrors
         expr: |
-          sum(rate(ktw_provider_requests_total{outcome=~"error|blocked"}[10m])) > 0
+          sum(rate(ktw_provider_requests_total{job="kor-travel-weather-dagster",outcome=~"error|blocked"}[10m])) > 0
         for: 10m
         labels:
           severity: warning
@@ -43,7 +43,7 @@ groups:
       # 하루 몇 번 도는 수집이 실패를 이어가도 매시 울렸다 풀렸다 하지 않는다.
       - alert: KorTravelWeatherProviderSchemaDrift
         expr: |
-          (sum by (provider, dataset) (increase(ktw_provider_schema_drift_total[30m])) > 0)
+          (sum by (provider, dataset) (increase(ktw_provider_schema_drift_total{job="kor-travel-weather-dagster"}[30m])) > 0)
           or
           (max by (provider, dataset) (ktw_sync_failing{job="kor-travel-weather-api",cause=~"schema_drift|.*SchemaDriftError.*"}) == 1)
         # scrape 하나가 빠져도(상태 조회 5초 timeout, API 재시작) 풀렸다 다시 울리지 않게 한다.
@@ -198,8 +198,8 @@ groups:
       - alert: KorTravelWeatherValuesInvalid
         expr: |
           sum by (provider, dataset) (
-            max_over_time(ktw_sync_values_skipped_total{reason!="missing"}[10m])
-            - max_over_time(ktw_sync_values_skipped_total{reason!="missing"}[10m] offset 1h)
+            max_over_time(ktw_sync_values_skipped_total{job="kor-travel-weather-dagster",reason!="missing"}[10m])
+            - max_over_time(ktw_sync_values_skipped_total{job="kor-travel-weather-dagster",reason!="missing"}[10m] offset 1h)
           ) > 0
         labels:
           severity: warning
@@ -225,8 +225,8 @@ groups:
       - alert: KorTravelWeatherValuesMissingHigh
         expr: |
           sum by (provider, dataset) (
-            max_over_time(ktw_sync_values_skipped_total{reason="missing"}[10m])
-            - max_over_time(ktw_sync_values_skipped_total{reason="missing"}[10m] offset 3h30m)
+            max_over_time(ktw_sync_values_skipped_total{job="kor-travel-weather-dagster",reason="missing"}[10m])
+            - max_over_time(ktw_sync_values_skipped_total{job="kor-travel-weather-dagster",reason="missing"}[10m] offset 3h30m)
           ) > 60
         for: 1h
         labels:
