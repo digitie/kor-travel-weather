@@ -18,6 +18,7 @@ from functools import lru_cache
 from typing import Any, Literal
 from uuid import uuid4
 
+from kortravelcommon.snapshot_shrink import check_snapshot_shrink
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import (
     JSON,
@@ -793,6 +794,17 @@ class ExportHeads:
             )
         )
 
+    def _below_point_floor(self, session, namespace: str, count: int) -> bool:
+        """같은 namespace의 직전 성공 head가 있을 때만 절반 미만을 거부한다."""
+        previous = session.scalar(
+            select(self.generations.c.point_count)
+            .join(self.heads, self.heads.c.generation_id == self.generations.c.generation_id)
+            .where(self.heads.c.namespace == namespace)
+        )
+        return check_snapshot_shrink(
+            previous, count, min_previous=1, max_drop_ratio=0.5
+        ).below_floor
+
     def bind_kma_response(self, identity: ExportAttempt, record: Mapping[str, Any]) -> None:
         """public KMA metadata와 실제 rows의 동일 grid/base·완결을 확인한다."""
         from kma import PaginationReceipt
@@ -879,12 +891,7 @@ class ExportHeads:
                 raise ExportArtifactError("정규화한 실황에 필수 category가 없습니다.")
             if descriptor.coverage_contract == "kma-grid-forecast-v1":
                 _require_forecast_hours(descriptor, groups, revision)
-            previous_count = session.scalar(
-                select(self.generations.c.point_count)
-                .join(self.heads, self.heads.c.generation_id == self.generations.c.generation_id)
-                .where(self.heads.c.namespace == plan["namespace"])
-            )
-            if previous_count and len(expected) * 2 < previous_count:
+            if self._below_point_floor(session, plan["namespace"], len(expected)):
                 raise ExportArtifactError(
                     "이전 성공 대비 절반 미만으로 축소된 원천은 재확인이 필요합니다."
                 )
@@ -1005,12 +1012,7 @@ class ExportHeads:
                 )
             ):
                 raise ExportArtifactError("실제 응답의 원천/조회 시각이 사전 선언과 다릅니다.")
-            previous_count = session.scalar(
-                select(self.generations.c.point_count)
-                .join(self.heads, self.heads.c.generation_id == self.generations.c.generation_id)
-                .where(self.heads.c.namespace == current["namespace"])
-            )
-            if previous_count and len(expected) * 2 < previous_count:
+            if self._below_point_floor(session, current["namespace"], len(expected)):
                 raise ExportArtifactError("직전 성공 대비 비정상 축소 원천은 재확인이 필요합니다.")
             if current["source_input_digest"] is not None:
                 if (

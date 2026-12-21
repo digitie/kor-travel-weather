@@ -12,6 +12,7 @@ from typing import Any
 
 from airkorea import AirKoreaClient
 from airkorea.models import AirQualityMeasurement, Station
+from kortravelcommon import page_progress
 
 from kortravelweather.models import ForecastStyle, WeatherLocation, WeatherValue
 
@@ -389,7 +390,8 @@ async def fetch_sido_measurements(
     # max_stations/page_size is the normal bound; add one page to tolerate a
     # provider that returns fewer rows than requested without metadata.
     max_pages = (max_stations + requested_page_size - 1) // requested_page_size + 1
-    while len(measurements) < max_stations and page_no <= max_pages:
+    previous: str | None = None
+    while len(measurements) < max_stations:
         page = list(
             await bulk(
                 sido_name,
@@ -399,18 +401,27 @@ async def fetch_sido_measurements(
         )
         if not page:
             break
+        # 시도별 관측의 식별자는 공백을 제거한 측정소명이다. 페이지 번호와 측정값은 제외한다.
+        names = [measurement.station_name.strip() for measurement in page]
+        fingerprint = json.dumps(names, ensure_ascii=False)
+        has_next = len(page) >= requested_page_size
+        progress = page_progress.check_page_progress(
+            previous, fingerprint, page_number=page_no, max_pages=max_pages, has_next=has_next
+        )
+        if progress.repeated:
+            break
+        # 순서가 바뀌거나 여러 쪽 전의 이름만 돌아와도 중단한다. 같은 쪽 안의 중복은 보존한다.
         new_rows = [
-            measurement
-            for measurement in page
-            if measurement.station_name.strip() not in seen_names
+            row for row, name in zip(page, names, strict=True) if name not in seen_names
         ]
         if not new_rows:
             break
         remaining = max_stations - len(measurements)
         measurements.extend(new_rows[:remaining])
-        seen_names.update(measurement.station_name.strip() for measurement in new_rows)
-        if len(page) < requested_page_size:
+        if not has_next or progress.limit_exceeded:
             break
+        seen_names.update(names)
+        previous = fingerprint
         page_no += 1
     return measurements[:max_stations]
 
