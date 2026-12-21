@@ -29,129 +29,17 @@ jobs:
           ref: 3d279d7144474cfc58d89bba5af19a1e1973743b
           path: common
           persist-credentials: false
-      - name: Check application text contrast with Common
-        shell: bash
-        run: |
-          python3 -IB - <<'PY'
-          import re, sys
-          from pathlib import Path
-
-          sys.path.insert(0, str(Path("common/tools").resolve()))
-          import kt_contrast as kt
-
-          names = ("text-primary", "text-secondary", "surface-page")
-          pairs = [p for p in kt.PAIRS if p.foreground in names[:2] and p.background == names[2]]
-          if len(pairs) != 2:
-              sys.exit("Common contrast contract changed")
-          for path, keys, modes in [
-              ('packages/kor-travel-weather-admin/frontend/app/globals.css', 'text-primary text-secondary surface-page', 2),
-          ]:
-              css = re.sub(r"/\*.*?\*/", "", Path("consumer", path).read_text(), flags=re.S)
-              blocks = re.findall(r"(?m)^\s*(?:(@media\s*\(prefers-color-scheme:\s*dark\)\s*\{)\s*)?(:root|\.dark)\s*\{([^{}]*)\}", css)
-              palettes = {}
-              for media, selector, block in blocks:
-                  mode = "dark" if media or selector == ".dark" else "light"
-                  for key, name in zip(keys.split(), names, strict=True):
-                      for value in re.findall(r"--" + key + r"\s*:\s*([^;{}]+);", block):
-                          palette = palettes.setdefault(mode, {})
-                          token = "--kt-" + name
-                          if token in palette:
-                              sys.exit(f"{path}: duplicate {mode} {key}")
-                          palette[token] = value.strip()
-              if set(palettes) != set(("light", "dark")[:modes]):
-                  sys.exit(f"{path}: unexpected theme coverage")
-              for mode, palette in palettes.items():
-                  for result in kt.inspect(palette, pairs):
-                      print(path, mode, result)
-                      if not result["pass"]:
-                          sys.exit("Insufficient text contrast")
-          PY
-      - name: Check new UX violations against the branch point
-        working-directory: consumer
+      - name: Check Common adoption
         shell: bash
         env:
-          UX_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          set -euo pipefail
-          base=$(git merge-base "$UX_BASE" HEAD)
-          for ui in packages/kor-travel-weather-admin/frontend; do
-            python3 -IB ../common/tools/ux_lint.py --root "$ui" --base "$base"
-          done
-      - name: Check document links and new private references
-        working-directory: consumer
-        env:
-          DOCS_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: python3 -IB .github/scripts/check_common_docs.py ../common "$DOCS_BASE"
-      - name: Check Common manifest and dependency scopes
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 -IB - <<'PY'
-          import json
-          import sys
-          import tomllib
-          from datetime import date
-          from pathlib import Path
-
-          common = Path('common').resolve()
-          root = Path('consumer').resolve()
-          sys.path.insert(0, str(common / 'tools'))
-          import check_versions as cv
-
-          registry = cv.Registry.load(common / 'versions.json')
-          path = root / 'kor-travel-common.lock.json'
-          if path.is_symlink():
-              raise SystemExit('Manifest must be a regular file')
-          data = json.loads(path.read_bytes())
-          expected = [
-              ('npm', 'packages/kor-travel-weather-admin/frontend/package-lock.json', 'root'),
-              ('uv', 'uv.lock', 'root'),
-          ]
-          if data['exceptions'] or data['openapi']['exceptions']:
-              raise SystemExit('Review adoption exceptions separately')
-          if data['repo'] != 'kor-travel-weather' or data['app'] != 'packages/kor-travel-weather-admin/frontend':
-              raise SystemExit('Unexpected consumer')
-          if [(e['kind'], e['path'], e['scope']) for e in data['lockfiles']] != expected:
-              raise SystemExit('Review changes to dependency coverage')
-          repo, scopes = cv.scopes_from_manifest(path, root=root, strict=True, registry_path=registry.path)
-          metadata = common / 'packages/py/kor-travel-common/pyproject.toml'
-          if data['python']['version'] != tomllib.loads(metadata.read_text())['project']['version']:
-              raise SystemExit('Common Python version mismatch')
-
-          # Only dependency scopes here. Common's limited YAML parser cannot read every CI job.
-          dependencies = [s for s in scopes if s.kind in ('npm', 'python')]
-          for scope, (kind, filename, label) in zip(dependencies, expected, strict=True):
-              lock = root / filename
-              if not lock.is_file() or lock.resolve() != lock or not scope.manifest:
-                  raise SystemExit('Missing or linked dependency input')
-              if kind == 'npm' and scope.manifest != lock.parent / scope.workspace / 'package.json':
-                  raise SystemExit('Unexpected npm declaration path')
-              if kind == 'uv' and scope.manifest != lock.parent / 'pyproject.toml':
-                  raise SystemExit('Unexpected uv declaration path')
-              if kind == 'npm':
-                  packages = json.loads(lock.read_bytes())['packages']
-                  if scope.workspace not in packages:
-                      raise SystemExit('Missing workspace in npm lock')
-                  runtime = packages[scope.workspace].get('dependencies', {})
-                  for key in ('ui', 'tokens'):
-                      if scope.manifest.parent == root / data['app'] or '@kor-travel/' + key in runtime:
-                          _, entry = cv.npm_entry(packages, scope.workspace, '@kor-travel/' + key)
-                          if not entry.get('version') or entry['version'] != data[key]['version']:
-                              raise SystemExit('Common npm version mismatch')
-              checker = cv.Checker(registry, repo, date.today())
-              checker.run([scope])
-              results = checker.findings
-              print(filename, label, cv.summarize(results))
-              if not any(f.verdict == 'OK' for f in results):
-                  raise SystemExit('No verified dependency in scope')
-              if any(f.verdict in cv.HARD for f in results):
-                  print('::warning::Common dependency policy conflict in ' + filename)
-              if any(f.verdict in ('FLOATING_REF', 'EXEMPT_EXPIRED') for f in results):
-                  raise SystemExit('Unapproved dependency reference')
-              mode = 'fail' if kind == 'npm' else registry.enforce(repo)
-              if cv.exit_code(mode, results):
-                  raise SystemExit('Dependency policy failed')
-          PY
+          cd consumer && python3 -IB ../common/tools/consumer_adoption.py --base "$BASE" \
+          --repo kor-travel-weather --app packages/kor-travel-weather-admin/frontend \
+          --lock npm packages/kor-travel-weather-admin/frontend/package-lock.json root \
+          --lock uv uv.lock root \
+          --palette packages/kor-travel-weather-admin/frontend/app/globals.css both text-primary text-secondary surface-page \
+          --ux packages/kor-travel-weather-admin/frontend
 
   migrations:
     uses: digitie/kor-travel-common/.github/workflows/alembic-check.yml@3d279d7144474cfc58d89bba5af19a1e1973743b

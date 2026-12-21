@@ -25,12 +25,15 @@ def test_metrics_header_contract() -> None:
     for headers in (
         [(b"authorization", b"Bearer \xff"), (b"x-metrics-token", token.encode())],
         [(b"x-metrics-token", b"\xff")],
+        [(b"authorization", b"Bearer " + token.encode()), (b"authorization", b"Bearer wrong")],
+        [(b"x-metrics-token", token.encode()), (b"x-metrics-token", b"wrong")],
     ):
         response = client.get("/metrics", headers=headers)
         assert response.status_code == 401
         assert response.headers["www-authenticate"] == "Bearer"
         assert response.headers["cache-control"] == "no-store, private"
     assert client.get("/metrics", headers={"x-metrics-token": token}).status_code == 200
+    assert client.get("/metrics", headers={"authorization": f"Bearer {token}"}).status_code == 200
 
 
 @pytest.mark.parametrize("token", ["a" * 16 + "é", "m" * 16 + " x"])

@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from typing import Any
 
 import httpx
+from kortravelcommon.dagster_diagnostics import TICK_STATUSES
 from kortravelcommon.http import bounded_request
 from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
 
@@ -40,7 +41,7 @@ query KtOpsWeatherCatalog($selector: RepositorySelector!, $location: String!) {
         name pipelineName cronSchedule executionTimezone defaultStatus
         scheduleState {
           id status hasStartPermission hasStopPermission
-          ticks(limit: 1, statuses: [STARTED, SKIPPED, SUCCESS, FAILURE]) {
+          ticks(limit: 1, statuses: [TICK_STATUSES]) {
             status timestamp runIds
           }
         }
@@ -50,7 +51,7 @@ query KtOpsWeatherCatalog($selector: RepositorySelector!, $location: String!) {
         name defaultStatus targets { pipelineName }
         sensorState {
           id status hasStartPermission hasStopPermission
-          ticks(limit: 1, statuses: [STARTED, SKIPPED, SUCCESS, FAILURE]) {
+          ticks(limit: 1, statuses: [TICK_STATUSES]) {
             status timestamp runIds
           }
           nextTick { timestamp }
@@ -59,7 +60,7 @@ query KtOpsWeatherCatalog($selector: RepositorySelector!, $location: String!) {
     }
   }
 }
-""",
+""".replace("TICK_STATUSES", ", ".join(TICK_STATUSES)),
     "KtOpsWeatherRuns": """
 query KtOpsWeatherRuns($filter: RunsFilter!, $cursor: String, $limit: Int!) {
   runsOrError(filter: $filter, cursor: $cursor, limit: $limit) {

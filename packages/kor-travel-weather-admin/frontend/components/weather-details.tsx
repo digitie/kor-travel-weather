@@ -1,5 +1,6 @@
 "use client";
 
+import { ChartRowTimeSelector } from "@kor-travel/ui/chart-time-selector";
 import { VirtualTable, type ColumnDef } from "@kor-travel/ui/virtual-table";
 import dynamic from "next/dynamic";
 import { temperatureChartModel } from "@/lib/weather-temperature-chart";
@@ -29,8 +30,10 @@ function clockValue(values: WeatherValue[], keys: readonly string[]) {
   return Number.isFinite(Date.parse(value)) ? kst(value).slice(11, 16) : value;
 }
 
-export function TemperatureGraph({ slots }: { slots: Slot[] }) {
-  const model = temperatureChartModel(slots);
+export function TemperatureGraph({ slots, model = temperatureChartModel(slots) }: {
+  slots: Slot[];
+  model?: ReturnType<typeof temperatureChartModel>;
+}) {
   if (!model.segments.length)
     return (
       <p className="weather-chart-empty">
@@ -94,9 +97,25 @@ export function WeatherDetails({
   if (forecast) {
     const slots = hourlyWeather(forecast);
     if (!slots.length) return <p role="status">시간별 예보가 없습니다.</p>;
+    const model = temperatureChartModel(slots);
     return (
       <section className="weather-hourly-section" aria-label="상세 시간별 예보">
         <h3>상세 시간별 예보</h3>
+        {model.segments.length > 0 && (
+          <ChartRowTimeSelector
+            key={slots[0]?.values[0]?.location_id}
+            label="기온"
+            stepButtons
+            toggleOnClick
+            rows={model.data}
+            timeOf={(_, index) => slots[index]?.time ?? null}
+            renderValue={(time, rows) => {
+              const value = model.segments.map(key => rows[0]?.[key]).find(Number.isFinite);
+              return dateLabel(time) + " " + kst(time).slice(11, 16) + " KST · "
+                + (value == null ? "기온 미제공" : value + "℃");
+            }}
+          />
+        )}
         <div
           className="weather-hourly"
           role="region"
@@ -105,7 +124,7 @@ export function WeatherDetails({
         >
           <div style={{ width: 76 + slots.length * 64 }}>
             <div style={{ marginLeft: 76 }}>
-              <TemperatureGraph slots={slots} />
+              <TemperatureGraph slots={slots} model={model} />
             </div>
             <VirtualTable<{
               label: string;

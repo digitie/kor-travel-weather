@@ -264,11 +264,21 @@ describe("날씨 지점 묶음", () => {
       expect(canvas.focus).toHaveBeenCalledWith({ preventScroll: true });
       expect(canvas.focus).toHaveBeenCalledBefore(map.easeTo);
       expect(ownerDocument.activeElement).toBe(canvas);
-      expect(map.easeTo).toHaveBeenCalledWith(expect.objectContaining({ center, zoom }));
+      expect(map.easeTo).toHaveBeenCalledWith(expect.objectContaining({ center, zoom }), { weatherZoom: 1 });
       click({ stopPropagation: vi.fn() });
       ownerDocument.activeElement = {};
       await Promise.resolve();
       expect(map.easeTo).toHaveBeenCalledTimes(2);
+      // 두 번째 선택이 먼저 끝나면 늦게 돌아온 첫 번째 응답은 무시한다.
+      let finish!: (value: number) => void;
+      source.getClusterExpansionZoom.mockReturnValueOnce(new Promise<number>(resolve => { finish = resolve; }));
+      click({ stopPropagation: vi.fn() });
+      click({ stopPropagation: vi.fn() });
+      await Promise.resolve();
+      finish(expansion);
+      await Promise.resolve();
+      expect(map.easeTo).toHaveBeenCalledTimes(3);
+      expect(map.easeTo).toHaveBeenLastCalledWith(expect.objectContaining({ center, zoom }), { weatherZoom: 4 });
       expect(canvas.focus).toHaveBeenCalledTimes(1);
     } finally {
       for (const cleanup of cleanups) cleanup?.();

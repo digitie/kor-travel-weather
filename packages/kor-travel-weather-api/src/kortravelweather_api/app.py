@@ -25,9 +25,10 @@ from kortravelcommon.secrets import (
     SecretKeyMissing,
 )
 from kortravelcommon.sync_freshness import scheduled_datasets
+from kortravelcommon.sync_freshness_metrics import collect_scrape_group
 from kortravelcommon.validation import safe_validation_errors
 from kortravelcommon.web.db_errors import driver_error_name, is_connection_loss, sqlstate
-from kortravelcommon.web.metrics_auth import require_usable_metrics_token
+from kortravelcommon.web.metrics_auth import matches_metrics_bearer, require_usable_metrics_token
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.concurrency import run_in_threadpool
@@ -451,13 +452,19 @@ def create_app(
         """Return aggregate Prometheus samples without catalog identifiers."""
         expected = runtime_settings.require_metrics_token()
         if expected:
-            authorization = request.headers.get("authorization", "")
-            supplied = (
-                authorization[7:].strip()
-                if authorization.lower().startswith("bearer ")
-                else request.headers.get("x-metrics-token", "")
-            )
-            if not supplied or not constant_time_equal(supplied, expected):
+            authorization = request.headers.getlist("authorization")
+            if len(authorization) > 1:
+                valid = False
+            elif authorization and authorization[0].lower().startswith("bearer "):
+                valid = matches_metrics_bearer(
+                    request,
+                    expected,
+                    min_length=METRICS_TOKEN_MIN_LENGTH if runtime_settings.is_production else 1,
+                )
+            else:
+                legacy = request.headers.getlist("x-metrics-token")
+                valid = len(legacy) == 1 and constant_time_equal(legacy[0], expected)
+            if not valid:
                 return Response(
                     status_code=401,
                     content="metrics authentication required\n",
@@ -477,19 +484,22 @@ def create_app(
             # Only this scrape carries the sample; see the function's docstring.
             # The retention staleness gauge reads the same catalog and is
             # omitted with it, so one absent() rule covers both.
-            try:
+
+            async def read_partitions() -> bytes:
                 sample = forward_partition_days_exposition(await run_in_threadpool(forward_days))
                 if callable(oldest_age):
                     sample += oldest_partition_age_exposition(
                         await run_in_threadpool(oldest_age)
                     )
-                forward_sample = sample
-            except Exception:
-                # The sample is omitted, so the scrape still succeeds and `up`
-                # stays 1; KorTravelWeatherForwardPartitionsUnknown catches the
-                # gap and this counter says why.
+                return sample
+
+            def partition_error() -> None:
                 observe_metric_error("forward_partitions")
                 logger.warning("forward partition gauge refresh failed", exc_info=True)
+
+            forward_sample = (
+                await collect_scrape_group(read_partitions, on_error=partition_error) or b""
+            )
         snapshot = getattr(runtime_repository, "sync_state_snapshot", None)
         sync_states = getattr(runtime_repository, "latest_sync_states", None)
         if callable(snapshot) or callable(sync_states):
@@ -497,26 +507,28 @@ def create_app(
             # (KorTravelWeatherCollectionStalled)의 원천: run 행에서 매 scrape 계산한다. 한
             # transaction·5초 한 예산으로 함께 읽어, 어느 조회든 실패하면 sample 전부가 빠지고
             # KorTravelWeatherSyncStateUnknown(absent) 하나가 잡는다.
-            try:
+
+            async def read_sync() -> bytes:
                 if callable(snapshot):
                     # 창 경계·현재 시각은 조회에 쓴 그 값을 그대로 쓴다(다시 계산하면 어긋난다).
                     read = await run_in_threadpool(
                         snapshot, [(entry.provider, entry.dataset) for entry in scheduled]
                     )
-                    sample = sync_failing_exposition(read.states) + sync_freshness_exposition(
+                    return sync_failing_exposition(read.states) + sync_freshness_exposition(
                         scheduled,
                         read.freshness,
                         now=read.now,
                         window_start=read.window_start,
                         observed_since=observed_since,
                     )
-                else:
-                    assert callable(sync_states)
-                    sample = sync_failing_exposition(await run_in_threadpool(sync_states))
-                forward_sample += sample
-            except Exception:
+                assert callable(sync_states)
+                return sync_failing_exposition(await run_in_threadpool(sync_states))
+
+            def sync_error() -> None:
                 observe_metric_error("sync_state")
                 logger.warning("sync state gauge refresh failed", exc_info=True)
+
+            forward_sample += await collect_scrape_group(read_sync, on_error=sync_error) or b""
         try:
             # mmap 병합/정리가 느려져도 생존·일반 API의 이벤트 루프를 막지 않는다.
             payload = (
