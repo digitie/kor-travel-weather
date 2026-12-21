@@ -7,3 +7,5 @@
 - Common의 GeoPoint로 단건과 묶음 좌표의 축을 구분하고 마커 범위를 검사한다. Weather 경계와 위치 ID, 중복 순서를 PostgreSQL에서 확인했다. 관련 42건 통과, 실제 Valkey 전용 8건 제외. 공용 패키지 고정은 별도 진행한다.
 - Common 날씨 마커와 카테고리를 연결하고 기존 위치 ID의 상세 조회와 지도 ID를 대조했다. 전체 OpenAPI 재생성, TypeScript 검사 및 PostgreSQL 62건 통과, 전용 Valkey 20건 미실행.
 - 다음: CI의 Valkey 실서버 시험과 Pinvi 소비자의 빈 관측·특보·부분 장애 처리를 확인한다.
+
+- Common Python 1.10.0 제작본 `dae61aeb`과 소비자 정책을 고정했다. 프런트 패키지는 1.7.3을 유지한다.
