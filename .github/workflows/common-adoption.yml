@@ -29,6 +29,54 @@ jobs:
           ref: 3d279d7144474cfc58d89bba5af19a1e1973743b
           path: common
           persist-credentials: false
+      - name: Check application text contrast with Common
+        shell: bash
+        run: |
+          python3 -IB - <<'PY'
+          import re, sys
+          from pathlib import Path
+
+          sys.path.insert(0, str(Path("common/tools").resolve()))
+          import kt_contrast as kt
+
+          names = ("text-primary", "text-secondary", "surface-page")
+          pairs = [p for p in kt.PAIRS if p.foreground in names[:2] and p.background == names[2]]
+          if len(pairs) != 2:
+              sys.exit("Common contrast contract changed")
+          for path, keys, modes in [
+              ('packages/kor-travel-weather-admin/frontend/app/globals.css', 'text-primary text-secondary surface-page', 2),
+          ]:
+              css = re.sub(r"/\*.*?\*/", "", Path("consumer", path).read_text(), flags=re.S)
+              blocks = re.findall(r"(?m)^\s*(?:(@media\s*\(prefers-color-scheme:\s*dark\)\s*\{)\s*)?(:root|\.dark)\s*\{([^{}]*)\}", css)
+              palettes = {}
+              for media, selector, block in blocks:
+                  mode = "dark" if media or selector == ".dark" else "light"
+                  for key, name in zip(keys.split(), names, strict=True):
+                      for value in re.findall(r"--" + key + r"\s*:\s*([^;{}]+);", block):
+                          palette = palettes.setdefault(mode, {})
+                          token = "--kt-" + name
+                          if token in palette:
+                              sys.exit(f"{path}: duplicate {mode} {key}")
+                          palette[token] = value.strip()
+              if set(palettes) != set(("light", "dark")[:modes]):
+                  sys.exit(f"{path}: unexpected theme coverage")
+              for mode, palette in palettes.items():
+                  for result in kt.inspect(palette, pairs):
+                      print(path, mode, result)
+                      if not result["pass"]:
+                          sys.exit("Insufficient text contrast")
+          PY
+      - name: Check new UX violations against the branch point
+        working-directory: consumer
+        shell: bash
+        env:
+          UX_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          base=$(git merge-base "$UX_BASE" HEAD)
+          for ui in packages/kor-travel-weather-admin/frontend; do
+            python3 -IB ../common/tools/ux_lint.py --root "$ui" --base "$base"
+          done
       - name: Check document links and new private references
         working-directory: consumer
         env:
