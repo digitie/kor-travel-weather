@@ -22,7 +22,7 @@ concurrency:
 jobs:
   # 조각 형식·PR 규칙은 common tools/fragments.py(docs/fragments.toml)가 판정한다.
   journal:
-    uses: digitie/kor-travel-common/.github/workflows/fragments-check.yml@167e20f0fa6000f9e4b76c7b4467a52db9d4f89b
+    uses: digitie/kor-travel-common/.github/workflows/fragments-check.yml@e6881516b5c04363bb2830d669916d48d4ef20da
     with:
       name: journal
       common-ref: 167e20f0fa6000f9e4b76c7b4467a52db9d4f89b
