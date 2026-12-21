@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from kortravelcommon.address_providers import VworldKakaoAddressResolver
 from kortravelcommon.reverse_address import AddressTarget
+from kortravelcommon.snapshot_shrink import check_snapshot_shrink
 from sqlalchemy import select, text
 
 from .export_cancellation import checkpoint
@@ -84,7 +85,10 @@ class FrozenLocationExports(FrozenCurrentExports):
                 if previous is not None:
                     return self._renew(c, previous)
                 raise ExportSnapshotUnavailable("활성 reference 전체 집합이 준비되지 않았습니다.")
-            if previous and len(rows) * 2 < len(previous["manifest"]["locations"]):
+            if previous and check_snapshot_shrink(
+                len(previous["manifest"]["locations"]), len(rows),
+                min_previous=1, max_drop_ratio=0.5,
+            ).below_floor:
                 removed = {r["location_id"] for r in previous["manifest"]["locations"]} - {
                     r["location_id"] for r in rows
                 }
