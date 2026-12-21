@@ -15,8 +15,8 @@ permissions:
 jobs:
   # 원장 규약(체크박스·ID)과 조용한 삭제를 common tools/task_ledger.py(docs/task-ledger.toml)가 판정한다.
   task-ledger:
-    uses: digitie/kor-travel-common/.github/workflows/task-ledger-check.yml@d5177ffd8b973a365bdd0bd7e371e2df83b4c861
+    uses: digitie/kor-travel-common/.github/workflows/task-ledger-check.yml@3d279d7144474cfc58d89bba5af19a1e1973743b
     with:
       name: task ledger
-      common-ref: d5177ffd8b973a365bdd0bd7e371e2df83b4c861
+      common-ref: 3d279d7144474cfc58d89bba5af19a1e1973743b
       config: docs/task-ledger.toml
