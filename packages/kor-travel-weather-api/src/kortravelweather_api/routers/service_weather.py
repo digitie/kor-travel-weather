@@ -1004,7 +1004,7 @@ def _resolve_valkey(
         hits = store.nearby_many(DATASET_LOCATIONS.name, generation, [
             (point.lat, point.lon, radius_m, count, part) for point in coordinates
             for count, part in ((1, "geo_station"), (FORECAST_CANDIDATES, "geo"))
-        ])
+        ], require_geo=location_meta.has_geo)
         check()
         searches = []
         for point, stations, nearest in zip(coordinates, hits[::2], hits[1::2], strict=True):
@@ -1012,7 +1012,9 @@ def _resolve_valkey(
                 distance = (stations or nearest)[0][1]
                 radius = min(radius_m, max(SOURCE_RADIUS_FLOOR_M, distance + SOURCE_RADIUS_EXTRA_M))
                 searches.append((point.lat, point.lon, radius, SOURCE_SET_CAP, "geo"))
-        around = store.nearby_many(DATASET_LOCATIONS.name, generation, searches)
+        around = store.nearby_many(
+            DATASET_LOCATIONS.name, generation, searches, require_geo=location_meta.has_geo,
+        )
         check()
         ids = list(dict.fromkeys(key for group in (*hits, *around) for key, _ in group))
         raws = store.get_values(DATASET_LOCATIONS.name, generation, ids)

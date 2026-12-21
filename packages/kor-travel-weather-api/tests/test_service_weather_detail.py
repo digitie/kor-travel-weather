@@ -604,6 +604,7 @@ def test_pinvi_valkey_pipelines_and_shared_ids(repository, tmp_path, monkeypatch
     store = DetailStateStore(redis)
     calls = []
     pipeline = redis.pipeline
+    geo_present = in_range = True
 
     def fake_pipeline(**kwargs):
         pipe = pipeline(**kwargs)
@@ -613,8 +614,11 @@ def test_pinvi_valkey_pipelines_and_shared_ids(repository, tmp_path, monkeypatch
             out = []
             for args, _ in pipe.command_stack:
                 command, key, *rest = args
-                if command == "GEOSEARCH":
-                    out.append([] if key.endswith("geo_station") else [(b"a", 2.5)])
+                if command == "EXISTS":
+                    assert key == store.gen_key("locations", "sample", "geo")
+                    out.append(int(geo_present))
+                elif command == "GEOSEARCH":
+                    out.append([] if not in_range or key.endswith("geo_station") else [(b"a", 2.5)])
                 elif command == "HEXISTS":
                     assert rest == ["a"]
                     out.append(":current:" in key)
@@ -648,11 +652,33 @@ def test_pinvi_valkey_pipelines_and_shared_ids(repository, tmp_path, monkeypatch
     items = response.json()["data"]["items"]
     assert len(items) == 50 and items[0] == items[-1]
     assert all(item["current"]["source"]["location_id"] == "a" for item in items)
-    assert calls == [98, 49, 6, 1]
+    assert calls == [99, 50, 6, 1]
     monkeypatch.setattr(redis, "hmget", lambda key, ids: [None])
     retry = client.post(RESOLVE_BATCH, headers=HEADERS, json={"coordinates": [POINT]})
     assert retry.json()["meta"]["served_from"] == "database"
     assert retry.json()["data"]["items"][0]["anchor"]["location_id"] == "a"
+
+    in_range = False
+    body = {"coordinates": [POINT, POINT]}
+    empty = client.post(RESOLVE_BATCH, headers=HEADERS, json=body).json()
+    assert empty["data"]["items"] == [None, None]
+    assert empty["meta"]["served_from"] == "valkey"
+
+    geo_present = False
+    restored = client.post(RESOLVE_BATCH, headers=HEADERS, json=body).json()
+    assert restored["meta"]["served_from"] == "database"
+    assert [row["anchor"]["location_id"] for row in restored["data"]["items"]] == ["a", "a"]
+    single = client.get("/v1/service/weather/resolve", params=POINT, headers=HEADERS)
+    assert single.json()["data"]["location_freshness"]["served_from"] == "database"
+
+    from sqlalchemy.exc import OperationalError
+
+    def fail(*args, **kwargs):
+        raise OperationalError("private-detail", {}, Exception())
+
+    monkeypatch.setattr(repository, "resolve_candidates_many", fail)
+    failed = client.post(RESOLVE_BATCH, headers=HEADERS, json=body)
+    assert failed.status_code == 503 and "private-detail" not in failed.text
 
 
 def test_service_coordinates_keep_weather_limits_and_location_id(repository, tmp_path):
@@ -681,3 +707,21 @@ def test_service_coordinates_keep_weather_limits_and_location_id(repository, tmp
     for bbox in ("124,33,132,43.001", "124,33,132,33", "132,33,124,43",
                  "nan,33,132,43", "124,33,inf,43", "33,124,43,132"):
         assert client.get(MARKERS, headers=HEADERS, params={"bbox": bbox}).status_code == 422
+
+
+def test_missing_geo_recovers_on_identical_publication(repository, tmp_path, store):
+    _collect(repository, tmp_path)
+    _write_state(repository, tmp_path, store)
+    first = store.current_meta(["locations"])["locations"]
+    assert first.has_geo
+    assert store.client.delete(store.gen_key("locations", first.generation, "geo")) == 1
+    client = _client(repository, tmp_path, store)
+    single = client.get("/v1/service/weather/resolve", params=POINT, headers=HEADERS)
+    assert single.json()["data"]["location_freshness"]["served_from"] == "database"
+    batch = client.post(RESOLVE_BATCH, headers=HEADERS, json={"coordinates": [POINT, POINT]})
+    assert [row["anchor"]["location_id"] for row in batch.json()["data"]["items"]] == ["a", "a"]
+    assert batch.json()["meta"]["served_from"] == "database"
+    _write_state(repository, tmp_path, store)
+    second = store.current_meta(["locations"])["locations"]
+    assert second.digest == first.digest and second.generation != first.generation
+    assert store.client.exists(store.gen_key("locations", second.generation, "geo"))
