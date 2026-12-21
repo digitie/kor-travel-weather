@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 "use client";
 
-import { AdminPasswordSection, SettingsWorkspace, AuthEventSection, SettingsBoundary, SecretSettingsForm, SecretStatusBadge, SettingsSection } from "@kor-travel/ui/settings";
+import { AdminPasswordSection, SettingsWorkspace, AuthEventSection, SettingsBoundary, SecretSettingsForm, SettingsSection } from "@kor-travel/ui/settings";
 import type { ColumnDef } from "@kor-travel/ui/virtual-table";
 import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { RotateCcwIcon, Trash2Icon } from "lucide-react";
@@ -20,7 +20,6 @@ import {
   secretFieldSpecs,
   SOURCE_LABELS,
   toAuthEventRows,
-  toSecretStatus,
   type ProviderKeyEntry,
 } from "@/lib/admin-settings";
 import { getAdminSettings, getAuthEvents, updateAdminSettings, type AdminSettings, type AuthEventRecord } from "@/lib/api";
@@ -55,7 +54,7 @@ export function AdminSettingsView({ view }: { view?: "audit" | "credentials" } =
   return (
     <AdminShell
       title={view === "audit" ? "로그인·관리자 감사" : view === "credentials" ? "비밀번호·키" : "설정"}
-      description={view === "audit" ? "관리 화면 로그인·로그아웃 기록" : "제공처 API 키와 관리자 계정 설정"}
+      description={view === "audit" ? "관리 화면 로그인·로그아웃 기록" : "제공기관 API 키와 관리자 계정 설정"}
       actions={
         <Button
           type="button"
@@ -76,12 +75,17 @@ export function AdminSettingsView({ view }: { view?: "audit" | "credentials" } =
       <SettingsBoundary sessionKey={sessionKey} state={access.state}
         errorFallback={<Button variant="outline" onClick={() => void access.retry()}>권한 확인 다시 시도</Button>}>
         <SettingsWorkspace sections={{
-          credentials: view !== "audit" && (
-            <CredentialFields access={access} settings={settings} save={save} />
+          providers: view !== "audit" && (
+            <ProviderFields access={access} settings={settings} save={save} />
+          ),
+          credentials: view !== "audit" && isAdmin && (
+            <div onSubmitCapture={access.guardPasswordSubmit}>
+              <AdminPasswordSection sessionKey={sessionKey} />
+            </div>
           ),
           audit: view !== "credentials" && (isAdmin
             ? <LoginHistory sessionKey={sessionKey} query={authEvents} />
-            : view === "audit" ? <p>로그인 기록은 관리자만 볼 수 있습니다.</p> : null),
+            : view === "audit" ? <p role="status">로그인 기록은 관리자만 볼 수 있습니다.</p> : null),
         }} />
       </SettingsBoundary>
     </AdminShell>
@@ -104,7 +108,7 @@ function LoginHistory({ sessionKey, query }: {
   );
 }
 
-function CredentialFields({ access, settings, save }: {
+function ProviderFields({ access, settings, save }: {
   access: ReturnType<typeof useSettingsSession>;
   settings: UseQueryResult<AdminSettings>;
   save: (changes: Record<string, string | null>) => Promise<void>;
@@ -114,26 +118,17 @@ function CredentialFields({ access, settings, save }: {
   const readOnlyReason = providerKeyReadOnlyReason(settings.data, isAdmin);
 
   return (
-    <div className="grid min-w-0 gap-5">
-      {isAdmin ? (
-        <div onSubmitCapture={access.guardPasswordSubmit}>
-          <AdminPasswordSection sessionKey={sessionKey} />
-        </div>
-      ) : null}
-      {settings.isError ? (
+    <SettingsBoundary sessionKey={sessionKey} state={settings.data ? "ready" : settings.isError ? "error" : "loading"}
+      onRetry={() => void settings.refetch()}>
+      {settings.isError && settings.data ? (
         <Alert variant="destructive">
-          <AlertDescription>
-            설정을 불러오지 못했습니다.
-          </AlertDescription>
+          <AlertDescription>설정을 새로 불러오지 못했습니다. 이전 정보를 표시합니다.</AlertDescription>
         </Alert>
-      ) : null}
-      {settings.isPending ? (
-        <p role="status" className="text-sm text-text-secondary">설정을 불러오는 중입니다.</p>
       ) : null}
       {settings.data ? (
         <>
           <SecretSettingsForm
-            title="제공처 API 키"
+            title="제공기관 API 키"
             description="입력한 키는 암호화해 저장하고 다시 보여 주지 않습니다. 비워 둔 항목은 현재 값을 유지하며 다음 수집 실행부터 반영됩니다."
             fields={secretFieldSpecs(entries)}
             canEdit={readOnlyReason === null}
@@ -147,7 +142,7 @@ function CredentialFields({ access, settings, save }: {
           />
         </>
       ) : null}
-    </div>
+    </SettingsBoundary>
   );
 }
 
@@ -186,7 +181,7 @@ function ProviderKeySources({
 
   return (
     <SettingsSection
-      title="키 출처"
+      title="키 출처와 마지막 변경"
       description="실효값은 관리 화면에서 저장한 키가 환경 변수보다 우선합니다. 환경 변수로 설정한 키는 이 화면에서 지울 수 없습니다."
     >
       {notice ? (
@@ -196,7 +191,7 @@ function ProviderKeySources({
         </p>
       ) : null}
       <DataTable
-        ariaLabel="제공처 API 키 출처"
+        ariaLabel="제공기관 API 키 출처"
         data={[...entries]}
         getRowId={(entry) => entry.key}
         emptyMessage="설정할 수 있는 키가 없습니다."
@@ -210,12 +205,6 @@ function ProviderKeySources({
                 {row.original.label}
               </span>
             ),
-          },
-          {
-            id: "status",
-            header: "상태",
-            enableSorting: false,
-            cell: ({ row }) => <SecretStatusBadge status={toSecretStatus(row.original)} />,
           },
           {
             id: "source",

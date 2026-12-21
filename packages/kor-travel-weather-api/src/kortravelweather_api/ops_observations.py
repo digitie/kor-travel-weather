@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Query, Request
 from kortravelcommon.ops.live import Principal
 from kortravelcommon.ops.log_query import read_log_rows
-from kortravelcommon.ops.models import OpsEnvelope, OpsTimelineData
+from kortravelcommon.ops.models import LogLevel, OpsEnvelope, OpsTimelineData
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -17,8 +17,9 @@ from .ops_live import OpsHttpError, require_ops_admin
 from .ops_log_console import ConsoleLogs, read_console_logs, read_timeline
 from .ops_query import CALL_TARGET, REQUEST_ROUTE, ReadQuery, iso, rows, safe_call_url
 from .ops_redaction import WeatherRedaction
+from .ops_views import LOG_LEVELS
 
-_LOG_LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+_LOG_LEVELS = list(LOG_LEVELS)
 Limit = Annotated[int, Query(ge=1, le=200)]
 Cursor = Annotated[str | None, Query(max_length=2048)]
 _TARGET_LIMIT = 200
@@ -274,7 +275,7 @@ def install_observations(
             int | None,
             Query(description="조회 기간(분)", json_schema_extra={"enum": [15, 60, 1440, None]}),
         ] = None,
-        min_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] | None = None,
+        min_level: LogLevel | None = None,
         q: Annotated[str | None, Query(max_length=200)] = None,
         run_id: Annotated[str | None, Query(max_length=64)] = None,
         page_size: Limit = 50,

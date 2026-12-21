@@ -1,7 +1,7 @@
 "use client";
 
 import { useSettingsSession } from "@/components/settings-session";
-import { ApiCheckSection, SettingsBoundary } from "@kor-travel/ui/settings";
+import { ApiCheckSection, SettingsWorkspace, SettingsBoundary } from "@kor-travel/ui/settings";
 
 import { useMemo, useState } from "react";
 
@@ -96,16 +96,21 @@ function ApiRequests({ access }: { access: ReturnType<typeof useSettingsSession>
   return (
     <>
       {access.isAdmin ? (
-        <ApiCheckSection
-          sessionKey={access.sessionKey}
-          checks={[{ id: "database", label: "날씨 데이터베이스" }]}
-          run={async (_id, signal) => {
-            if (!access.isCurrent()) throw new Error("세션이 만료되었습니다.");
-            const response = await fetch("/api/weather/v1/admin/api-checks/database", { method: "POST", signal });
-            if (!response.ok) throw new Error("점검 실패");
-            return response.json();
-          }}
-        />
+        <SettingsWorkspace sections={{
+          checks: (
+            <ApiCheckSection
+              title="연결 검사"
+              sessionKey={access.sessionKey}
+              checks={[{ id: "database", label: "날씨 데이터베이스" }]}
+              run={async (_id, signal) => {
+                if (!access.isCurrent()) throw new Error("세션이 만료되었습니다.");
+                const response = await fetch("/api/weather/v1/admin/api-checks/database", { method: "POST", signal });
+                if (!response.ok) throw new Error("점검 실패");
+                return response.json();
+              }}
+            />
+          ),
+        }} />
       ) : null}
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(16rem,20rem)_minmax(0,1fr)]">
         <SectionCard description="자주 쓰는 API 요청" title="빠른 요청">
