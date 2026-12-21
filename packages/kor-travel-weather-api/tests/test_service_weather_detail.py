@@ -653,3 +653,31 @@ def test_pinvi_valkey_pipelines_and_shared_ids(repository, tmp_path, monkeypatch
     retry = client.post(RESOLVE_BATCH, headers=HEADERS, json={"coordinates": [POINT]})
     assert retry.json()["meta"]["served_from"] == "database"
     assert retry.json()["data"]["items"][0]["anchor"]["location_id"] == "a"
+
+
+def test_service_coordinates_keep_weather_limits_and_location_id(repository, tmp_path):
+    """북동쪽 경계도 기존 위치 ID로 찾고, 축 순서와 잘못된 사각형은 엄격히 검사한다."""
+    from kortravelweather.models import WeatherLocation
+
+    repository.create_location(WeatherLocation(
+        location_id="weather-edge", name="북동쪽 경계", latitude=43, longitude=132, nx=60, ny=127,
+    ))
+    client = _client(repository, tmp_path)
+    edge = {"lat": 43, "lon": 132}
+    single = client.get("/v1/service/weather/resolve", headers=HEADERS, params=edge)
+    assert single.status_code == 200
+    assert single.json()["data"]["anchor"]["location_id"] == "weather-edge"
+    batch = client.post(RESOLVE_BATCH, headers=HEADERS, json={
+        "coordinates": [edge, {"lat": 33, "lon": 124}, edge],
+    })
+    first, empty, last = batch.json()["data"]["items"]
+    assert first == last
+    assert first["anchor"] == single.json()["data"]["anchor"]
+    assert first["requested"] == single.json()["data"]["requested"]
+    assert empty is None
+    markers = client.get(MARKERS, headers=HEADERS, params={"bbox": "124,33,132,43"})
+    item, = markers.json()["data"]["items"]
+    assert item["location_id"] == "weather-edge" and item["coord"] == edge
+    for bbox in ("124,33,132,43.001", "124,33,132,33", "132,33,124,43",
+                 "nan,33,132,43", "124,33,inf,43", "33,124,43,132"):
+        assert client.get(MARKERS, headers=HEADERS, params={"bbox": bbox}).status_code == 422

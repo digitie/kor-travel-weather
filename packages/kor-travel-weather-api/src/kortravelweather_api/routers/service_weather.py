@@ -31,6 +31,7 @@ from typing import Annotated, Any, Final, Literal, TypeVar
 from anyio import to_thread
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
+from kortravelcommon.feature import GeoPoint
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -964,7 +965,7 @@ def _source_set(
 
 
 def _resolve_valkey(
-    store: DetailStateStore | None, coordinates: Sequence[tuple[float, float]], *,
+    store: DetailStateStore | None, coordinates: Sequence[GeoPoint], *,
     radius_m: float, budget: float | None = None,
 ) -> list[_Resolution]:
     """Valkey 단계. 시간 상한을 넘거나 Valkey가 실패하면 모두 DB 경로로 넘긴다."""
@@ -1001,16 +1002,16 @@ def _resolve_valkey(
         generation = location_meta.generation
         check()
         hits = store.nearby_many(DATASET_LOCATIONS.name, generation, [
-            (lat, lon, radius_m, count, part) for lat, lon in coordinates
+            (point.lat, point.lon, radius_m, count, part) for point in coordinates
             for count, part in ((1, "geo_station"), (FORECAST_CANDIDATES, "geo"))
         ])
         check()
         searches = []
-        for (lat, lon), stations, nearest in zip(coordinates, hits[::2], hits[1::2], strict=True):
+        for point, stations, nearest in zip(coordinates, hits[::2], hits[1::2], strict=True):
             if stations or nearest:
                 distance = (stations or nearest)[0][1]
                 radius = min(radius_m, max(SOURCE_RADIUS_FLOOR_M, distance + SOURCE_RADIUS_EXTRA_M))
-                searches.append((lat, lon, radius, SOURCE_SET_CAP, "geo"))
+                searches.append((point.lat, point.lon, radius, SOURCE_SET_CAP, "geo"))
         around = store.nearby_many(DATASET_LOCATIONS.name, generation, searches)
         check()
         ids = list(dict.fromkeys(key for group in (*hits, *around) for key, _ in group))
@@ -1208,7 +1209,7 @@ def _pick_db(
 
 
 def _resolve_batch_db(
-    repository: Any, results: Sequence[_Resolution], coordinates: Sequence[tuple[float, float]],
+    repository: Any, results: Sequence[_Resolution], coordinates: Sequence[GeoPoint],
     radius_m: float, timeout: float, enabled: Sequence[str],
 ) -> None:
     from kortravelweather.read_scope import shared_read
@@ -1217,7 +1218,8 @@ def _resolve_batch_db(
     with public_read_deadline(timeout), shared_read(repository.engine):
         if locations.served_from is None:
             rows = repository.resolve_candidates_many(
-                coordinates, radius_km=radius_m / 1000, count=FORECAST_CANDIDATES,
+                [(point.lat, point.lon) for point in coordinates],
+                radius_km=radius_m / 1000, count=FORECAST_CANDIDATES,
             )
             ids = list(dict.fromkeys(key for group in rows for key, *_ in group))
             states = fallback_locations(repository, ids) if ids else {}
@@ -1261,7 +1263,7 @@ async def resolve(
     repository = request.app.state.repository
     store = _store(request)
     (resolution,) = await _run(
-        request, lambda: _resolve_valkey(store, [(lat, lon)], radius_m=radius_m),
+        request, lambda: _resolve_valkey(store, [GeoPoint(lat=lat, lon=lon)], radius_m=radius_m),
     )
     if resolution.plan.need_db():
         await _run(request, lambda: _resolve_db(
@@ -1339,7 +1341,7 @@ def _resolve_data(
 async def resolve_batch(request: Request, body: ResolveBatchRequest) -> Response:
     started = perf_counter()
     settings = request.app.state.settings
-    points = [(point.lat, point.lon) for point in body.coordinates]
+    points = [GeoPoint(lat=point.lat, lon=point.lon) for point in body.coordinates]
     coordinates = list(dict.fromkeys(points))
     results = await _run(request, lambda: _resolve_valkey(
         _store(request), coordinates, radius_m=body.radius_m,
@@ -1359,7 +1361,8 @@ async def resolve_batch(request: Request, body: ResolveBatchRequest) -> Response
     def build() -> Response:
         now = datetime.now(UTC)
         items = {
-            point: _resolve_data(result, *point, body.radius_m, now) if result.sources else None
+            point: _resolve_data(result, point.lat, point.lon, body.radius_m, now)
+            if result.sources else None
             for point, result in zip(coordinates, results, strict=True)
         }
         return _render(
@@ -1385,7 +1388,12 @@ async def markers(
     started = perf_counter()
     try:
         west, south, east, north = (float(part) for part in bbox.split(","))
-        if not (124 <= west < east <= 132 and 33 <= south < north <= 43):
+        southwest = GeoPoint(lon=west, lat=south)
+        northeast = GeoPoint(lon=east, lat=north)
+        if west >= east or south >= north or not all(
+            corner.in_bounds(west=124, south=33, east=132, north=43)
+            for corner in (southwest, northeast)
+        ):
             raise ValueError
     except ValueError:
         raise HTTPException(422, "bbox의 범위와 순서를 확인하세요.") from None
