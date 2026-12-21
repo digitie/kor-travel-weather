@@ -26,3 +26,11 @@ it("키가 없으면 로컬 타일로 대체하고 전환을 숨긴다", () => {
   expect(upstream.view.mock.lastCall![0].transformRequest).toBeTypeOf("function");
   expect(markup).not.toContain('aria-label="바탕지도"');
 });
+
+it("건너뛰기 링크와 도착점이 지도 엔진을 감싼다", () => {
+  upstream.view.mockReturnValueOnce(createElement("button", null, "기상 표식"));
+  const html = renderToStaticMarkup(createElement(VWorldMapView, { center: [127, 37], zoom: 10 }));
+  expect(html).toMatch(/지도 건너뛰기.*기상 표식.*지도 표식 끝/);
+  const target = html.match(/href="#([^"]+)"/)?.[1];
+  expect(html).toContain('id="' + decodeURIComponent(target ?? "") + '"');
+});

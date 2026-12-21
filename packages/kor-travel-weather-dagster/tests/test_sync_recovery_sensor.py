@@ -39,7 +39,7 @@ class FakeRepository:
         assert remaining() >= sync_recovery.RECONCILE_PAGE_RESERVE_SECONDS
         assert remaining() <= sync_recovery.BUDGET_SECONDS
         self.calls.append(("interrupted", after))
-        return InterruptedReconcileProgress(2, self.resume_after)
+        return InterruptedReconcileProgress(2, self.resume_after, 1)
 
     def stuck_sync_runs(self) -> list[StuckSyncRun]:
         self.calls.append(("stuck", None))
@@ -306,3 +306,26 @@ def test_terminal_worker_distinguishes_missing_from_metadata_failure():
     instance.get_run_by_id = unavailable
     with pytest.raises(ConnectionError, match="unavailable"):
         sync_recovery.terminal_worker(instance, "run")
+
+
+def test_no_page_budget_is_distinct_from_empty_page(harness, monkeypatch, caplog):
+    from kortravelweather.repository import WeatherRepository
+
+    caplog.set_level("INFO", logger=sync_recovery.__name__)
+    repo = harness.repository
+    for pages in (0, 1):
+        monkeypatch.setattr(
+            repo, "_reconcile_interrupted_sync_runs_page", lambda *a, **kw: (0, None, False),
+            raising=False,
+        )
+        result = WeatherRepository.reconcile_interrupted_sync_runs_within(
+            repo, lambda _: False, remaining=lambda n=pages: n * 100,
+        )
+        assert result.pages_checked == pages
+        monkeypatch.setattr(
+            repo, "reconcile_interrupted_sync_runs_within", lambda *a, value=result, **kw: value
+        )
+        harness.tick()
+    assert [m for m in caplog.messages if "회수 예산 소진" in m] == [
+        "소유 실행 회수 예산 소진 pages=0 recovered=0"
+    ]

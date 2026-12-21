@@ -1244,6 +1244,7 @@ class InterruptedReconcileProgress:
 
     recovered: int
     resume_after: tuple[datetime, str] | None
+    pages_checked: int = 0
 
 
 @dataclass(frozen=True)
@@ -5525,6 +5526,7 @@ class WeatherRepository:
         if type(limit) is not int or limit <= 0:
             raise ValueError("limit은 양의 정수여야 합니다.")
         recovered = 0
+        pages_checked = 0
         while remaining() >= RECONCILE_PAGE_RESERVE_SECONDS:
             count, next_after, stopped = self._reconcile_interrupted_sync_runs_page(
                 is_terminal,
@@ -5532,13 +5534,14 @@ class WeatherRepository:
                 after=after,
                 should_stop=lambda: remaining() < RECONCILE_ROW_RESERVE_SECONDS,
             )
+            pages_checked += 1
             recovered += count
             if stopped:
-                return InterruptedReconcileProgress(recovered, next_after)
+                return InterruptedReconcileProgress(recovered, next_after, pages_checked)
             after = next_after
             if after is None:
                 break
-        return InterruptedReconcileProgress(recovered, after)
+        return InterruptedReconcileProgress(recovered, after, pages_checked)
 
     def stuck_sync_runs(
         self, *, max_age_minutes: int = SYNC_RUN_LEASE_MINUTES, limit: int = 20

@@ -22,6 +22,7 @@ tags { key value }
 RUN_FRAGMENT = "fragment KtWeatherRunFields on Run {" + RUN_FIELDS + "}"
 ACTIVE = ("NOT_STARTED", "QUEUED", "STARTING", "STARTED", "CANCELING")
 TERMINAL = ("SUCCESS", "FAILURE", "CANCELED")
+# 네 상태를 모두 지정해야 Dagster가 전체 이력 순위 계산 대신 대상별 최신 한 건을 읽는다.
 OPERATIONS = {
     "KtOpsWeatherCatalog": """
 query KtOpsWeatherCatalog($selector: RepositorySelector!, $location: String!) {
@@ -39,7 +40,9 @@ query KtOpsWeatherCatalog($selector: RepositorySelector!, $location: String!) {
         name pipelineName cronSchedule executionTimezone defaultStatus
         scheduleState {
           id status hasStartPermission hasStopPermission
-          ticks(limit: 1) { status timestamp runIds }
+          ticks(limit: 1, statuses: [STARTED, SKIPPED, SUCCESS, FAILURE]) {
+            status timestamp runIds
+          }
         }
         futureTicks(limit: 1) { results { timestamp } }
       }
@@ -47,7 +50,9 @@ query KtOpsWeatherCatalog($selector: RepositorySelector!, $location: String!) {
         name defaultStatus targets { pipelineName }
         sensorState {
           id status hasStartPermission hasStopPermission
-          ticks(limit: 1) { status timestamp runIds }
+          ticks(limit: 1, statuses: [STARTED, SKIPPED, SUCCESS, FAILURE]) {
+            status timestamp runIds
+          }
           nextTick { timestamp }
         }
       }

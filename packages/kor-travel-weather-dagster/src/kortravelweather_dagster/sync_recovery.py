@@ -35,6 +35,7 @@ lock_timeout 5초로 묶는다.
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 from collections.abc import Callable
@@ -143,6 +144,13 @@ def reconcile_sync_runs(context: Any, remaining: Callable[[], float]) -> int:
         )
         state.resume_after = progress.resume_after
         recovered += progress.recovered
+        if not progress.pages_checked or progress.resume_after is not None:
+            # 늦게 끝난 콜백에서도 Dagster context에 접근하지 않는다.
+            logging.getLogger(__name__).info(
+                "소유 실행 회수 예산 소진 pages=%d recovered=%d",
+                progress.pages_checked,
+                progress.recovered,
+            )
     stuck = repository.stuck_sync_runs()
     if stuck:
         raise SyncRunsStuck(stuck, recovered=recovered)

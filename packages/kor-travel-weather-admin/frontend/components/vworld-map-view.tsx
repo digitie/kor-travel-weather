@@ -17,11 +17,12 @@ import type {
 import {
   DEFAULT_MAPLIBRE_WORKER_URL, MapStatusOverlay, mapStatusFallback, useMapBasemap, useMapRetry,
 } from "@kor-travel/ui/map-engine";
+import { MapMarkerSkipLink, MapMarkerSkipTarget } from "@kor-travel/ui/map-marker-skip";
 import { MAP_MARKERS, clusterFlyZoom } from "@kor-travel/ui/map-markers";
 import {
   focusClusterCanvas, updateClusterBubble,
 } from "@kor-travel/ui/map-presentation";
-import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef } from "react";
 import type { CSSProperties, ReactNode, Ref } from "react";
 import { abbreviateWeatherRegionName } from "@/lib/weather-regions";
 
@@ -86,6 +87,7 @@ export function VWorldMapView({ apiKey, center, zoom, layerType = "Base", minZoo
   const configured = isVWorldApiKeyConfigured(apiKey);
   // 지연 안내의 다시 시도는 지도를 다시 마운트한다(타일 복구 상태도 새로 시작).
   const { attempt, retry } = useMapRetry();
+  const skipId = useId();
   const basemap = useMapBasemap({ initialLayer: layerType });
   // 로딩·실패 판(common MapStatusOverlay)은 가장 가까운 위치 지정 조상을 덮으므로 이 영역은
   // 위치 지정 요소여야 한다 — 호출부 className이 absolute를 주지 않으면 relative를 더한다.
@@ -95,6 +97,7 @@ export function VWorldMapView({ apiKey, center, zoom, layerType = "Base", minZoo
   return <div ref={containerRef} aria-label="VWorld 날씨 지도" role="application" tabIndex={-1}
     className={positioned ? className : `relative ${className ?? ""}`.trim()} style={style} data-testid={testId}
     data-vworld-basemap={configured ? basemap.mapProps.layerType : "fallback"} data-vworld-key={configured ? "configured" : "missing"}>
+    <MapMarkerSkipLink targetId={skipId} label="지도 건너뛰기" />
     <UpstreamMapView key={attempt} apiKey={configured ? apiKey.trim() : "weather-neutral-basemap"}
       loadTimeoutMs={MAP_LOAD_TIMEOUT_MS}
       loadingSkeleton={<MapStatusOverlay state="loading" onRetry={retry} />}
@@ -106,6 +109,7 @@ export function VWorldMapView({ apiKey, center, zoom, layerType = "Base", minZoo
     >
       {children}
     </UpstreamMapView>
+    <MapMarkerSkipTarget id={skipId} />
     {configured ? basemap.controls : null}
   </div>;
 }
