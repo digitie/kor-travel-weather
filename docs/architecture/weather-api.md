@@ -646,7 +646,11 @@ ETag에서 뺀다).
 서·남·동·북 순서로 경도 124~132, 위도 33~43 안에 자른 사각형을 보낸다. 너비와 높이는 양수다.
 `limit`은 1~100(기본 100)이다. DB에서 경계 포함 활성 위치를 먼저 거른 뒤 중심 거리·ID 순으로
 한 건 더 확인해 `data.truncated`를 정한다. `data.items`의 각 항목은 `location_id`, `name`,
-`coord`(lon·lat), `observations`(묶음의 current와 같은 관측 배열)만 싣는다. 서비스가 주소나 키를
+`coord`(lon·lat), `observations`(묶음의 current와 같은 관측 배열)와 공용 날씨 마커 필드를 싣는다.
+`feature_id`는 종전 지도와 같은 위치 자연키를 사용한다. 예를 들어 `grid:60:127`은
+`f_global_w_e606421dd527f2af`다. `kind=weather`, `category=99000000`, `marker_icon=weather`,
+`marker_color=P-01`은 위치 좌표와 독립적이다. 상세 조회에는 계속 `location_id`를 보낸다.
+유효한 식별자를 만들 수 없으면 부분 목록을 내지 않고 503을 반환한다. 서비스가 주소나 키를
 브라우저로 전달할 필요가 없다. 같은 조건의 재요청에 ETag와 304를 지원한다.
 
 위치가 없으면 빈 목록, 관측이 없는 위치는 빈 관측 배열이다. `freshness`는 위치 목록의 DB 읽기,

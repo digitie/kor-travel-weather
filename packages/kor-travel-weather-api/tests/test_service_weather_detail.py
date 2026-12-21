@@ -725,3 +725,35 @@ def test_missing_geo_recovers_on_identical_publication(repository, tmp_path, sto
     second = store.current_meta(["locations"])["locations"]
     assert second.digest == first.digest and second.generation != first.generation
     assert store.client.exists(store.gen_key("locations", second.generation, "geo"))
+
+
+def test_marker_legacy_feature_id_and_detail_key(repository, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from kortravelcommon.feature.markers import WEATHER_LOCATION
+
+    from kortravelweather.models import WeatherLocation
+
+    key = "grid:60:127"
+    repository.create_location(WeatherLocation(
+        location_id=key, name="서울 중구", latitude=37.5636, longitude=126.9975, nx=60, ny=127,
+    ))
+    client = _client(repository, tmp_path)
+    params = {"bbox": "126.95,37.54,127.05,37.59"}
+    response = client.get(MARKERS, headers=HEADERS, params=params)
+    assert response.status_code == 200
+    marker, = response.json()["data"]["items"]
+    # Map의 종전 weather_location_feature_id로 정한 값. 좌표·행정동과 무관하다.
+    assert marker == {
+        "feature_id": "f_global_w_e606421dd527f2af", "kind": "weather",
+        "category": "99000000", "marker_icon": "weather", "marker_color": "P-01",
+        "location_id": key, "name": "서울 중구",
+        "coord": {"lat": 37.5636, "lon": 126.9975}, "observations": [],
+    }
+    assert WEATHER_LOCATION.matches(key, marker)
+    detail = _batch(client, location_ids=[marker["location_id"]], sections=["current"])
+    assert detail.json()["data"]["items"][0]["location"]["location_id"] == key
+    monkeypatch.setattr(repository, "marker_locations",
+                        lambda *args: [SimpleNamespace(location_id="bad|internal")])
+    failed = client.get(MARKERS, headers=HEADERS, params=params)
+    assert failed.status_code == 503 and "internal" not in failed.text

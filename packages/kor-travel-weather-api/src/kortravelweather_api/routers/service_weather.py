@@ -32,6 +32,7 @@ from anyio import to_thread
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from kortravelcommon.feature import GeoPoint
+from kortravelcommon.feature.markers import WEATHER_LOCATION, WeatherFeatureFields
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -403,7 +404,7 @@ class ResolveBatchResponse(BaseModel):
     meta: DetailMeta
 
 
-class WeatherMarker(BaseModel):
+class WeatherMarker(WeatherFeatureFields):
     location_id: str
     name: str
     coord: DetailCoordinate
@@ -1413,6 +1414,11 @@ async def markers(
     except (SQLAlchemyError, PublicReadTimeout):
         return _unavailable(request)
     ids = [row.location_id for row in rows[:limit]]
+    try:
+        fields = [WEATHER_LOCATION.fields(key) for key in ids]
+    except ValueError:
+        # 식별자를 바꾸거나 일부 위치만 누락한 정상 응답을 만들지 않는다.
+        return _unavailable(request)
     locations = _Dataset(DATASET_LOCATIONS, served_from="database", status="ok")
     plan = await _run(request, lambda: _valkey_phase(_store(request), [DATASET_CURRENT], ids))
     plan.entries[DATASET_LOCATIONS.name] = locations
@@ -1432,10 +1438,11 @@ async def markers(
     observed = [_freshness(current, now, value) for value in values.values()]
     data = MarkerData(
         items=[WeatherMarker(
+            **marker_fields,
             location_id=row.location_id, name=row.name.strip() or row.location_id,
             coord=DetailCoordinate(lon=row.longitude, lat=row.latitude),
             observations=values[row.location_id].observations if row.location_id in values else [],
-        ) for row in rows[:limit]],
+        ) for row, marker_fields in zip(rows[:limit], fields, strict=True)],
         truncated=len(rows) > limit, freshness=freshness,
         current_freshness=max((f for f in observed if f), key=lambda f: f.age_seconds,
                               default=_freshness(current, now)),
