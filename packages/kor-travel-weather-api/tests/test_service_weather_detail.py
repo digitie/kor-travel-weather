@@ -453,3 +453,307 @@ def test_initial_forecast_epoch_timeout_retries_and_never_reports_not_ready(
     else:
         assert report["reason"] == "statement_timeout"
         store.write_generation.assert_not_called()
+
+
+RESOLVE_BATCH = "/v1/service/weather/resolve/batch"
+MARKERS = "/v1/service/weather/markers"
+POINT = {"lat": 37.5, "lon": 127}
+BOX = "126.99,37.49,127.01,37.51"
+
+
+def test_pinvi_read_boundary_and_limits(repository, tmp_path):
+    client = _client(repository, tmp_path)
+    paths = client.get("/openapi.json").json()["paths"]
+    for path, method, kwargs in (
+        (RESOLVE_BATCH, "post", {"json": {"coordinates": [POINT]}}),
+        (MARKERS, "get", {"params": {"bbox": BOX}}),
+    ):
+        assert paths[path][method]["security"] == [{"ServiceReadToken": []}]
+        for headers in (
+            {}, {"x-admin-token": ADMIN}, {"x-kor-travel-weather-service-token": ADMIN},
+        ):
+            assert client.request(method, path, headers=headers, **kwargs).status_code == 401
+    for body in (
+        {"coordinates": []}, {"coordinates": [POINT] * 51},
+        {"coordinates": [POINT], "radius_m": True}, {"coordinates": [POINT], "radius_m": 0},
+        {"coordinates": [POINT], "radius_m": 100001},
+        {"coordinates": [{**POINT, "lat": "37"}]}, {"coordinates": [{**POINT, "lon": 133}]},
+        {"coordinates": [{**POINT, "id": "extra"}]}, {"coordinates": [POINT], "extra": True},
+    ):
+        assert client.post(RESOLVE_BATCH, headers=HEADERS, json=body).status_code == 422
+    for bbox in ("127,37,126,38", "127,37,127,38", "nan,37,128,38", "127,38", "1,2,3,4"):
+        assert client.get(MARKERS, params={"bbox": bbox}, headers=HEADERS).status_code == 422
+    for limit in (0, 101):
+        assert client.get(MARKERS, params={"bbox": BOX, "limit": limit},
+                          headers=HEADERS).status_code == 422
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_pinvi_batch_matches_single_and_loads_all_sections(repository, tmp_path, cached, request):
+    from kortravelweather_api.routers.service_weather import _etag
+
+    _collect(repository, tmp_path)
+    _collect_forecast(repository, tmp_path)
+    store = None
+    if cached:
+        store = request.getfixturevalue("store")
+        _write_state(repository, tmp_path, store)
+    client = _client(repository, tmp_path, store)
+    points = [POINT, {"lat": 33, "lon": 132}, {"lat": 37.501, "lon": 127}, POINT]
+    response = client.post(RESOLVE_BATCH, headers=HEADERS, json={"coordinates": points})
+    assert response.status_code == 200
+    items = response.json()["data"]["items"]
+    assert len(items) == 4 and items[0] == items[-1] and items[1] is None
+    for point, item in zip(points, items, strict=True):
+        single = client.get("/v1/service/weather/resolve", params=point, headers=HEADERS)
+        if item is None:
+            assert single.status_code == 404
+        else:
+            assert _etag(item) == single.headers["etag"]
+    batch = _batch(client, location_ids=items[0]["source_location_ids"],
+                   sections=["current", "forecasts", "daily_summaries", "alerts"])
+    first = batch.json()["data"]["items"][0]
+    assert first["current"]["status"] == first["alerts"]["status"] == "ok"
+    assert first["forecasts"]["ultra_short"]["status"] == "ok"
+    assert first["daily_summaries"] is not None
+    response = client.get(MARKERS, params={"bbox": BOX}, headers=HEADERS)
+    data = response.json()["data"]
+    assert data["current_freshness"]["served_from"] == ("valkey" if cached else "database")
+    marker = next(item for item in data["items"] if item["location_id"] == "a")
+    assert marker["observations"] == first["current"]["observations"]
+    assert marker["coord"] == {"lon": 127, "lat": 37.5}
+    again = client.get(MARKERS, params={"bbox": BOX},
+                       headers={**HEADERS, "if-none-match": response.headers["etag"]})
+    assert again.status_code == 304
+
+
+def test_pinvi_batch_station_priority_radius_and_constant_queries(repository, tmp_path):
+    from sqlalchemy import event
+
+    _station_catalog(repository)
+    client = _client(repository, tmp_path)
+    statements = []
+
+    def observe(conn, cursor, statement, parameters, context, executemany):
+        if statement.startswith("SELECT") and "set_config" not in statement:
+            statements.append(statement)
+
+    def resolve(points, radius=20000):
+        statements.clear()
+        response = client.post(RESOLVE_BATCH, headers=HEADERS, json={
+            "coordinates": points, "radius_m": radius,
+        })
+        assert response.status_code == 200
+        return response.json()["data"]["items"]
+
+    event.listen(repository.engine, "before_cursor_execute", observe)
+    try:
+        assert resolve([POINT], 500)[0]["source_location_ids"] == ["grid-near"]
+        small = resolve([POINT])
+        queries = len(statements)
+        items = resolve([dict(POINT, lat=37.5 + i / 100000) for i in range(50)])
+        assert 0 < len(statements) == queries
+        assert len(items) == 50 and items[0]["sources"] == small[0]["sources"]
+        assert all(row["source_location_ids"] == ["air-station", "grid-near"] for row in items)
+    finally:
+        event.remove(repository.engine, "before_cursor_execute", observe)
+
+
+def test_pinvi_markers_filter_before_limit_and_fail_closed(repository, tmp_path, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    _station_catalog(repository)
+    client = _client(repository, tmp_path)
+
+    def markers(bbox):
+        return client.get(MARKERS, headers=HEADERS, params={"bbox": bbox, "limit": 1})
+
+    empty = markers("124,33,125,34").json()["data"]
+    assert empty["items"] == [] and not empty["truncated"]
+    data = markers("127,37.5,127.1,37.51").json()["data"]
+    assert data["truncated"] and data["items"][0]["observations"] == []
+    assert data["current_freshness"] is None
+    data = markers("127,37.51,127.1,37.52").json()["data"]
+    assert not data["truncated"] and data["items"][0]["location_id"] == "air-station"
+
+    def fail(*args, **kwargs):
+        raise OperationalError("private-detail", {}, Exception())
+
+    monkeypatch.setattr(repository, "latest_values_many", fail)
+    assert markers(BOX).status_code == 503
+    body = {"coordinates": [POINT]}
+    item = client.post(RESOLVE_BATCH, json=body, headers=HEADERS).json()["data"]["items"][0]
+    assert item["current"]["status"] == "unavailable"
+    monkeypatch.setattr(repository, "resolve_candidates_many", fail)
+    failed = client.post(RESOLVE_BATCH, json=body, headers=HEADERS)
+    assert failed.status_code == 503 and "private-detail" not in failed.text
+
+
+def test_pinvi_valkey_pipelines_and_shared_ids(repository, tmp_path, monkeypatch):
+    """실제 Redis 명령 조립을 쓰되 execute는 격리된 합성 응답으로 대체한다."""
+    from datetime import UTC
+
+    from kortravelweather.detail_fallback import fallback_current, fallback_locations
+    from kortravelweather.detail_store import GenerationMeta
+
+    _collect(repository, tmp_path)
+    now = datetime.now(UTC)
+    location = fallback_locations(repository, ["a"])["a"].model_dump_json().encode()
+    current = fallback_current(repository, ["a"])["a"].model_dump_json().encode()
+    redis = Redis()
+    store = DetailStateStore(redis)
+    calls = []
+    pipeline = redis.pipeline
+    geo_present = in_range = True
+
+    def fake_pipeline(**kwargs):
+        pipe = pipeline(**kwargs)
+
+        def execute():
+            calls.append(len(pipe.command_stack))
+            out = []
+            for args, _ in pipe.command_stack:
+                command, key, *rest = args
+                if command == "EXISTS":
+                    assert key == store.gen_key("locations", "sample", "geo")
+                    out.append(int(geo_present))
+                elif command == "GEOSEARCH":
+                    out.append([] if not in_range or key.endswith("geo_station") else [(b"a", 2.5)])
+                elif command == "HEXISTS":
+                    assert rest == ["a"]
+                    out.append(":current:" in key)
+                else:
+                    assert command == "HMGET" and rest == ["a"]
+                    out.append([current])
+            return out
+
+        pipe.execute = execute
+        return pipe
+
+    def meta(names):
+        return {name: GenerationMeta(
+            generation="sample", dataset=name, count=1, digest="sample", bytes=1,
+            loaded_at=now, checked_at=now, source_collected_at=now, source_status="ok",
+            has_geo=name == "locations",
+        ) for name in names}
+
+    def locations(key, ids):
+        assert ids == ["a"]
+        return [location]
+
+    monkeypatch.setattr(store, "current_meta", meta)
+    monkeypatch.setattr(redis, "pipeline", fake_pipeline)
+    monkeypatch.setattr(redis, "hmget", locations)
+    client = _client(repository, tmp_path, store)
+    points = [dict(POINT, lat=37.5 + i / 100000) for i in range(49)] + [POINT]
+    response = client.post(RESOLVE_BATCH, headers=HEADERS, json={"coordinates": points})
+    assert response.status_code == 200
+    assert response.json()["meta"]["served_from"] == "valkey"
+    items = response.json()["data"]["items"]
+    assert len(items) == 50 and items[0] == items[-1]
+    assert all(item["current"]["source"]["location_id"] == "a" for item in items)
+    assert calls == [99, 50, 6, 1]
+    monkeypatch.setattr(redis, "hmget", lambda key, ids: [None])
+    retry = client.post(RESOLVE_BATCH, headers=HEADERS, json={"coordinates": [POINT]})
+    assert retry.json()["meta"]["served_from"] == "database"
+    assert retry.json()["data"]["items"][0]["anchor"]["location_id"] == "a"
+
+    in_range = False
+    body = {"coordinates": [POINT, POINT]}
+    empty = client.post(RESOLVE_BATCH, headers=HEADERS, json=body).json()
+    assert empty["data"]["items"] == [None, None]
+    assert empty["meta"]["served_from"] == "valkey"
+
+    geo_present = False
+    restored = client.post(RESOLVE_BATCH, headers=HEADERS, json=body).json()
+    assert restored["meta"]["served_from"] == "database"
+    assert [row["anchor"]["location_id"] for row in restored["data"]["items"]] == ["a", "a"]
+    single = client.get("/v1/service/weather/resolve", params=POINT, headers=HEADERS)
+    assert single.json()["data"]["location_freshness"]["served_from"] == "database"
+
+    from sqlalchemy.exc import OperationalError
+
+    def fail(*args, **kwargs):
+        raise OperationalError("private-detail", {}, Exception())
+
+    monkeypatch.setattr(repository, "resolve_candidates_many", fail)
+    failed = client.post(RESOLVE_BATCH, headers=HEADERS, json=body)
+    assert failed.status_code == 503 and "private-detail" not in failed.text
+
+
+def test_service_coordinates_keep_weather_limits_and_location_id(repository, tmp_path):
+    """북동쪽 경계도 기존 위치 ID로 찾고, 축 순서와 잘못된 사각형은 엄격히 검사한다."""
+    from kortravelweather.models import WeatherLocation
+
+    repository.create_location(WeatherLocation(
+        location_id="weather-edge", name="북동쪽 경계", latitude=43, longitude=132, nx=60, ny=127,
+    ))
+    client = _client(repository, tmp_path)
+    edge = {"lat": 43, "lon": 132}
+    single = client.get("/v1/service/weather/resolve", headers=HEADERS, params=edge)
+    assert single.status_code == 200
+    assert single.json()["data"]["anchor"]["location_id"] == "weather-edge"
+    batch = client.post(RESOLVE_BATCH, headers=HEADERS, json={
+        "coordinates": [edge, {"lat": 33, "lon": 124}, edge],
+    })
+    first, empty, last = batch.json()["data"]["items"]
+    assert first == last
+    assert first["anchor"] == single.json()["data"]["anchor"]
+    assert first["requested"] == single.json()["data"]["requested"]
+    assert empty is None
+    markers = client.get(MARKERS, headers=HEADERS, params={"bbox": "124,33,132,43"})
+    item, = markers.json()["data"]["items"]
+    assert item["location_id"] == "weather-edge" and item["coord"] == edge
+    for bbox in ("124,33,132,43.001", "124,33,132,33", "132,33,124,43",
+                 "nan,33,132,43", "124,33,inf,43", "33,124,43,132"):
+        assert client.get(MARKERS, headers=HEADERS, params={"bbox": bbox}).status_code == 422
+
+
+def test_missing_geo_recovers_on_identical_publication(repository, tmp_path, store):
+    _collect(repository, tmp_path)
+    _write_state(repository, tmp_path, store)
+    first = store.current_meta(["locations"])["locations"]
+    assert first.has_geo
+    assert store.client.delete(store.gen_key("locations", first.generation, "geo")) == 1
+    client = _client(repository, tmp_path, store)
+    single = client.get("/v1/service/weather/resolve", params=POINT, headers=HEADERS)
+    assert single.json()["data"]["location_freshness"]["served_from"] == "database"
+    batch = client.post(RESOLVE_BATCH, headers=HEADERS, json={"coordinates": [POINT, POINT]})
+    assert [row["anchor"]["location_id"] for row in batch.json()["data"]["items"]] == ["a", "a"]
+    assert batch.json()["meta"]["served_from"] == "database"
+    _write_state(repository, tmp_path, store)
+    second = store.current_meta(["locations"])["locations"]
+    assert second.digest == first.digest and second.generation != first.generation
+    assert store.client.exists(store.gen_key("locations", second.generation, "geo"))
+
+
+def test_marker_legacy_feature_id_and_detail_key(repository, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from kortravelcommon.feature.markers import WEATHER_LOCATION
+
+    from kortravelweather.models import WeatherLocation
+
+    key = "grid:60:127"
+    repository.create_location(WeatherLocation(
+        location_id=key, name="서울 중구", latitude=37.5636, longitude=126.9975, nx=60, ny=127,
+    ))
+    client = _client(repository, tmp_path)
+    params = {"bbox": "126.95,37.54,127.05,37.59"}
+    response = client.get(MARKERS, headers=HEADERS, params=params)
+    assert response.status_code == 200
+    marker, = response.json()["data"]["items"]
+    # Map의 종전 weather_location_feature_id로 정한 값. 좌표·행정동과 무관하다.
+    assert marker == {
+        "feature_id": "f_global_w_e606421dd527f2af", "kind": "weather",
+        "category": "99000000", "marker_icon": "weather", "marker_color": "P-01",
+        "location_id": key, "name": "서울 중구",
+        "coord": {"lat": 37.5636, "lon": 126.9975}, "observations": [],
+    }
+    assert WEATHER_LOCATION.matches(key, marker)
+    detail = _batch(client, location_ids=[marker["location_id"]], sections=["current"])
+    assert detail.json()["data"]["items"][0]["location"]["location_id"] == key
+    monkeypatch.setattr(repository, "marker_locations",
+                        lambda *args: [SimpleNamespace(location_id="bad|internal")])
+    failed = client.get(MARKERS, headers=HEADERS, params=params)
+    assert failed.status_code == 503 and "internal" not in failed.text

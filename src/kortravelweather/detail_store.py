@@ -160,10 +160,13 @@ for i = n + 2, #KEYS do
 end
 return {1, cur}
 """
-# KEYS[1]=포인터, KEYS[2]=meta. ARGV[1]=세대, ARGV[2]=새 meta.
+# KEYS[1]=포인터, KEYS[2]=meta, KEYS[3..]=이 세대에 필요한 값과 인덱스.
+# ARGV[1]=세대, ARGV[2]=새 meta.
 _TOUCH: Final = """
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
-if redis.call('EXISTS', KEYS[2]) == 0 then return -1 end
+for i = 2, #KEYS do
+  if redis.call('EXISTS', KEYS[i]) == 0 then return -1 end
+end
 redis.call('SET', KEYS[2], ARGV[2])
 return 1
 """
@@ -366,6 +369,27 @@ class DetailStateStore:
                 out.append([])
         return out
 
+    def nearby_many(
+        self, dataset: str, generation: str,
+        searches: Sequence[tuple[float, float, float, int, str]], *, require_geo: bool = False,
+    ) -> list[list[tuple[str, float]]]:
+        """(위도, 경도, 반경 m, 개수, GEO 키) 검색을 입력 순서대로 한 왕복에 읽는다."""
+        if not searches:
+            return []
+        pipe = self.client.pipeline(transaction=False)
+        for lat, lon, radius, count, part in searches:
+            pipe.geosearch(
+                self.gen_key(dataset, generation, part), longitude=lon, latitude=lat,
+                radius=radius, unit="m", sort="ASC", count=count, withdist=True,
+            )
+        # GEOSEARCH는 키 유실도 반경 내 0건으로 돌려준다. 같은 세대를 검색 후 확인한다.
+        if require_geo:
+            pipe.exists(self.gen_key(dataset, generation, "geo"))
+        groups = self._call(pipe.execute)
+        if require_geo and not groups.pop():
+            raise DetailStoreUnavailable("위치 세대의 GEO 인덱스가 없습니다.")
+        return [[(_text(key), float(distance)) for key, distance in hits] for hits in groups]
+
     def nearby(
         self, dataset: str, generation: str, *, lon: float, lat: float, radius_m: float,
         count: int, part: str = "geo",
@@ -452,8 +476,14 @@ class DetailStateStore:
                 current, checked_at=now, source_collected_at=source_collected_at,
                 source_status=source_status, snapshot_ids=snapshot_ids,
             )
+            # 누락된 세대는 확인 시각만 연장하지 않고 아래의 정상 게시 경로로 복구한다.
+            parts = ["meta"]
+            if items:
+                parts.append("items")
+            if current.has_geo:
+                parts.append("geo")
             result = self._call(lambda: self._touch(
-                keys=[self.pointer_key(name), self.gen_key(name, old, "meta")],
+                keys=[self.pointer_key(name), *(self.gen_key(name, old, p) for p in parts)],
                 args=[old, touched.dumps()],
             ))
             if int(result) == 1:

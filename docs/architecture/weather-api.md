@@ -120,7 +120,10 @@ ops `capabilities.actions`는 역할로 좁힌 동작만 보여 준다. 주소 �
 
 - `POST /v1/service/weather/locations/batch`
 - `GET /v1/service/weather/resolve?lat=&lon=&radius_m=`
+- `POST /v1/service/weather/resolve/batch`
+- `GET /v1/service/weather/markers?bbox=&limit=`
 - `GET /v1/service/weather/status`
+
 ## Base URL and authentication
 
 The public API is served under `/v1/weather` by `weather-api`. Public reads do
@@ -495,7 +498,8 @@ all-source bundle을 받는다. PinVi도 같은 adapter를 사용한다. 지도 
 ## 소비자 상세 읽기 (ADR-107)
 
 PinVi 서버가 상세 화면(예보 팝업·"+N" 펼침·지난 날의 아침/점심/저녁·관리 weather-values)을 위해
-부르는 표면이다(Map ADR-135, PinVi ADR-086). 기본 화면(지도 마커·배지·날짜 칩)은 계속 Map을 읽는다.
+부르는 표면이다(Map ADR-135, PinVi ADR-086). 기본 화면의 마커·배지·날짜 칩도 아래 좌표 묶음과
+마커 경로로 직접 읽을 수 있다. 기존 Map 경로와 단건 소비자는 그대로 동작한다.
 값은 Dagster writer가 서비스 export 승인 집합을 Valkey 세대로 옮긴 것이고, 데이터셋마다 Valkey가
 없거나 writer가 늦으면 DB에서 같은 모양을 만든다. 저장 구조·장애 동작은
 [`../design/weather-detail-state-cache.md`](../design/weather-detail-state-cache.md)가 정본이다.
@@ -615,6 +619,44 @@ PinVi는 `source_location_ids`(`sources` 먼저, 부분별 위치를 더해 dedu
 /locations/batch`에 그대로 넣은 뒤 provider별로 합친다(지금 공개 `/resolve`의 `source_location_ids`와 같은 용법). 반경 안에
 위치가 없으면 404. 약한 `ETag`를 주고 `If-None-Match`가 맞으면 304다(나이 필드와 DB 경로의 읽은 시각은
 ETag에서 뺀다).
+
+### `POST /v1/service/weather/resolve/batch`
+
+여행·공유 목록에서 저장한 POI 좌표를 보낸다. Map ID와 사용자 정보는 보내지 않는다.
+
+```json
+{"coordinates":[{"lat":37.5,"lon":127},{"lat":37.51,"lon":127.01}],"radius_m":20000}
+```
+
+- 1~50개. 위도 33~43, 경도 124~132, 공통 반경은 0 초과 100000 m 이하(생략 시 20000).
+  JSON 숫자만 받는다. 하나라도 잘못되면 요청 전체가 422다.
+- `data.items`는 입력과 길이·순서가 같다. 각 항목은 단건 `/resolve`의 `data`다. 단건의 반경 내
+  위치 없음(404)은 이 배열에서만 `null`이다. 위치 저장소 장애는 503이고 부분별 장애는 각 상태로 구별한다.
+  세대에 기록된 일반 위치 GEO 인덱스가 사라졌으면 단건·묶음 전체를 DB에서 다시 조회한다.
+  측정소 전용 인덱스가 비는 것은 허용한다. 같은 내용으로 갱신해도 일반 인덱스가 유실되면 새 세대를 게시한다.
+- 같은 좌표는 한 번만 찾는다. Valkey는 측정소·주변 후보와 원천 범위를 두 단계로 묶어 찾는다.
+  DB는 좌표별 거리 순위와 기준 측정소를 한 문장으로 구한다. 값은 중복 위치를 제거한 후 읽는다.
+  DB에서 예보를 비롯한 값 조회는 한 번에 50곳으로 제한하므로 서로 먼 좌표는 여러 묶음이 될 수 있다.
+- 응답별 `source_location_ids`의 순서와 소속을 보관하고, 전체에서 중복을 제거한 뒤 50개씩
+  `POST /locations/batch`에 `location_ids`와 `sections=["current","forecasts","daily_summaries","alerts"]`를
+  보낸다. 반환 순서가 아닌 `location_id`로 조립한다. 특보는 명시해야 하며 기존 범위 검증 표시를 유지한다.
+
+### `GET /v1/service/weather/markers?bbox=126.9,37.3,127.3,37.7&limit=100`
+
+서·남·동·북 순서로 경도 124~132, 위도 33~43 안에 자른 사각형을 보낸다. 너비와 높이는 양수다.
+`limit`은 1~100(기본 100)이다. DB에서 경계 포함 활성 위치를 먼저 거른 뒤 중심 거리·ID 순으로
+한 건 더 확인해 `data.truncated`를 정한다. `data.items`의 각 항목은 `location_id`, `name`,
+`coord`(lon·lat), `observations`(묶음의 current와 같은 관측 배열)와 공용 날씨 마커 필드를 싣는다.
+`feature_id`는 종전 지도와 같은 위치 자연키를 사용한다. 예를 들어 `grid:60:127`은
+`f_global_w_e606421dd527f2af`다. `kind=weather`, `category=99000000`, `marker_icon=weather`,
+`marker_color=P-01`은 위치 좌표와 독립적이다. 상세 조회에는 계속 `location_id`를 보낸다.
+유효한 식별자를 만들 수 없으면 부분 목록을 내지 않고 503을 반환한다. 서비스가 주소나 키를
+브라우저로 전달할 필요가 없다. 같은 조건의 재요청에 ETag와 304를 지원한다.
+
+위치가 없으면 빈 목록, 관측이 없는 위치는 빈 관측 배열이다. `freshness`는 위치 목록의 DB 읽기,
+`current_freshness`는 관측 세대 또는 DB에서 각 위치의 최신 원천 시각 중 가장 오래된 시각 기준이다.
+DB 관측이 하나도 없으면 이 값은 null이다. 위치가 있는데 관측 저장소와 대체 경로가 모두 실패하면
+503이다. 정상 빈 배열과 구분한다. 관측의 provider·metric 선택과 상태 문구는 소비자가 결정한다.
 
 ### `GET /v1/service/weather/status`
 

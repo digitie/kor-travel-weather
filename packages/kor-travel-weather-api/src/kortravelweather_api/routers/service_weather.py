@@ -1,6 +1,6 @@
 """``/v1/service/weather/*`` — 소비자(PinVi 서버) 상세 읽기 (ADR-107).
 
-PinVi가 상세 화면(예보 팝업·"+N" 펼침·지난 날의 아침/점심/저녁·관리 weather-values)을 위해 weather를
+PinVi가 기본 화면(좌표 묶음·마커)과 상세 화면(예보·일별 요약·특보)을 위해 weather를
 직접 부른다(Map ADR-135, PinVi ADR-086). 값은 Dagster writer가 서비스 export 승인 집합을 Valkey
 세대로 옮겨 둔 것(:mod:`kortravelweather.detail_store`)이고, 데이터셋마다 다음 순서로 고른다.
 
@@ -31,6 +31,8 @@ from typing import Annotated, Any, Final, Literal, TypeVar
 from anyio import to_thread
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
+from kortravelcommon.feature import GeoPoint
+from kortravelcommon.feature.markers import WEATHER_LOCATION, WeatherFeatureFields
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -50,6 +52,7 @@ from kortravelweather.detail_state import (
     DATASET_LOCATIONS,
     DETAIL_DATASETS,
     FORECAST_STYLES,
+    DetailCoordinate,
     DetailCurrent,
     DetailDailySlotOut,
     DetailDailySummary,
@@ -85,7 +88,7 @@ router = APIRouter(
 )
 
 MAX_BATCH: Final = 50
-"""``POST /locations/batch``의 location_ids 상한(Map ``MAX_BATCH``와 같다)."""
+"""좌표와 ``POST /locations/batch``의 location_ids 상한(Map ``MAX_BATCH``와 같다)."""
 NEAREST_CANDIDATES: Final = 10
 """``/resolve``가 관측·세 구간 요약을 찾아 보는 가까운 위치 수."""
 FORECAST_CANDIDATES: Final = 50
@@ -373,6 +376,50 @@ class DetailResolveResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     data: DetailResolveData
+    meta: DetailMeta
+
+
+class ResolvePoint(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    lat: float = Field(strict=True, ge=33, le=43)
+    lon: float = Field(strict=True, ge=124, le=132)
+
+
+class ResolveBatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    coordinates: list[ResolvePoint] = Field(min_length=1, max_length=MAX_BATCH)
+    radius_m: float = Field(default=DEFAULT_RADIUS_M, strict=True, gt=0, le=MAX_RADIUS_M)
+
+
+class ResolveBatchData(BaseModel):
+    items: list[DetailResolveData | None] = Field(
+        description="요청 순서. 반경 내 위치가 없으면 null.",
+    )
+
+
+class ResolveBatchResponse(BaseModel):
+    data: ResolveBatchData
+    meta: DetailMeta
+
+
+class WeatherMarker(WeatherFeatureFields):
+    location_id: str
+    name: str
+    coord: DetailCoordinate
+    observations: list[DetailObservation]
+
+
+class MarkerData(BaseModel):
+    items: list[WeatherMarker]
+    truncated: bool
+    freshness: DetailFreshness
+    current_freshness: DetailFreshness | None
+
+
+class MarkerResponse(BaseModel):
+    data: MarkerData
     meta: DetailMeta
 
 
@@ -919,15 +966,18 @@ def _source_set(
 
 
 def _resolve_valkey(
-    store: DetailStateStore | None, *, lat: float, lon: float, radius_m: float,
-    budget: float | None = None,
-) -> _Resolution:
+    store: DetailStateStore | None, coordinates: Sequence[GeoPoint], *,
+    radius_m: float, budget: float | None = None,
+) -> list[_Resolution]:
     """Valkey 단계. 시간 상한을 넘거나 Valkey가 실패하면 모두 DB 경로로 넘긴다."""
     limit = RESOLVE_VALKEY_BUDGET_SECONDS if budget is None else budget
     datasets = [DATASET_LOCATIONS, *_section_datasets()]
 
-    def everything_to_db(valkey: Literal["ok", "not_configured", "unavailable"]) -> _Resolution:
-        return _Resolution(_Plan({d.name: _Dataset(d) for d in datasets}, valkey), [])
+    def everything_to_db(
+        valkey: Literal["ok", "not_configured", "unavailable"],
+    ) -> list[_Resolution]:
+        plan = _Plan({d.name: _Dataset(d) for d in datasets}, valkey)
+        return [_Resolution(plan, []) for _ in coordinates]
 
     if store is None:
         return everything_to_db("not_configured")
@@ -952,23 +1002,22 @@ def _resolve_valkey(
             return everything_to_db("ok")
         generation = location_meta.generation
         check()
-        anchor_hits = store.nearby(DATASET_LOCATIONS.name, generation, lon=lon, lat=lat,
-                                   radius_m=radius_m, count=1, part="geo_station")
-        if not anchor_hits:
-            anchor_hits = store.nearby(DATASET_LOCATIONS.name, generation, lon=lon, lat=lat,
-                                       radius_m=radius_m, count=1)
-        if not anchor_hits:
-            return _Resolution(plan, [])
-        anchor_distance = anchor_hits[0][1]
-        source_radius = min(radius_m, max(SOURCE_RADIUS_FLOOR_M,
-                                          anchor_distance + SOURCE_RADIUS_EXTRA_M))
-        nearest = store.nearby(DATASET_LOCATIONS.name, generation, lon=lon, lat=lat,
-                               radius_m=radius_m, count=FORECAST_CANDIDATES)
-        around = store.nearby(DATASET_LOCATIONS.name, generation, lon=lon, lat=lat,
-                              radius_m=source_radius, count=SOURCE_SET_CAP)
+        hits = store.nearby_many(DATASET_LOCATIONS.name, generation, [
+            (point.lat, point.lon, radius_m, count, part) for point in coordinates
+            for count, part in ((1, "geo_station"), (FORECAST_CANDIDATES, "geo"))
+        ], require_geo=location_meta.has_geo)
         check()
-        distances = {i: d for i, d in (*nearest, *around, anchor_hits[0])}
-        ids = list(distances)
+        searches = []
+        for point, stations, nearest in zip(coordinates, hits[::2], hits[1::2], strict=True):
+            if stations or nearest:
+                distance = (stations or nearest)[0][1]
+                radius = min(radius_m, max(SOURCE_RADIUS_FLOOR_M, distance + SOURCE_RADIUS_EXTRA_M))
+                searches.append((point.lat, point.lon, radius, SOURCE_SET_CAP, "geo"))
+        around = store.nearby_many(
+            DATASET_LOCATIONS.name, generation, searches, require_geo=location_meta.has_geo,
+        )
+        check()
+        ids = list(dict.fromkeys(key for group in (*hits, *around) for key, _ in group))
         raws = store.get_values(DATASET_LOCATIONS.name, generation, ids)
         states = {
             location_id: value
@@ -976,80 +1025,94 @@ def _resolve_valkey(
             if isinstance(value := _parse(DATASET_LOCATIONS, raw), DetailLocation)
         }
 
-        def candidate(location_id: str) -> _Candidate | None:
-            state = states.get(location_id)
-            return _Candidate(state, round(distances[location_id], 1)) if state else None
-
-        anchor = candidate(anchor_hits[0][0])
-        if anchor is None:
-            raise DetailStoreError("기준 위치 값이 없습니다.")
-        resolution = _Resolution(plan, [c for i, _ in nearest if (c := candidate(i))])
-        resolution.sources = _source_set(
-            anchor, [c for i, _ in around if (c := candidate(i))], source_radius_m=source_radius,
-        )
-        _pick_valkey(store, resolution, now, check)
+        if len(states) != len(ids):
+            raise DetailStoreError("위치 세대 값이 없습니다.")
+        results = []
+        sources = iter(zip(searches, around, strict=True))
+        for stations, nearest in zip(hits[::2], hits[1::2], strict=True):
+            resolution = _Resolution(plan, [
+                _Candidate(states[key], round(distance, 1)) for key, distance in nearest
+            ])
+            results.append(resolution)
+            if stations or nearest:
+                key, distance = (stations or nearest)[0]
+                search, group = next(sources)
+                resolution.sources = _source_set(
+                    _Candidate(states[key], round(distance, 1)),
+                    [_Candidate(states[k], round(d, 1)) for k, d in group],
+                    source_radius_m=search[2],
+                )
+        _pick_valkey(store, results, now, check)
+        check()
     except _ResolveBudgetExceeded:
         logger.warning("weather_detail_valkey_unavailable reason=resolve_budget")
         return everything_to_db("unavailable")
     except DetailStoreError as exc:
         logger.warning("weather_detail_valkey_unavailable reason=%s", exc.failure_kind)
         return everything_to_db("unavailable")
-    return resolution
+    return results
 
 
 def _pick_valkey(
-    store: DetailStateStore, resolution: _Resolution, now: datetime,
+    store: DetailStateStore, results: Sequence[_Resolution], now: datetime,
     check: Callable[[], None],
 ) -> None:
-    """Valkey 세대를 쓰는 부분마다 값이 있는 후보를 가까운 순으로 몇 개씩 읽어 고른다.
-
-    존재 확인 한 왕복 뒤, 모든 부분의 다음 후보 묶음을 한 pipeline으로 읽는다(보통 한 왕복).
-    """
-    entries = resolution.plan.entries
+    """세대별로 중복 id를 한 번만 읽고 각 좌표의 거리 순서는 따로 유지한다."""
+    entries = results[0].plan.entries
     sections = [d for d in _section_datasets() if entries[d.name].served_from == "valkey"]
-    if not sections or not resolution.candidates:
+    if not sections or not any(r.candidates for r in results):
         return
-    present = store.exists_many([
-        (d.name, entries[d.name].meta.generation,  # type: ignore[union-attr]
-         [c.location.location_id for c in _candidates_for(d, resolution.candidates)])
+    ids = {
+        d.name: list(dict.fromkeys(c.location.location_id for r in results
+                                  for c in _candidates_for(d, r.candidates)))
         for d in sections
-    ])
-    queues = {
-        d.name: [c for c, flag in zip(_candidates_for(d, resolution.candidates), flags,
-                                      strict=True) if flag]
-        for d, flags in zip(sections, present, strict=True)
     }
-    broken: set[str] = set()
-    pending = list(sections)
-    while pending:
+
+    def requests(keys: dict[str, list[str]]) -> list[tuple[str, str, list[str]]]:
+        out = []
+        for name, keys_for_dataset in keys.items():
+            meta = entries[name].meta
+            assert meta is not None
+            out.append((name, meta.generation, keys_for_dataset))
+        return out
+
+    present = store.exists_many(requests(ids))
+    queues = []
+    for dataset, flags in zip(sections, present, strict=True):
+        available = {k for k, flag in zip(ids[dataset.name], flags, strict=True) if flag}
+        for result in results:
+            candidates = [c for c in _candidates_for(dataset, result.candidates)
+                          if c.location.location_id in available]
+            queues.append((dataset, result, candidates, False))
+    while queues:
         check()
-        chunks = {d.name: queues[d.name][:_PICK_CHUNK] for d in pending}
-        for d in pending:
-            queues[d.name] = queues[d.name][_PICK_CHUNK:]
-        raws = store.get_values_many([
-            (d.name, entries[d.name].meta.generation,  # type: ignore[union-attr]
-             [c.location.location_id for c in chunks[d.name]])
-            for d in pending
-        ])
-        still: list[DetailDataset] = []
-        for dataset, values in zip(pending, raws, strict=True):
-            chosen: Pick | None = None
-            for cand, raw in zip(chunks[dataset.name], values, strict=True):
-                value = _parse(dataset, raw)
-                if isinstance(value, _Broken):
-                    broken.add(dataset.name)
-                    continue
-                if value is not None and _usable(dataset, value, now):
-                    chosen = ("ok", cand, value)
+        wanted: dict[str, list[str]] = {}
+        for dataset, _, candidates, _ in queues:
+            cache = entries[dataset.name].values
+            wanted.setdefault(dataset.name, []).extend(
+                c.location.location_id for c in candidates[:_PICK_CHUNK]
+                if c.location.location_id not in cache
+            )
+        keys = {name: list(dict.fromkeys(group)) for name, group in wanted.items()}
+        for name, raws in zip(keys, store.get_values_many(requests(keys)), strict=True):
+            entry = entries[name]
+            for key, raw in zip(keys[name], raws, strict=True):
+                entry.values[key] = _parse(entry.dataset, raw)
+        remaining = []
+        for dataset, result, candidates, broken in queues:
+            for candidate in candidates[:_PICK_CHUNK]:
+                value = entries[dataset.name].values[candidate.location.location_id]
+                broken = broken or isinstance(value, _Broken)
+                if _usable(dataset, value, now):
+                    result.picks[dataset.name] = ("ok", candidate, value)
                     break
-            if chosen is not None:
-                resolution.picks[dataset.name] = chosen
-            elif queues[dataset.name]:
-                still.append(dataset)
             else:
-                status: SectionStatus = "unavailable" if dataset.name in broken else "no_data"
-                resolution.picks[dataset.name] = (status, None, None)
-        pending = still
+                if len(candidates) > _PICK_CHUNK:
+                    remaining.append((dataset, result, candidates[_PICK_CHUNK:], broken))
+                else:
+                    status: SectionStatus = "unavailable" if broken else "no_data"
+                    result.picks[dataset.name] = (status, None, None)
+        queues = remaining
 
 
 def _resolve_db(
@@ -1088,49 +1151,96 @@ def _resolve_db(
                     _Candidate(source_states[row.location_id], round(km * 1000.0, 1))
                     for row, km in [(anchor, anchor_km), *others]
                 ]
-        pending = [d for d in _section_datasets() if plan.entries[d.name].served_from is None]
-        if not pending or not resolution.candidates:
-            for dataset in pending:
-                entry = plan.entries[dataset.name]
-                entry.served_from, entry.status = "database", "ok"
-            return
-        near = [c.location.location_id for c in resolution.candidates[:NEAREST_CANDIDATES]]
-        wide = [c.location.location_id for c in resolution.candidates]
-        forecasts: dict[ForecastStyle, dict[str, DetailForecast]] | None = None
-        for dataset in pending:
-            entry = plan.entries[dataset.name]
-            try:
-                if dataset is DATASET_CURRENT:
-                    values: dict[str, Any] = dict(fallback_current(repository, near,
-                                                                   enabled=enabled))
-                elif dataset is DATASET_DAILY:
-                    values = dict(fallback_daily(repository, near, days=DAILY_SUMMARY_DAYS,
-                                                 now=now))
-                    entry.source_at = daily_progress_at(repository)
+        _pick_db(repository, [resolution], now, enabled)
+
+
+def _pick_db(
+    repository: Any, results: Sequence[_Resolution], now: datetime, enabled: Sequence[str],
+) -> None:
+    """같은 위치 값은 묶음 전체에서 한 번만 읽는다. 큰 예보 원문은 50곳씩 처리한다."""
+    plan = results[0].plan
+    pending = [d for d in _section_datasets() if plan.entries[d.name].served_from is None]
+    for dataset in pending:
+        entry = plan.entries[dataset.name]
+        entry.read_at = now
+        entry.served_from, entry.status = "database", "ok"
+    forecasts = [d for d in pending if d.style is not None]
+    groups = [[d] for d in pending if d.style is None]
+    if forecasts:
+        groups.append(forecasts)
+    for group in groups:
+        first = group[0]
+        candidates = [_candidates_for(first, r.candidates) for r in results]
+        ids = list(dict.fromkeys(c.location.location_id for row in candidates for c in row))
+        if not ids:
+            continue
+        try:
+            if first is DATASET_DAILY:
+                plan.entries[first.name].source_at = daily_progress_at(repository)
+            for offset in range(0, len(ids), MAX_BATCH):
+                chunk = ids[offset:offset + MAX_BATCH]
+                by_name: dict[str, dict[str, Any]]
+                if first is DATASET_CURRENT:
+                    by_name = {first.name: fallback_current(repository, chunk, enabled=enabled)}
+                elif first is DATASET_DAILY:
+                    by_name = {first.name: fallback_daily(
+                        repository, chunk, days=DAILY_SUMMARY_DAYS, now=now,
+                    )}
                 else:
-                    if forecasts is None:
-                        # 존재만 보면 되므로 위치마다 가까운 몇 시각만 읽는다.
-                        forecasts = fallback_forecasts(
-                            repository, wide, since=now, rows_per_location=200, enabled=enabled,
-                        )
-                    assert dataset.style is not None
-                    values = dict(forecasts.get(dataset.style, {}))
-            except (SQLAlchemyError, PublicReadTimeout) as exc:
-                logger.warning("weather_detail_db_unavailable dataset=%s reason=%s",
-                               dataset.name, type(exc).__name__)
-                entry.status = "unavailable"
-                continue
-            entry.served_from, entry.status = "database", "ok"
-            entry.read_at = datetime.now(UTC)
-            chosen = next(
-                (c for c in _candidates_for(dataset, resolution.candidates)
-                 if _usable(dataset, values.get(c.location.location_id), now)),
-                None,
+                    forecasts_by_style = fallback_forecasts(
+                        repository, chunk, since=now, rows_per_location=200, enabled=enabled,
+                    )
+                    by_name = {d.name: forecasts_by_style.get(d.style, {}) for d in group
+                               if d.style is not None}
+                for dataset in group:
+                    values = by_name[dataset.name]
+                    for result, row in zip(results, candidates, strict=True):
+                        previous = result.picks.get(dataset.name)
+                        for candidate in row:
+                            if previous and previous[1] is candidate:
+                                break
+                            value = values.get(candidate.location.location_id)
+                            if _usable(dataset, value, now):
+                                result.picks[dataset.name] = ("ok", candidate, value)
+                                break
+        except (SQLAlchemyError, PublicReadTimeout) as exc:
+            logger.warning("weather_detail_db_unavailable dataset=%s reason=%s",
+                           first.name, type(exc).__name__)
+            for dataset in group:
+                entry = plan.entries[dataset.name]
+                entry.served_from, entry.status = None, "unavailable"
+
+
+def _resolve_batch_db(
+    repository: Any, results: Sequence[_Resolution], coordinates: Sequence[GeoPoint],
+    radius_m: float, timeout: float, enabled: Sequence[str],
+) -> None:
+    from kortravelweather.read_scope import shared_read
+
+    locations = results[0].plan.entries[DATASET_LOCATIONS.name]
+    with public_read_deadline(timeout), shared_read(repository.engine):
+        if locations.served_from is None:
+            rows = repository.resolve_candidates_many(
+                [(point.lat, point.lon) for point in coordinates],
+                radius_km=radius_m / 1000, count=FORECAST_CANDIDATES,
             )
-            resolution.picks[dataset.name] = (
-                ("ok", chosen, values[chosen.location.location_id]) if chosen
-                else ("no_data", None, None)
-            )
+            ids = list(dict.fromkeys(key for group in rows for key, *_ in group))
+            states = fallback_locations(repository, ids) if ids else {}
+            if len(states) != len(ids):
+                locations.status = "unavailable"
+                return
+            for result, group in zip(results, rows, strict=True):
+                for key, km, anchor, included in group:
+                    candidate = _Candidate(states[key], round(km * 1000, 1))
+                    if len(result.candidates) < FORECAST_CANDIDATES:
+                        result.candidates.append(candidate)
+                    if anchor:
+                        result.sources.insert(0, candidate)
+                    elif included:
+                        result.sources.append(candidate)
+            locations.served_from, locations.status = "database", "ok"
+            locations.read_at = datetime.now(UTC)
+        _pick_db(repository, results, datetime.now(UTC), enabled)
 
 
 @router.get(
@@ -1155,8 +1265,8 @@ async def resolve(
     settings = request.app.state.settings
     repository = request.app.state.repository
     store = _store(request)
-    resolution = await _run(
-        request, lambda: _resolve_valkey(store, lat=lat, lon=lon, radius_m=radius_m),
+    (resolution,) = await _run(
+        request, lambda: _resolve_valkey(store, [GeoPoint(lat=lat, lon=lon)], radius_m=radius_m),
     )
     if resolution.plan.need_db():
         await _run(request, lambda: _resolve_db(
@@ -1170,47 +1280,7 @@ async def resolve(
         raise HTTPException(status_code=404, detail="요청 좌표 반경 안에 활성 위치가 없습니다.")
 
     def build() -> Response:
-        now = datetime.now(UTC)
-        anchor = resolution.sources[0]
-
-        def pick(dataset: DetailDataset) -> DetailResolvePick:
-            entry = plan.entries[dataset.name]
-            if entry.status != "ok":
-                return DetailResolvePick(
-                    status="unavailable" if entry.status == "unavailable" else "not_loaded",
-                    source=None, freshness=None,
-                )
-            status, chosen, value = resolution.picks.get(dataset.name, ("no_data", None, None))
-            return DetailResolvePick(
-                status=status,
-                source=DetailSectionSource(location_id=chosen.location.location_id,
-                                           distance_m=chosen.distance_m) if chosen else None,
-                freshness=(
-                    _freshness(entry, now, value)
-                    if entry.served_from == "valkey" or value is not None else None
-                ),
-            )
-
-        current, daily = pick(DATASET_CURRENT), pick(DATASET_DAILY)
-        forecast_picks = {style: pick(DATASET_FORECASTS[style]) for style in FORECAST_STYLES}
-        ids = [c.location.location_id for c in resolution.sources]
-        for item in (current, *forecast_picks.values(), daily):
-            if item.source is not None:
-                ids.append(item.source.location_id)
-        location_freshness = _freshness(plan.entries[DATASET_LOCATIONS.name], now)
-        assert location_freshness is not None
-        data = DetailResolveData(
-            requested=DetailResolveRequested(latitude=lat, longitude=lon, radius_m=radius_m),
-            anchor=DetailLocationOut(**anchor.location.model_dump(), distance_m=anchor.distance_m),
-            sources=[
-                DetailSectionSource(location_id=c.location.location_id, distance_m=c.distance_m)
-                for c in resolution.sources
-            ],
-            location_freshness=location_freshness,
-            current=current, forecasts=DetailResolveForecastPicks(**forecast_picks),
-            daily_summaries=daily,
-            source_location_ids=list(dict.fromkeys(ids)),
-        )
+        data = _resolve_data(resolution, lat, lon, radius_m, datetime.now(UTC))
         return _render(
             DetailResolveResponse, data, plan, request_id_value=request_id(request),
             started=started,
@@ -1219,6 +1289,169 @@ async def resolve(
         )
 
     return await _run(request, build)
+
+
+def _resolve_data(
+    resolution: _Resolution, lat: float, lon: float, radius_m: float, now: datetime,
+) -> DetailResolveData:
+    plan = resolution.plan
+    anchor = resolution.sources[0]
+
+    def pick(dataset: DetailDataset) -> DetailResolvePick:
+        entry = plan.entries[dataset.name]
+        if entry.status != "ok":
+            return DetailResolvePick(
+                status="unavailable" if entry.status == "unavailable" else "not_loaded",
+                source=None, freshness=None,
+            )
+        status, chosen, value = resolution.picks.get(dataset.name, ("no_data", None, None))
+        return DetailResolvePick(
+            status=status,
+            source=DetailSectionSource(location_id=chosen.location.location_id,
+                                       distance_m=chosen.distance_m) if chosen else None,
+            freshness=(
+                _freshness(entry, now, value)
+                if entry.served_from == "valkey" or value is not None else None
+            ),
+        )
+
+    current, daily = pick(DATASET_CURRENT), pick(DATASET_DAILY)
+    forecast_picks = {style: pick(DATASET_FORECASTS[style]) for style in FORECAST_STYLES}
+    ids = [c.location.location_id for c in resolution.sources]
+    for item in (current, *forecast_picks.values(), daily):
+        if item.source is not None:
+            ids.append(item.source.location_id)
+    location_freshness = _freshness(plan.entries[DATASET_LOCATIONS.name], now)
+    assert location_freshness is not None
+    return DetailResolveData(
+        requested=DetailResolveRequested(latitude=lat, longitude=lon, radius_m=radius_m),
+        anchor=DetailLocationOut(**anchor.location.model_dump(), distance_m=anchor.distance_m),
+        sources=[
+            DetailSectionSource(location_id=c.location.location_id, distance_m=c.distance_m)
+            for c in resolution.sources
+        ],
+        location_freshness=location_freshness,
+        current=current, forecasts=DetailResolveForecastPicks(**forecast_picks),
+        daily_summaries=daily,
+        source_location_ids=list(dict.fromkeys(ids)),
+    )
+
+
+@router.post(
+    "/resolve/batch", response_model=ResolveBatchResponse, responses=_PROBLEM_RESPONSES,
+    summary="좌표 1~50개를 입력 순서대로 원천 위치 집합으로 변환",
+)
+async def resolve_batch(request: Request, body: ResolveBatchRequest) -> Response:
+    started = perf_counter()
+    settings = request.app.state.settings
+    points = [GeoPoint(lat=point.lat, lon=point.lon) for point in body.coordinates]
+    coordinates = list(dict.fromkeys(points))
+    results = await _run(request, lambda: _resolve_valkey(
+        _store(request), coordinates, radius_m=body.radius_m,
+    ))
+    plan = results[0].plan
+    if plan.need_db():
+        try:
+            await _run(request, lambda: _resolve_batch_db(
+                request.app.state.repository, results, coordinates, body.radius_m,
+                settings.public_read_timeout_seconds, settings.enabled_providers,
+            ), db=True)
+        except (SQLAlchemyError, PublicReadTimeout):
+            return _unavailable(request)
+    if plan.entries[DATASET_LOCATIONS.name].status != "ok":
+        return _unavailable(request)
+
+    def build() -> Response:
+        now = datetime.now(UTC)
+        items = {
+            point: _resolve_data(result, point.lat, point.lon, body.radius_m, now)
+            if result.sources else None
+            for point, result in zip(coordinates, results, strict=True)
+        }
+        return _render(
+            ResolveBatchResponse, ResolveBatchData(items=[items[p] for p in points]), plan,
+            request_id_value=request_id(request), started=started,
+            accept_encoding=request.headers.get("accept-encoding", ""), if_none_match=None,
+        )
+
+    return await _run(request, build)
+
+
+@router.get(
+    "/markers", response_model=MarkerResponse, summary="지도 사각형 안의 활성 위치와 최신 관측",
+    responses={**_PROBLEM_RESPONSES, 304: {"description": "이전 응답과 동일."}},
+)
+async def markers(
+    request: Request,
+    bbox: Annotated[str, Query(max_length=128, description="서,남,동,북 순서의 경위도")],
+    limit: Annotated[int, Query(ge=1, le=100)] = 100,
+) -> Response:
+    from kortravelweather.read_scope import shared_read
+
+    started = perf_counter()
+    try:
+        west, south, east, north = (float(part) for part in bbox.split(","))
+        southwest = GeoPoint(lon=west, lat=south)
+        northeast = GeoPoint(lon=east, lat=north)
+        if west >= east or south >= north or not all(
+            corner.in_bounds(west=124, south=33, east=132, north=43)
+            for corner in (southwest, northeast)
+        ):
+            raise ValueError
+    except ValueError:
+        raise HTTPException(422, "bbox의 범위와 순서를 확인하세요.") from None
+
+    repository = request.app.state.repository
+    settings = request.app.state.settings
+    timeout = settings.public_read_timeout_seconds
+
+    def read() -> list[Any]:
+        with public_read_deadline(timeout), shared_read(repository.engine):
+            return repository.marker_locations(west, south, east, north, limit + 1)
+
+    try:
+        rows = await _run(request, read, db=True)
+    except (SQLAlchemyError, PublicReadTimeout):
+        return _unavailable(request)
+    ids = [row.location_id for row in rows[:limit]]
+    try:
+        fields = [WEATHER_LOCATION.fields(key) for key in ids]
+    except ValueError:
+        # 식별자를 바꾸거나 일부 위치만 누락한 정상 응답을 만들지 않는다.
+        return _unavailable(request)
+    locations = _Dataset(DATASET_LOCATIONS, served_from="database", status="ok")
+    plan = await _run(request, lambda: _valkey_phase(_store(request), [DATASET_CURRENT], ids))
+    plan.entries[DATASET_LOCATIONS.name] = locations
+    if plan.need_db():
+        await _run(request, lambda: _db_phase(
+            repository, plan, ids, timeout=timeout, since=datetime.now(UTC),
+            days=DAILY_SUMMARY_DAYS, enabled=settings.enabled_providers,
+        ), db=True)
+    current = plan.entries[DATASET_CURRENT.name]
+    values = current.values
+    if current.status != "ok" or any(isinstance(v, _Broken) for v in values.values()):
+        return _unavailable(request)
+    now = datetime.now(UTC)
+    freshness = _freshness(locations, now)
+    assert freshness is not None
+    # DB는 위치별 최신 관측의 원천 시각 중 가장 오래된 것을 대표로 삼는다.
+    observed = [_freshness(current, now, value) for value in values.values()]
+    data = MarkerData(
+        items=[WeatherMarker(
+            **marker_fields,
+            location_id=row.location_id, name=row.name.strip() or row.location_id,
+            coord=DetailCoordinate(lon=row.longitude, lat=row.latitude),
+            observations=values[row.location_id].observations if row.location_id in values else [],
+        ) for row, marker_fields in zip(rows[:limit], fields, strict=True)],
+        truncated=len(rows) > limit, freshness=freshness,
+        current_freshness=max((f for f in observed if f), key=lambda f: f.age_seconds,
+                              default=_freshness(current, now)),
+    )
+    return await _run(request, lambda: _render(
+        MarkerResponse, data, plan, request_id_value=request_id(request), started=started,
+        accept_encoding=request.headers.get("accept-encoding", ""),
+        if_none_match=request.headers.get("if-none-match"),
+    ))
 
 
 # -- 상태 ------------------------------------------------------------------------
