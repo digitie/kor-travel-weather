@@ -17,11 +17,12 @@ import type {
 import {
   DEFAULT_MAPLIBRE_WORKER_URL, MapStatusOverlay, mapStatusFallback, useMapBasemap, useMapRetry,
 } from "@kor-travel/ui/map-engine";
+import { MapMarkerSkipLink, MapMarkerSkipTarget, useClusterZoomAnnouncement } from "@kor-travel/ui/map-marker-skip";
 import { MAP_MARKERS, clusterFlyZoom } from "@kor-travel/ui/map-markers";
 import {
   focusClusterCanvas, updateClusterBubble,
 } from "@kor-travel/ui/map-presentation";
-import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef } from "react";
 import type { CSSProperties, ReactNode, Ref } from "react";
 import { abbreviateWeatherRegionName } from "@/lib/weather-regions";
 
@@ -86,6 +87,7 @@ export function VWorldMapView({ apiKey, center, zoom, layerType = "Base", minZoo
   const configured = isVWorldApiKeyConfigured(apiKey);
   // 지연 안내의 다시 시도는 지도를 다시 마운트한다(타일 복구 상태도 새로 시작).
   const { attempt, retry } = useMapRetry();
+  const skipId = useId();
   const basemap = useMapBasemap({ initialLayer: layerType });
   // 로딩·실패 판(common MapStatusOverlay)은 가장 가까운 위치 지정 조상을 덮으므로 이 영역은
   // 위치 지정 요소여야 한다 — 호출부 className이 absolute를 주지 않으면 relative를 더한다.
@@ -95,6 +97,7 @@ export function VWorldMapView({ apiKey, center, zoom, layerType = "Base", minZoo
   return <div ref={containerRef} aria-label="VWorld 날씨 지도" role="application" tabIndex={-1}
     className={positioned ? className : `relative ${className ?? ""}`.trim()} style={style} data-testid={testId}
     data-vworld-basemap={configured ? basemap.mapProps.layerType : "fallback"} data-vworld-key={configured ? "configured" : "missing"}>
+    <MapMarkerSkipLink targetId={skipId} label="지도 건너뛰기" />
     <UpstreamMapView key={attempt} apiKey={configured ? apiKey.trim() : "weather-neutral-basemap"}
       loadTimeoutMs={MAP_LOAD_TIMEOUT_MS}
       loadingSkeleton={<MapStatusOverlay state="loading" onRetry={retry} />}
@@ -106,6 +109,7 @@ export function VWorldMapView({ apiKey, center, zoom, layerType = "Base", minZoo
     >
       {children}
     </UpstreamMapView>
+    <MapMarkerSkipTarget id={skipId} />
     {configured ? basemap.controls : null}
   </div>;
 }
@@ -292,21 +296,33 @@ function weatherClusterMarkerKey(marker: WeatherClusterMarker): string {
  */
 export function VWorldWeatherClusters({
   markers,
+  filterKey = WEATHER_CLUSTER_SOURCE_ID,
+  viewportZoom,
   clusterRadius = MAP_MARKERS.clusterRadius,
   clusterMaxZoom = MAP_MARKERS.clusterMaxZoom,
 }: {
   markers: ReadonlyArray<WeatherClusterMarker>;
+  filterKey?: string;
+  viewportZoom?: number;
   clusterRadius?: number;
   clusterMaxZoom?: number;
 }) {
   const map = useVWorldMap();
+  const { begin, status } = useClusterZoomAnnouncement(filterKey);
+  // 필터가 바뀌면 공용 훅이 이전 요청을 무효화한다. 지도 소스는 다시 만들지 않는다.
+  const beginRef = useRef(begin);
+  const viewportZoomRef = useRef(viewportZoom);
+  useLayoutEffect(() => {
+    beginRef.current = begin;
+    viewportZoomRef.current = viewportZoom;
+  }, [begin, viewportZoom]);
   const data = useMemo(() => buildWeatherClusterData(markers), [markers]);
   const dataRef = useRef<WeatherClusterData>(data);
   useLayoutEffect(() => { dataRef.current = data; }, [data]);
   const markerByIdRef = useRef(new Map<string, WeatherClusterMarker>());
   useLayoutEffect(() => { markerByIdRef.current = new Map(markers.map((marker) => [marker.id, marker])); }, [markers]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!map) return;
     const source = map.getSource(WEATHER_CLUSTER_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
     source?.setData(data);
@@ -321,6 +337,31 @@ export function VWorldWeatherClusters({
     const markerKeys = new Map<string, string>();
     let onScreen = new Set<string>();
     let frame = 0;
+    let selection = 0;
+    let pending: {
+      task: ReturnType<typeof begin>; scope: typeof begin; zoom: number; center: [number, number];
+      source: maplibregl.GeoJSONSource; arrived: boolean;
+    } | undefined;
+    const cancel = () => {
+      selection++;
+      pending?.task.cancel();
+      pending = undefined;
+    };
+    const moving = (event: object) => {
+      if (!pending || (event as { weatherZoom?: number }).weatherZoom !== selection) cancel();
+    };
+    const atTarget = (target: NonNullable<typeof pending>) => {
+      const center = map.getCenter();
+      return target.scope === beginRef.current && target.source === map.getSource(sourceId) &&
+        Math.abs(map.getZoom() - target.zoom) <= 1e-6 &&
+        Math.abs(center.lng - target.center[0]) <= 1e-5 && Math.abs(center.lat - target.center[1]) <= 1e-5;
+    };
+    const moved = (event: object) => {
+      if (!pending || (event as { weatherZoom?: number }).weatherZoom !== selection) return;
+      if (!atTarget(pending)) return cancel();
+      pending.arrived = true;
+      pending.task.moved(String(selection));
+    };
 
     const ensureSource = () => {
       if (!map.isStyleLoaded()) return false;
@@ -384,15 +425,20 @@ export function VWorldWeatherClusters({
             const element = createWeatherClusterElement(count, () => {
               const clusterSource = map.getSource(sourceId) as maplibregl.GeoJSONSource | undefined;
               if (!clusterSource) return;
+              cancel();
+              const request = selection;
+              const input = dataRef.current;
+              const scope = beginRef.current;
               void clusterSource.getClusterExpansionZoom(clusterId).then((expansionZoom) => {
                 // 비동기 조회 중 필터나 지도 스타일이 바뀌면 이전 묶음으로 이동하지 않는다.
-                if (markerPool.get(id) !== nextMarker || map.getSource(sourceId) !== clusterSource) return;
+                if (request !== selection || scope !== beginRef.current || input !== dataRef.current || markerPool.get(id) !== nextMarker || map.getSource(sourceId) !== clusterSource) return;
                 const zoom = clusterFlyZoom(map.getZoom(), expansionZoom);
                 // 확대하면 묶음 버튼이 사라진다. 조회 중 다른 곳으로 옮긴 포커스는 건드리지 않는다.
                 focusClusterCanvas(element, map.getCanvas());
-                map.easeTo({ center: coordinates, zoom, duration: 350 });
+                pending = { task: scope(), scope, center: coordinates, zoom, source: clusterSource, arrived: false };
+                map.easeTo({ center: coordinates, zoom, duration: 350 }, { weatherZoom: request });
               }).catch(() => {
-                // The cluster can disappear between the click and expansion.
+                if (request === selection) cancel();
               });
             });
             const nextMarker = new maplibregl.Marker({ element }).setLngLat(coordinates);
@@ -417,6 +463,7 @@ export function VWorldWeatherClusters({
           const wasOnScreen = onScreen.has(id);
           removeMarker(id);
           const element = createWeatherClusterPointElement(marker, () => {
+            cancel();
             markerByIdRef.current.get(markerId)?.onClick?.();
           });
           const nextMarker = new maplibregl.Marker({ element }).setLngLat(coordinates);
@@ -444,10 +491,49 @@ export function VWorldWeatherClusters({
     };
 
     ensureSource();
+    // 타일에 포함되지만 화면 밖이거나 배치 중 숨겨진 카드는 제외한다.
+    const idle = () => {
+      scheduleUpdate();
+      if (!pending?.arrived) return;
+      const latest = pending;
+      // moveend로 갱신한 뷰포트의 setData 이후 idle만 읽는다. 새 자료가 오면 다음 idle을 기다린다.
+      if (viewportZoomRef.current !== undefined && Math.abs(viewportZoomRef.current - latest.zoom) > 1e-6) return;
+      const rendered = dataRef.current;
+      cancelAnimationFrame(readFrame);
+      const read = () => {
+        if (pending !== latest || map.isMoving()) return;
+        if (!atTarget(latest)) return cancel();
+        if (rendered !== dataRef.current) return;
+        if (!map.isSourceLoaded(sourceId) || !map.isStyleLoaded()) return;
+        const view = map.getContainer().getBoundingClientRect();
+        if (!view.width || !view.height) return cancel();
+        let points = 0;
+        let clusters = 0;
+        for (const [id, marker] of markerPool) {
+          const element = marker.getElement();
+          const control = element.querySelector("button") ?? element;
+          const rect = control.getBoundingClientRect();
+          if (!rect.width || !rect.height || rect.right <= view.left || rect.left >= view.right ||
+              rect.bottom <= view.top || rect.top >= view.bottom ||
+              control.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) === false) continue;
+          if (id.startsWith("cluster-")) clusters++;
+          else points++;
+        }
+        latest.task.displayed(String(selection), { points, clusters });
+        pending = undefined;
+      };
+      // 마커 추가로 예약된 부모의 충돌 회피 배치가 끝난 뒤 실제 버튼을 센다.
+      readFrame = requestAnimationFrame(() => {
+        readFrame = requestAnimationFrame(() => { readFrame = requestAnimationFrame(read); });
+      });
+    };
+    let readFrame = 0;
+    map.on("movestart", moving);
+    map.on("moveend", moved);
     map.on("moveend", scheduleUpdate);
     map.on("zoomend", scheduleUpdate);
     map.on("sourcedata", scheduleUpdate);
-    map.on("idle", scheduleUpdate);
+    map.on("idle", idle);
     map.on("styledata", handleStyleData);
     scheduleUpdate();
 
@@ -456,7 +542,11 @@ export function VWorldWeatherClusters({
       map.off("moveend", scheduleUpdate);
       map.off("zoomend", scheduleUpdate);
       map.off("sourcedata", scheduleUpdate);
-      map.off("idle", scheduleUpdate);
+      map.off("idle", idle);
+      map.off("movestart", moving);
+      map.off("moveend", moved);
+      cancel();
+      if (readFrame) cancelAnimationFrame(readFrame);
       map.off("styledata", handleStyleData);
       for (const marker of markerPool.values()) marker.remove();
       markerPool.clear();
@@ -472,5 +562,5 @@ export function VWorldWeatherClusters({
     };
   }, [clusterMaxZoom, clusterRadius, map]);
 
-  return null;
+  return <>{status}</>;
 }

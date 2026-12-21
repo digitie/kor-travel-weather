@@ -1,0 +1,13 @@
+version = 1
+alert_prefix = "KorTravelWeather"
+jobs = ["kor-travel-weather-api", "kor-travel-weather-dagster"]
+traffic_counters = ["ktw_http_requests_total", "ktw_provider_requests_total"]
+preinitialized_counters = ["ktw_provider_schema_drift_total", "ktw_sync_values_skipped_total"]
+
+[computed_gauges]
+ktw_forward_partition_days = "ktw_forward_partition_days"
+ktw_oldest_partition_age_days = "ktw_forward_partition_days"
+ktw_sync_failing = "ktw_sync_state_pairs"
+ktw_sync_last_success_age_seconds = "ktw_sync_state_pairs"
+ktw_sync_stall_threshold_seconds = "ktw_sync_state_pairs"
+ktw_sync_skipped = "ktw_sync_state_pairs"

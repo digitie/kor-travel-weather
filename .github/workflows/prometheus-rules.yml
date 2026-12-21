@@ -1,0 +1,17 @@
+name: Weather Prometheus rules
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rules:
+    uses: digitie/kor-travel-common/.github/workflows/prometheus-rules-check.yml@167e20f0fa6000f9e4b76c7b4467a52db9d4f89b
+    with:
+      name: Weather alert rules
+      common-ref: 167e20f0fa6000f9e4b76c7b4467a52db9d4f89b
+      promtool-image: prom/prometheus:v2.53.1

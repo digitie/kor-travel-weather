@@ -112,9 +112,11 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 320, height: 568 }
     await page.mouse.down();
     await page.mouse.move(canvas.x + canvas.width / 2 - Math.min(80, canvas.width / 4), grabY, { steps: 8 });
     await page.mouse.up();
-    // 초기 선택의 zoom6→7.2 반영만으로 pan 완료를 오인하지 않는다.
-    // 실제 중심이 바뀐 moveend 반영 뒤 카메라를 저장해 전환 보존을 검사한다.
+    // 초기 확대나 필터 접기 후 resize로 위도만 바뀐 moveend는 가로 드래그의 결과가 아니다.
+    // 왼쪽으로 끌어 경도가 증가한 뒤에만 탭 전환 전 좌표를 기록한다.
     await expect(readout).not.toContainText(beforePanCenter);
+    const longitude = (label: string) => Number(/^center (-?\d+\.\d{4}),/.exec(label)?.[1]);
+    await expect.poll(async () => longitude(await readout.innerText())).toBeGreaterThan(longitude(beforePan));
     const camera = await readout.innerText();
     await page.getByRole("tab", { name: "목록", exact: true }).click();
     const listStage = page.locator('[data-slot="map-stage"]:visible');

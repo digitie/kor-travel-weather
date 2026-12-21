@@ -1,0 +1,7 @@
+version = 1
+alembic_root = "alembic"
+versions = ["alembic/versions"]
+width = 32
+single_head = true
+scan = ["alembic", "scripts", "src", "tests"]
+require_path_literals = true

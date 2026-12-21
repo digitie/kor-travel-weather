@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from typing import Any
 
 import httpx
+from kortravelcommon.dagster_diagnostics import TICK_STATUSES
 from kortravelcommon.http import bounded_request
 from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
 
@@ -22,6 +23,7 @@ tags { key value }
 RUN_FRAGMENT = "fragment KtWeatherRunFields on Run {" + RUN_FIELDS + "}"
 ACTIVE = ("NOT_STARTED", "QUEUED", "STARTING", "STARTED", "CANCELING")
 TERMINAL = ("SUCCESS", "FAILURE", "CANCELED")
+# 네 상태를 모두 지정해야 Dagster가 전체 이력 순위 계산 대신 대상별 최신 한 건을 읽는다.
 OPERATIONS = {
     "KtOpsWeatherCatalog": """
 query KtOpsWeatherCatalog($selector: RepositorySelector!, $location: String!) {
@@ -39,7 +41,9 @@ query KtOpsWeatherCatalog($selector: RepositorySelector!, $location: String!) {
         name pipelineName cronSchedule executionTimezone defaultStatus
         scheduleState {
           id status hasStartPermission hasStopPermission
-          ticks(limit: 1) { status timestamp runIds }
+          ticks(limit: 1, statuses: [TICK_STATUSES]) {
+            status timestamp runIds
+          }
         }
         futureTicks(limit: 1) { results { timestamp } }
       }
@@ -47,14 +51,16 @@ query KtOpsWeatherCatalog($selector: RepositorySelector!, $location: String!) {
         name defaultStatus targets { pipelineName }
         sensorState {
           id status hasStartPermission hasStopPermission
-          ticks(limit: 1) { status timestamp runIds }
+          ticks(limit: 1, statuses: [TICK_STATUSES]) {
+            status timestamp runIds
+          }
           nextTick { timestamp }
         }
       }
     }
   }
 }
-""",
+""".replace("TICK_STATUSES", ", ".join(TICK_STATUSES)),
     "KtOpsWeatherRuns": """
 query KtOpsWeatherRuns($filter: RunsFilter!, $cursor: String, $limit: Int!) {
   runsOrError(filter: $filter, cursor: $cursor, limit: $limit) {

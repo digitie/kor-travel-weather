@@ -9,6 +9,12 @@ const row=(key:string,value:number,provider="kma")=>({value_id:key+provider,metr
 describe("날씨 상세",()=>{
  it("자정의 한국 날짜와 0% 강수를 보존하고 미제공 체감을 만들지 않는다",()=>{
   const html=renderToStaticMarkup(<WeatherDetails values={[]} forecast={[row("TMP",13),row("POP",0),row("REH",59)]} condition={()=>({glyph:"☀",label:"맑음"})}/>);
+  expect(html).toContain('data-slot="chart-time-selector"');
+  expect(html.indexOf('data-slot="chart-time-selector"')).toBeLessThan(html.indexOf('aria-label="시간별 상세 예보"'));
+  expect(html).toContain("기온 이전 시점");
+  const empty = renderToStaticMarkup(<WeatherDetails values={[]} forecast={[row("POP", 0)]}
+    condition={() => ({glyph:"☀",label:"맑음"})} />);
+  expect(empty).not.toContain('data-slot="chart-time-selector"');
   expect(html).toContain("0%");expect(html).toContain("59%");expect(html).toContain("10.31");expect(html).toContain("0시");expect(html).toContain("강수량");expect(html).toContain("미제공");
   const current=renderToStaticMarkup(<WeatherDetails values={[row("TMP",13)]} condition={()=>({glyph:"☀",label:"맑음"})}/>);
   expect(current).toContain("13°");expect(current).toContain("체감");expect(current).toContain("미제공");

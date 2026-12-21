@@ -16,9 +16,9 @@ concurrency:
 
 jobs:
   common-policy:
-    uses: digitie/kor-travel-common/.github/workflows/frontend-consumer-guard.yml@3d279d7144474cfc58d89bba5af19a1e1973743b
+    uses: digitie/kor-travel-common/.github/workflows/frontend-consumer-guard.yml@167e20f0fa6000f9e4b76c7b4467a52db9d4f89b
     with:
-      common-ref: 3d279d7144474cfc58d89bba5af19a1e1973743b
+      common-ref: 167e20f0fa6000f9e4b76c7b4467a52db9d4f89b
       frontends: >-
         [{"package":"packages/kor-travel-weather-admin/frontend/package.json","lock":"packages/kor-travel-weather-admin/frontend/package-lock.json","workspace":"","profile":"web"}]
       toolchain-manifests: '[]'
@@ -36,14 +36,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: digitie/kor-travel-common
-          ref: 3d279d7144474cfc58d89bba5af19a1e1973743b
+          ref: 167e20f0fa6000f9e4b76c7b4467a52db9d4f89b
           path: common-policy
           # Common Python 패키지의 소스와 트리를 정책과 대조한다.
           fetch-depth: 0
           persist-credentials: false
       - name: Check used shared backend source and lock
         run: |
-          test "$(git -C common-policy rev-parse HEAD)" = 3d279d7144474cfc58d89bba5af19a1e1973743b
+          test "$(git -C common-policy rev-parse HEAD)" = 167e20f0fa6000f9e4b76c7b4467a52db9d4f89b
           python3 -B common-policy/tools/check_versions.py "$GITHUB_WORKSPACE/consumer" \
             --registry "$GITHUB_WORKSPACE/common-policy/versions.json" \
             --repo kor-travel-weather --strict-python-application \
@@ -198,7 +198,7 @@ jobs:
     # 별도 경로 판정 job을 두면 runner 대기가 직렬로 더해진다. 같은 job 첫 단계에서
     # 판정하고, 프런트엔드와 무관한 PR이면 나머지 단계를 건너뛴다. Python 시험은 문서·
     # 배포·프런트엔드 파일도 읽으므로 경로로 건너뛰지 않는다. main push는 항상 전부 돈다.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: packages/kor-travel-weather-admin/frontend

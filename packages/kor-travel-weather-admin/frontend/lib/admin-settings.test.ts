@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { hasAdminRole, parseAdminIdentity } from "@kor-travel/ui/admin-identity";
 
+import { getAdminIdentity } from "./api";
 import { identityActor, identityRoles, topAdminRole } from "./admin-identity";
 import {
   providerKeyAnchor,
@@ -101,4 +102,21 @@ describe("rail 계정 표시 역할", () => {
     // 파서가 만들지 않은 객체(응답 본문)는 권한 없음이다.
     expect(hasAdminRole({ roles: ["viewer", "operator", "admin"] }, "admin")).toBe(false);
   });
+});
+
+it("identity의 2xx 형식 오류만 공용 파서로 넘기고 HTTP 오류와 구분한다", async () => {
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  try {
+    for (const text of ["null", "{}", "<html>", "1"]) {
+      fetcher.mockResolvedValueOnce(new Response(text));
+      expect(parseAdminIdentity(await getAdminIdentity()).status).toBe("malformed");
+    }
+    fetcher.mockResolvedValueOnce(Response.json({ data: { roles: ["admin"] } }));
+    expect(hasAdminRole(parseAdminIdentity(await getAdminIdentity()), "admin")).toBe(true);
+    fetcher.mockResolvedValueOnce(new Response("", { status: 403 }));
+    await expect(getAdminIdentity()).rejects.toThrow();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

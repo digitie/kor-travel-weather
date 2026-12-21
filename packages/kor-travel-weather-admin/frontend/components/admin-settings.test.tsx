@@ -48,7 +48,10 @@ describe("관리자 설정 화면", () => {
   it("관리자는 키 쓰기·저장 키 삭제·로그인 기록을 본다", () => {
     const html = render(admin);
     expect(html).toContain("관리자 비밀번호");
-    expect(html).toContain('data-section="audit"');
+    expect(html.match(/data-section="[^"]+"/g)).toEqual([
+      'data-section="providers"', 'data-section="credentials"', 'data-section="audit"',
+    ]);
+    expect(html.match(/data-slot="secret-status-badge"/g)).toHaveLength(2);
     expect(html).toContain('data-slot="secret-settings-form"');
     expect(html).not.toContain('data-readonly="true"');
     expect(html.match(/data-slot="secret-field"/g)?.length).toBeGreaterThanOrEqual(2);
@@ -71,7 +74,7 @@ describe("관리자 설정 화면", () => {
     expect(html).toContain('data-readonly="true"');
     expect(html).toContain("관리자만 변경할 수 있습니다.");
     expect(html).not.toContain("저장한 키 삭제");
-    expect(html).not.toContain('data-section="audit"');
+    expect(html.match(/data-section="[^"]+"/g)).toEqual(['data-section="providers"']);
     expect(html).not.toContain('data-slot="auth-event-table"');
     expect(html).not.toContain('type="password"');
   });

@@ -39,7 +39,7 @@ class FakeRepository:
         assert remaining() >= sync_recovery.RECONCILE_PAGE_RESERVE_SECONDS
         assert remaining() <= sync_recovery.BUDGET_SECONDS
         self.calls.append(("interrupted", after))
-        return InterruptedReconcileProgress(2, self.resume_after)
+        return InterruptedReconcileProgress(2, self.resume_after, 1)
 
     def stuck_sync_runs(self) -> list[StuckSyncRun]:
         self.calls.append(("stuck", None))
@@ -128,7 +128,8 @@ def test_definition_uses_budget_and_stall_alert():
     assert sync_recovery.REALERT_AFTER_SECONDS == 3600
 
 
-def test_engine_is_reused_and_walk_resumes_where_the_budget_stopped(harness):
+def test_engine_is_reused_and_walk_resumes_where_the_budget_stopped(harness, caplog):
+    caplog.set_level("INFO", logger=sync_recovery.__name__)
     position = (datetime(2026, 10, 21, tzinfo=UTC), "sync-b")
     harness.repository.resume_after = position
     first = harness.tick()
@@ -140,6 +141,9 @@ def test_engine_is_reused_and_walk_resumes_where_the_budget_stopped(harness):
     walks = [after for name, after in harness.repository.calls if name == "interrupted"]
     # 첫 tick은 처음부터, 둘째는 첫 tick이 멈춘 위치에서, 끝에 닿은 뒤에는 다시 처음부터.
     assert walks == [None, position, None]
+    assert [r.recovery_scan for r in caplog.records if hasattr(r, "recovery_scan")] == [
+        "partial"
+    ]
     for result in (first, second, third):
         assert result.skip_message == "중단된 실행 기록 3건 회수"
         assert result.cursor == "stall:null"
@@ -306,3 +310,64 @@ def test_terminal_worker_distinguishes_missing_from_metadata_failure():
     instance.get_run_by_id = unavailable
     with pytest.raises(ConnectionError, match="unavailable"):
         sync_recovery.terminal_worker(instance, "run")
+
+
+def test_no_page_budget_is_distinct_from_empty_page(harness, monkeypatch, caplog):
+    from kortravelweather.repository import WeatherRepository
+
+    caplog.set_level("INFO", logger=sync_recovery.__name__)
+    repo = harness.repository
+    short = sync_recovery.build_sync_recovery_sensor(budget_seconds=1)
+    harness.tick(short)
+    harness.clock.now += sync_recovery.STALL_AFTER_SECONDS
+    alerted = harness.tick(short).cursor
+    assert sync_recovery._alerted_stall(alerted)
+    assert _stalled() == 1
+
+    pages = []
+
+    def empty_page(*args, **kwargs):
+        pages.append(kwargs["after"])
+        return 0, None, False
+
+    monkeypatch.setattr(repo, "_reconcile_interrupted_sync_runs_page", empty_page, raising=False)
+    monkeypatch.setattr(
+        repo, "reconcile_interrupted_sync_runs_within",
+        WeatherRepository.reconcile_interrupted_sync_runs_within.__get__(repo),
+    )
+    reconcile = sync_recovery.reconcile_sync_runs
+
+    def boundary_tick(*seconds):
+        budget = iter(seconds)
+        monkeypatch.setattr(
+            sync_recovery, "reconcile_sync_runs",
+            lambda context, remaining: reconcile(context, lambda: next(budget)),
+        )
+        return harness.tick(sync_recovery.build_sync_recovery_sensor())
+
+    reserve = sync_recovery.RECONCILE_PAGE_RESERVE_SECONDS
+    failed = boundary_tick(reserve + 0.001, reserve - 0.001, reserve - 0.01)
+    assert failed.skip_message == "회수 실패 기록: SyncRecoveryStarved"
+    assert failed.cursor == alerted
+    assert _stalled() == 1
+    assert pages == []
+    assert [r.recovery_scan for r in caplog.records if hasattr(r, "recovery_scan")] == [
+        "unchecked"
+    ]
+
+    recovered = boundary_tick(reserve + 0.001, reserve, reserve - 0.01)
+    assert recovered.cursor == "stall:null"
+    assert _stalled() == 0
+    assert pages == [None]
+    assert [m for m in caplog.messages if "회수 예산 소진" in m] == [
+        "소유 실행 회수 예산 소진 pages=0 recovered=0"
+    ]
+
+
+def test_stuck_has_priority_over_zero_page_progress(harness, monkeypatch):
+    harness.repository.stuck = [_stuck(5)]
+    monkeypatch.setattr(
+        harness.repository, "reconcile_interrupted_sync_runs_within",
+        lambda *a, **kw: InterruptedReconcileProgress(0, None, 0),
+    )
+    assert harness.tick().skip_message == "회수 실패 기록: SyncRunsStuck"

@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import ts from "typescript";
+import { expectAdminDrawerLeft, expectAdminShellHeader } from "@kor-travel/ui/ops-browser-test";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 // 공용 AdminShell(@kor-travel/ui 0.2.5) 채택 UI 시험. 메모리 fixture API만 쓰며 운영 API·타일과 무관하다.
@@ -145,7 +146,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
       await expect(description).toHaveCount(1);
       const size = await description.evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize));
       expect(size).toBeLessThanOrEqual(12);
-      expect((await topBar.boundingBox())!.height).toBeLessThanOrEqual(56);
+      await expectAdminShellHeader(topBar);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     }
     await routeWeather(page);
@@ -284,9 +285,7 @@ test.describe("390px 메뉴 drawer", () => {
     await menuButton.click();
     const drawer = page.getByRole("dialog", { name: "메뉴" });
     await expect(drawer).toBeVisible();
-    const drawerBox = (await drawer.boundingBox())!;
-    expect(drawerBox.x).toBe(0);
-    expect(drawerBox.width).toBeLessThanOrEqual(280);
+    await expectAdminDrawerLeft(drawer);
     await expect(drawer.getByRole("link", { name: "날씨 지도" })).toHaveAttribute("aria-current", "page");
     await expect(drawer.getByRole("button", { name: "로그아웃" })).toBeVisible();
     await page.keyboard.press("Escape");

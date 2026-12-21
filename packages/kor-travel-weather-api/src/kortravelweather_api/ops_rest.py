@@ -17,7 +17,7 @@ from kortravelcommon.ops.cursor import CursorCodec
 from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
 from kortravelcommon.ops.dagster_events import EventCursorError, matches_event, next_event_cursor
 from kortravelcommon.ops.live import can_read_audit
-from kortravelcommon.ops.models import OpsEnvelope, OpsResources
+from kortravelcommon.ops.models import LogLevel, OpsEnvelope, OpsResources
 from kortravelcommon.ops.resource_router import can_read_resources
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -546,7 +546,7 @@ def install_runs(router: APIRouter, ops: WeatherOpsRest) -> None:
         page_size: Limit = 50,
         cursor: Cursor = None,
         step_key: Annotated[str | None, Query(max_length=256)] = None,
-        min_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] | None = None,
+        min_level: LogLevel | None = None,
         errors_only: bool = False,
     ) -> dict[str, Any]:
         query = ops.query(request)

@@ -35,6 +35,7 @@ lock_timeout 5초로 묶는다.
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 from collections.abc import Callable
@@ -44,6 +45,7 @@ from typing import Any
 
 from kortravelcommon.dagster import reconciliation_sensor
 from kortravelcommon.dagster_deadline import probe_run
+from kortravelcommon.dagster_diagnostics import RecoveryObservation
 from kortravelcommon.stall import StallClock
 
 from kortravelweather.metrics import set_sync_recovery_stalled
@@ -141,8 +143,24 @@ def reconcile_sync_runs(context: Any, remaining: Callable[[], float]) -> int:
             remaining=remaining,
             after=state.resume_after,
         )
-        state.resume_after = progress.resume_after
         recovered += progress.recovered
+        # 첫 검사 뒤 예산이 소진될 수 있다. 이어 읽은 구간만으로 전체 완료를 추정하지 않는다.
+        started = progress.pages_checked > 0
+        scan = RecoveryObservation(
+            scan_started=started,
+            scan_complete=started and state.resume_after is None and progress.resume_after is None,
+            recovered_count=recovered,
+        )
+        state.resume_after = progress.resume_after
+        starved = scan.scan_state == "unchecked"
+        if starved or progress.resume_after is not None:
+            # 늦게 끝난 콜백에서도 Dagster context에 접근하지 않는다.
+            logging.getLogger(__name__).info(
+                "소유 실행 회수 예산 소진 pages=%d recovered=%d",
+                progress.pages_checked,
+                progress.recovered,
+                extra={"recovery_scan": scan.scan_state},
+            )
     stuck = repository.stuck_sync_runs()
     if stuck:
         raise SyncRunsStuck(stuck, recovered=recovered)

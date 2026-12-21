@@ -1,0 +1,57 @@
+name: Common adoption
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: common-adoption-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  dependencies:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: consumer
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: digitie/kor-travel-common
+          ref: 167e20f0fa6000f9e4b76c7b4467a52db9d4f89b
+          path: common
+          persist-credentials: false
+      - name: Check Common adoption
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          cd consumer && python3 -IB ../common/tools/consumer_adoption.py --base "$BASE" \
+          --repo kor-travel-weather --app packages/kor-travel-weather-admin/frontend \
+          --lock npm packages/kor-travel-weather-admin/frontend/package-lock.json root \
+          --lock uv uv.lock root \
+          --palette packages/kor-travel-weather-admin/frontend/app/globals.css both text-primary text-secondary surface-page \
+          --ux packages/kor-travel-weather-admin/frontend
+
+  migrations:
+    uses: digitie/kor-travel-common/.github/workflows/alembic-check.yml@167e20f0fa6000f9e4b76c7b4467a52db9d4f89b
+    with:
+      name: migration-contract
+      common-ref: 167e20f0fa6000f9e4b76c7b4467a52db9d4f89b
+
+  docs:
+    uses: digitie/kor-travel-common/.github/workflows/docs-check.yml@167e20f0fa6000f9e4b76c7b4467a52db9d4f89b
+    with:
+      name: documentation-policy
+      common-ref: 167e20f0fa6000f9e4b76c7b4467a52db9d4f89b
+      # The step above runs Common's link validator with the journal fold location.
+      link-check: false
+      redaction-scope: docs

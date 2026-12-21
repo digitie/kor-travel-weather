@@ -23,8 +23,8 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from kortravelcommon.admin_checks import CheckRegistry, CheckResult
 from kortravelcommon.secrets import SecretDecryptError, SecretKeyMissing
+from kortravelcommon.settings import AuthEventOutcome, AuthEventType, SecretStatusError
 from kortravelcommon.settings import SecretStatus as CommonSecretStatus
-from kortravelcommon.settings import SecretStatusError
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import text
 from starlette.concurrency import run_in_threadpool
@@ -109,8 +109,8 @@ class AuthEventRecord(BaseModel):
 
     id: int
     at: datetime
-    type: Literal["login", "logout"]
-    outcome: Literal["success", "failure"]
+    type: AuthEventType
+    outcome: AuthEventOutcome
     username: str | None = None
     reason: str | None = None
     client: str | None = None
@@ -121,8 +121,8 @@ class AuthEventCreate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["login", "logout"]
-    outcome: Literal["success", "failure"]
+    type: AuthEventType
+    outcome: AuthEventOutcome
     username: str | None = Field(default=None, max_length=64)
     reason: str | None = Field(default=None, max_length=64, pattern=r"^[a-z0-9_.-]+$")
     client: str | None = Field(default=None, max_length=64, pattern=r"^[0-9A-Za-z:._-]+$")
