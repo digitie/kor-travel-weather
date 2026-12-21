@@ -1,0 +1,38 @@
+{
+  "schema": "kor-travel-common.consumer-manifest.v1",
+  "repo": "kor-travel-weather",
+  "app": "packages/kor-travel-weather-admin/frontend",
+  "tokens": {
+    "version": "1.7.2",
+    "override": null
+  },
+  "ui": {
+    "version": "1.7.2"
+  },
+  "python": {
+    "version": "1.9.1"
+  },
+  "lockfiles": [
+    {
+      "kind": "npm",
+      "path": "packages/kor-travel-weather-admin/frontend/package-lock.json",
+      "scope": "root"
+    },
+    {
+      "kind": "uv",
+      "path": "uv.lock",
+      "scope": "root"
+    }
+  ],
+  "contrast": {
+    "baseline": null,
+    "dark": false
+  },
+  "ux_gate": {
+    "baseline": null
+  },
+  "openapi": {
+    "exceptions": []
+  },
+  "exceptions": []
+}

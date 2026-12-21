@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hmac
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, nullcontext
@@ -14,6 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse, Response
+from kortravelcommon.auth import constant_time_equal
 from kortravelcommon.health import liveness, readiness_status_code
 from kortravelcommon.ops.context import bind_call_context
 from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
@@ -27,6 +27,7 @@ from kortravelcommon.secrets import (
 from kortravelcommon.sync_freshness import scheduled_datasets
 from kortravelcommon.validation import safe_validation_errors
 from kortravelcommon.web.db_errors import driver_error_name, is_connection_loss, sqlstate
+from kortravelcommon.web.metrics_auth import require_usable_metrics_token
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.concurrency import run_in_threadpool
@@ -53,7 +54,7 @@ from kortravelweather.metrics import (
 from kortravelweather.models import kst_now
 from kortravelweather.read_performance import ReadTrace, read_trace
 from kortravelweather.repository import WeatherRepository, repository_from_settings
-from kortravelweather.settings import WeatherSettings, get_settings
+from kortravelweather.settings import METRICS_TOKEN_MIN_LENGTH, WeatherSettings, get_settings
 from kortravelweather.sync_catalog import SCHEDULED_DATASETS
 
 from . import __version__
@@ -198,7 +199,10 @@ def create_app(
         # Do this during app construction so a misconfigured deployment never
         # starts an unauthenticated admin surface.
         runtime_settings.require_admin_token()
-        runtime_settings.require_metrics_token()
+        # 약한 값·관리 토큰 재사용 검사는 앱이, HTTP 전송 가능 여부는 Common이 맡는다.
+        require_usable_metrics_token(
+            runtime_settings.require_metrics_token(), min_length=METRICS_TOKEN_MIN_LENGTH
+        )
         runtime_settings.require_service_read_token()
     # provider 키 암호화 key 형식을 시작 시 확인한다(값이 있을 때만). 틀린 key를 "없음"으로
     # 넘기지 않고 SecretKeyInvalid로 멈춘다 — 메시지에는 변수 이름과 항목 순번만 있다.
@@ -453,7 +457,7 @@ def create_app(
                 if authorization.lower().startswith("bearer ")
                 else request.headers.get("x-metrics-token", "")
             )
-            if not supplied or not hmac.compare_digest(supplied, expected):
+            if not supplied or not constant_time_equal(supplied, expected):
                 return Response(
                     status_code=401,
                     content="metrics authentication required\n",

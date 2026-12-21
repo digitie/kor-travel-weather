@@ -1,0 +1,106 @@
+name: Common adoption
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: common-adoption-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  dependencies:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: consumer
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: digitie/kor-travel-common
+          ref: 3d279d7144474cfc58d89bba5af19a1e1973743b
+          path: common
+          persist-credentials: false
+      - name: Check Common manifest and dependency scopes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -IB - <<'PY'
+          import json
+          import sys
+          import tomllib
+          from datetime import date
+          from pathlib import Path
+
+          common = Path('common').resolve()
+          root = Path('consumer').resolve()
+          sys.path.insert(0, str(common / 'tools'))
+          import check_versions as cv
+
+          registry = cv.Registry.load(common / 'versions.json')
+          path = root / 'kor-travel-common.lock.json'
+          if path.is_symlink():
+              raise SystemExit('Manifest must be a regular file')
+          data = json.loads(path.read_bytes())
+          expected = [
+              ('npm', 'packages/kor-travel-weather-admin/frontend/package-lock.json', 'root'),
+              ('uv', 'uv.lock', 'root'),
+          ]
+          if data['exceptions'] or data['openapi']['exceptions']:
+              raise SystemExit('Review adoption exceptions separately')
+          if data['repo'] != 'kor-travel-weather' or data['app'] != 'packages/kor-travel-weather-admin/frontend':
+              raise SystemExit('Unexpected consumer')
+          if [(e['kind'], e['path'], e['scope']) for e in data['lockfiles']] != expected:
+              raise SystemExit('Review changes to dependency coverage')
+          repo, scopes = cv.scopes_from_manifest(path, root=root, strict=True, registry_path=registry.path)
+          metadata = common / 'packages/py/kor-travel-common/pyproject.toml'
+          if data['python']['version'] != tomllib.loads(metadata.read_text())['project']['version']:
+              raise SystemExit('Common Python version mismatch')
+
+          # Only dependency scopes here. Common's limited YAML parser cannot read every CI job.
+          dependencies = [s for s in scopes if s.kind in ('npm', 'python')]
+          for scope, (kind, filename, label) in zip(dependencies, expected, strict=True):
+              lock = root / filename
+              if not lock.is_file() or lock.resolve() != lock or not scope.manifest:
+                  raise SystemExit('Missing or linked dependency input')
+              if kind == 'npm' and scope.manifest != lock.parent / scope.workspace / 'package.json':
+                  raise SystemExit('Unexpected npm declaration path')
+              if kind == 'uv' and scope.manifest != lock.parent / 'pyproject.toml':
+                  raise SystemExit('Unexpected uv declaration path')
+              if kind == 'npm':
+                  packages = json.loads(lock.read_bytes())['packages']
+                  if scope.workspace not in packages:
+                      raise SystemExit('Missing workspace in npm lock')
+                  runtime = packages[scope.workspace].get('dependencies', {})
+                  for key in ('ui', 'tokens'):
+                      if scope.manifest.parent == root / data['app'] or '@kor-travel/' + key in runtime:
+                          _, entry = cv.npm_entry(packages, scope.workspace, '@kor-travel/' + key)
+                          if not entry.get('version') or entry['version'] != data[key]['version']:
+                              raise SystemExit('Common npm version mismatch')
+              checker = cv.Checker(registry, repo, date.today())
+              checker.run([scope])
+              results = checker.findings
+              print(filename, label, cv.summarize(results))
+              if not any(f.verdict == 'OK' for f in results):
+                  raise SystemExit('No verified dependency in scope')
+              if any(f.verdict in cv.HARD for f in results):
+                  print('::warning::Common dependency policy conflict in ' + filename)
+              if any(f.verdict in ('FLOATING_REF', 'EXEMPT_EXPIRED') for f in results):
+                  raise SystemExit('Unapproved dependency reference')
+              mode = 'fail' if kind == 'npm' else registry.enforce(repo)
+              if cv.exit_code(mode, results):
+                  raise SystemExit('Dependency policy failed')
+          PY
+
+  migrations:
+    uses: digitie/kor-travel-common/.github/workflows/alembic-check.yml@3d279d7144474cfc58d89bba5af19a1e1973743b
+    with:
+      name: migration-contract
+      common-ref: 3d279d7144474cfc58d89bba5af19a1e1973743b
