@@ -14,13 +14,13 @@ keywords = ["weather", "korea", "kma", "dagster", "fastapi", "data-source"]
 dependencies = [
   "kor-travel-common[ops,pg,prometheus,reverse-address,secrets,web] @ git+https://github.com/digitie/kor-travel-common.git@dae61aeb842829ba0107a42c097574122fa2cfeb#subdirectory=packages/py/kor-travel-common",
   "pydantic==2.14.4",
-  "pydantic-settings==2.16.3",
-  "sqlalchemy==2.1.9",
+  "pydantic-settings==2.16.4",
+  "sqlalchemy==2.1.10",
   "alembic==1.20.1",
   "psycopg[binary]==3.3.9",
   "anyio>=4,<5",
-  "fastapi==0.165.0",
-  "httpx==0.28.1",
+  "fastapi==0.168.3",
+  "httpx==0.29.0",
   "uvicorn[standard]==0.54.0",
   "cryptography>=42",
   "prometheus-client>=0.20,<1",
@@ -39,7 +39,7 @@ dependencies = [
 dev = [
   "pytest>=8",
   "pytest-asyncio>=0.23",
-  "httpx==0.28.1",
+  "httpx==0.29.0",
   "ruff>=0.9",
   "mypy>=1.13",
   # tests/test_deployment_contract.py parses the compose files; do not rely on
