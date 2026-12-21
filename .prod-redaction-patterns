@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Youn-sok Choi (digitie)
+# 실제 운영 주소 대신 대역·형식만 정의한다.
+version = 1
+# 기존 문서 전체에 적용한다. 새 내용은 고정 Common의 여섯 규칙을 모두 검사한다.
+
+[[patterns]]
+id = "PRIVATE-IPV6"
+regex = '''(?i)(?<![\w:])(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):[0-9a-f:]+(?:%[a-z0-9_-]+)?(?![\w:])'''
+
+[[patterns]]
+id = "INTERNAL-HOST"
+regex = '''(?i)(?<![\w.-])(?!(?:host|gateway)\.docker\.internal(?![\w-]|\.[\w-]))(?:[a-z0-9][a-z0-9-]*\.)+(?:internal|local|lan|corp)(?![\w-]|\.[\w-])'''
+
+[[patterns]]
+id = "DYNAMIC-DNS"
+regex = '''(?i)(?<![\w.-])(?:[a-z0-9][a-z0-9-]*\.)+(?:iptime\.org|duckdns\.org|ddns\.net|myddns\.me)(?![\w-]|\.[\w-])'''
+
+[[patterns]]
+id = "PRODUCTION-HOST"
+regex = '''(?i)(?<![\w.-])(?:prod|production)[.-](?:[a-z0-9][a-z0-9-]*\.)+(?:com|net|org|kr|io|dev)(?![\w-]|\.[\w-])'''

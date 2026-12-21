@@ -758,8 +758,11 @@ export type AdminIdentity = {
   roles: ("viewer" | "operator" | "admin")[];
 };
 
-export function getAdminIdentity(): Promise<ApiEnvelope<AdminIdentity>> {
-  return request<AdminIdentity>("/v1/admin/me");
+export async function getAdminIdentity(): Promise<unknown> {
+  const { response, body } = await exchange<AdminIdentity>("/v1/admin/me");
+  if (!response.ok) throw new Error(failureMessage(response, body));
+  // 2xx 형식 오류도 공용 역할 파서에 전달한다. undefined는 조회 대기용이다.
+  return body.data && typeof body.data === "object" && "data" in body.data ? body.data.data ?? null : null;
 }
 
 export function getAdminSettings(): Promise<ApiEnvelope<AdminSettings>> {

@@ -29,7 +29,7 @@ function useAdminIdentityQuery() {
   return useQuery({
     queryKey: adminIdentityKey,
     // 본문을 그대로(unknown) 둔다. 모양 판정은 common parser 한 곳에서 한다.
-    queryFn: async (): Promise<unknown> => (await getAdminIdentity()).data,
+    queryFn: getAdminIdentity,
     retry: false,
     staleTime: 60_000,
     refetchOnWindowFocus: false,
