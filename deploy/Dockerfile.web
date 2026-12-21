@@ -1,4 +1,4 @@
-FROM node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5 AS target-dependencies
+FROM node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS target-dependencies
 RUN npm install --global npm@12.0.1
 WORKDIR /app
 COPY packages/kor-travel-weather-admin/frontend/package.json \
@@ -8,7 +8,7 @@ COPY packages/kor-travel-weather-admin/frontend/vendor ./vendor
 RUN --mount=type=cache,id=kor-travel-web-npm-v2,target=/root/.npm,sharing=locked \
     npm ci --engine-strict --prefer-offline --no-audit --no-fund
 
-FROM --platform=$BUILDPLATFORM node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5 AS dependencies
+FROM --platform=$BUILDPLATFORM node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS dependencies
 RUN npm install --global npm@12.0.1
 WORKDIR /app
 COPY packages/kor-travel-weather-admin/frontend/package.json \
@@ -31,7 +31,7 @@ ENV NEXT_PUBLIC_DAGSTER_URL=$NEXT_PUBLIC_DAGSTER_URL
 RUN --mount=type=cache,id=kor-travel-weather-next-v2,target=/app/.next/cache,sharing=locked \
     npm run build
 
-FROM node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5 AS runner
+FROM node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS runner
 # Compose healthcheck이 점검마다 Node를 띄우지 않고 curl을 exec로 부른다(H1, 이미지 +5.4MB). 설치는 정적
 # 스크립트로 한다 — Common Node guard는 Node Dockerfile의 RUN을 npm/npx와 몇 data 명령·정적 sh 스크립트로만 받는다.
 COPY deploy/healthcheck-curl/install.sh /tmp/install-healthcheck-curl.sh
