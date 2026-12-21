@@ -1,3 +1,13 @@
+# Common UI 1.7.2 · Python 1.9.1
+
+- 제작 커밋 4ac3230964295d161f95fa0fb1b03221f850bc22
+- Common 카탈로그·CI 정책 #284 3d279d7144474cfc58d89bba5af19a1e1973743b
+- kor-travel-toast-1.7.2.tgz SHA-256 94717809e54f295f3655af9dddb5c2b86d1151282cd87fb01856f9c93d2def14
+- kor-travel-tokens-1.7.2.tgz SHA-256 689b5c06285c47de6360a5186d6b61f15805c2327b47562b037e816bad07adb0
+- kor-travel-ui-1.7.2.tgz SHA-256 ef7a575881281713c70e86eef2f1dbf6474c0f9f36226bb6c57554c33376713a
+
+## 이전 기록
+
 # Common UI 1.7.0과 Python 1.9.0
 
 - [제작 커밋](https://github.com/digitie/kor-travel-common/commit/bb84a156bec1303ebc87a3ed6e4f478e58dcb6bb) `bb84a156bec1303ebc87a3ed6e4f478e58dcb6bb` · [제작 기록](https://github.com/digitie/kor-travel-common/blob/6bb9d09412436f67277fe1faaaff0caf5b673f43/docs/evidence/releases/ops-console-ui-1.7.0-catalog.md)
