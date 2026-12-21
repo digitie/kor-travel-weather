@@ -2951,6 +2951,177 @@
         ]
       }
     },
+    "/v1/service/weather/resolve/batch": {
+      "post": {
+        "tags": [
+          "service weather detail"
+        ],
+        "summary": "좌표 1~50개를 입력 순서대로 원천 위치 집합으로 변환",
+        "operationId": "resolve_batch_v1_service_weather_resolve_batch_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveBatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResolveBatchResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "code=DETAIL_UNAVAILABLE: 위치를 Valkey·DB 어느 쪽에서도 읽지 못했다. Retry-After 뒤 다시.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Service read authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "production에서 service read token이 설정되지 않음(표면 꺼짐)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ServiceReadToken": []
+          }
+        ]
+      }
+    },
+    "/v1/service/weather/markers": {
+      "get": {
+        "tags": [
+          "service weather detail"
+        ],
+        "summary": "지도 사각형 안의 활성 위치와 최신 관측",
+        "operationId": "markers_v1_service_weather_markers_get",
+        "parameters": [
+          {
+            "name": "bbox",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "description": "서,남,동,북 순서의 경위도",
+              "title": "Bbox"
+            },
+            "description": "서,남,동,북 순서의 경위도"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarkerResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "code=DETAIL_UNAVAILABLE: 위치를 Valkey·DB 어느 쪽에서도 읽지 못했다. Retry-After 뒤 다시.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "이전 응답과 동일."
+          },
+          "422": {
+            "description": "Request validation failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Service read authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "production에서 service read token이 설정되지 않음(표면 꺼짐)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ServiceReadToken": []
+          }
+        ]
+      }
+    },
     "/v1/service/weather/status": {
       "get": {
         "tags": [
@@ -8365,6 +8536,58 @@
         "type": "object",
         "title": "LocationPatch"
       },
+      "MarkerData": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WeatherMarker"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/DetailFreshness"
+          },
+          "current_freshness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DetailFreshness"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "truncated",
+          "freshness",
+          "current_freshness"
+        ],
+        "title": "MarkerData"
+      },
+      "MarkerResponse": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/MarkerData"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/DetailMeta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "MarkerResponse"
+      },
       "MeasurementPointOut": {
         "properties": {
           "provider": {
@@ -12462,6 +12685,95 @@
         ],
         "title": "RegionLocationsOut"
       },
+      "ResolveBatchData": {
+        "properties": {
+          "items": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/DetailResolveData"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Items",
+            "description": "요청 순서. 반경 내 위치가 없으면 null."
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "ResolveBatchData"
+      },
+      "ResolveBatchRequest": {
+        "properties": {
+          "coordinates": {
+            "items": {
+              "$ref": "#/components/schemas/ResolvePoint"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Coordinates"
+          },
+          "radius_m": {
+            "type": "number",
+            "maximum": 100000.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Radius M",
+            "default": 20000.0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "coordinates"
+        ],
+        "title": "ResolveBatchRequest"
+      },
+      "ResolveBatchResponse": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ResolveBatchData"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/DetailMeta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ResolveBatchResponse"
+      },
+      "ResolvePoint": {
+        "properties": {
+          "lat": {
+            "type": "number",
+            "maximum": 43.0,
+            "minimum": 33.0,
+            "title": "Lat"
+          },
+          "lon": {
+            "type": "number",
+            "maximum": 132.0,
+            "minimum": 124.0,
+            "title": "Lon"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "lat",
+          "lon"
+        ],
+        "title": "ResolvePoint"
+      },
       "ResolvedWeatherOut": {
         "properties": {
           "requested": {
@@ -12974,6 +13286,36 @@
         ],
         "title": "WeatherKind",
         "description": "지도 종류. 특보는 forecast_style과 별도로 판정한다."
+      },
+      "WeatherMarker": {
+        "properties": {
+          "location_id": {
+            "type": "string",
+            "title": "Location Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "coord": {
+            "$ref": "#/components/schemas/DetailCoordinate"
+          },
+          "observations": {
+            "items": {
+              "$ref": "#/components/schemas/DetailObservation"
+            },
+            "type": "array",
+            "title": "Observations"
+          }
+        },
+        "type": "object",
+        "required": [
+          "location_id",
+          "name",
+          "coord",
+          "observations"
+        ],
+        "title": "WeatherMarker"
       },
       "WeatherMarkerOut": {
         "properties": {

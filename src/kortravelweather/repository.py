@@ -35,6 +35,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Identity,
     Index,
@@ -5168,16 +5169,7 @@ class WeatherRepository:
         if circle is None:
             return None
         predicates, distance_km = circle
-        point = _nul_safe_json(WeatherLocationRow.metadata_json)["measurement_point"]
-        station_name = point["station_name"]
-        is_station = func.coalesce(
-            and_(
-                func.json_typeof(point) == "object",
-                func.json_typeof(station_name) == "string",
-                station_name.as_string().regexp_match(_NON_BLANK_PATTERN),
-            ),
-            false(),
-        )
+        is_station = self._station_expression()
         anchor = (
             select(
                 WeatherLocationRow.location_id.label("location_id"),
@@ -5218,6 +5210,37 @@ class WeatherRepository:
         latitude: float, longitude: float, radius_km: float,
     ) -> tuple[list[Any], Any] | None:
         """반경 원의 SQL 조건(활성·위경도 상자·정확한 거리)과 거리식. 상자가 비면 None."""
+        bounds = WeatherRepository._circle_bounds(latitude, longitude, radius_km)
+        if bounds is None:
+            return None
+        min_latitude, max_latitude, min_longitude, max_longitude = bounds
+        distance_km = WeatherRepository._distance_km(latitude, longitude)
+        return [
+            WeatherLocationRow.enabled.is_(True),
+            WeatherLocationRow.latitude >= min_latitude,
+            WeatherLocationRow.latitude <= max_latitude,
+            WeatherLocationRow.longitude >= min_longitude,
+            WeatherLocationRow.longitude <= max_longitude,
+            distance_km <= radius_km,
+        ], distance_km
+
+    @staticmethod
+    def _station_expression() -> Any:
+        point = _nul_safe_json(WeatherLocationRow.metadata_json)["measurement_point"]
+        station_name = point["station_name"]
+        return func.coalesce(
+            and_(
+                func.json_typeof(point) == "object",
+                func.json_typeof(station_name) == "string",
+                station_name.as_string().regexp_match(_NON_BLANK_PATTERN),
+            ),
+            false(),
+        )
+
+    @staticmethod
+    def _circle_bounds(
+        latitude: float, longitude: float, radius_km: float,
+    ) -> tuple[float, float, float, float] | None:
         if not all(math.isfinite(value) for value in (latitude, longitude, radius_km)):
             raise ValueError("좌표와 반경은 유한한 숫자여야 합니다.")
         if radius_km <= 0:
@@ -5247,6 +5270,11 @@ class WeatherRepository:
         if min_latitude > max_latitude or min_longitude > max_longitude:
             return None
 
+        return min_latitude, max_latitude, min_longitude, max_longitude
+
+    @staticmethod
+    def _distance_km(latitude: Any, longitude: Any) -> Any:
+        earth_km = 6371.0088
         lat1 = func.radians(latitude)
         lat2 = func.radians(WeatherLocationRow.latitude)
         delta_lat = func.radians(WeatherLocationRow.latitude - latitude)
@@ -5257,19 +5285,68 @@ class WeatherRepository:
             * func.cos(lat2)
             * func.pow(func.sin(delta_lon / 2), 2)
         )
-        distance_km = (
+        return (
             2
             * earth_km
             * func.asin(func.sqrt(func.least(haversine_a, 1.0)))
         )
-        return [
-            WeatherLocationRow.enabled.is_(True),
-            WeatherLocationRow.latitude >= min_latitude,
-            WeatherLocationRow.latitude <= max_latitude,
-            WeatherLocationRow.longitude >= min_longitude,
-            WeatherLocationRow.longitude <= max_longitude,
-            distance_km <= radius_km,
-        ], distance_km
+
+    def resolve_candidates_many(
+        self, coordinates: Sequence[tuple[float, float]], *, radius_km: float, count: int,
+    ) -> list[list[tuple[str, float, bool, bool]]]:
+        """좌표별 (id, km, 기준 여부, 원천 여부). 단건과 같은 원·정렬로 후보까지 한 번에."""
+        groups: list[list[tuple[str, float, bool, bool]]] = [[] for _ in coordinates]
+        rows = [
+            (i, lat, lon, *bounds) for i, (lat, lon) in enumerate(coordinates)
+            if (bounds := self._circle_bounds(lat, lon, radius_km)) is not None
+        ]
+        if not rows:
+            return groups
+        points = values(
+            column("idx", Integer), column("lat", Float), column("lon", Float),
+            column("south", Float), column("north", Float),
+            column("west", Float), column("east", Float), name="points",
+        ).data(rows)
+        q = points.c
+        loc = WeatherLocationRow
+        distance = self._distance_km(q.lat, q.lon)
+        station = self._station_expression()
+        order = [distance, loc.location_id]
+        ranked = select(
+            q.idx, loc.location_id, distance.label("km"), station.label("station"),
+            func.row_number().over(partition_by=q.idx, order_by=order).label("rank"),
+            func.first_value(loc.location_id).over(
+                partition_by=q.idx, order_by=[station.desc(), *order],
+            ).label("anchor"),
+            func.first_value(distance).over(
+                partition_by=q.idx, order_by=[station.desc(), *order],
+            ).label("anchor_km"),
+        ).select_from(points).join(loc, and_(
+            loc.enabled.is_(True), loc.latitude.between(q.south, q.north),
+            loc.longitude.between(q.west, q.east), distance <= radius_km,
+        )).subquery().c
+        anchor = ranked.location_id == ranked.anchor
+        source = or_(anchor, and_(not_(ranked.station), ranked.km <= ranked.anchor_km + 5.0))
+        stmt = select(ranked.idx, ranked.location_id, ranked.km, anchor, source).where(
+            or_(ranked.rank <= count, source),
+        ).order_by(ranked.idx, ranked.rank)
+        with self._session_factory() as session:
+            for idx, key, km, primary, included in session.execute(stmt):
+                groups[idx].append((key, float(km), primary, included))
+        return groups
+
+    def marker_locations(
+        self, west: float, south: float, east: float, north: float, limit: int,
+    ) -> list[WeatherLocation]:
+        """경계 포함, 사각형 안에서만 중심 거리·id 순으로 제한한다."""
+        loc = WeatherLocationRow
+        distance = self._distance_km((south + north) / 2, (west + east) / 2)
+        stmt = select(loc).where(
+            loc.enabled.is_(True), loc.latitude.between(south, north),
+            loc.longitude.between(west, east),
+        ).order_by(distance, loc.location_id).limit(limit)
+        with self._session_factory() as session:
+            return [self._location_model(row) for row in session.scalars(stmt)]
 
     @staticmethod
     def _status_scope_dict(key: SourceKey) -> dict[str, str]:

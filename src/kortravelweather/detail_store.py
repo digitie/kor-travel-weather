@@ -366,6 +366,22 @@ class DetailStateStore:
                 out.append([])
         return out
 
+    def nearby_many(
+        self, dataset: str, generation: str,
+        searches: Sequence[tuple[float, float, float, int, str]],
+    ) -> list[list[tuple[str, float]]]:
+        """(위도, 경도, 반경 m, 개수, GEO 키) 검색을 입력 순서대로 한 왕복에 읽는다."""
+        if not searches:
+            return []
+        pipe = self.client.pipeline(transaction=False)
+        for lat, lon, radius, count, part in searches:
+            pipe.geosearch(
+                self.gen_key(dataset, generation, part), longitude=lon, latitude=lat,
+                radius=radius, unit="m", sort="ASC", count=count, withdist=True,
+            )
+        return [[(_text(key), float(distance)) for key, distance in hits]
+                for hits in self._call(pipe.execute)]
+
     def nearby(
         self, dataset: str, generation: str, *, lon: float, lat: float, radius_m: float,
         count: int, part: str = "geo",

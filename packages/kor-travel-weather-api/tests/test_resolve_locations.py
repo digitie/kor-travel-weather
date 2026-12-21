@@ -79,6 +79,26 @@ def test_sql_resolve_selection_matches_python_selection(repository, lat, lon, ra
     actual = repository.resolve_locations(lat, lon, radius_km=radius_km)
     assert actual == expected
 
+    # 일괄 경로에서도 동률·측정소 판정·비활성 제외·빈 반경·50개 후보를 독립 대조한다.
+    group, empty = repository.resolve_candidates_many(
+        [(lat, lon), (43.0, 132.0)], radius_km=radius_km, count=50,
+    )
+    assert empty == []
+    nearest = repository.nearest_locations(lat, lon, radius_km=radius_km, limit=50)
+    assert [(key, km) for key, km, *_ in group[:50]] == [
+        (row.location_id, distance) for row, distance in nearest
+    ]
+    if expected is None:
+        assert group == []
+    else:
+        (anchor, distance), others = expected
+        assert [(key, km) for key, km, primary, _ in group if primary] == [
+            (anchor.location_id, distance),
+        ]
+        assert [(key, km) for key, km, primary, included in group if included and not primary] == [
+            (row.location_id, km) for row, km in others
+        ]
+
 
 def test_station_without_a_visible_name_falls_back_to_the_nearest_location(repository):
     repository.create_location(WeatherLocation(
