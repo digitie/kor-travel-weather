@@ -1699,7 +1699,11 @@ export function WeatherMap(props: WeatherMapProps) {
               zoom={initialCamera.zoom}
             >
               <WeatherRegionBoundary request={displayedBoundary} />
-              <VWorldWeatherClusters markers={regionLevel ? [] : markers} />
+              <VWorldWeatherClusters
+                markers={regionLevel ? [] : markers}
+                filterKey={JSON.stringify([mode, selectedKinds, selectedSources, query.trim().toLocaleLowerCase()])}
+                viewportZoom={mapViewport?.zoom}
+              />
               {regionLevel && !regional.length && visibleLocations.length ? (
                 <p role="status">
                   행정구역 주소가 확인된 지점이 없습니다. 확대하면 개별 지점을
