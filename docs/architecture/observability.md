@@ -342,30 +342,43 @@ Prometheus의 `scrape_duration_seconds`만으로 API 멈춤을 판정하지 않�
 
 API 로그에는 두 가지 WARNING이 남는다.
 
-- `event_loop_stall lag_ms= gc_ms= cpu_ms= major_faults= inflight=` — 이벤트 루프가 1초 넘게 멈췄다.
+- `event_loop_stall start= lag_ms= gc_ms= cpu_ms= major_faults= inflight=` — 이벤트 루프가 1초 넘게 멈췄다.
   `major_faults`가 수천 이상이면 swap에서 되읽느라, `gc_ms`가 `lag_ms`와 비슷하면 전체 가비지 수집
   때문에, `cpu_ms`만 크면 계산 때문에 멈췄다. 셋 다 작으면 CPU를 받지 못했거나 서버 전체가 느렸다.
 - `slow_request route= duration_ms= sql_ms= cpu_ms= loop_cpu_ms= pool_ms= … queue_ms=` — 1초(export는
-  10초)를 넘긴 요청. 경로는 등록된 틀만 적고 쿼리 값·경로 값·본문은 남기지 않는다. `queue_ms`는 동시
-  처리 자리와 worker thread를, `pool_ms`는 DB 연결을 기다린 시간이다. 기록은 common
-  `kortravelcommon.web.timing`이 만든다.
+  10초)를 넘긴 요청. 경로는 등록된 틀만 적고 쿼리 값·경로 값·본문은 남기지 않는다. `pool_ms`는 DB
+  연결을 기다린 시간이다. `queue_ms`는 요청 앞의 대기이고 아래 경로에만 있다. 없으면 0이 아니라 재지
+  않은 것이다. 기록은 common `kortravelcommon.web.timing`이 만든다.
+  - `/v1/weather/markers`: 동시 처리 자리만(worker thread 대기는 빠진다)
+  - `/v1/service/weather/*`와 export 본문: 동시 처리 자리와 worker thread
 
 전체 가비지 수집이 읽는 객체를 줄이려고 API는 기동 때 만든 객체를 수집 대상에서 뺀다
-(`gc.freeze`, `kortravelweather_api.runtime_memory`).
+(`gc.freeze`, `kortravelweather_api.runtime_memory`). 그러면 전체 수집이 잦아지므로 주기도 늘린다.
 
-swap 되읽기로 멈춘 것인지는 `lag_ms`가 1000 이상이면서 `major_faults`가 5000 이상인지로 판정한다.
+swap 되읽기로 멈춘 것인지는 아래로 판정한다. 24시간에 한 번 보고 72시간까지 이어서 본다.
+
+| 항목 | 정상 |
+|---|---|
+| `ktw_full_gc_seconds`가 0.5초를 넘은 수집 | 0번 |
+| `gc_ms`가 `lag_ms`의 절반을 넘는 `event_loop_stall` | 0번 |
+| `major_faults`가 3,000 이상인 `event_loop_stall` | 0번 |
+| API 컨테이너의 major fault | 하루 3만 번 이하 |
+| API 프로세스의 `VmSwap`과 `VmRSS` | 계속 늘지 않는다 |
+
+3초를 넘긴 scrape는 같은 시각에 `event_loop_stall`이 있을 때만 API 때문으로 센다.
 
 ```bash
 # 최근 24시간의 멈춤. 값(요청 내용)은 없고 시간과 횟수만 있다.
 docker logs -t --since 24h kor-travel-weather-api-latest 2>&1 | grep event_loop_stall
+# 프로세스의 실제 크기. 컨테이너 지표의 rss와 swap은 겹쳐 세므로 더하지 않는다.
+grep -E 'VmRSS|VmSwap' "/proc/$(docker inspect -f '{{.State.Pid}}' kor-travel-weather-api-latest)/status"
 ```
 
 ```promql
-# 1초 넘게 늦은 표본 수
-sum(increase(ktw_event_loop_lag_seconds_count[24h])) - sum(increase(ktw_event_loop_lag_seconds_bucket{le="1.0"}[24h]))
-# API 컨테이너의 major fault와 swap
-increase(container_memory_failures_total{name="kor-travel-weather-api-latest",failure_type="pgmajfault",scope="container"}[1m])
-container_memory_swap{name="kor-travel-weather-api-latest"}
+# 0.5초를 넘은 전체 수집 수
+sum(increase(ktw_full_gc_seconds_count[24h])) - sum(increase(ktw_full_gc_seconds_bucket{le="0.5"}[24h]))
+# API 컨테이너의 major fault
+sum(increase(container_memory_failures_total{name="kor-travel-weather-api-latest",failure_type="pgmajfault",scope="container"}[24h]))
 ```
 
 ## 운영 확인

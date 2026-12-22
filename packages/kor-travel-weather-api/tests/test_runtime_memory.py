@@ -19,6 +19,7 @@ def test_started_app_leaves_almost_nothing_for_a_full_collection(monkeypatch):
     # 앞선 시험이 이미 뺀 객체를 되돌려 기동 직전 상태에서 시작한다.
     monkeypatch.setattr(runtime_memory, "_startup_frozen", False)
     gc.unfreeze()
+    gc.set_threshold(700, 10, 10)
     app = create_app(WeatherSettings(environment="development"), _NoDatabase())
     before = len(gc.get_objects())
     with TestClient(app) as client:
@@ -26,3 +27,5 @@ def test_started_app_leaves_almost_nothing_for_a_full_collection(monkeypatch):
         tracked = len(gc.get_objects())
     assert before > 50_000
     assert tracked < before / 10
+    # 남은 객체가 적으면 전체 수집이 잦아지므로 주기를 함께 늘린다.
+    assert gc.get_threshold() == (700, 10, 50)

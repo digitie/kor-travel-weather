@@ -13,6 +13,7 @@ import logging
 from collections import deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
+from datetime import UTC, datetime, timedelta
 from time import perf_counter, process_time
 
 from kortravelweather.metrics import observe_event_loop_lag, observe_full_gc
@@ -75,10 +76,12 @@ class RuntimeWatch:
             observe_event_loop_lag(lag)
             gc_seconds = self._drain_gc()
             if lag >= self.stall_seconds:
+                due = datetime.now(UTC) - timedelta(seconds=lag)
                 logger.warning(
-                    "event_loop_stall lag_ms=%.0f gc_ms=%.0f cpu_ms=%.0f major_faults=%d "
+                    "event_loop_stall start=%s lag_ms=%.0f gc_ms=%.0f cpu_ms=%.0f major_faults=%d "
                     "inflight=%d",
-                    lag * 1000, gc_seconds * 1000, (process_time() - cpu) * 1000,
+                    due.isoformat(timespec="milliseconds").replace("+00:00", "Z"), lag * 1000,
+                    gc_seconds * 1000, (process_time() - cpu) * 1000,
                     _major_faults() - faults, self.in_flight(),
                 )
 

@@ -8,6 +8,7 @@ import logging
 import re
 import sys
 import time
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -25,11 +26,14 @@ def _sample(name: str) -> float:
 
 def test_blocked_event_loop_is_measured_and_logged_with_its_cause(caplog):
     before = _sample("ktw_event_loop_lag_seconds_sum")
+    blocked_at = datetime.now(UTC)
 
     async def scenario() -> None:
         watch = RuntimeWatch(in_flight=lambda: 3, interval=0.01, stall_seconds=0.2)
         async with watch.lifespan():
             await asyncio.sleep(0.05)
+            nonlocal blocked_at
+            blocked_at = datetime.now(UTC)
             time.sleep(0.3)  # noqa: ASYNC251 - 이벤트 루프를 일부러 막는다.
             await asyncio.sleep(0.05)
 
@@ -39,8 +43,11 @@ def test_blocked_event_loop_is_measured_and_logged_with_its_cause(caplog):
     assert _sample("ktw_event_loop_lag_seconds_sum") - before >= 0.25
     [line] = [r.getMessage() for r in caplog.records if "event_loop_stall" in r.getMessage()]
     assert re.fullmatch(
-        r"event_loop_stall lag_ms=\d+ gc_ms=\d+ cpu_ms=\d+ major_faults=\d+ inflight=3", line,
+        r"event_loop_stall start=\S+Z lag_ms=\d+ gc_ms=\d+ cpu_ms=\d+ major_faults=\d+ inflight=3",
+        line,
     )
+    started = datetime.fromisoformat(re.search(r"start=(\S+)", line)[1])
+    assert blocked_at - timedelta(seconds=0.1) <= started < blocked_at + timedelta(seconds=0.1)
     assert int(re.search(r"lag_ms=(\d+)", line)[1]) >= 250
 
 
