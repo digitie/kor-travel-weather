@@ -9,7 +9,7 @@ import time
 from collections.abc import AsyncIterator, Iterator
 from concurrent.futures import Future
 from threading import Lock, Thread
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any
 
 import httpx
 from kortravelcommon.ops.calllog import CallSink, QueueCallSink, build_call_record
@@ -25,7 +25,6 @@ if TYPE_CHECKING:
 _sink: contextvars.ContextVar[CallSink | None] = contextvars.ContextVar(
     "weather_ops_call_sink", default=None
 )
-_Client = TypeVar("_Client")
 _step_key: contextvars.ContextVar[Callable[[], str | None] | None] = contextvars.ContextVar(
     "weather_ops_step_key", default=None,
 )
@@ -272,14 +271,14 @@ def provider_http_client(target: str, **kwargs: Any) -> httpx.Client:
     return httpx.Client(**kwargs) if sink is None else _LoggedClient(sink, target, **kwargs)
 
 
-def provider_client(
-    factory: Callable[..., _Client],
+def provider_client[Client](
+    factory: Callable[..., Client],
     target: str,
     *args: Any,
     follow_redirects: bool = False,
     user_agent: str | None = None,
     **kwargs: Any,
-) -> _Client | _SessionBoundClient:
+) -> Client | _SessionBoundClient:
     sink = _sink.get()
     if sink is None:
         return factory(*args, **kwargs)

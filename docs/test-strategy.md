@@ -10,6 +10,19 @@
 
 root smoke는 PostgreSQL test database를 띄운 뒤
 `TMPDIR=/tmp uv run --extra dev --extra dagster pytest -q`로 실행한다.
+컨테이너에서 돌릴 때는 다음을 맞춘다. 맞지 않으면 코드와 상관없이 실패하거나 건너뛴다.
+
+- **PostgreSQL 18은 비밀번호를 검사하게 띄운다.** 시험이 `127.0.0.1`로 접속하면 이미지 기본값은 비밀번호를
+  보지 않는다. `POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256`을 준다. 빠지면
+  `test_public_db_unavailable.py`의 틀린 비밀번호 시험이 실패한다.
+- **docker CLI와 compose plugin을 연결한다.** 빠지면 `test_deployment_contract.py`의 compose 시험을 건너뛴다.
+- **PC가 바쁘면 `TMPDIR`을 메모리에 둔다.** 디스크가 느리면 임시 Dagster 인스턴스를 만드는 데만 10초 안팎이 걸려
+  `test_alert_schedule.py`의 멈춘 조회 시험이 시간 제한에 걸린다. `--tmpfs /mem:exec,mode=1777 -e TMPDIR=/mem`을 주고,
+  이 공간은 컨테이너 메모리에 포함되므로 `--memory`를 넉넉히 잡는다.
+- **slim 이미지는 표준 라이브러리를 먼저 컴파일한다.** `.pyc`가 없어 자식 Python이 늦게 뜨고, 0.35~0.4초 안에 두 개가
+  떠야 하는 `test_normal_image_build_cancellation.py`가 `group.json` 없음으로 실패한다. root로
+  `python -m compileall -q "$(python -c 'import os; print(os.path.dirname(os.__file__))')"`를 실행한다.
+
 OpenAPI drift는 `scripts/export_openapi.py` 결과가 checked-in 문서와 동일한지
 검증한다.
 
