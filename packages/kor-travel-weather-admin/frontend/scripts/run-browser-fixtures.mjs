@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { cpSync } from "node:fs";
 import { waitForFixtureServer } from "./wait-for-fixture-server.mjs";
 
 const tileFixture = process.argv.includes("--tile-fixture");
@@ -57,10 +58,11 @@ const env = {
 };
 env.E2E_UI_PASSWORD = env.WEATHER_UI_PASSWORD;
 if (tileFixture) { env.NEXT_PUBLIC_VWORLD_API_KEY = "layout-tile-fixture-only"; env.E2E_TILE_FIXTURE = "1"; }
-function start(args) {
+function start(args, options = {}) {
   const child = spawn(process.execPath, args, {
     env,
     stdio: ["ignore", "inherit", "inherit"],
+    ...options,
   });
   children.add(child);
   child.on("exit", () => children.delete(child));
@@ -80,16 +82,13 @@ try {
     const build = start(["node_modules/next/dist/bin/next", "build"]);
     if ((await once(build, "exit"))[0] !== 0) throw new Error("공개 fixture 지도 빌드 실패");
   }
-  const web = start(
-    [
-      "node_modules/next/dist/bin/next",
-      "start",
-      "--hostname",
-      "127.0.0.1",
-      "--port",
-      String(webPort),
-    ],
-  );
+  // 배포 이미지와 같은 파일로 띄운다(deploy/Dockerfile.web의 runner 단계와 같은 배치).
+  cpSync("public", ".next/standalone/public", { recursive: true });
+  cpSync(".next/static", ".next/standalone/.next/static", { recursive: true });
+  const web = start(["server.js"], {
+    cwd: ".next/standalone",
+    env: { ...env, HOSTNAME: "127.0.0.1", PORT: String(webPort) },
+  });
   await waitForFixtureServer({ child: web, url: baseURL + "/login" });
   const runner = start([
     "node_modules/@playwright/test/cli.js",
