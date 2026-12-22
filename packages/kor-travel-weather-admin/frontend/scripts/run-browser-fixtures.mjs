@@ -3,7 +3,9 @@ import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { cpSync } from "node:fs";
+import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { waitForFixtureServer } from "./wait-for-fixture-server.mjs";
 
 const tileFixture = process.argv.includes("--tile-fixture");
@@ -68,6 +70,9 @@ function start(args, options = {}) {
   child.on("exit", () => children.delete(child));
   return child;
 }
+// 저장소 밖에서 띄운다. 안에서 띄우면 빠진 모듈을 위쪽 node_modules에서 찾아 시험이 통과한다.
+const standalone = mkdtempSync(join(tmpdir(), "weather-web-"));
+process.on("exit", () => rmSync(standalone, { recursive: true, force: true }));
 function cleanup() {
   for (const child of children) child.kill("SIGTERM");
   backend.closeAllConnections();
@@ -83,10 +88,11 @@ try {
     if ((await once(build, "exit"))[0] !== 0) throw new Error("공개 fixture 지도 빌드 실패");
   }
   // 배포 이미지와 같은 파일로 띄운다(deploy/Dockerfile.web의 runner 단계와 같은 배치).
-  cpSync("public", ".next/standalone/public", { recursive: true });
-  cpSync(".next/static", ".next/standalone/.next/static", { recursive: true });
+  cpSync(".next/standalone", standalone, { recursive: true, verbatimSymlinks: true });
+  cpSync("public", join(standalone, "public"), { recursive: true });
+  cpSync(".next/static", join(standalone, ".next/static"), { recursive: true });
   const web = start(["server.js"], {
-    cwd: ".next/standalone",
+    cwd: standalone,
     env: { ...env, HOSTNAME: "127.0.0.1", PORT: String(webPort) },
   });
   await waitForFixtureServer({ child: web, url: baseURL + "/login" });
