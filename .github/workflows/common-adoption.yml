@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: digitie/kor-travel-common
-          ref: b9239dac55388d343a9cc60bafeac1540fd4e40b
+          ref: 8e98114307f909668340200973a3b80cead90969
           path: common
           persist-credentials: false
       - name: Check Common adoption
@@ -42,16 +42,16 @@ jobs:
           --ux packages/kor-travel-weather-admin/frontend
 
   migrations:
-    uses: digitie/kor-travel-common/.github/workflows/alembic-check.yml@b9239dac55388d343a9cc60bafeac1540fd4e40b
+    uses: digitie/kor-travel-common/.github/workflows/alembic-check.yml@8e98114307f909668340200973a3b80cead90969
     with:
       name: migration-contract
-      common-ref: b9239dac55388d343a9cc60bafeac1540fd4e40b
+      common-ref: 8e98114307f909668340200973a3b80cead90969
 
   docs:
-    uses: digitie/kor-travel-common/.github/workflows/docs-check.yml@b9239dac55388d343a9cc60bafeac1540fd4e40b
+    uses: digitie/kor-travel-common/.github/workflows/docs-check.yml@8e98114307f909668340200973a3b80cead90969
     with:
       name: documentation-policy
-      common-ref: b9239dac55388d343a9cc60bafeac1540fd4e40b
+      common-ref: 8e98114307f909668340200973a3b80cead90969
       # The step above runs Common's link validator with the journal fold location.
       link-check: false
       redaction-scope: docs
