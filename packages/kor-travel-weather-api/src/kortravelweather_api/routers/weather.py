@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
-from time import perf_counter
+from time import monotonic, perf_counter
 from typing import Annotated, Any, Literal
 
 import anyio
@@ -33,6 +33,7 @@ from ..public_response import (
     Rendered,
     data_etag,
     read_scope,
+    record_queue_wait,
     render,
     respond,
 )
@@ -1104,6 +1105,7 @@ async def marker_summaries(
     if len(location_ids or []) > 500:
         raise HTTPException(status_code=422, detail="marker location 수는 500개 이하여야 합니다.")
     limiter = request.app.state.marker_limiter
+    queued = monotonic()
     try:
         # 자리 두 개가 모두 오래 걸리는 묶음에 잡혀 있으면 마감(15초)까지 매달리지 않고
         # 곧바로 503·retry-after로 돌려보낸다(호출 검토 B11). 브라우저가 다시 보낸다.
@@ -1111,6 +1113,8 @@ async def marker_summaries(
             await limiter.acquire()
     except TimeoutError:
         raise PublicReadBusy("MARKER_BUSY") from None
+    finally:
+        record_queue_wait(monotonic() - queued)
     try:
         # 대기하는 사이 지도 이동으로 취소된 요청은 DB 작업을 새로 시작하지 않는다.
         if await request.is_disconnected():

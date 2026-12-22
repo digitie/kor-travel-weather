@@ -54,12 +54,13 @@ it("동시 원천 조회는 네 건으로 제한하고 실패 후 슬롯을 반�
   const pending: ((value: Response) => void)[] = [];
   vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(resolve => pending.push(resolve))));
   const calls = [127.01, 127.02, 127.03, 127.04].map(lon => GET(request(lon)));
-  expect(pending.length).toBe(4);
+  // 세션 확인을 기다린 뒤 원천을 부르므로 호출이 시작될 때까지 기다린다.
+  await vi.waitFor(() => expect(pending.length).toBe(4));
   expect((await GET(request(127.05))).status).toBe(503);
   pending.forEach(resolve => resolve(response({ candidates: [] })));
   expect((await Promise.all(calls)).every(result => result.status === 200)).toBe(true);
   const next = GET(request(127.06));
-  expect(pending.length).toBe(5);
+  await vi.waitFor(() => expect(pending.length).toBe(5));
   pending.at(-1)!(response({ candidates: [] }));
   expect((await next).status).toBe(200);
 });

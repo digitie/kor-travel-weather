@@ -29,6 +29,7 @@ from kortravelcommon.sync_freshness_metrics import collect_scrape_group
 from kortravelcommon.validation import safe_validation_errors
 from kortravelcommon.web.db_errors import driver_error_name, is_connection_loss, sqlstate
 from kortravelcommon.web.metrics_auth import matches_metrics_bearer, require_usable_metrics_token
+from kortravelcommon.web.timing import ServerTimingMiddleware, observe_engine, route_label
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.concurrency import run_in_threadpool
@@ -79,8 +80,15 @@ from .routers.region_boundary import router as region_boundary_router
 from .routers.service_exports import router as service_export_router
 from .routers.service_weather import router as service_weather_router
 from .routers.weather import add_marker_compact_schema, admin_router, router
+from .runtime_memory import freeze_startup_objects
+from .runtime_watch import RuntimeWatch
 
 logger = logging.getLogger(__name__)
+
+#: 이보다 오래 걸린 요청은 ``slow_request`` 한 줄을 남긴다(ms).
+SLOW_REQUEST_MS = 1000
+#: export는 정상 첫 페이지도 수 초가 걸려 따로 둔다. 화면 요청의 느린 기록을 가리지 않게 한다.
+SLOW_EXPORT_REQUEST_MS = 10_000
 
 
 class RequestContextMiddleware:
@@ -150,7 +158,8 @@ class RequestContextMiddleware:
             if scope.get("path") != "/metrics":
                 observe_http_request(
                     method=method,
-                    route=getattr(scope.get("route"), "path", None),
+                    route=route_label(scope),
+                    template=True,
                     status_code=status_code,
                     duration_seconds=perf_counter() - started,
                 )
@@ -236,6 +245,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        freeze_startup_objects()
         # 포트 열기를 막지 않는다. warmup은 별도 task로 돌고 /ready가 그 상태를 보인다.
         task = None
         if prewarm_enabled:
@@ -248,6 +258,7 @@ def create_app(
             ).start()
         try:
             async with (
+                RuntimeWatch(in_flight=lambda: request_activity.active).lifespan(),
                 ops.lifespan(),
                 live.lifespan(),
                 rest.lifespan(),
@@ -272,6 +283,8 @@ def create_app(
         install_public_read_limits(runtime_repository.engine)
         # 연결이 끊긴 service export 요청의 다음 SQL을 막고 실행 중 SQL을 취소한다.
         install_export_cancellation(runtime_repository.engine)
+        # 느린 요청 기록이 SQL 시간·연결 대기를 나눠 적도록 문장과 pool 대기를 센다.
+        observe_engine(runtime_repository.engine)
     # 지도 이동의 이전 배치가 DB·일반 worker 슬롯을 독점하지 않도록 제한한다.
     api.state.marker_limiter = CapacityLimiter(2)
     api.state.service_export_limiter = CapacityLimiter(2)
@@ -307,6 +320,13 @@ def create_app(
         public_read_timeout_seconds=runtime_settings.public_read_timeout_seconds,
         activity=request_activity,
         ops=ops,
+    )
+
+    # 경로 틀과 비용만 적는다. 쿼리 값·실제 경로 값·본문은 남기지 않는다(common ``web.timing``).
+    api.add_middleware(
+        ServerTimingMiddleware,
+        slow_threshold_ms=SLOW_REQUEST_MS,
+        path_thresholds_ms={"/v1/service/exports/": SLOW_EXPORT_REQUEST_MS},
     )
 
     ops.install(api)

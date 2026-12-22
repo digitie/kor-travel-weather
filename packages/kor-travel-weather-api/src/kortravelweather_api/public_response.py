@@ -34,6 +34,7 @@ from fastapi import Request
 from kortravelcommon.web.conditional import NotModified, weak_etag
 from kortravelcommon.web.offload import GZIP_MINIMUM_BYTES, Rendered, accepts_gzip, render_json
 from kortravelcommon.web.offload import respond as respond
+from kortravelcommon.web.timing_context import count
 from pydantic import BaseModel, TypeAdapter
 
 from kortravelweather.models import kst_now
@@ -49,9 +50,15 @@ __all__ = [
     "accepts_gzip",
     "data_etag",
     "read_scope",
+    "record_queue_wait",
     "render",
     "respond",
 ]
+
+
+def record_queue_wait(seconds: float) -> None:
+    """동시 처리 자리와 worker thread를 기다린 시간. 느린 요청 기록의 ``queue_ms``가 된다."""
+    count("queue_ms", max(0, round(seconds * 1000)))
 
 
 @dataclass(frozen=True, slots=True)
