@@ -305,7 +305,7 @@ def audit_runtime(identity, role, source, revision, inputs, run, diagnostic_path
             "applyAllowed": False,
         }
         for name in ("stdout", "stderr"):
-            text = getattr(error, name, b"").decode("utf-8", "replace")
+            text = (getattr(error, name, None) or b"").decode("utf-8", "replace")
             for value in sorted(inputs.values(), key=len, reverse=True):
                 if value:
                     text = text.replace(value, "[REDACTED]")

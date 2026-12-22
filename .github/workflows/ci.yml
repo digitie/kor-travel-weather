@@ -266,3 +266,17 @@ jobs:
             python3 -B scripts/build-images.py --role frontend --architecture amd64 \
               --revision "$(git rev-parse HEAD)" --expected-tree "$(git rev-parse 'HEAD^{tree}')" \
               --output-dir "$RUNNER_TEMP/web-image" --public-inputs -
+      # 감사는 파일만 본다. 빠진 모듈은 띄워 봐야 드러난다.
+      - name: Boot the web image
+        if: steps.filter.outputs.frontend == 'true'
+        run: |
+          image="$(jq -er .images.frontend "$RUNNER_TEMP/web-image/build-receipt.json")"
+          docker run -d --name web --publish 127.0.0.1:14105:14105 "$image"
+          for _ in $(seq 30); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:14105/login || true)"
+            [ "$code" = 200 ] && exit 0
+            sleep 1
+          done
+          echo "::error::/login: $code"
+          docker logs web
+          exit 1

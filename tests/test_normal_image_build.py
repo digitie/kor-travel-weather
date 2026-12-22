@@ -518,6 +518,19 @@ class ProcessAndInputTests(unittest.TestCase):
             self.assertEqual(calls[-1], ["docker", "rm", "--force", cid])
 
 
+    def test_diagnostic_is_kept_when_the_error_has_no_captured_output(self):
+        def run(command, **kwargs):
+            raise subprocess.CalledProcessError(1, command)
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            diag = root / "diagnostic.json"
+            with self.assertRaises(subprocess.CalledProcessError):
+                contract.audit_runtime(IID, "api", root, REV, {}, run, diag)
+            observed = json.loads(diag.read_text())
+            self.assertEqual((observed["stdout"], observed["stderr"]), ("", ""))
+
+
 class AuditOwnershipTests(unittest.TestCase):
     def test_wrong_image_cid_never_started_or_removed(self):
         calls = []
