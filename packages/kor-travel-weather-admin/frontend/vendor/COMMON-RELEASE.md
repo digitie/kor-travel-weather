@@ -1,3 +1,13 @@
+# Common UI 1.7.4
+
+- 제작 커밋 1a4bfbd039c3fd303aab3b0d7e829a5da65887d1
+- Common 카탈로그·CI 정책 #303 8e98114307f909668340200973a3b80cead90969
+- kor-travel-toast-1.7.4.tgz SHA-256 efd61cb0344a2eec6ced6b3c182bf68158349094cf97fda357f6907a150d14ac
+- kor-travel-tokens-1.7.4.tgz SHA-256 de14bc3aaefcac4100afdce372cebd3c16388f14e4d7f27f255f1833a528aa03
+- kor-travel-ui-1.7.4.tgz SHA-256 584f859640912b47c85a5a5a0d6dde0943298bafcca3edc8876e4689078b4212
+
+## 이전 기록
+
 # Common UI 1.7.3 · Python 1.9.2
 
 - 제작 커밋 83dbe7af6904a31036fdcffad8e2b9b2ec825bf3

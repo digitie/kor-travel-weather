@@ -64,15 +64,15 @@ updates:
           - "@types/*"
         update-types: ["minor", "patch"]
     ignore:
-      # 승인되지 않은 major(versions.json max·T-507 재평가 대상)는 봇이 올리지 않는다.
+      # 정기 PR의 major 갱신만 막는다. `versions` 조건은 보안 PR까지 막으므로 쓰지 않는다.
       - dependency-name: "typescript"
-        versions: [">=6.1"]
+        update-types: ["version-update:semver-major"]
       - dependency-name: "maplibre-gl"
-        versions: [">=6"]
+        update-types: ["version-update:semver-major"]
       - dependency-name: "@tanstack/react-table"
-        versions: [">=9"]
+        update-types: ["version-update:semver-major"]
       - dependency-name: "vitest"
-        versions: [">=5"]
+        update-types: ["version-update:semver-major"]
       - dependency-name: "next"
         update-types: ["version-update:semver-major"]
       - dependency-name: "react"
@@ -130,8 +130,8 @@ updates:
           - "dagster-*"
         update-types: ["minor", "patch"]
     ignore:
-      - dependency-name: "mcp"        # versions.json blocked: >=2 (concierge 2026-09-04 사고)
-        versions: [">=2"]
+      - dependency-name: "mcp"
+        update-types: ["version-update:semver-major"]
       - dependency-name: "sqlalchemy"
         update-types: ["version-update:semver-major"]
       - dependency-name: "pydantic"
