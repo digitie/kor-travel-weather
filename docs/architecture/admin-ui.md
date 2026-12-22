@@ -42,7 +42,8 @@ feature 대신 weather location과 provider run을 중심으로 구성한다.
   등록된 same-origin Origin 검증과 HttpOnly signed session을 거친다. 로그인 응답은
   검증된 `username`과 안전한 local `next`를 반환하고 세션 cookie는 `SameSite=Strict`다.
   Next server proxy가 `x-admin-token`을 주입하며 browser/client bundle에는 token을
-  포함하지 않는다. Web UI는 Geo와 같이 signed session만 사용하고 Basic Auth는
+  포함하지 않는다. proxy는 `v1/` API와 상태 점검(`health`·`ready` 읽기)만 중계하고, middleware와 같은
+  세션 확인을 route에서도 한다(`lib/route-session.ts`). Web UI는 Geo와 같이 signed session만 사용하고 Basic Auth는
   별도 Dagster gateway 경계에서만 사용한다.
 - `/admin/dagster`의 GraphQL은 server-side internal URL로만 전달한다. 운영 외부
   링크는 `NEXT_PUBLIC_DAGSTER_URL`로 명시하고, 상태 확인 실패도 UI에 error

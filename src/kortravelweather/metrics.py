@@ -351,6 +351,23 @@ HTTP_IN_FLIGHT = Gauge(
     registry=_INSTRUMENTATION_REGISTRY,
 )
 
+#: API 이벤트 루프가 예정보다 늦게 깨어난 시간. 이만큼 모든 요청·점검이 함께 기다렸다.
+EVENT_LOOP_LAG = Histogram(
+    "ktw_event_loop_lag_seconds",
+    "How late a short event loop sleep woke up; every request waited at least this long.",
+    ("process",),
+    buckets=(.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30),
+    registry=_INSTRUMENTATION_REGISTRY,
+)
+#: 전체(세대 2) 가비지 수집 한 번의 시간. 이 동안 프로세스의 모든 thread가 멈춘다.
+FULL_GC_DURATION = Histogram(
+    "ktw_full_gc_seconds",
+    "Duration of one full (generation 2) garbage collection, which stops every thread.",
+    ("process",),
+    buckets=(.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30),
+    registry=_INSTRUMENTATION_REGISTRY,
+)
+
 OPS_CALL_RECORDS_DROPPED = Counter(
     "ktw_ops_call_records_dropped_total",
     "Provider call records discarded by the operational telemetry queue.",
@@ -685,11 +702,21 @@ def observe_alert_cleanup_failure(stage: str) -> None:
     _safe("alert_cleanup", lambda: ALERT_CLEANUP_FAILURES.labels(stage=safe_stage).inc())
 
 
+def observe_event_loop_lag(seconds: float) -> None:
+    _safe("event_loop_lag", lambda: EVENT_LOOP_LAG.labels("api").observe(max(0.0, seconds)))
+
+
+def observe_full_gc(seconds: float) -> None:
+    _safe("full_gc", lambda: FULL_GC_DURATION.labels("api").observe(max(0.0, seconds)))
+
+
 def observe_http_request(
-    *, method: str, route: object, status_code: int, duration_seconds: float
+    *, method: str, route: object, status_code: int, duration_seconds: float,
+    template: bool = False,
 ) -> None:
+    """``template``은 ``route``가 라우터가 고른 등록 경로 틀임을 뜻한다(원래 요청 경로가 아니다)."""
     safe_method = metric_method(str(method))
-    safe_route = route_label(route)
+    safe_route = str(route) if template else route_label(route)
     def observe() -> None:
         HTTP_REQUESTS.labels(
             method=safe_method,

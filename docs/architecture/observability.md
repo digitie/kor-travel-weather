@@ -91,6 +91,10 @@ rule·알람을 새 이름으로 함께 전환한다.
 - `ktw_http_requests_total{method,route,status_class}`
 - `ktw_http_request_duration_seconds{method,route}`
 - `ktw_http_requests_in_flight{method}`
+- `ktw_event_loop_lag_seconds{process="api"}` — API 이벤트 루프가 예정보다 늦게 깨어난 시간(0.5초마다
+  표본 하나). 그 시간만큼 모든 요청·점검이 함께 기다렸다
+- `ktw_full_gc_seconds{process="api"}` — 전체(세대 2) 가비지 수집 한 번의 시간. 이 동안 프로세스의
+  모든 thread가 멈춘다
 - `ktw_api_prewarm_step_duration_seconds{step,outcome}` — API 시작 warmup 단계별 소요 시간(기동마다
   단계당 한 번, API만). `step`은 `connections`·`session_check`·`regions`·`locations`·`markers`·
   `location_detail`, `outcome`은 `ok`·`failed`·`skipped`. 상태는 `GET /ready`, 설계는
@@ -328,6 +332,63 @@ code-server metrics `14103`은 `0.0.0.0` 기본(`src/kortravelweather/metrics.py
 - 이 저장소에서 바뀌는 것: 없음. `deploy/prometheus/prometheus.yml`(standalone, compose DNS 타깃)과
   `alerts.yml`은 그대로이고, Manager의 `config/kor-travel-weather/prometheus.yml` override도
   `127.0.0.1` 타깃이라 호스트와 무관하다.
+
+## API가 느리거나 멈췄을 때
+
+Prometheus의 `scrape_duration_seconds`만으로 API 멈춤을 판정하지 않는다. scrape하는 서버가 느리거나 두
+서버 사이 연결이 끊겨도 값이 커진다. 같은 시각 다른 대상의 scrape와 scrape하는 서버의
+`node_pressure_io_waiting_seconds_total`을 먼저 본다(2026-12-19~22의 3초 넘는 표본 12개 중 7개가 그런
+경우였다).
+
+API 로그에는 두 가지 WARNING이 남는다.
+
+- `event_loop_stall start= lag_ms= gc_ms= cpu_ms= major_faults= inflight=` — 이벤트 루프가 1초 넘게 멈췄다.
+  `major_faults`가 수천 이상이면 swap에서 되읽느라, `gc_ms`가 `lag_ms`와 비슷하면 전체 가비지 수집
+  때문에, `cpu_ms`만 크면 계산 때문에 멈췄다. 셋 다 작으면 CPU를 받지 못했거나 서버 전체가 느렸다.
+- `slow_request route= duration_ms= sql_ms= cpu_ms= loop_cpu_ms= pool_ms= … queue_ms=` — 1초(export는
+  10초)를 넘긴 요청. 경로는 등록된 틀만 적고 쿼리 값·경로 값·본문은 남기지 않는다. `pool_ms`는 DB
+  연결을 기다린 시간이다. `queue_ms`는 요청 앞의 대기이고 아래 경로에만 있다. 없으면 0이 아니라 재지
+  않은 것이다. 기록은 common `kortravelcommon.web.timing`이 만든다.
+  - `/v1/weather/markers`: 동시 처리 자리만(worker thread 대기는 빠진다)
+  - `/v1/service/weather/*`와 export 본문: 동시 처리 자리와 worker thread
+
+전체 가비지 수집이 읽는 객체를 줄이려고 API는 기동 때 만든 객체를 수집 대상에서 뺀다
+(`gc.freeze`, `kortravelweather_api.runtime_memory`). 그러면 전체 수집이 잦아지므로 주기도 늘린다.
+
+이 효과는 `/v1/service/exports/*` 호출이 없다는 전제에 기댄다. 누가 다시 부르면 API 메모리가 460MB 안팎까지
+늘고, 그 메모리가 swap으로 밀리면 멈춤이 되살아난다(2026-12-23 측정 5.6초). 퇴역 검토는 할 일
+`W-EXPORT-RETIRE-20261223`이다.
+
+swap 되읽기로 멈춘 것인지는 아래로 판정한다. 24시간에 한 번 보고 72시간까지 이어서 본다.
+
+| 항목 | 정상 |
+|---|---|
+| `ktw_full_gc_seconds`가 1초를 넘은 수집 | 0번 |
+| `gc_ms`가 `lag_ms`의 절반을 넘는 `event_loop_stall` | 0번 |
+| `major_faults`가 3,000 이상인 `event_loop_stall` | 0번 |
+| API 컨테이너의 major fault | 하루 3만 번 이하 |
+| API 프로세스의 `VmSwap`과 `VmRSS` | 계속 늘지 않는다 |
+
+3초를 넘긴 scrape는 같은 시각에 `event_loop_stall`이 있을 때만 API 때문으로 센다.
+
+24~72시간 관찰에서 멈춤이 남거나 export를 다시 쓰게 되면, 소유자 승인을 받아 API 컨테이너에
+`mem_limit: 768m`과 `memswap_limit: 769m`을 건다. 두 값이 같으면 swap이 꺼지지 않는다(Manager
+`docs/memswap-systemd.md`).
+
+```bash
+# 최근 24시간의 멈춤. 값(요청 내용)은 없고 시간과 횟수만 있다.
+docker logs -t --since 24h kor-travel-weather-api-latest 2>&1 | grep event_loop_stall
+# 프로세스의 실제 크기. 컨테이너 지표의 rss와 swap은 겹쳐 세므로 더하지 않는다.
+grep -E 'VmRSS|VmSwap' "/proc/$(docker inspect -f '{{.State.Pid}}' kor-travel-weather-api-latest)/status"
+```
+
+```promql
+# 프로세스가 뜬 뒤 1초를 넘은 전체 수집 수. 이 지표는 첫 수집 때 생겨 increase()로는 그 한 번이 빠진다.
+# le는 "1"이 아니라 "1.0"이어야 찾는다.
+sum(ktw_full_gc_seconds_count) - sum(ktw_full_gc_seconds_bucket{le="1.0"})
+# API 컨테이너의 major fault
+sum(increase(container_memory_failures_total{name="kor-travel-weather-api-latest",failure_type="pgmajfault",scope="container"}[24h]))
+```
 
 ## 운영 확인
 
