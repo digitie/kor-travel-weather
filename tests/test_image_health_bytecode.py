@@ -240,19 +240,19 @@ def test_app_sources_are_compiled_once_in_the_image(tmp_path: Path) -> None:
     assert subprocess.run(fixture, check=False, capture_output=True).returncode != 0
 
 
-def test_web_build_uses_host_cpu_and_target_native_modules() -> None:
+def test_web_build_uses_host_cpu_and_ships_only_the_standalone_server() -> None:
     text = (ROOT / "deploy/Dockerfile.web").read_text()
     node = (
         "node:26.13.1-trixie-slim@sha256:"
         "abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5"
     )
-    target, host = text.split("FROM --platform=$BUILDPLATFORM ", 1)
-    assert f"FROM {node} AS target-dependencies" in target
-    assert "npm ci " in target
-    build, runner = host.split(f"FROM {node} AS runner")
-    assert build.startswith(node)
+    build, runner = text.split(f"FROM {node} AS runner")
+    assert f"FROM --platform=$BUILDPLATFORM {node}" in build
     assert "npm run build" in build
-    assert "COPY --from=target-dependencies /app/node_modules ./node_modules" in runner
+    copies = [line.split()[-2] for line in runner.splitlines() if line.startswith("COPY --from=")]
+    assert copies == ["/app/.next/standalone", "/app/public", "/app/.next/static"]
+    assert "HOSTNAME=0.0.0.0" in runner and "PORT=14105" in runner
+    assert 'CMD ["node", "server.js"]' in runner
     assert "USER node" in runner
 
 

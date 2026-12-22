@@ -466,7 +466,7 @@ def test_dagster_runs_are_recorded_in_postgresql_not_sqlite() -> None:
 
 
 def test_the_web_image_copies_its_public_directory_into_the_runtime_stage() -> None:
-    """``next start`` serves static files from ``./public``, relative to its cwd.
+    """The server reads static files from ``./public``, relative to its cwd.
 
     The admin frontend's ``public/`` directory was empty until
     ``scripts/copy-maplibre-worker.mjs`` (a build-time ``prebuild``/``predev``
@@ -487,7 +487,7 @@ def test_the_web_image_copies_its_public_directory_into_the_runtime_stage() -> N
     )
     assert runner_stage is not None, "no 'AS runner' stage found in Dockerfile.web"
     assert re.search(
-        r"COPY\s+--from=builder\s+/app/public\s+\./public", runner_stage
+        r"COPY\s+--from=builder\s+(?:--chown=\S+\s+)?/app/public\s+\./public", runner_stage
     ), "the runner stage does not copy /app/public from the builder stage"
 
 
