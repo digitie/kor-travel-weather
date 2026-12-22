@@ -1,8 +1,3 @@
-## 2026-12-23 — [향후] API 접근 로그 정리
-
-- [ ] `W-API-ACCESS-LOG-20261223` — API 접근 로그에 요청 쿼리를 남기지 않게 하고, API 컨테이너 로그에
-  크기 제한을 둔다. 이 항목은 기록만이다.
-
 ## 2026-12-23 — [향후] 쓰는 곳이 없어진 service export 퇴역 검토
 
 - [ ] `W-EXPORT-RETIRE-20261223` — `/v1/service/exports/*`를 부르는 곳이 남았는지 확인하고, 없으면 퇴역할지
@@ -12,7 +7,14 @@
     마지막 호출은 2026-12-21 21:40 UTC다.
   - 남는 것: export reader 코드는 Dagster의 상세 상태 writer(ADR-107)가 함께 쓰므로 API 경로와 나눠 본다.
     API의 페이지·선택 캐시와 사전 구성(`export_prebuilt`)은 export 전용인지 확인한다.
+  - 먼저 볼 이유: export를 다시 부르면 API가 몇 초씩 멈추는 현상이 되살아날 수 있다
+    ([observability.md](architecture/observability.md)).
   - 효과: export를 받은 API 프로세스는 메모리가 약 130MB에서 460MB로 늘었다(2026-12-21 운영 기록).
+
+## 2026-12-23 — [향후] API 접근 로그 정리
+
+- [ ] `W-API-ACCESS-LOG-20261223` — API 접근 로그에 요청 쿼리를 남기지 않게 하고, API 컨테이너 로그에
+  크기 제한을 둔다. 이 항목은 기록만이다.
 
 ## 2026-12-18 — [향후] 컨테이너 베이스 이미지를 common T-510 권장안으로 통일
 

@@ -355,17 +355,25 @@ API 로그에는 두 가지 WARNING이 남는다.
 전체 가비지 수집이 읽는 객체를 줄이려고 API는 기동 때 만든 객체를 수집 대상에서 뺀다
 (`gc.freeze`, `kortravelweather_api.runtime_memory`). 그러면 전체 수집이 잦아지므로 주기도 늘린다.
 
+이 효과는 `/v1/service/exports/*` 호출이 없다는 전제에 기댄다. 누가 다시 부르면 API 메모리가 460MB 안팎까지
+늘고, 그 메모리가 swap으로 밀리면 멈춤이 되살아난다(2026-12-23 측정 5.6초). 퇴역 검토는 할 일
+`W-EXPORT-RETIRE-20261223`이다.
+
 swap 되읽기로 멈춘 것인지는 아래로 판정한다. 24시간에 한 번 보고 72시간까지 이어서 본다.
 
 | 항목 | 정상 |
 |---|---|
-| `ktw_full_gc_seconds`가 0.5초를 넘은 수집 | 0번 |
+| `ktw_full_gc_seconds`가 1초를 넘은 수집 | 0번 |
 | `gc_ms`가 `lag_ms`의 절반을 넘는 `event_loop_stall` | 0번 |
 | `major_faults`가 3,000 이상인 `event_loop_stall` | 0번 |
 | API 컨테이너의 major fault | 하루 3만 번 이하 |
 | API 프로세스의 `VmSwap`과 `VmRSS` | 계속 늘지 않는다 |
 
 3초를 넘긴 scrape는 같은 시각에 `event_loop_stall`이 있을 때만 API 때문으로 센다.
+
+24~72시간 관찰에서 멈춤이 남거나 export를 다시 쓰게 되면, 소유자 승인을 받아 API 컨테이너에
+`mem_limit: 768m`과 `memswap_limit: 769m`을 건다. 두 값이 같으면 swap이 꺼지지 않는다(Manager
+`docs/memswap-systemd.md`).
 
 ```bash
 # 최근 24시간의 멈춤. 값(요청 내용)은 없고 시간과 횟수만 있다.
@@ -375,8 +383,9 @@ grep -E 'VmRSS|VmSwap' "/proc/$(docker inspect -f '{{.State.Pid}}' kor-travel-we
 ```
 
 ```promql
-# 0.5초를 넘은 전체 수집 수
-sum(increase(ktw_full_gc_seconds_count[24h])) - sum(increase(ktw_full_gc_seconds_bucket{le="0.5"}[24h]))
+# 프로세스가 뜬 뒤 1초를 넘은 전체 수집 수. 이 지표는 첫 수집 때 생겨 increase()로는 그 한 번이 빠진다.
+# le는 "1"이 아니라 "1.0"이어야 찾는다.
+sum(ktw_full_gc_seconds_count) - sum(ktw_full_gc_seconds_bucket{le="1.0"})
 # API 컨테이너의 major fault
 sum(increase(container_memory_failures_total{name="kor-travel-weather-api-latest",failure_type="pgmajfault",scope="container"}[24h]))
 ```
