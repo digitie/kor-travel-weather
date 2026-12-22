@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 
 import { ADMIN_ROLES_HEADER, sessionRolesHeader } from "@/lib/admin-roles";
+import { rejectWithoutSession } from "@/lib/route-session";
 import { adminUsername } from "@/lib/session";
 
 const apiBase = () => process.env.WEATHER_API_INTERNAL_URL ?? "http://127.0.0.1:14101";
@@ -16,6 +17,8 @@ const RECOVERABLE_READ_PATHS = new Set([
   "v1/weather/locations",
   "v1/admin/provider-credentials",
 ]);
+/** `v1/` 밖에서 중계하는 경로. 관리 화면의 서버 상태·시작 준비 표시가 읽는다. */
+const STATUS_PATHS = new Set(["health", "ready"]);
 const TRANSIENT_CODES = new Set(["UND_ERR_SOCKET", "ECONNRESET", "EPIPE"]);
 const NULL_BODY_STATUSES = new Set([204, 304]);
 
@@ -71,11 +74,15 @@ function browserProxyPathAllowed(path: string[], method: string): boolean {
   if (path.length === 0 || path.some((part) =>
     !part || part === "." || part === ".." || /[%\\/\s?#\u0000-\u001f\u007f]/u.test(part)
   )) return false;
-  if (path[0] === "v1" && path[1] === "service") return false;
+  // 중계는 `v1/` API와 관리 화면이 쓰는 상태 점검 둘만 연다. 그 밖의 서버 경로는 토큰을 붙이기 전에 막는다.
+  if (path[0] !== "v1") {
+    return path.length === 1 && STATUS_PATHS.has(path[0]) && (method === "GET" || method === "HEAD");
+  }
+  if (path[1] === "service") return false;
   // 좌표·코드 조회는 동시성·응답 크기·도형 검사를 거치는 전용 BFF만 호출한다.
-  if (path[0] === "v1" && path[1] === "admin" && path[2] === "region-boundary") return false;
+  if (path[1] === "admin" && path[2] === "region-boundary") return false;
   // 로그인 경계(세션 폐기·로그인 rate-limit)는 역할 없이 token만 요구하는 서버 내부 경로다.
-  if (path[0] === "v1" && path[1] === "admin"
+  if (path[1] === "admin"
       && (path[2] === "session-revocations" || path[2] === "login-rate-limit")) return false;
   // 로그인 기록은 로그인·로그아웃 route가 서버에서만 남긴다. 브라우저는 읽기만 한다.
   return !(path.join("/") === "v1/admin/auth-events" && method !== "GET" && method !== "HEAD");
@@ -89,6 +96,8 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
     });
   }
   if (request.signal.aborted) return unavailable(499);
+  const rejected = await rejectWithoutSession(request);
+  if (rejected) return rejected;
   const target = new URL(`${apiBase()}/${path.join("/")}`);
   // Preserve repeated query keys such as marker batches (`location_id`);
   // `set()` would silently forward only the last requested location.

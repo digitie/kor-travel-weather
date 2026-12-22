@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { ADMIN_ROLES_HEADER, hasRole, sessionRolesHeader } from "@/lib/admin-roles";
+import { rejectWithoutSession } from "@/lib/route-session";
 import { checkedBoundary, sdkLevel, parseBoundary, regionLookup, type BoundaryLevel, type WeatherBoundary } from "@/lib/weather-boundary";
 
 const headers = { "cache-control": "no-store, private" };
@@ -29,7 +30,8 @@ async function boundedJson(response: Response) {
 
 // react-doctor-disable-next-line react-doctor/nextjs-no-side-effect-in-get-handler -- Geo의 POST search/reverse는 읽기 전용이며 Map/Uint8Array 갱신은 상한 있는 로컬 메모리 캐시·복사다. 원천/도메인 DB write는 없다.
 export async function GET(request: NextRequest) {
-  // 본 경로도 기존 session-only middleware와 durable revocation 검사를 거친다.
+  const rejected = await rejectWithoutSession(request);
+  if (rejected) return rejected;
   if (!hasRole("viewer")) return Response.json({ data: null, detail: "조회 권한이 없습니다." }, { status: 403, headers });
   const params = request.nextUrl.searchParams;
   const latitude = Number(params.get("lat")), longitude = Number(params.get("lon"));
