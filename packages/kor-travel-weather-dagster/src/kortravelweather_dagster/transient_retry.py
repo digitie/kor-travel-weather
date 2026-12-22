@@ -30,13 +30,11 @@ import random
 import socket
 import time
 from collections.abc import Callable
-from typing import Any, TypeVar
+from typing import Any
 
 from dagster import Failure, RetryRequested
 from kortravelcommon import backoff as common_backoff
 from kortravelcommon.dagster_retry import retry_in_op
-
-_F = TypeVar("_F", bound=Callable[..., Any])
 
 #: 같은 run 안에서 더 시도하는 횟수(첫 시도 제외).
 TRANSIENT_RETRY_MAX = 3
@@ -128,7 +126,7 @@ FINAL_TRANSIENT_ATTEMPT: contextvars.ContextVar[bool] = contextvars.ContextVar(
 )
 
 
-def retries_transient_network(compute: _F) -> _F:
+def retries_transient_network[F: Callable[..., Any]](compute: F) -> F:
     """자산 함수의 일시 네트워크 오류를 backoff·jitter가 있는 op 재시도로 바꾼다.
 
     ``@asset`` 바로 아래에 둔다. 재시도마다 자산이 처음부터 다시 돌며, 실패한 시도의
