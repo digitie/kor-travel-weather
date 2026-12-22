@@ -1,6 +1,6 @@
 # Development environment
 
-Python 의존성과 lock에는 CI·이미지와 같은 uv **0.11.21**을 사용한다.
+Python 의존성과 lock에는 CI·이미지와 같은 uv **0.14.0**을 사용한다.
 
 ```bash
 uv sync --locked --extra dev --extra dagster

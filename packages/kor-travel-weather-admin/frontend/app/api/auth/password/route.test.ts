@@ -44,7 +44,9 @@ it("관리자 세션과 Origin을 검증하고 교체 뒤 초기 해시로 돌�
     expect(session.status).toBe(200);
     const cookie = session.headers.get("set-cookie")!.split(";")[0];
     const read = () => GET(request("password", cookie));
-    expect((await read()).status).toBe(503);
+    const off = await read();
+    expect(off.status).toBe(200);
+    expect(await off.json()).toEqual({ state: "unconfigured" });
     vi.stubEnv("WEATHER_UI_PASSWORD_DB", path);
     expect((await signIn(current)).status).toBe(503);
     initializePasswordStore(path, actor);

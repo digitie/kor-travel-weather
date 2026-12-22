@@ -702,7 +702,7 @@ for (const width of [320, 390, 414, 768, 1099, 1100, 1440]) {
       await page.keyboard.press("Escape");
       await expect(details).toHaveCount(0);
       await expect(localRow).toBeFocused();
-      await expect.poll(() => page.evaluate(() => Boolean(history.state?.opsLogSheet))).toBe(false);
+      await expect.poll(() => page.evaluate(() => history.state?.ktBack?.above ?? 0)).toBe(0);
     }
     await requestRow.focus();
     await requestRow.press("Enter");

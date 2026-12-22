@@ -12,16 +12,16 @@ license = { text = "GPL-3.0-or-later" }
 authors = [{ name = "digitie" }]
 keywords = ["weather", "korea", "kma", "dagster", "fastapi", "data-source"]
 dependencies = [
-  "kor-travel-common[ops,pg,prometheus,reverse-address,secrets,web] @ git+https://github.com/digitie/kor-travel-common.git@dae61aeb842829ba0107a42c097574122fa2cfeb#subdirectory=packages/py/kor-travel-common",
+  "kor-travel-common[ops,pg,prometheus,reverse-address,secrets,web] @ git+https://github.com/digitie/kor-travel-common.git@38e00854b93ba5364a1252a1c17eb8f506c4094c#subdirectory=packages/py/kor-travel-common",
   "pydantic==2.14.4",
-  "pydantic-settings==2.16.3",
-  "sqlalchemy==2.1.9",
+  "pydantic-settings==2.16.4",
+  "sqlalchemy[asyncio]==2.1.10",
   "alembic==1.20.1",
-  "psycopg[binary]==3.3.9",
+  "psycopg[binary]==3.3.10",
   "anyio>=4,<5",
-  "fastapi==0.165.0",
-  "httpx==0.28.1",
-  "uvicorn[standard]==0.54.0",
+  "fastapi==0.168.4",
+  "httpx==0.29.0",
+  "uvicorn[standard]==0.58.0",
   "cryptography>=42",
   "prometheus-client>=0.20,<1",
   # ADR-107 소비자 상세 상태 캐시(Valkey, Redis 프로토콜 호환). Map ADR-114와 같은 client다.
@@ -39,7 +39,9 @@ dependencies = [
 dev = [
   "pytest>=8",
   "pytest-asyncio>=0.23",
-  "httpx==0.28.1",
+  "httpx==0.29.0",
+  # Starlette 1.x의 TestClient가 쓴다. 앱 코드는 httpx를 쓴다.
+  "httpx2>=2.18,<3",
   "ruff>=0.9",
   "mypy>=1.13",
   # tests/test_deployment_contract.py parses the compose files; do not rely on
@@ -55,15 +57,15 @@ dev = [
 # version bump done together with the shared host, never a side effect.
 # dagster-graphql/-pipes/-shared follow from dagster's own ``==`` requirements.
 dagster = [
-  "kor-travel-common[dagster,grpc-health,ops,pg,prometheus,reverse-address,secrets,web] @ git+https://github.com/digitie/kor-travel-common.git@dae61aeb842829ba0107a42c097574122fa2cfeb#subdirectory=packages/py/kor-travel-common",
-  "dagster==1.13.24",
-  "dagster-webserver==1.13.24",
+  "kor-travel-common[dagster,grpc-health,ops,pg,prometheus,reverse-address,secrets,web] @ git+https://github.com/digitie/kor-travel-common.git@38e00854b93ba5364a1252a1c17eb8f506c4094c#subdirectory=packages/py/kor-travel-common",
+  "dagster==1.13.35",
+  "dagster-webserver==1.13.35",
   "croniter>=6,<7",
   # Backs run/event-log/schedule storage with PostgreSQL instead of Dagster's
   # SQLite default; see deploy/dagster.yaml for why. dagster-postgres does not
   # share dagster's own version numbering (dagster 1.13.N ships with
   # dagster-postgres 0.29.N), so it is pinned to its own matching release.
-  "dagster-postgres==0.29.24",
+  "dagster-postgres==0.29.35",
 ]
 
 [project.scripts]

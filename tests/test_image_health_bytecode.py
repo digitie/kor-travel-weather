@@ -243,8 +243,8 @@ def test_app_sources_are_compiled_once_in_the_image(tmp_path: Path) -> None:
 def test_web_build_uses_host_cpu_and_ships_only_the_standalone_server() -> None:
     text = (ROOT / "deploy/Dockerfile.web").read_text()
     node = (
-        "node:26.13.1-trixie-slim@sha256:"
-        "abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5"
+        "node:26.15.1-trixie-slim@sha256:"
+        "a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e"
     )
     build, runner = text.split(f"FROM {node} AS runner")
     assert f"FROM --platform=$BUILDPLATFORM {node}" in build
@@ -260,14 +260,14 @@ def test_python_uv_cache_and_gateway_share_release_pins() -> None:
     python = (ROOT / "deploy/Dockerfile.python").read_text()
     gateway = (ROOT / "deploy/Dockerfile.dagster-gateway").read_text()
     assert (
-        "FROM ghcr.io/astral-sh/uv:0.11.21@sha256:"
-        "ff07b86af50d4d9391d9daf4ff89ce427bc544f9aae87057e69a1cc0aa369946 AS uv"
+        "FROM ghcr.io/astral-sh/uv:0.14.0@sha256:"
+        "63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv"
     ) in python
     assert (
         "FROM python:3.12-slim-trixie@sha256:"
         "d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14"
     ) in python
-    assert python.count("weather-uv-py312-d348349087e7-uv01121-${TARGETARCH}") == 2
+    assert python.count("weather-uv-py312-d348349087e7-uv0140-${TARGETARCH}") == 2
     assert (
         "FROM nginx:1.30-alpine@sha256:"
         "83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce"

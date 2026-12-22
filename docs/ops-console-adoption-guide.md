@@ -30,8 +30,8 @@ PR①을 이어받을 때: origin/main을 병합하고(다른 PR이 `0059`를 �
   `emit_event` EXECUTE만"은 권한으로 강제되지 않는다 — `tests/test_ops_console_sql.py`가 `SET CONSTRAINTS ALL`·원장 표 직접 쓰기를 grep으로
   막는다. 역할 분리는 Manager db-init 외부 선행이고 채택을 막지 않는다. **migration은 반드시 앱 역할로**(superuser로 돌리면 소유자가
   superuser가 되어 앱이 원장을 못 쓴다).
-- `uv.lock`은 **uv 0.11.21**(`deploy/Dockerfile.python`과 같은 판)로 만든다. uv 0.13은 lock `revision = 5`를 써서 common
-  `check_versions.py`가 "uv.lock 지원 형식 오류"로 거부한다.
+- `uv.lock`은 **uv 0.14.0**(`deploy/Dockerfile.python`과 같은 판)로 만든다. lock 형식은 `revision = 5`이고 common py 1.11.0의
+  `check_versions.py`부터 읽는다.
 - plpgsql 본문의 `%` 때문에 DDL은 `op.execute`/`text()`로 보낸다(`exec_driver_sql`은 psycopg 자리표시로 읽어 깨진다).
 
 ## 2. common 핀
@@ -100,7 +100,7 @@ PinVi #873~#875.
 
 ## 6. 시험·CI 요령
 
-- 로컬은 Docker(WSL): Postgres 18 컨테이너 + `python:3.13` 컨테이너(`--network container:<pg>`), `pip install uv==0.11.21`,
+- 로컬은 Docker(WSL): Postgres 18 컨테이너 + `python:3.12` 컨테이너(`--network container:<pg>`), `pip install uv==0.14.0`,
   `UV_PROJECT_ENVIRONMENT=/venv uv sync --locked --extra dev --extra dagster`. 시험 DB는 `KOR_TRAVEL_WEATHER_TEST_DATABASE_URL`.
   (WSL에서 `docker network create`가 address pool 소진으로 실패할 수 있다 — netns 공유로 피한다.)
 - CI Python job은 `postgres:18` 서비스에서 `alembic upgrade head` 뒤 전체 pytest를 실행한다.

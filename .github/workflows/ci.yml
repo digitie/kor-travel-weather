@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, "feat/**"]
+    branches: [main]
   pull_request:
 
 permissions:
@@ -15,39 +15,26 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  common-policy:
-    uses: digitie/kor-travel-common/.github/workflows/frontend-consumer-guard.yml@8e98114307f909668340200973a3b80cead90969
-    with:
-      common-ref: 8e98114307f909668340200973a3b80cead90969
-      frontends: >-
-        [{"package":"packages/kor-travel-weather-admin/frontend/package.json","lock":"packages/kor-travel-weather-admin/frontend/package-lock.json","workspace":"","profile":"web"}]
-      toolchain-manifests: '[]'
-      node-dockerfiles: >-
-        ["deploy/Dockerfile.web"]
-
-  backend-dependency-policy:
-    runs-on: ubuntu-latest
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      frontend: ${{ steps.scope.outputs.frontend }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: consumer
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          # merge commit과 그 첫 부모(base)가 있어야 PR이 바꾼 파일을 안다.
+          fetch-depth: 2
           persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: digitie/kor-travel-common
-          ref: 8e98114307f909668340200973a3b80cead90969
-          path: common-policy
-          # Common Python 패키지의 소스와 트리를 정책과 대조한다.
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Check used shared backend source and lock
-        run: |
-          test "$(git -C common-policy rev-parse HEAD)" = 8e98114307f909668340200973a3b80cead90969
-          python3 -B common-policy/tools/check_versions.py "$GITHUB_WORKSPACE/consumer" \
-            --registry "$GITHUB_WORKSPACE/common-policy/versions.json" \
-            --repo kor-travel-weather --strict-python-application \
-            --json "$RUNNER_TEMP/weather-backend-policy.json" --no-step-summary
+      - id: scope
+        env:
+          # 다른 branch에 쌓은 PR과 push는 비워서 모두 돌린다.
+          BASE: ${{ github.base_ref == github.event.repository.default_branch && 'HEAD^1' || '' }}
+        run: python3 -B scripts/ci_scope.py --base "$BASE"
+
+  policy:
+    # 의존성 버전, 문서, 작업 기록, 할 일, 사본, migration, 경보 규칙. 설정은 kor-travel-common.policy.toml.
+    uses: digitie/kor-travel-common/.github/workflows/policy-check.yml@450f50ceafdf110adc4866e456c11ab979371869
 
   python-static:
     # 시험 shard와 별개로 한 번만 도는 정적 검사(lint, Prometheus 설정, shard 분할).
@@ -72,13 +59,13 @@ jobs:
           --health-timeout 5s
           --health-retries 12
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.11.21"
+          version: "0.14.0"
           enable-cache: true
       - run: uv sync --locked --extra dev --extra dagster
       - name: Lint
@@ -158,13 +145,13 @@ jobs:
             -c "SELECT pg_reload_conf()"
           docker exec ${{ job.services.postgres.id }} psql -U weather -d weather_test -At \
             -c "SELECT name || '=' || setting FROM pg_settings WHERE name IN ('fsync', 'synchronous_commit', 'full_page_writes')"
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.11.21"
+          version: "0.14.0"
           enable-cache: true
       - run: uv sync --locked --extra dev --extra dagster
       - name: Migrate PostgreSQL test database
@@ -186,7 +173,7 @@ jobs:
           mapfile -t files < <(uv run --locked python scripts/ci_test_shards.py files --shards 3 --index "$SHARD")
           echo "shard $SHARD: ${#files[@]} files"
           TMPDIR=/tmp uv run --locked --extra dev --extra dagster pytest -q -p ci_test_shards --durations=15 "${files[@]}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: test-durations-${{ matrix.shard }}
@@ -195,69 +182,38 @@ jobs:
           retention-days: 14
 
   frontend:
-    # 별도 경로 판정 job을 두면 runner 대기가 직렬로 더해진다. 같은 job 첫 단계에서
-    # 판정하고, 프런트엔드와 무관한 PR이면 나머지 단계를 건너뛴다. Python 시험은 문서·
-    # 배포·프런트엔드 파일도 읽으므로 경로로 건너뛰지 않는다. main push는 항상 전부 돈다.
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: packages/kor-travel-weather-admin/frontend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
           persist-credentials: false
-      - id: filter
-        working-directory: .
-        env:
-          EVENT: ${{ github.event_name }}
-        run: |
-          if [ "$EVENT" != pull_request ]; then
-            echo "frontend=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # pull_request checkout은 base와의 merge commit이므로 첫 부모와의 차이가 PR 변경이다.
-          changed="$(git diff --name-only HEAD^1 HEAD)"
-          printf '%s\n' "$changed"
-          if printf '%s\n' "$changed" | grep -Eq '^(packages/kor-travel-weather-admin/|packages/kor-travel-weather-api/openapi\.json$|\.github/|deploy/|scripts/(build-images|weather-build-contract)\.py$|\.nvmrc$|package(-lock)?\.json$)'; then
-            echo "frontend=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "frontend=false" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: actions/setup-node@v4
-        if: steps.filter.outputs.frontend == 'true'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "26.13.1"
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: packages/kor-travel-weather-admin/frontend/package-lock.json
-      - if: steps.filter.outputs.frontend == 'true'
-        run: |
-          npm install --global npm@12.0.1
+      - run: |
+          npm install --global npm@12.2.3
           node --version
           npm --version
           npm ci --engine-strict --ignore-scripts --no-audit --no-fund
       - run: npm run check:dependencies
-        if: steps.filter.outputs.frontend == 'true'
       - run: npm run lint
-        if: steps.filter.outputs.frontend == 'true'
       - run: npm run doctor
-        if: steps.filter.outputs.frontend == 'true'
       - run: npm run type-check
-        if: steps.filter.outputs.frontend == 'true'
       # `vitest run`, not watch mode: the script exits with the suite's result.
       - run: npm test
-        if: steps.filter.outputs.frontend == 'true'
       - run: npm run build
-        if: steps.filter.outputs.frontend == 'true'
       - run: npx playwright install --with-deps --only-shell chromium
-        if: steps.filter.outputs.frontend == 'true'
       - run: npm run test:e2e:fixtures
-        if: steps.filter.outputs.frontend == 'true'
       - run: npm run test:e2e:tiles
-        if: steps.filter.outputs.frontend == 'true'
       # 배포할 때와 같은 도구로 실제 이미지를 만들고 감사한다. 이미지와 감사가 어긋나면 여기서 드러난다.
       - name: Build and audit the web image
-        if: steps.filter.outputs.frontend == 'true'
         working-directory: .
         run: |
           # checkout은 `.git` 없는 주소를 적지만 빌드 도구는 정식 주소만 받는다.
@@ -268,7 +224,6 @@ jobs:
               --output-dir "$RUNNER_TEMP/web-image" --public-inputs -
       # 감사는 파일만 본다. 빠진 모듈은 띄워 봐야 드러난다.
       - name: Boot the web image
-        if: steps.filter.outputs.frontend == 'true'
         run: |
           image="$(jq -er .images.frontend "$RUNNER_TEMP/web-image/build-receipt.json")"
           docker run -d --name web --publish 127.0.0.1:14105:14105 "$image"
@@ -280,3 +235,16 @@ jobs:
           echo "::error::/login: $code"
           docker logs web
           exit 1
+
+  gate:
+    # 필수 검사는 이것 하나다. 다른 job이 실패하거나 취소되거나, 까닭 없이 건너뛰어지면 막는다.
+    needs: [changes, policy, python-static, python-test, frontend]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: digitie/kor-travel-common/.github/actions/gate@450f50ceafdf110adc4866e456c11ab979371869
+        with:
+          needs: ${{ toJSON(needs) }}
+          skippable: |
+            frontend: frontend
