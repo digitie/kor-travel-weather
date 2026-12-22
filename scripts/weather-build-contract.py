@@ -32,6 +32,8 @@ COMMON_PACKAGES = {
     "vworld-map-web",
 }
 FRONTEND = Path("packages/kor-travel-weather-admin/frontend")
+#: 줄인 웹 이미지에서 Manager의 비밀번호 명령이 직접 부르는 파일. 묶인 코드로는 대신할 수 없다.
+RUNTIME_UI_FILES = ("package.json", "dist/admin-password.js", "dist/admin-password-rotation.js")
 
 
 class ContractError(ValueError):
@@ -145,24 +147,18 @@ def common_manifest(source):
 
 
 NODE_PROBE = r"""
-const fs=require('node:fs'),crypto=require('node:crypto'),cp=require('node:child_process');
+const fs=require('node:fs'),crypto=require('node:crypto');
 const data=JSON.parse(fs.readFileSync(0,'utf8'));
 const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
 const check=(v)=>{if(!v)throw new Error('runtime-contract');};
 check(process.getuid()===1000 && process.version==='v26.13.1');
-check(cp.execFileSync('npm',['--version'],{encoding:'utf8'}).trim()==='12.0.1');
-let count=0;
-for(const [pkg,files] of Object.entries(data.common))
- for(const [path,digest] of Object.entries(files)){
-  check(hash(fs.readFileSync('/app/node_modules/'+pkg+'/'+path))===digest);count++;
- }
-for(const path of ['next.config.ts','middleware.ts','tsconfig.json',
+const ui=Object.entries(data.uiFiles);
+check(ui.length>0);
+for(const [path,digest] of ui)
+ check(hash(fs.readFileSync('/app/node_modules/@kor-travel/ui/'+path))===digest);
+for(const path of ['server.js',
  'public/maplibre/maplibre-gl-worker.mjs','public/maplibre/maplibre-gl-shared.mjs'])
  fs.accessSync('/app/'+path,fs.constants.R_OK);
-for(const path of ['/app/.next/cache','/home/node/.npm','/home/node/.cache']){
- const f=path+'/.weather-build-audit-'+data.nonce;
- try{fs.writeFileSync(f,'ok',{flag:'wx'});}finally{if(fs.existsSync(f))fs.unlinkSync(f);}
-}
 const routes=JSON.parse(fs.readFileSync('/app/.next/server/app-paths-manifest.json','utf8'));
 const targets={};
 for(const [route,path] of Object.entries(routes))
@@ -182,11 +178,11 @@ function scan(root){
 }
 scan('/app/.next/static');scan('/app/.next/server/app');
 check(Object.values(presence).every(Boolean));
-console.log(JSON.stringify({status:'PASS',uid:process.getuid(),node:process.version,npm:'12.0.1',
- commonPackages:Object.keys(data.common).length,commonFiles:count,commonMismatch:0,
+console.log(JSON.stringify({status:'PASS',uid:process.getuid(),node:process.version,
+ passwordModuleFiles:ui.length,
  compiledRouteCount:Object.keys(targets).length,compiledTargets:targets,
  compiledPublicInputHashes:Object.fromEntries(Object.entries(data.publicInputs).map(([k,v])=>[k,hash(Buffer.from(v))])),
- configWorkerReadable:true,imageCacheWritable:true,runnerRawUISourceClaim:false}));
+ serverAndMapWorkerReadable:true,runnerRawUISourceClaim:false}));
 """
 
 PYTHON_PROBE = r"""
@@ -227,7 +223,11 @@ def audit_runtime(identity, role, source, revision, inputs, run, diagnostic_path
     nonce = uuid.uuid4().hex
     payload = {"nonce": nonce, "revision": revision, "role": role}
     if role == "frontend":
-        payload.update(common=common_manifest(source), publicInputs=inputs)
+        # vendor 여섯 개는 모두 원장과 대조하고, 이미지에서는 실행 중에 직접 부르는 파일만 본다.
+        vendor = common_manifest(source)["@kor-travel/ui"]
+        payload.update(
+            uiFiles={name: vendor[name] for name in RUNTIME_UI_FILES}, publicInputs=inputs
+        )
         command = ["node", "-e", NODE_PROBE]
     else:
         roots = [
@@ -305,7 +305,7 @@ def audit_runtime(identity, role, source, revision, inputs, run, diagnostic_path
             "applyAllowed": False,
         }
         for name in ("stdout", "stderr"):
-            text = getattr(error, name, b"").decode("utf-8", "replace")
+            text = (getattr(error, name, None) or b"").decode("utf-8", "replace")
             for value in sorted(inputs.values(), key=len, reverse=True):
                 if value:
                     text = text.replace(value, "[REDACTED]")

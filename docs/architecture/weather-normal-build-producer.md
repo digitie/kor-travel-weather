@@ -51,8 +51,11 @@ USER node를 요구한다. 소스에 없는 frontend release ENV를 만들지 �
 정확한 own image의 network-none 일회성 container에서 기존 기본 USER로 import/파일 probe를
 수행한다. entrypoint를 지정하는 probe이므로 기본 CMD·HTTP·gRPC 수용과 구분한다.
 Python native imports·checked-hash stdlib cache·copied raw Python source를 확인한다.
-frontend는 Node/npm/UID, worker/config 가독성, image cache 쓰기, vendor SRI와 공통 6패키지
-전체 설치 파일 SHA256, compiled route target과 두 공개 입력의 번들 존재/hash를 확인한다.
+frontend는 Node/UID, `server.js`와 지도 worker 가독성, compiled route target과 두 공개 입력의
+번들 존재/hash를 확인한다. 공통 6패키지의 vendor SRI는 소스에서 모두 대조한다. 이미지에는
+Next standalone이 고른 파일만 있으므로 Manager의 비밀번호 명령이 직접 부르는 `@kor-travel/ui`
+파일 세 개(`package.json`, `dist/admin-password.js`, `dist/admin-password-rotation.js`)만 vendor와
+SHA256을 맞춘다. npm, 설정 원본, 이미지 최적화 캐시는 이미지에 없다.
 runner에 raw UI source가 있다고 주장하지 않는다.
 
 현재 C11 inventory는 6패키지 263파일이며 ledger/tgz에서 동적으로 산출한다.
