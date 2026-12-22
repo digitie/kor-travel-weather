@@ -109,6 +109,19 @@ class _DecodedCache:
 
 
 
+def release_decoded_artifacts():
+    """복호한 artifact를 놓아주고 그 수를 준다. 다음 읽기는 DB에서 다시 읽고 검증한다."""
+    with _cache_registry_lock:
+        caches = list(_cache_registry.values())
+    released = 0
+    for cache in caches:
+        with cache.lock:
+            released += len(cache.entries)
+            cache.entries.clear()
+            cache.bytes = 0
+    return released
+
+
 def export_artifact_table(metadata):
     if "weather_export_artifacts" in metadata.tables:
         return metadata.tables["weather_export_artifacts"]

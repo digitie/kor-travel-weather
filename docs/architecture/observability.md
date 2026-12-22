@@ -91,6 +91,10 @@ rule·알람을 새 이름으로 함께 전환한다.
 - `ktw_http_requests_total{method,route,status_class}`
 - `ktw_http_request_duration_seconds{method,route}`
 - `ktw_http_requests_in_flight{method}`
+- `ktw_event_loop_lag_seconds{process="api"}` — API 이벤트 루프가 예정보다 늦게 깨어난 시간(0.5초마다
+  표본 하나). 그 시간만큼 모든 요청·점검이 함께 기다렸다
+- `ktw_full_gc_seconds{process="api"}` — 전체(세대 2) 가비지 수집 한 번의 시간. 이 동안 프로세스의
+  모든 thread가 멈춘다
 - `ktw_api_prewarm_step_duration_seconds{step,outcome}` — API 시작 warmup 단계별 소요 시간(기동마다
   단계당 한 번, API만). `step`은 `connections`·`session_check`·`regions`·`locations`·`markers`·
   `location_detail`, `outcome`은 `ok`·`failed`·`skipped`. 상태는 `GET /ready`, 설계는
@@ -328,6 +332,27 @@ code-server metrics `14103`은 `0.0.0.0` 기본(`src/kortravelweather/metrics.py
 - 이 저장소에서 바뀌는 것: 없음. `deploy/prometheus/prometheus.yml`(standalone, compose DNS 타깃)과
   `alerts.yml`은 그대로이고, Manager의 `config/kor-travel-weather/prometheus.yml` override도
   `127.0.0.1` 타깃이라 호스트와 무관하다.
+
+## API가 느리거나 멈췄을 때
+
+Prometheus의 `scrape_duration_seconds`만으로 API 멈춤을 판정하지 않는다. scrape하는 서버가 느리거나 두
+서버 사이 연결이 끊겨도 값이 커진다. 같은 시각 다른 대상의 scrape와 scrape하는 서버의
+`node_pressure_io_waiting_seconds_total`을 먼저 본다(2026-12-19~22의 3초 넘는 표본 12개 중 7개가 그런
+경우였다).
+
+API 로그에는 두 가지 WARNING이 남는다.
+
+- `event_loop_stall lag_ms= gc_ms= cpu_ms= major_faults= inflight=` — 이벤트 루프가 1초 넘게 멈췄다.
+  `major_faults`가 수천 이상이면 swap에서 되읽느라, `gc_ms`가 `lag_ms`와 비슷하면 전체 가비지 수집
+  때문에, `cpu_ms`만 크면 계산 때문에 멈췄다. 셋 다 작으면 CPU를 받지 못했거나 서버 전체가 느렸다.
+- `slow_request route= duration_ms= sql_ms= cpu_ms= loop_cpu_ms= pool_ms= … queue_ms=` — 1초(export는
+  10초)를 넘긴 요청. 경로는 등록된 틀만 적고 쿼리 값·경로 값·본문은 남기지 않는다. `queue_ms`는 동시
+  처리 자리와 worker thread를, `pool_ms`는 DB 연결을 기다린 시간이다. 기록은 common
+  `kortravelcommon.web.timing`이 만든다.
+
+전체 가비지 수집이 읽는 객체를 줄이려고 API는 기동 때 만든 객체를 수집 대상에서 빼고
+(`gc.freeze`), export 캐시의 만료 항목을 30초마다 지우며, 마지막 export에서 20분이 지나면 복호
+artifact와 해석한 plan도 놓아준다(`kortravelweather_api.runtime_memory`).
 
 ## 운영 확인
 

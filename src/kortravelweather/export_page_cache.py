@@ -112,6 +112,19 @@ class ExportPageCache:
             if not requests:
                 del self.arrivals[key]
 
+    def _drop_expired(self, now: float) -> int:
+        # self.lock 안에서 부른다.
+        expired = [key for key, entry in self.entries.items() if now >= entry.deadline]
+        for key in expired:
+            self.bytes -= self.entries.pop(key).size
+        return len(expired)
+
+    def drop_expired(self) -> int:
+        """요청이 없어도 만료 항목을 놓아준다(``runtime_memory``가 주기로 부른다)."""
+        now = self.clock()
+        with self.lock:
+            return self._drop_expired(now)
+
     def _evict(self, key: Hashable, entry: _Entry) -> None:
         with self.lock:
             if self.entries.get(key) is entry:
@@ -178,9 +191,7 @@ class ExportPageCache:
             if arrived is not None:
                 # 도착 등록에서 대기자 수로 옮기는 틈을 리더가 보지 않게 한 잠금 안에서 한다.
                 self._arrived(key, arrived)
-            for old_key, old in list(self.entries.items()):
-                if now >= old.deadline:
-                    self.bytes -= self.entries.pop(old_key).size
+            self._drop_expired(now)
             entry = self.entries.get(key)
             if entry is not None:
                 self.entries.move_to_end(key)

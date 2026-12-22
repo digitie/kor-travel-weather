@@ -25,7 +25,7 @@ import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from time import perf_counter
+from time import monotonic, perf_counter
 from typing import Annotated, Any, Final, Literal, TypeVar
 
 from anyio import to_thread
@@ -69,7 +69,7 @@ from kortravelweather.detail_store import DetailStateStore, DetailStoreError, Ge
 from kortravelweather.models import kst_now
 
 from ..auth import require_service_reader
-from ..public_response import accepts_gzip
+from ..public_response import accepts_gzip, record_queue_wait
 from ..read_limits import PublicReadTimeout, public_read_deadline
 from ..response import Problem, request_id
 from .weather import (
@@ -724,7 +724,13 @@ async def _run(request: Request, work: Callable[[], _Result], *, db: bool = Fals
         request.app.state.service_weather_db_limiter if db
         else request.app.state.service_weather_limiter
     )
-    return await to_thread.run_sync(work, limiter=limiter)
+    queued = monotonic()
+
+    def started() -> _Result:
+        record_queue_wait(monotonic() - queued)
+        return work()
+
+    return await to_thread.run_sync(started, limiter=limiter)
 
 
 # -- 묶음 ------------------------------------------------------------------------

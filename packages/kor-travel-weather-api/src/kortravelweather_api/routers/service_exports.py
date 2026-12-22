@@ -54,6 +54,7 @@ from kortravelweather.read_performance import (
 )
 
 from ..auth import require_admin
+from ..public_response import record_queue_wait
 from ..response import Problem, request_id
 
 logger = logging.getLogger(__name__)
@@ -421,7 +422,10 @@ async def _run_export_worker(
 
     result: Any = None
     error: Exception | None = None
-    with nullcontext() if arriving is None else arriving(cancellation):
+    with (
+        request.app.state.export_memory.using(),
+        nullcontext() if arriving is None else arriving(cancellation),
+    ):
         async with anyio.create_task_group() as group:
             group.start_soon(watch)
             try:
@@ -547,7 +551,9 @@ async def _frozen_response(
         queued = monotonic()
 
         def render() -> tuple[bytes | None, dict[str, str]]:
-            trace.timings.append(("worker_queue", monotonic() - queued))
+            waited = monotonic() - queued
+            trace.timings.append(("worker_queue", waited))
+            record_queue_wait(waited)
             with read_trace(trace):
                 return _render_page(
                     read, _PAGE_MODELS[resource],
