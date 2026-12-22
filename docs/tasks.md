@@ -1,3 +1,14 @@
+## 2026-12-23 — [향후] 쓰는 곳이 없어진 service export 퇴역 검토
+
+- [ ] `W-EXPORT-RETIRE-20261223` — `/v1/service/exports/*`를 부르는 곳이 남았는지 확인하고, 없으면 퇴역할지
+  정한다(소유자 결정). 이 항목은 기록만이며 코드는 바꾸지 않았다.
+  - 근거(2026-12-23): Map의 날씨 수집은 kor-travel-map #1706으로 끝났다. Map·PinVi·transport·forest·concierge·
+    geo·Manager·common의 main에서 호출하는 코드를 찾지 못했다(PinVi에는 계약 사본만 있다). 운영 API 로그의
+    마지막 호출은 2026-12-21 21:40 UTC다.
+  - 남는 것: export reader 코드는 Dagster의 상세 상태 writer(ADR-107)가 함께 쓰므로 API 경로와 나눠 본다.
+    API의 페이지·선택 캐시와 사전 구성(`export_prebuilt`)은 export 전용인지 확인한다.
+  - 효과: export를 받은 API 프로세스는 메모리가 약 130MB에서 460MB로 늘었다(2026-12-21 운영 기록).
+
 ## 2026-12-18 — [향후] 컨테이너 베이스 이미지를 common T-510 권장안으로 통일
 
 - [ ] `W-BASE-IMAGE-UNIFY-20261218` — 모든 이미지를 common [컨테이너 베이스 이미지 권장안](https://github.com/digitie/kor-travel-common/blob/main/docs/standards/container-base-images.md)

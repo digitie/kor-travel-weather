@@ -15,6 +15,7 @@ from kortravelweather_api.app import create_app
 from kortravelweather_api.runtime_watch import RuntimeWatch
 
 from kortravelweather import metrics
+from kortravelweather.settings import WeatherSettings
 
 
 def _sample(name: str) -> float:
@@ -61,6 +62,21 @@ def test_only_full_collections_are_timed_and_the_hook_is_removed():
     assert young == before
     assert full == before + 1
     assert len(gc.callbacks) == hooks
+
+
+class _NoDatabase:
+    def create_schema(self) -> None: ...
+
+
+def test_running_app_measures_its_own_event_loop():
+    before = _sample("ktw_event_loop_lag_seconds_count")
+    app = create_app(WeatherSettings(environment="development"), _NoDatabase())
+    with TestClient(app) as client:
+        deadline = time.monotonic() + 10
+        while _sample("ktw_event_loop_lag_seconds_count") == before:
+            assert time.monotonic() < deadline, "앱이 이벤트 루프 감시를 켜지 않았다"
+            client.get("/health")
+            time.sleep(0.05)
 
 
 @pytest.fixture

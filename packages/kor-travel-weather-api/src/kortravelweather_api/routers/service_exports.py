@@ -422,10 +422,7 @@ async def _run_export_worker(
 
     result: Any = None
     error: Exception | None = None
-    with (
-        request.app.state.export_memory.using(),
-        nullcontext() if arriving is None else arriving(cancellation),
-    ):
+    with nullcontext() if arriving is None else arriving(cancellation):
         async with anyio.create_task_group() as group:
             group.start_soon(watch)
             try:

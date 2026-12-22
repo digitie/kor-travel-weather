@@ -233,20 +233,6 @@ def _remember_plans(parsed):
             _parsed_plans_bytes -= _parsed_plans.popitem(last=False)[1][1]
 
 
-def release_remembered_descriptors():
-    """해석해 둔 plan·roster를 놓아주고 그 수를 준다. 다음 선택은 행에서 다시 해석한다."""
-    global _parsed_plans_bytes, _cohort_cache_bytes
-    with _parsed_plans_lock:
-        released = len(_parsed_plans)
-        _parsed_plans.clear()
-        _parsed_plans_bytes = 0
-    with _cohort_cache_lock:
-        released += len(_cohort_cache)
-        _cohort_cache.clear()
-        _cohort_cache_bytes = 0
-    return released
-
-
 def parsed_scope_plans(connection, plans, attempt_ids):
     """attempt별 해석된 plan. 기억한 것은 행 존재만, 나머지는 읽어서 해석하고 기억한다.
 

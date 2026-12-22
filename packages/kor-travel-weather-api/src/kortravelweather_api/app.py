@@ -80,7 +80,7 @@ from .routers.region_boundary import router as region_boundary_router
 from .routers.service_exports import router as service_export_router
 from .routers.service_weather import router as service_weather_router
 from .routers.weather import add_marker_compact_schema, admin_router, router
-from .runtime_memory import ExportMemory, freeze_startup_objects
+from .runtime_memory import freeze_startup_objects
 from .runtime_watch import RuntimeWatch
 
 logger = logging.getLogger(__name__)
@@ -259,7 +259,6 @@ def create_app(
         try:
             async with (
                 RuntimeWatch(in_flight=lambda: request_activity.active).lifespan(),
-                app.state.export_memory.lifespan(),
                 ops.lifespan(),
                 live.lifespan(),
                 rest.lifespan(),
@@ -294,11 +293,6 @@ def create_app(
     api.state.export_page_cache = ExportPageCache(
         clock=lambda: api.state.export_selection_cache.clock(),
     )
-    api.state.export_memory = ExportMemory((
-        api.state.export_page_cache,
-        api.state.export_selection_cache,
-        api.state.export_snapshot_cache,
-    ))
     # 인증 조회는 긴 일반 조회가 모두 worker를 사용해도 별도로 처리한다.
     api.state.auth_limiter = CapacityLimiter(2)
     # ADR-107 상세 읽기. Valkey 단계(밀리초)와 DB 경로(초)의 자리를 나눠 DB 경로가 길어져도

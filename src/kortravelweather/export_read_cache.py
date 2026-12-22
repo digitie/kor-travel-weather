@@ -20,23 +20,13 @@ class SnapshotMetadataCache:
         self.bytes = 0
         self.lock = threading.Lock()
 
-    def _drop_expired(self, now: float) -> int:
-        # self.lock 안에서 부른다.
-        expired = [key for key, entry in self.entries.items() if now >= entry[1]]
-        for key in expired:
-            self.bytes -= self.entries.pop(key)[2]
-        return len(expired)
-
-    def drop_expired(self) -> int:
-        """요청이 없어도 만료 항목을 놓아준다(``runtime_memory``가 주기로 부른다)."""
-        now = self.clock()
-        with self.lock:
-            return self._drop_expired(now)
-
     def read(self, key: Hashable, load: Callable[[], _Manifest | None]) -> _Manifest | None:
         started = self.clock()
         with self.lock:
-            self._drop_expired(started)
+            for old_key, (_value, deadline, size) in list(self.entries.items()):
+                if started >= deadline:
+                    self.entries.pop(old_key)
+                    self.bytes -= size
             entry = self.entries.get(key)
             if entry is not None:
                 self.entries.move_to_end(key)

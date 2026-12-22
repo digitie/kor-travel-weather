@@ -66,22 +66,6 @@ class ExportSelectionCache:
         # 쓴다. 항목이 작아 개수만 제한한다.
         self.status_proofs: OrderedDict[Hashable, tuple[_Status, float, object]] = OrderedDict()
 
-    def _drop_expired(self, now: float) -> int:
-        # self.lock 안에서 부른다.
-        expired = [key for key, entry in self.entries.items() if now >= entry[1]]
-        for key in expired:
-            self.bytes -= self.entries.pop(key)[2]
-        return len(expired)
-
-    def drop_expired(self) -> int:
-        """요청이 없어도 만료 항목을 놓아준다(``runtime_memory``가 주기로 부른다)."""
-        now = self.clock()
-        with self.lock:
-            proofs = [key for key, entry in self.status_proofs.items() if now >= entry[1]]
-            for key in proofs:
-                self.status_proofs.pop(key)
-            return self._drop_expired(now)
-
     def read_status(
         self, key: Hashable, token: object, *, min_remaining: float = 0.0,
     ) -> tuple[_Status, float] | None:
@@ -172,7 +156,10 @@ class ExportSelectionCache:
 
         now = self.clock()
         with self.lock:
-            self._drop_expired(now)
+            for old_key, entry in list(self.entries.items()):
+                if now >= entry[1]:
+                    self.entries.pop(old_key)
+                    self.bytes -= entry[2]
             found = self.entries.get(key)
             if found is not None and not usable(found, now):
                 found = None  # 다른 요청에는 여전히 유효할 수 있어 지우지 않는다.

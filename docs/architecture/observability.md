@@ -350,9 +350,23 @@ API 로그에는 두 가지 WARNING이 남는다.
   처리 자리와 worker thread를, `pool_ms`는 DB 연결을 기다린 시간이다. 기록은 common
   `kortravelcommon.web.timing`이 만든다.
 
-전체 가비지 수집이 읽는 객체를 줄이려고 API는 기동 때 만든 객체를 수집 대상에서 빼고
-(`gc.freeze`), export 캐시의 만료 항목을 30초마다 지우며, 마지막 export에서 20분이 지나면 복호
-artifact와 해석한 plan도 놓아준다(`kortravelweather_api.runtime_memory`).
+전체 가비지 수집이 읽는 객체를 줄이려고 API는 기동 때 만든 객체를 수집 대상에서 뺀다
+(`gc.freeze`, `kortravelweather_api.runtime_memory`).
+
+swap 되읽기로 멈춘 것인지는 `lag_ms`가 1000 이상이면서 `major_faults`가 5000 이상인지로 판정한다.
+
+```bash
+# 최근 24시간의 멈춤. 값(요청 내용)은 없고 시간과 횟수만 있다.
+docker logs -t --since 24h kor-travel-weather-api-latest 2>&1 | grep event_loop_stall
+```
+
+```promql
+# 1초 넘게 늦은 표본 수
+sum(increase(ktw_event_loop_lag_seconds_count[24h])) - sum(increase(ktw_event_loop_lag_seconds_bucket{le="1.0"}[24h]))
+# API 컨테이너의 major fault와 swap
+increase(container_memory_failures_total{name="kor-travel-weather-api-latest",failure_type="pgmajfault",scope="container"}[1m])
+container_memory_swap{name="kor-travel-weather-api-latest"}
+```
 
 ## 운영 확인
 
