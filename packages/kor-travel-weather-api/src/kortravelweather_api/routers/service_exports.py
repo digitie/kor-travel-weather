@@ -11,7 +11,7 @@ from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, date, datetime
 from functools import partial
 from time import monotonic
-from typing import Annotated, Any, Generic, Literal, Protocol, TypeVar
+from typing import Annotated, Any, Literal, Protocol
 
 import anyio
 from anyio import to_thread
@@ -154,10 +154,7 @@ class ExportDailySummary(BaseModel):
     partial: bool
 
 
-Item = TypeVar("Item")
-
-
-class ExportPage(BaseModel, Generic[Item]):
+class ExportPage[Item](BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     items: list[Item]

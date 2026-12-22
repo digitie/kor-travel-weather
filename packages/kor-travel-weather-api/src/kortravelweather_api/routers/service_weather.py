@@ -26,7 +26,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from time import perf_counter
-from typing import Annotated, Any, Final, Literal, TypeVar
+from typing import Annotated, Any, Final, Literal
 
 from anyio import to_thread
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -716,10 +716,7 @@ def _unavailable(request: Request) -> Response:
     )
 
 
-_Result = TypeVar("_Result")
-
-
-async def _run(request: Request, work: Callable[[], _Result], *, db: bool = False) -> _Result:
+async def _run[Result](request: Request, work: Callable[[], Result], *, db: bool = False) -> Result:
     limiter = (
         request.app.state.service_weather_db_limiter if db
         else request.app.state.service_weather_limiter

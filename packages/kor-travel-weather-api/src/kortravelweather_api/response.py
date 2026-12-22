@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from time import perf_counter
-from typing import Any, Generic, TypeVar
+from typing import Any
 from uuid import uuid4
 
 from fastapi import Request
@@ -47,10 +47,7 @@ class Meta(BaseModel):
     alert_scope_unverified: bool = False
 
 
-ResponseData = TypeVar("ResponseData")
-
-
-class Envelope(BaseModel, Generic[ResponseData]):
+class Envelope[ResponseData](BaseModel):
     """Typed public envelope shared by generated API clients."""
 
     model_config = ConfigDict(extra="forbid")
