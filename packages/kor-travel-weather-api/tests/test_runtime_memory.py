@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import gc
-import subprocess
-import sys
 import weakref
 from datetime import UTC, datetime
 
-import pytest
+from fastapi.testclient import TestClient
 from kortravelweather_api import runtime_memory
 from kortravelweather_api.app import create_app
 from kortravelweather_api.runtime_memory import ExportMemory
@@ -17,6 +15,7 @@ from kortravelweather import export_inventory_selection
 from kortravelweather.export_page_cache import ExportPageCache
 from kortravelweather.export_read_cache import SnapshotMetadataCache
 from kortravelweather.export_selection_cache import ExportSelectionCache
+from kortravelweather.settings import WeatherSettings
 
 
 class _Reader:
@@ -106,21 +105,18 @@ def test_app_sweeps_the_caches_its_routes_use():
     }
 
 
-@pytest.mark.skipif(not hasattr(gc, "freeze"), reason="CPython 전용")
-def test_started_app_leaves_almost_nothing_for_a_full_collection():
-    # 다른 시험의 객체가 섞이지 않게 새 프로세스에서 실제 lifespan을 연다.
-    code = """
-import gc
-from fastapi.testclient import TestClient
-from kortravelweather_api.app import app
-before = len(gc.get_objects())
-with TestClient(app) as client:
-    assert client.get("/health").status_code == 200
-    print(before, len(gc.get_objects()))
-"""
-    output = subprocess.run(
-        [sys.executable, "-W", "ignore", "-c", code], check=True, capture_output=True, text=True,
-    ).stdout
-    before, tracked = map(int, output.split()[-2:])
+class _NoDatabase:
+    def create_schema(self) -> None: ...
+
+
+def test_started_app_leaves_almost_nothing_for_a_full_collection(monkeypatch):
+    # 앞선 시험이 이미 뺀 객체를 되돌려 기동 직전 상태에서 시작한다.
+    monkeypatch.setattr(runtime_memory, "_startup_frozen", False)
+    gc.unfreeze()
+    app = create_app(WeatherSettings(environment="development"), _NoDatabase())
+    before = len(gc.get_objects())
+    with TestClient(app) as client:
+        assert client.get("/health").status_code == 200
+        tracked = len(gc.get_objects())
     assert before > 50_000
     assert tracked < before / 10
