@@ -69,7 +69,12 @@ def test_expired_metadata_selection_and_status_are_released():
 
 def test_decoded_state_is_kept_between_close_exports_and_released_once_when_idle(monkeypatch):
     released = []
-    monkeypatch.setattr(runtime_memory, "release_decoded_artifacts", lambda: released.append(1) or 3)
+
+    def release() -> int:
+        released.append(1)
+        return 3
+
+    monkeypatch.setattr(runtime_memory, "release_decoded_artifacts", release)
     now = [0.0]
     memory = ExportMemory((), clock=lambda: now[0], idle_seconds=1200)
     assert not memory.take_idle()  # export를 받은 적이 없다.
