@@ -2,7 +2,7 @@
 
 import {
   createOpsActionStateStore, DagsterCatalog, DatasetFreshness, FailureInbox, FailureSignatureDetail,
-  JobDetail, OPS_NAV_ITEMS, OpsLiveBadge, OpsLiveRejection, opsNavLabel, OpsScreenFallback,
+  JobDetail, OPS_COLLECTIONS_LABEL, OPS_NAV_ITEMS, OpsLiveBadge, OpsLiveRejection, opsNavLabel, OpsScreenFallback,
   OpsSessionBoundary, OpsStatusProvider, OpsResourceScreen, RunDetail, ScheduleBoard,
   type OpsActionHandlers, type OpsAllowedAction, opsCapabilitiesKey,
   isOpsAccessDenied, projectOpsRunDetail, useOpsRunEvents, useOpsScreenLive,
@@ -305,7 +305,7 @@ function screenInfo(screen: string, detail?: string) {
     };
   }
   if (screen === "collections") {
-    return { capability: "dagster", title: "수집 일정", description: "수집마다 받는 것과 주기, 서버에 준 부하" };
+    return { capability: "dagster", title: OPS_COLLECTIONS_LABEL, description: "수집마다 받는 것과 주기, 서버에 준 부하" };
   }
   const item = OPS_NAV_ITEMS.find(({ view }) => view === screen);
   if (!item) return { capability: null, title: "운영 콘솔" };

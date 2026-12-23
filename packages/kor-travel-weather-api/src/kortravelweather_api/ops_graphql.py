@@ -162,7 +162,25 @@ class OpsDagster:
         operation: str | None = None,
         seconds: float = 8,
     ) -> dict[str, Any]:
-        """common이 가진 문서도 같은 주소로 보낸다. ``operation``이 없으면 동작이 하나인 문서다."""
+        """``data``만 돌려준다. 일부라도 실패한 응답은 쓰지 않는다."""
+        payload = await self.request(query, variables, operation=operation, seconds=seconds)
+        data = payload.get("data") if not payload.get("errors") else None
+        if not isinstance(data, dict):
+            raise DagsterUnavailable("DAGSTER_UNAVAILABLE")
+        return data
+
+    async def request(
+        self,
+        query: str,
+        variables: Mapping[str, Any],
+        *,
+        operation: str | None = None,
+        seconds: float = 8,
+    ) -> dict[str, Any]:
+        """응답 본문 전체를 돌려준다(common ``dagster_ops.GraphQL``). 부분 실패는 받는 쪽이 가른다.
+
+        ``operation``이 없으면 동작이 하나인 문서다.
+        """
         if self.url is None:
             raise DagsterUnavailable("DAGSTER_NOT_CONFIGURED")
         try:
@@ -184,12 +202,9 @@ class OpsDagster:
             payload = response.json()
         except (httpx.HTTPError, TimeoutError, ValueError) as exc:
             raise DagsterUnavailable("DAGSTER_UNAVAILABLE") from exc
-        data = (
-            payload.get("data") if isinstance(payload, dict) and not payload.get("errors") else None
-        )
-        if not isinstance(data, dict):
+        if not isinstance(payload, dict):
             raise DagsterUnavailable("DAGSTER_UNAVAILABLE")
-        return data
+        return payload
 
     async def catalog(self) -> tuple[dict[str, Any], dict[str, Any] | None]:
         data = await self.execute(

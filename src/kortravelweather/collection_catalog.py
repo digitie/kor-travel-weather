@@ -79,6 +79,12 @@ _EXTERNAL_MIN = timedelta(hours=3)
 _EXTERNAL_MAX = timedelta(hours=12)
 
 
+def _regular_cron(schedule: str) -> str:
+    """앞 회차가 실패했을 때만 도는 시각을 뺀 정기 시각. 겹침 계산에는 이것만 센다."""
+    minute = DEFAULT_CRONS[schedule].split(maxsplit=1)[0]
+    return f"{minute} 5,17 * * *"
+
+
 type _Parts = dict[str, tuple[str, str, str]]
 
 
@@ -97,6 +103,7 @@ def _public(
         recommended=Recommendation(cron=DEFAULT_CRONS[schedule], reason=reason, text=text),
         source=source, source_update=update, terms=terms, quota=Quota(daily_limit=TO_CONFIRM),
         apply_url=_portal(page), docs_url=_portal(page), edit=edit,
+        regular_cron=_regular_cron(schedule) if edit is _WITH_RETRY else None,
     )
 
 
@@ -224,6 +231,7 @@ def _public_specs() -> tuple[CollectionSpec, ...]:
             quota=Quota(daily_limit=TO_CONFIRM),
             apply_url="https://data.ex.co.kr/openapi/apikey/requestKey",
             docs_url="https://data.ex.co.kr", edit=_WITH_RETRY,
+            regular_cron=_regular_cron("twice_daily_krex_restarea"),
         ),
     )
 

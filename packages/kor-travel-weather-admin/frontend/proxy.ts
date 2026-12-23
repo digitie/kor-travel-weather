@@ -15,7 +15,8 @@ export async function proxy(request: NextRequest) {
   const self = pathname === "/api/auth/login" || pathname === "/api/auth/logout" || pathname.startsWith("/api/ops/");
   if (self || (pathname !== "/login" && process.env.NODE_ENV !== "production")) return NextResponse.next();
   const blocked = await gate(request);
-  if (!blocked) return NextResponse.next();
+  // 화면을 열 때는 공용 안내 화면을 그대로 보인다.
+  if (!blocked || !pathname.startsWith("/api/")) return blocked ?? NextResponse.next();
   // 공용 응답의 오류 코드 대신 화면이 그대로 보여 줄 문장을 준다.
   const detail = SESSION_DETAILS[blocked.status as keyof typeof SESSION_DETAILS];
   if (!detail) return blocked;

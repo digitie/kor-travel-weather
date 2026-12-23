@@ -92,7 +92,7 @@ class WeatherCollections:
 
     async def _graphql(self, query: str, variables: Mapping[str, object]) -> dict[str, Any]:
         reload = "reloadRepositoryLocation" in query
-        return await self._dagster.send(
+        return await self._dagster.request(
             query, variables, **({"seconds": _RELOAD_SECONDS} if reload else {})
         )
 
