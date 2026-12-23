@@ -20,6 +20,9 @@ def test_public_api_key_never_opens_an_internal_route(repository) -> None:
         admin_token="admin-0123456789-abcdefghij-token",
         service_read_token="reader-0123456789-abcdefghij-token",
         metrics_token="metrics-0123456789-abcdefghij-token",
+        # 꺼 두면 모두에게 404라서 권한 확인을 볼 수 없다. 켜고 본다.
+        ops_live_allowed_origins=("https://weather.test",),
+        ops_live_ticket_secret="ticket-0123456789-abcdefghij-token",
     )
     app = create_app(settings, repository)
     calls = assert_external_key_stays_outside(
