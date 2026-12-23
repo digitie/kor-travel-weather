@@ -395,7 +395,7 @@ test("설정 화면은 공용 설정 구역과 브랜드 rail·계정 표시를 
   await expect.poll(() => patches.length).toBe(2);
   expect(patches[1]).toEqual({ provider_keys: { "python-kma-api": null } });
   await expect(page.locator('[data-slot="auth-event-row"]')).toHaveCount(1);
-  // 복원 직전 열어 둔 확인 창도 이전 세대의 저장을 실행할 수 없다.
+  // 복원 직전 열어 둔 확인 창은 폼과 함께 닫혀 이전 세대의 저장을 실행할 수 없다.
   await page.getByRole("button", { name: "기상청 저장한 값 지우기" }).click();
   let release!: () => void;
   const delayed = new Promise<void>(resolve => { release = resolve; });
@@ -406,7 +406,7 @@ test("설정 화면은 공용 설정 구역과 브랜드 rail·계정 표시를 
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
   await expect(page.locator('[data-slot="auth-event-row"]')).toHaveCount(0);
   await expect(form).toHaveCount(0);
-  await page.getByRole("alertdialog").getByRole("button", { name: "지우기" }).click();
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
   release();
   await expect(rail.locator('[data-slot="admin-identity"]')).toContainText("next");
   await expect(page.locator('[data-slot="auth-event-row"]')).toHaveCount(0);
