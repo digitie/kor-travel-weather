@@ -9,7 +9,7 @@
 ```
 브라우저 lib/api.ts request()      GET 시도마다 20초, 502/503/504·네트워크·시간 초과 최대 2회 재시도
                                    (504·시간 초과 재시도는 /v1/weather/*만)
-  └ Next middleware                durable 세션 확인(GET/HEAD의 active만 10초 캐시, 동시 확인 1회로 합침)
+  └ Next proxy                     durable 세션 확인(GET/HEAD의 active만 10초 캐시, 동시 확인 1회로 합침)
       └ BFF /api/weather/[...path]  모든 GET 헤더 수신 15초 → 504 + retry-after: 1, API retry-after 전달
           └ API /v1/weather/*       DB 마감 15초 → 503 READ_TIMEOUT / POOL_BUSY / DB_UNAVAILABLE
                                     lock 대기 2초 → 503 LOCK_TIMEOUT, 마커 자리 대기 3초 → 503 MARKER_BUSY
@@ -24,14 +24,14 @@ BFF 예산은 공개 조회 DB 마감(기본 15초)과 같아서 느린 공개 �
 
 ## B1. durable 세션 확인 캐시
 
-middleware는 모든 관리 요청에서 서명 쿠키를 확인한 뒤 `POST /v1/admin/session-revocations/check`로
+`proxy.ts`는 모든 관리 요청에서 서명 쿠키를 확인한 뒤 `POST /v1/admin/session-revocations/check`로
 로그아웃 여부를 확인한다. 지도는 마커 묶음·상세·worker 등 여러 요청을 동시에 보내므로 요청마다
 API 왕복과 `auth_limiter` 대기가 생기고, 저장소가 5초 안에 답하지 못하면 503이었다.
 
-`lib/session.ts`의 `checkDurableSession`은 이제 다음을 지킨다. 구현은 common
-`@kor-travel/ui/admin-session`의 `createCachedRevocationStore`(읽기 캐시)·`createHttpRevocationStore`(Weather API
-폐기 저장소)이고 Weather는 TTL·경로·토큰만 넘긴다(2026-12 이관). 쿠키 서명·검증도 같은 모듈의
-`createAdminSession`이며 형식이 같아 이관 전 쿠키가 그대로 검증된다.
+`lib/session.ts`의 `adminSession()`은 다음을 지킨다. 구현은 common `@kor-travel/ui/admin-session`의
+`createCachedRevocationStore`(읽기 캐시)·`createHttpRevocationStore`(Weather API 폐기 저장소)이고 Weather는
+TTL·경로·토큰만 넘긴다. 쿠키 서명·검증도 같은 모듈의 `createAdminSession`이며 형식이 같아 옮기기 전 쿠키가
+그대로 검증된다. `proxy.ts`·route·운영 BFF가 모두 이 세션 하나를 쓴다.
 
 - **GET/HEAD 요청의 active 판정만** 프로세스 메모리에 TTL 동안 재사용한다. 기본 10초,
   `WEATHER_UI_SESSION_CHECK_CACHE_SECONDS`로 바꾼다(최대 60초로 자른다). `0`은 캐시와 동시 확인
@@ -43,20 +43,17 @@ API 왕복과 `auth_limiter` 대기가 생기고, 저장소가 5초 안에 답�
 - 키는 서명 쿠키 값 전체다. 백엔드 폐기 저장소도 같은 값의 digest를 보므로 sid와 1:1이고, 서명을
   확인하지 않은 값이 다른 쿠키의 판정을 대신할 수 없다. 모든 호출자는 서명을 먼저 확인한다.
 - 항목 수는 1,024개로 제한하고 넘으면 가장 오래 넣은 판정부터 버린다(버려진 쿠키는 다시 확인한다).
-- **상태 변경 요청은 캐시를 쓰지 않는다.** middleware의 POST/PATCH/PUT/DELETE(GET/HEAD 밖의 모든
-  method)와 route handler의 Dagster console·주소 갱신 POST는 `checkDurableSession(..., { fresh: true })`로
-  매번 저장소에 묻고 진행 중인 읽기 확인도 공유하지 않는다(`durableSessionCacheAllowed`). 새 확인이
+- **상태 변경 요청은 캐시를 쓰지 않는다.** GET/HEAD 밖의 모든 method는 공용 `verifyRequest`가
+  매번 저장소에 묻고 진행 중인 읽기 확인도 공유하지 않는다. 새 확인이
   revoked·unavailable이면 그 쿠키의 읽기 캐시와 진행 중 확인의 저장도 버린다. 지도 폭주는 GET이라
   B1의 목적(확인 횟수 감소)은 그대로다.
 
 ### 로그아웃·재로그인과 반영 지연
 
-- 같은 프로세스: middleware가 `/api/auth/logout`·`/api/auth/login` POST(허용 Origin, 서명이 맞는 기존
-  쿠키)를 route로 넘기기 전에 그 쿠키를 캐시에서 지우고 60초 동안 다시 캐시하지 않는다. 60초는
-  폐기 기록 쓰기 예산(5초)과 TTL 상한보다 길다. 진행 중이던 확인의 active 결과도 저장하지 않는다.
-  route의 `revokeSessionValue`도 같은 프로세스 메모리의 판정을 지운다.
-- **다른 web replica, 또는 같은 서버에서 다른 runtime의 캐시**(middleware는 Edge sandbox, route
-  handler는 Node runtime이라 메모리가 다르다)는 로그아웃을 **GET/HEAD에 최대 TTL(기본 10초) 늦게**
+- 같은 프로세스: 로그아웃과 재로그인 route가 폐기를 기록하기 전에 그 쿠키를 캐시에서 지우고 60초 동안 다시
+  캐시하지 않는다. 60초는 폐기 기록 쓰기 예산(5초)과 TTL 상한보다 길다. 진행 중이던 확인의 active 결과도 저장하지
+  않는다. `proxy.ts`와 route는 같은 Node 프로세스에서 캐시를 나눠 쓴다.
+- **다른 web replica의 캐시**는 로그아웃을 **GET/HEAD에 최대 TTL(기본 10초) 늦게**
   본다. 이 동안 탈취된 쿠키는 그 replica에서 읽기를 계속 통과할 수 있다. 상태 변경 요청은 캐시를 쓰지
   않으므로 바로 거부된다. 브라우저 자신은 로그아웃 응답이 쿠키를 지우므로 영향이 없다. 읽기 지연도
   없애야 하면 `WEATHER_UI_SESSION_CHECK_CACHE_SECONDS=0`으로 끈다.
@@ -167,7 +164,6 @@ outcome)는 연결 단절을 `timeout`이 아니라 `error`로 남긴다.
 ## 확인하지 못한 것
 
 - 운영(n150·odroid)에서 캐시 적중률·503 감소·지도 체감 시간은 측정하지 않았다. 배포 뒤
-  web 로그의 `인증 저장소 응답을 확인할 수 없습니다` 503 건수와 API의 `session-revocations/check`
+  web 로그의 `인증 상태를 확인할 수 없습니다` 503 건수와 API의 `session-revocations/check`
   요청 수를 전후 비교해야 한다.
-- Edge middleware의 모듈 상태는 Next 서버 프로세스 안에서 유지된다(`next/dist/server/web/sandbox`의
-  module context 캐시). 프로세스가 재시작되면 캐시는 비어서 다시 확인한다.
+- 프로세스가 재시작되면 캐시는 비어서 다시 확인한다.

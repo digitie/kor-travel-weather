@@ -76,14 +76,14 @@ function groupLinks(nav: Locator, name: string) {
 
 async function checkOpsGroups(nav: Locator) {
   await expect(groupLinks(nav, "수집 파이프라인")).toHaveText([
-    "운영 개요", "Dagster 카탈로그", "실패 알림", "스케줄·센서", "데이터셋 신선도", "자원·실시간 지표",
+    "운영 개요", "Dagster 카탈로그", "실패 알림", "스케줄·센서", "수집 일정", "데이터셋 신선도", "자원·실시간 지표",
   ]);
   await expect(groupLinks(nav, "모니터링")).toHaveText(["API 호출", "로그·요청 타임라인"]);
   await expect(groupLinks(nav, "수집 도구")).toHaveText(["수집 실행"]);
   await expect(nav.getByRole("link", { name: "수집 실행" })).toHaveCount(1);
   expect(await nav.locator('a[href^="/admin/ops"]').evaluateAll((links) =>
     links.map((link) => link.getAttribute("href")))).toEqual([
-    "/admin/ops", "/admin/ops/dagster", "/admin/ops/failures", "/admin/ops/schedules",
+    "/admin/ops", "/admin/ops/dagster", "/admin/ops/failures", "/admin/ops/schedules", "/admin/ops/collections",
     "/admin/ops/datasets", "/admin/ops/resources", "/admin/ops/calls", "/admin/ops/logs",
   ]);
 }
@@ -143,7 +143,7 @@ for (const width of [320, 390, 1440]) test("홈과 공통 운영 메뉴·개요 
   await checkOpsGroups(nav);
   await expect(nav.getByRole("link")).toHaveText([
     "홈", "날씨 지도", "위치 카탈로그", "데이터셋",
-    "운영 개요", "Dagster 카탈로그", "실패 알림", "스케줄·센서", "데이터셋 신선도",
+    "운영 개요", "Dagster 카탈로그", "실패 알림", "스케줄·센서", "수집 일정", "데이터셋 신선도",
     "자원·실시간 지표", "API 호출", "로그·요청 타임라인", "수집 실행",
     "설정", "API 점검", "로그인·관리자 감사", "비밀번호·키",
   ]);

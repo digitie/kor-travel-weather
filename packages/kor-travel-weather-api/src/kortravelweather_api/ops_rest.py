@@ -18,12 +18,14 @@ from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
 from kortravelcommon.ops.dagster_events import EventCursorError, matches_event, next_event_cursor
 from kortravelcommon.ops.live import can_read_audit
 from kortravelcommon.ops.models import LogLevel, OpsEnvelope, OpsResources
+from kortravelcommon.ops.read_router import OpsReaders, build_ops_read_router
 from kortravelcommon.ops.resource_router import can_read_resources
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kortravelweather.settings import WeatherSettings
 
 from .ops_actions import WeatherActions, install_actions, run_allowed
+from .ops_collections import WeatherCollections
 from .ops_dagster import LOCATION
 from .ops_graphql import ACTIVE, OpsDagster
 from .ops_live import OPS_PREFIX, OpsAccess, OpsHttpError, require_ops_access
@@ -64,6 +66,7 @@ from .ops_views import (
     schedule_items,
     stalled,
 )
+from .response import request_id
 
 CAPABILITIES = ("overview", "dagster", "failures", "datasets", "calls", "logs", "resources")
 _CURSOR_LIMIT = 2048
@@ -162,6 +165,13 @@ class WeatherOpsRest:
             self.engine,
             self.dagster,
             hmac.digest(secret, b"weather/ops/action-fingerprint/v1", "sha256"),
+        )
+        self.collections = self.actions.collections = WeatherCollections(
+            settings,
+            engine=self.engine,
+            dagster=self.dagster,
+            resources=self.resources,
+            audit=self.actions.store,
         )
 
         self.redaction = WeatherRedaction(settings)
@@ -759,5 +769,12 @@ def install_ops_rest(app: FastAPI, settings: WeatherSettings) -> WeatherOpsRest:
         redaction=ops.redaction,
     )
     install_actions(router, ops.actions)
+    router.include_router(
+        build_ops_read_router(
+            OpsReaders(**ops.collections.console.readers()),
+            authenticate=require_ops_access,
+            request_id=request_id,
+        )
+    )
     app.include_router(router)
     return ops

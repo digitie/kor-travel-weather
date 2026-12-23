@@ -60,7 +60,9 @@ def api(monkeypatch):
     service.observed = AsyncMock(return_value=None)
     service.decide = AsyncMock(return_value=Decision("accepted"))
     service.store.get.return_value = _record()
+    service.collections = None
     rest = MagicMock(actions=service)
+    rest.collections.console.readers.return_value = {}
     monkeypatch.setattr(ops_rest, "WeatherOpsRest", lambda _: rest)
     ops_rest.install_ops_rest(app, settings)
     with TestClient(app, headers=AUTH) as client:

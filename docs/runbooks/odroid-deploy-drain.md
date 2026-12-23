@@ -143,9 +143,80 @@ $Q status
 
 그 밖에
 
-- 표 `weather_export_prebuilt_builds`·`weather_export_prebuilt_pages`는 DB에 남았지만 모델에는 없다. 지우는
-  migration(`W-EXPORT-PREBUILT-DROP-20261223`)이 들어가기 전에 `alembic revision --autogenerate`를 쓰면 두 표의
-  삭제가 섞인다. 그 줄은 빼고 커밋한다.
+- 표 `weather_export_prebuilt_builds`·`weather_export_prebuilt_pages`는 이 배포 뒤에도 DB에 남는다. 다음 배포의 migration
+  `0065_export_prebuilt_drop`이 지운다(§2.0.1).
+
+### 2.0.1 export 사전 구성 표를 지우는 배포(`0065_export_prebuilt_drop`)
+
+- §2.0의 배포가 끝난 뒤에만 한다. 그 전 이미지는 두 표를 읽으므로 먼저 지우면 실패한다.
+- migration은 5초 안에 잠금을 얻지 못하면 아무것도 바꾸지 않고 실패한다. 다시 실행하면 된다.
+- 되돌리기
+  - §2.0의 이미지는 두 표를 쓰지 않으므로 표가 없어도 동작한다. 다만 그 이미지의 `alembic upgrade head`는 `0065`를
+    몰라 실패한다. migration 단계를 빼고 API·code server만 재생성하거나, 아래처럼 먼저 내린다.
+  - 내리기는 `0065`가 든 **새 이미지로** `alembic downgrade 0064_ops_operator_resolve`를 실행한다. 같은 모양의 빈 표가
+    생긴다. §2.0보다 앞 이미지로 되돌릴 때는 꼭 먼저 한다.
+  - 지운 행은 돌아오지 않는다. 다시 만들 수 있는 응답 사본이다.
+
+### 2.0.2 공용 1.12.0 배포(`0066_provider_keys`, `0067_collection_console`, `0068_outbound_rate`)
+
+배포 전
+
+- 호스트 compose의 code server는 이 저장소 `compose.yaml`과 같아야 한다. 명령은 `dagster code-server start`, heartbeat의
+  probe는 `kortravelcommon.dagster_heartbeat:code_server_probe`다. `dagster api grpc`로 두면 수집은
+  돌지만 화면에서 바꾼 일정이 반영되지 않는다.
+- 호스트 compose의 API에 `KOR_TRAVEL_WEATHER_API_DB_POOL`, code server에 `KOR_TRAVEL_WEATHER_RUN_DB_POOL`을 이 저장소
+  `compose.yaml`과 같게 넣는다. 매핑이 없으면 기본값으로 돌고, `.env`만 고쳐서는 되돌릴 수 없다.
+- 호스트 compose의 API에 `KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN_NEXT`를 이 저장소 `compose.yaml`과 같게 넣는다. 비워 두면
+  지금 키 하나만 받는다. 매핑이 없으면 다음 키를 넣어도 API가 읽지 못한다.
+- 상세 읽기 키가 규칙에 맞는지 새 이미지로 먼저 본다. API에 넣을 환경 변수를 그대로 준 일회용 컨테이너에서 아래를
+  실행한다. 이름과 판정만 나오고 값과 길이는 나오지 않는다. "쓸 수 있음"이고 종료 코드가 0이어야 한다.
+  "쓸 수 없음"이면 배포하지 않고 [detail-state-valkey.md](detail-state-valkey.md)의 키 바꾸기 순서로 키를 먼저 바꾼다. 다음 키를 넣었으면
+  그 이름도 함께 준다.
+
+  ```bash
+  python -m kortravelcommon.service_tokens KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN
+  ```
+
+- 표를 만드는 역할과 API·수집이 쓰는 역할이 다르면 새 표의 권한을 준다.
+- 배포하는 동안 외부 API 키를 바꾸지 않는다. 바꾸면 옛 표에만 남는다.
+- 저장한 키가 새 상한(1,024자)을 넘지 않는지 개수로만 확인한다. 암호문이 1,464자를 넘는 행이 없으면 된다
+  (`count(*) FILTER (WHERE length(ciphertext) > 1464)`). 값과 길이는 적지 않는다.
+- migration을 적용한 뒤 API와 code server를 바꾸기 전에 새 이미지로 `ktwctl provider-keys status`를 실행한다. 저장한
+  키는 모두 `available source=db`여야 한다. `unreadable`이 있으면 멈추고 되돌린다.
+- 경보 규칙 사본을 쓰는 Prometheus에는 `KorTravelWeatherProviderKeyUnreadable`이 든 새 `alerts.yml`을 함께 올린다.
+
+배포 뒤 확인
+
+- `ktw_secret_unreadable`이 모두 0이고, 외부 제공처 수집이 하나 이상 성공한다.
+- 운영 콘솔의 "수집 일정"에 일정이 모두 보이고 "반영됨"이다. 처음에는 바꾼 값이 없으므로 모두 기본값이다.
+- 첫날에는 `kma_ultra_short_nowcast_job`의 실행 결과에서 `nowcast_empty_responses`와 `nowcast_fallbacks`를 본다.
+  둘 다 대개 0이어야 한다. `nowcast_fallbacks`가 여러 회차에서 격자 대부분이면 15분이 이른 것이므로 라이브러리의
+  지연값을 다시 정한다. 한 시각의 관측이 다음 회차 값과 다른지도 함께 본다.
+- 배포한 뒤 첫 실행은 `nowcast_backfilled`가 앞 실행과 함께 받은 격자 수만큼 나올 수 있다. 이 배포부터 `:20`이 한 시간 전이 아니라 그
+  시각의 자료를 받으므로 그 사이 한 시간을 채우는 것이다. 그 뒤에는 `nowcast_fallbacks`가 있던 회차 다음에만 나온다.
+  `nowcast_backfill_skipped`가 0이 아니면 보충 호출의 하루 상한에 닿은 것이다. 정상 수집은 계속된다.
+- `pg_stat_activity`에 `weather-api`와 `dagster-run:…` 이름이 보인다.
+- 접속을 기다린 시간: 배포한 직후, 한 시간 뒤, 하루 뒤에 API 로그의 `slow_request`에서 `pool_ms`를 본다. 배포 전 같은
+  길이의 기록과 견주어 1,000을 넘는 요청이 늘지 않아야 한다. 공개 조회가 접속을 얻지 못하면 `POOL_BUSY` 503으로
+  답하고 오류 로그는 남기지 않으므로 이 값으로만 보인다.
+
+  ```bash
+  docker logs --since 1h "$API" 2>&1 | grep -oP 'slow_request .*\bpool_ms=\K[0-9.]+' \
+    | awk '{n++; if ($1 > m) m = $1; if ($1 >= 1000) w++} END {printf "느린 요청 %d, 최대 %.0fms, 1초 넘게 기다림 %d\n", n, m, w}'
+  ```
+
+- 접속 묶음 부족: API와 code server 로그, 실패한 수집 실행의 오류에 `QueuePool limit`이 없다. 하나라도 있거나 위의
+  1초 넘게 기다린 요청이 늘면 아래 두 설정을 되돌린다.
+
+되돌리기
+
+- 접속 수만 되돌릴 때는 `KOR_TRAVEL_WEATHER_API_DB_POOL=10+10`(API)과 `KOR_TRAVEL_WEATHER_RUN_DB_POOL=10+10`(code
+  server와 수집 실행)으로 두고 두 컨테이너를 다시 만든다. 이미지와 DB는 그대로 둔다. code server를 다시 만들 때도
+  도는 수집이 없는지 먼저 본다([docker-app.md](docker-app.md) "프로세스별 DB 접속 수").
+- 이미지를 되돌릴 때는 **새 이미지로** 먼저 `alembic downgrade 0065_export_prebuilt_drop`을 한다. 내리면 이렇게 된다.
+  - `0068`: 그날 센 보충 호출의 횟수가 지워진다.
+  - `0067`: 바꾼 일정과 측정 기록이 지워지고 기본 일정으로 돈다.
+  - `0066`: 옛 키 표를 다시 쓴다.
 
 ### 2.1 다른 배포 도구와 절대 함께 돌리지 않는다
 

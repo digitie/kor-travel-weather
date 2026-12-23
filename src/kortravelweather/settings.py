@@ -10,12 +10,14 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from kortravelcommon.origins import normalize_origin
-from kortravelcommon.secrets import SecretCipher, SecretKeyMissing, credential_key_env_name
+from kortravelcommon.secrets import SecretCipher, credential_key_env_name
+from kortravelcommon.service_tokens import ServiceKey, require_usable_service_keys
 from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
@@ -221,6 +223,15 @@ class WeatherSettings(BaseSettings):
         default="postgresql+psycopg://weather@127.0.0.1:14100/weather",
         validation_alias="KOR_TRAVEL_WEATHER_DATABASE_URL",
     )
+    #: 프로세스 하나가 여는 DB 접속 수. ``늘 두는 수+몰릴 때 더 여는 수``로 적는다(``5+7``은 최대
+    #: 12). API는 요청을 함께 처리하고, 수집 실행은 한 번에 한두 개만 쓴다. 실행은 여러 개가 함께
+    #: 돌므로 작게 둔다. 운영 콘솔·실시간 구독의 접속은 따로 센다.
+    api_db_pool: Annotated[tuple[int, int], NoDecode] = Field(
+        default=(5, 7), validation_alias="KOR_TRAVEL_WEATHER_API_DB_POOL"
+    )
+    run_db_pool: Annotated[tuple[int, int], NoDecode] = Field(
+        default=(2, 2), validation_alias="KOR_TRAVEL_WEATHER_RUN_DB_POOL"
+    )
     git_commit: str | None = Field(default=None, validation_alias="KOR_TRAVEL_WEATHER_GIT_COMMIT")
     admin_token: SecretStr | None = Field(
         default=None, validation_alias="KOR_TRAVEL_WEATHER_ADMIN_TOKEN"
@@ -238,6 +249,11 @@ class WeatherSettings(BaseSettings):
     service_read_token: SecretStr | None = Field(
         default=None,
         validation_alias="KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN",
+    )
+    # 교체할 때만 채우는 다음 키. 두 키를 함께 받는 동안 소비자를 새 키로 바꾼다.
+    service_read_token_next: SecretStr | None = Field(
+        default=None,
+        validation_alias="KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN_NEXT",
     )
     # ADR-107 상세 상태 캐시. ``redis://``·``rediss://`` URL(``redis://127.0.0.1:12204/0``).
     # 비밀번호는 URL에 넣거나 아래 별도 변수로 준다(별도 변수가 이긴다). 비우면 writer는
@@ -613,6 +629,16 @@ class WeatherSettings(BaseSettings):
         validation_alias="KOR_TRAVEL_WEATHER_API_BASE_URL",
     )
 
+    @field_validator("api_db_pool", "run_db_pool", mode="before")
+    @classmethod
+    def _parse_db_pool(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        found = re.fullmatch(r"([1-9]\d?)\+(\d{1,2})", value.strip())
+        if found is None:
+            raise ValueError("DB 접속 수는 '늘 두는 수+더 여는 수' 형식이어야 합니다(예: 5+7).")
+        return int(found[1]), int(found[2])
+
     @field_validator("database_url")
     @classmethod
     def _postgresql_only(cls, value: str) -> str:
@@ -764,6 +790,7 @@ class WeatherSettings(BaseSettings):
         "credential_encryption_key",
         "metrics_token",
         "service_read_token",
+        "service_read_token_next",
         "valkey_url",
         "valkey_password",
         "data_go_kr_service_key",
@@ -834,43 +861,58 @@ class WeatherSettings(BaseSettings):
             )
         return value
 
-    def require_service_read_token(self) -> str | None:
-        """상세 읽기 token. 없으면 None(production 표면은 404, development는 열림).
+    def service_read_key(self) -> ServiceKey:
+        """상세 읽기 키. 지금 키와 다음 키(교체용)를 함께 받는다. 둘 다 없으면 표면이 닫힌다.
 
-        production에서 값이 있으면 길이·약한 값·admin/metrics token과의 중복을 거부한다 — 같은
-        값이면 읽기 소비자가 admin 표면까지 열 수 있다.
+        production에서 값이 있으면 길이·예시 값과 admin/metrics token과의 중복을 거부한다 — 같은
+        값이면 읽기 소비자가 admin 표면까지 열 수 있다. 오류에는 이름과 사유만 있다.
         """
-        value = (
-            self.service_read_token.get_secret_value().strip()
-            if self.service_read_token else ""
+        key = ServiceKey(
+            "service-read",
+            *(
+                secret.get_secret_value().strip() if secret is not None else None
+                for secret in (self.service_read_token, self.service_read_token_next)
+            ),
+            strict=self.is_production,
         )
-        if not value:
-            return None
-        if self.is_production:
-            normalized = value.lower().replace("_", "-").replace(" ", "-")
-            others = {
-                secret.get_secret_value().strip()
-                for secret in (self.admin_token, self.metrics_token) if secret is not None
-            }
-            if (
-                len(value) < ADMIN_TOKEN_MIN_LENGTH
-                or normalized in _WEAK_ADMIN_TOKENS
-                or value in others
-            ):
-                raise RuntimeError(
-                    "production에서는 KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN에 "
-                    f"{ADMIN_TOKEN_MIN_LENGTH}자 이상의 admin·metrics token과 다른 무작위 값을 "
-                    "설정해야 합니다."
-                )
-        return value
+        if not self.is_production:
+            return key
+        others = ServiceKey(
+            "other",
+            *(
+                secret.get_secret_value().strip() if secret is not None else None
+                for secret in (self.admin_token, self.metrics_token)
+            ),
+            strict=False,
+        )
+        try:
+            require_usable_service_keys((key,))
+        except ValueError as exc:
+            raise RuntimeError(
+                f"KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN(_NEXT)을 쓸 수 없습니다. {exc}"
+            ) from None
+        if key.sha256 & others.sha256:
+            raise RuntimeError(
+                "KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN(_NEXT)은 admin·metrics token과 "
+                "다른 값이어야 합니다."
+            )
+        return key
+
+    def service_read_tokens(self) -> frozenset[str]:
+        """설정된 상세 읽기 키의 원문. 다른 비밀과 같은 값인지 비교할 때만 쓴다."""
+        return frozenset(
+            value
+            for secret in (self.service_read_token, self.service_read_token_next)
+            if secret is not None and (value := secret.get_secret_value().strip())
+        )
 
     def credential_cipher(self) -> SecretCipher | None:
         """DB에 저장하는 provider 키의 암호화기(``kortravelcommon.secrets``).
 
         값은 쉼표로 구분한 Fernet key 목록이다(첫 key로 암호화, 모두로 복호화 — 교체 절차는
         common AC-16). 설정이 없으면 ``None``: 환경변수 자격 증명만 쓰는 배포도 시작은 된다.
-        DB 키를 쓰는 경로는 ``None``이면 :class:`~kortravelcommon.secrets.SecretKeyMissing`
-        으로 막는다(503 ``SECRET_KEY_MISSING``). 형식이 틀린 값은 "없음"으로 넘기지 않고
+        그때 새 값을 저장하면 503 ``SECRET_KEY_MISSING``이다. 형식이 틀린 값은 "없음"으로
+        넘기지 않고
         :class:`~kortravelcommon.secrets.SecretKeyInvalid`다.
 
         ``.env``를 대소문자 무시로 읽는 설정 모델 값을 쓰므로 ``from_env``가 아니라
@@ -885,27 +927,6 @@ class WeatherSettings(BaseSettings):
             required=False,
             env_name=CREDENTIAL_KEY_ENV,
         )
-
-    def primary_credential_cipher(self) -> SecretCipher | None:
-        """목록의 첫 key만 가진 암호화기 — 옛 key를 빼기 전(교체 ④) 점검용.
-
-        모든 저장 행이 이것으로 읽혀야 옛 key를 뺄 수 있다. 목록 형식 검사는
-        :meth:`credential_cipher`와 같다(먼저 그것으로 검사한다).
-        """
-        if self.credential_cipher() is None or self.credential_encryption_key is None:
-            return None
-        return SecretCipher.from_value(
-            self.credential_encryption_key.get_secret_value().split(",", 1)[0].strip(),
-            required=True,
-            env_name=CREDENTIAL_KEY_ENV,
-        )
-
-    def require_credential_cipher(self) -> SecretCipher:
-        """:meth:`credential_cipher`와 같되 설정이 없으면 ``SecretKeyMissing``이다."""
-        cipher = self.credential_cipher()
-        if cipher is None:
-            raise SecretKeyMissing(CREDENTIAL_KEY_ENV)
-        return cipher
 
     def provider_api_key(self, provider: str) -> str | None:
         """provider key를 SecretStr 외부로 노출하지 않고 필요한 순간에만 반환한다."""

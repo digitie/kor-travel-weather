@@ -2,7 +2,9 @@
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
+from kortravelcommon.provider_keys.metrics import provider_keys_exposition
 from kortravelcommon.sync_freshness import SyncFreshness
 from kortravelcommon.testing.prometheus import (
     assert_counter_preinitialized,
@@ -45,6 +47,7 @@ def test_prometheus_selectors_match_rendered_samples() -> None:
         + metrics.sync_freshness_exposition(
             [pair], [skipped], now=now, window_start=start, observed_since=start
         )
+        + provider_keys_exposition("ktw", SimpleNamespace(blocked=dict, read_failed=False))
     )
     assert b'cause="upstream_blocked"' in extra
     assert b'reason="credential_missing"' in extra

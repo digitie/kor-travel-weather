@@ -12,7 +12,7 @@ license = { text = "GPL-3.0-or-later" }
 authors = [{ name = "digitie" }]
 keywords = ["weather", "korea", "kma", "dagster", "fastapi", "data-source"]
 dependencies = [
-  "kor-travel-common[ops,pg,prometheus,reverse-address,secrets,web] @ git+https://github.com/digitie/kor-travel-common.git@38e00854b93ba5364a1252a1c17eb8f506c4094c#subdirectory=packages/py/kor-travel-common",
+  "kor-travel-common[cron,ops,pg,prometheus,reverse-address,secrets,web] @ git+https://github.com/digitie/kor-travel-common.git@921bb02bf8ca8affde867f4aa4f0e4ead1f6c512#subdirectory=packages/py/kor-travel-common",
   "pydantic==2.14.4",
   "pydantic-settings==2.16.4",
   "sqlalchemy[asyncio]==2.1.10",
@@ -26,7 +26,7 @@ dependencies = [
   "prometheus-client>=0.20,<1",
   # ADR-107 소비자 상세 상태 캐시(Valkey, Redis 프로토콜 호환). Map ADR-114와 같은 client다.
   "redis>=7.1,<8",
-  "python-kma-api @ git+https://github.com/digitie/python-kma-api.git@666ad76f2593693c1cb6fe1bbfdcdd975d0bca00",
+  "python-kma-api @ git+https://github.com/digitie/python-kma-api.git@77927181fa2460d488a4454a3a743bc01e1c8547",
   "python-airkorea-api @ git+https://github.com/digitie/python-airkorea-api.git@62f9b316c68060ead7ba6ee30f53d04ef6d25aef",
   "python-khoa-api @ git+https://github.com/digitie/python-khoa-api.git@008f65ef3b9bf9bcee254c99f5227d85b1a0505d",
   "python-krforest-api @ git+https://github.com/digitie/python-krforest-api.git@d88a87b76b7530db91698eed15042163dd540367",
@@ -57,7 +57,7 @@ dev = [
 # version bump done together with the shared host, never a side effect.
 # dagster-graphql/-pipes/-shared follow from dagster's own ``==`` requirements.
 dagster = [
-  "kor-travel-common[dagster,grpc-health,ops,pg,prometheus,reverse-address,secrets,web] @ git+https://github.com/digitie/kor-travel-common.git@38e00854b93ba5364a1252a1c17eb8f506c4094c#subdirectory=packages/py/kor-travel-common",
+  "kor-travel-common[dagster,grpc-health,ops,pg,prometheus,reverse-address,secrets,web] @ git+https://github.com/digitie/kor-travel-common.git@921bb02bf8ca8affde867f4aa4f0e4ead1f6c512#subdirectory=packages/py/kor-travel-common",
   "dagster==1.13.35",
   "dagster-webserver==1.13.35",
   "croniter>=6,<7",

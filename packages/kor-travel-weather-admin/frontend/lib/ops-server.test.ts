@@ -2,16 +2,9 @@ import { NextRequest } from "next/server";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { handleOps } from "@/lib/ops-server";
-import { checkDurableSession, verifySessionValue } from "@/lib/session";
+import { sessionHttpStatus } from "@/lib/route-session";
 
-vi.mock("@/lib/session", () => ({
-  adminUsername: () => "fixture-user",
-  checkDurableSession: vi.fn(),
-  durableSessionCacheAllowed: (method: string) => method === "GET",
-  SESSION_COOKIE: "test-session",
-  sessionSecret: () => "fixture-session-secret",
-  verifySessionValue: vi.fn(),
-}));
+vi.mock("@/lib/route-session", () => ({ sessionHttpStatus: vi.fn() }));
 
 const ORIGIN = "https://admin.example.test";
 const KEY = "test-only-ticket-signing-key-that-is-unique";
@@ -32,8 +25,7 @@ beforeEach(() => {
   vi.stubEnv("WEATHER_OPS_PUBLIC_API_ORIGIN", "https://weather-api.example.test");
   vi.stubEnv("KT_OPS_LIVE_ALLOWED_ORIGINS", ORIGIN);
   vi.stubEnv("KT_OPS_LIVE_TICKET_SECRET", KEY);
-  vi.mocked(verifySessionValue).mockResolvedValue("fixture-user");
-  vi.mocked(checkDurableSession).mockResolvedValue("active");
+  vi.mocked(sessionHttpStatus).mockResolvedValue(200);
 });
 
 afterEach(() => {
@@ -49,10 +41,10 @@ test("only known same-origin admin operations can reach Weather", async () => {
   expect(rogue.status).toBe(404);
   const badOrigin = await handleOps(request("actions", { method: "POST", headers: { origin: "https://other.example.test" } }), ["actions"]);
   expect(badOrigin.status).toBe(403);
-  vi.mocked(checkDurableSession).mockResolvedValueOnce("revoked");
+  vi.mocked(sessionHttpStatus).mockResolvedValueOnce(401);
   expect((await handleOps(request("capabilities"), ["capabilities"])).status).toBe(401);
   // 탭 복귀 때는 GET 읽기 캐시를 재사용하지 않고 폐기 여부를 확인한다.
-  expect(checkDurableSession).toHaveBeenCalledWith("valid", process.env, { fresh: true });
+  expect(sessionHttpStatus).toHaveBeenCalledWith(expect.anything(), true);
   expect(upstream).not.toHaveBeenCalled();
 });
 
@@ -63,7 +55,7 @@ test("resources only forwards an authenticated GET to the fixed snapshot endpoin
   expect((await handleOps(request("resources", { method: "POST" }), path)).status).toBe(404);
   expect((await handleOps(request("resources/query"), [...path, "query"])).status).toBe(404);
   expect((await handleOps(request("resources?query=up"), path)).status).toBe(400);
-  vi.mocked(checkDurableSession).mockResolvedValueOnce("revoked");
+  vi.mocked(sessionHttpStatus).mockResolvedValueOnce(401);
   expect((await handleOps(request("resources"), path)).status).toBe(401);
   expect(upstream).not.toHaveBeenCalled();
 
@@ -95,7 +87,7 @@ test("admin token stays server-side, and only selected response headers are forw
     expect(options.headers.get(name)).toBeNull();
   }
   expect(options.redirect).toBe("error");
-  expect(checkDurableSession).toHaveBeenCalledWith("valid", process.env, { fresh: true });
+  expect(sessionHttpStatus).toHaveBeenCalledWith(expect.anything(), true);
   expect(response.headers.get("x-request-id")).toBe("api-id");
   expect(response.headers.get("idempotency-replayed")).toBe("true");
   expect(response.headers.get("set-cookie")).toBeNull();
@@ -113,7 +105,7 @@ test("ticket requires same-origin fetch metadata, fresh session and a distinct k
   expect(claim).toMatchObject({ aud: "weather-ops-live", origin: ORIGIN, sub: "weather-admin" });
   expect(claim.scopes).toEqual(["ops:read", "ops:logs"]);
   expect(claim.exp - claim.iat).toBe(30);
-  expect(checkDurableSession).toHaveBeenCalledWith("valid", process.env, { fresh: true });
+  expect(sessionHttpStatus).toHaveBeenCalledWith(expect.anything(), true);
   vi.stubEnv("WEATHER_UI_SESSION_SECRET", KEY);
   expect((await handleOps(request("live/ticket", { method: "POST" }), path)).status).toBe(503);
 });
@@ -136,5 +128,23 @@ test("persisted result requery uses a fresh session and never sends a mutation",
   expect(response.status).toBe(200);
   expect(upstream.mock.calls[0][0].pathname).toBe("/v1/ops/actions/sample-id");
   expect(upstream.mock.calls[0][1]).toMatchObject({ method: "GET", body: undefined });
-  expect(checkDurableSession).toHaveBeenCalledWith("valid", process.env, { fresh: true });
+  expect(sessionHttpStatus).toHaveBeenCalledWith(expect.anything(), true);
+});
+
+test("collection screens reach only the read routes and keep the previewed cron", async () => {
+  const upstream = vi.fn().mockImplementation(async () => Response.json({ data: {} }));
+  vi.stubGlobal("fetch", upstream);
+  for (const path of [["collections"], ["collections", "timeline"], ["collections", "live"], ["collections", "daily_job"]]) {
+    expect((await handleOps(request(path.join("/")), path)).status).toBe(200);
+  }
+  const preview = ["collections", "daily_job", "preview"];
+  await handleOps(request(preview.join("/") + "?cron=47+0%2C12+*+*+*"), preview);
+  const url = upstream.mock.calls.at(-1)![0] as URL;
+  expect(url.pathname).toBe("/v1/ops/collections/daily_job/preview");
+  expect(url.searchParams.get("cron")).toBe("47 0,12 * * *");
+  for (const path of [["collections", "daily_job", "other"], ["collections", "daily_job", "preview", "x"]]) {
+    expect((await handleOps(request(path.join("/")), path)).status).toBe(404);
+  }
+  expect((await handleOps(request("collections", { method: "POST" }), ["collections"])).status).toBe(404);
+  expect(upstream).toHaveBeenCalledTimes(5);
 });

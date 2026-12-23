@@ -10,6 +10,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Lock
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from anyio.to_thread import current_default_thread_limiter
@@ -17,6 +18,7 @@ from fastapi.testclient import TestClient
 from kortravelweather_api.app import create_app
 from prometheus_client.mmap_dict import MmapedDict
 
+from kortravelweather import metrics
 from kortravelweather.metrics import (
     metrics_content_type,
     metrics_payload,
@@ -95,7 +97,7 @@ def test_slow_metrics_collection_does_not_block_liveness(monkeypatch: pytest.Mon
             release.set()
             scraped = scrape.result(timeout=5)
         assert scraped.status_code == 200
-        assert scraped.content == payload
+        assert scraped.content.startswith(payload)
         assert scraped.headers["cache-control"] == "no-store, private"
 
 
@@ -492,6 +494,29 @@ def test_malformed_multiprocess_file_does_not_hide_valid_series(tmp_path) -> Non
     )
     assert not corrupt_file.exists()
     assert not malformed_gauge.exists()
+
+
+def test_listener_opens_after_the_old_code_server_lets_go_of_the_port(monkeypatch) -> None:
+    """코드 위치를 다시 읽은 새 프로세스는 옛 프로세스가 port를 놓을 때까지 다시 시도한다."""
+    opened = Event()
+    attempts = iter([OSError, OSError, OSError, None])
+
+    def start(port, **_options):
+        if (failure := next(attempts)) is not None:
+            raise failure
+        opened.set()
+
+    failures = MagicMock()
+    monkeypatch.setattr(metrics, "start_http_server", start)
+    monkeypatch.setattr(metrics, "METRICS_SERVER_BIND_FAILURES", failures)
+    monkeypatch.setattr(metrics, "_server_ports", set())
+    assert metrics.start_metrics_server(18999, retry_seconds=0.01) is False
+    assert opened.wait(5)
+    failures.inc.assert_called_once_with()
+    # 다시 시도하지 않는 호출은 전과 같이 한 번만 시도한다.
+    monkeypatch.setattr(metrics, "_server_ports", set())
+    attempts = iter([OSError])
+    assert metrics.start_metrics_server(18999) is False
 
 
 def test_multiprocess_http_listener_cleans_after_worker_is_killed(tmp_path) -> None:

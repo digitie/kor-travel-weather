@@ -23,8 +23,8 @@ from grpc_health.v1 import health_pb2, health_pb2_grpc
 
 ROOT = Path(__file__).resolve().parents[1]
 # common 고정 커밋. 백엔드 정책(check_versions)은 40자리 SHA 핀만 canonical tree로 인정한다.
-COMMON_COMMIT = "38e00854b93ba5364a1252a1c17eb8f506c4094c"
-ROOT_EXTRAS = "ops,pg,prometheus,reverse-address,secrets,web"
+COMMON_COMMIT = "921bb02bf8ca8affde867f4aa4f0e4ead1f6c512"
+ROOT_EXTRAS = "cron,ops,pg,prometheus,reverse-address,secrets,web"
 DAGSTER_EXTRAS = "dagster,grpc-health,ops,pg,prometheus,reverse-address,secrets,web"
 WORKER_EXTRAS = "dagster,grpc-health,ops,pg,reverse-address,secrets,web"
 COMMAND = ["python", "-m", "kortravelcommon.grpc_health", "14106", "--check", "live"]
@@ -102,7 +102,8 @@ def test_common_health_is_pinned_installed_and_scoped_to_dagster_extra() -> None
 def test_code_server_health_is_liveness_without_changing_monitoring() -> None:
     compose = yaml.safe_load((ROOT / "compose.yaml").read_text())
     check = compose["services"]["dagster-code-server"]["healthcheck"]
-    # H1: 판정은 heartbeat 래퍼(`--grpc-port`, grpc_health live와 같은 판정)가 프로세스 안에서 한다.
+    # H1: 판정은 heartbeat 래퍼가 프로세스 안에서 한다.
+    # proxy는 자식이 죽어도 SERVING이라 자식까지 본다.
     assert check == {
         "test": ["CMD", "find", "/tmp/kt-heartbeat", "-mmin", "+2", "-exec", "false", "{}", "+"],
         "interval": "90s", "timeout": "10s", "retries": 5, "start_period": "30s",
@@ -110,9 +111,10 @@ def test_code_server_health_is_liveness_without_changing_monitoring() -> None:
     command = compose["services"]["dagster-code-server"]["command"]
     assert command[:9] == [
         "python", "-m", "kortravelcommon.heartbeat", "run", "--file", "/tmp/kt-heartbeat",
-        "--grpc-port", "14106", "--",
+        "--probe", "kortravelcommon.dagster_heartbeat:code_server_probe", "--",
     ]
-    assert command[9:12] == ["dagster", "api", "grpc"]
+    # 수집 일정을 바꾸면 이 위치를 다시 읽는다. `dagster api grpc`는 다시 읽기를 무시한다.
+    assert command[9:12] == ["dagster", "code-server", "start"]
     assert command[command.index("-p") + 1] == "14106"
     instance = yaml.safe_load((ROOT / "deploy/dagster.yaml").read_text())
     assert instance["run_monitoring"]["enabled"] is True

@@ -38,7 +38,7 @@ from kortravelweather.metrics import set_alert_collection_breaker
 from kortravelweather.models import SyncRun, kst_now
 from kortravelweather.repository import WeatherRepository
 from kortravelweather.settings import WeatherSettings
-from kortravelweather_dagster.location_schedules import weather_schedule
+from kortravelweather_dagster.location_schedules import CODE_SERVER_NAME, weather_schedule
 
 SCHEDULE_NAME = "regional_alert_events_every_five_minutes"
 CRON = "*/5 * * * *"
@@ -117,7 +117,9 @@ def _history_repository(database_url: str) -> WeatherRepository:
             settings = (
                 WeatherSettings(database_url=database_url) if database_url else WeatherSettings()
             )
-            repository = WeatherRepository(settings.database_url)
+            repository = WeatherRepository(
+                settings.database_url, application_name=CODE_SERVER_NAME, pool=settings.run_db_pool,
+            )
             _REPOSITORIES[database_url] = repository
         return repository
 

@@ -1,12 +1,12 @@
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { clearDurableSessionCache, createSessionValue, SESSION_COOKIE } from "@/lib/session";
+import { adminSession, SESSION_COOKIE } from "@/lib/session";
 
 import { GET as boundary } from "../../region-boundary/route";
 import { GET, PATCH } from "./route";
 
-// middleware를 거치지 않고 route만 부른다. 중계는 앞단의 확인에 기대지 않고 스스로 세션과 경로를 본다.
+// proxy를 거치지 않고 route만 부른다. 중계는 앞단의 확인에 기대지 않고 스스로 세션과 경로를 본다.
 const origin = "https://weather-admin.example.test";
 const agent = "weather-route-session-test";
 const secret = "0123456789abcdef0123456789abcdef";
@@ -47,10 +47,10 @@ beforeEach(async () => {
     WEATHER_UI_SESSION_SECRET: secret, WEATHER_UI_PUBLIC_ORIGIN: origin,
     WEATHER_API_INTERNAL_URL: "http://weather-api.example.test", WEATHER_ADMIN_TOKEN: "test-only-admin-token",
   })) vi.stubEnv(name, value);
-  cookie = await createSessionValue("admin", secret, new Headers({ "user-agent": agent }));
+  cookie = await adminSession().issue("admin", new Headers({ "user-agent": agent }));
 });
 
-afterEach(() => { clearDurableSessionCache(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 describe("날씨 API 중계의 세션 확인", () => {
   const path = ["v1", "weather", "locations"];
@@ -68,7 +68,6 @@ describe("날씨 API 중계의 세션 확인", () => {
   it("폐기된 세션은 401, 저장소를 확인하지 못하면 503이다", async () => {
     const relayed = upstream(true);
     expect((await GET(request("weather/v1/weather/locations", { cookie }), context(path))).status).toBe(401);
-    clearDurableSessionCache();
     upstream("down");
     const response = await GET(request("weather/v1/weather/locations", { cookie }), context(path));
     expect(response.status).toBe(503);

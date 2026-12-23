@@ -94,7 +94,7 @@ def seed(args) -> None:
 
     class Client(KmaClient):
         async def now(self, **kwargs):
-            return await super().now(**kwargs, when=clock)
+            return await super().now(**{**kwargs, "when": clock})
 
     def respond(request):
         q = request.url.params

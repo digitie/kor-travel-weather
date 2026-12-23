@@ -143,10 +143,10 @@ def test_station_lock_jobs_run_at_staggered_minutes() -> None:
     ) == (0, 20, 35)
 
 
-def test_nowcast_tick_fetches_the_published_base_the_top_of_hour_did() -> None:
-    # Moving the nowcast off :00 must not make it ask for an observation KMA
-    # has not served yet, nor fall a base behind.  The base choice is
-    # python-kma-api's (AGENTS: do not reimplement KMA publish times).
+def test_nowcast_tick_fetches_this_hours_published_base() -> None:
+    # The tick must ask for this hour's observation, and only once the library
+    # considers it published.  The base choice is python-kma-api's (AGENTS: do
+    # not reimplement KMA publish times).
     from datetime import datetime, timedelta, timezone
 
     from kma import KmaEndpoint, base_available_at
@@ -158,7 +158,7 @@ def test_nowcast_tick_fetches_the_published_base_the_top_of_hour_did() -> None:
         top = datetime(2026, 10, 12, hour, 0, tzinfo=kst)
         tick = top.replace(minute=minute)
         base = latest_ultra_srt_ncst_base(tick)
-        assert base == latest_ultra_srt_ncst_base(top), tick
+        assert base == (top.strftime("%Y%m%d"), top.strftime("%H%M")), tick
         assert base_available_at(KmaEndpoint.ULTRA_SRT_NCST, *base) <= tick, tick
 
 
@@ -514,7 +514,7 @@ def test_only_the_code_server_binds_the_metrics_listener(monkeypatch, code_serve
     monkeypatch.setenv("KOR_TRAVEL_WEATHER_METRICS_PORT", "12203")
     monkeypatch.setattr(definitions, "is_code_server_process", lambda: code_server)
     monkeypatch.setattr(
-        definitions, "start_metrics_server", lambda port: calls.append(port) or True
+        definitions, "start_metrics_server", lambda port, **_: calls.append(port) or True
     )
     definitions._start_metrics_server_from_env()
     assert calls == started

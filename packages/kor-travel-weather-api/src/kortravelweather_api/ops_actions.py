@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import APIRouter, Header, Request
@@ -22,6 +22,7 @@ from kortravelcommon.ops.actions import (
     result_http_status,
     run_tags,
 )
+from kortravelcommon.ops.collection_console import COLLECTION_ACTIONS
 from kortravelcommon.ops.dagster_actions import DAGSTER_TARGETS, validate_dagster_action
 from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
 from kortravelcommon.ops.events import emit_event
@@ -35,6 +36,7 @@ from kortravelcommon.ops.models import (
 )
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from kortravelweather.ops_telemetry import LEDGER
@@ -44,6 +46,9 @@ from .ops_dagster import LOCATION
 from .ops_graphql import ACTIVE, REPOSITORY_TAG, SELECTOR, TERMINAL, OpsDagster
 from .ops_live import OpsAccess, OpsHttpError, ops_problem
 from .response import request_id
+
+if TYPE_CHECKING:
+    from .ops_collections import WeatherCollections
 
 _LAUNCH = {"job.launch", "run.reexecute"}
 _SOURCE_TAG = "kortravel/operator-source-run"
@@ -130,7 +135,9 @@ def reject(code: str, action_id: str | None, status: int = 422) -> OpsHttpError:
     return OpsHttpError(status, code, "Action rejected", result="rejected", action_id=action_id)
 
 
-def validate(body: OpsActionRequest, action_id: str) -> None:
+def validate(
+    body: OpsActionRequest, action_id: str, collections: WeatherCollections | None = None
+) -> None:
     spec = ACTION_SPECS.get(body.action)
     target = body.target.id
     if spec is None or spec[0] != body.target.kind or not (1 <= len(target) <= 256):
@@ -144,6 +151,10 @@ def validate(body: OpsActionRequest, action_id: str) -> None:
         error = validate_dagster_action(body)
         if error in {"BAD_TARGET", "UNKNOWN_ACTION"}:
             raise reject("INVALID_ACTION_TARGET", action_id)
+    elif body.action in COLLECTION_ACTIONS:
+        error = "INVALID_ACTION_TARGET" if collections is None else collections.validate(body)
+        if error in {"INVALID_ACTION_TARGET", "PARAM_INVALID_CRON"}:
+            raise reject(error, action_id)
     elif body.action in FAILURE_TARGETS:
         error = validate_failure_alias(body, expected_kind="signature")
     elif body.params:
@@ -233,6 +244,8 @@ class WeatherActions:
         self.engine = engine
         self.dagster = dagster
         self.store = ActionStore(engine, LEDGER, fingerprint_key=fingerprint_key)
+        #: 수집 주기 저장. 감사 기록(``store``)을 함께 쓰므로 REST를 조립할 때 채운다.
+        self.collections: WeatherCollections | None = None
 
     async def _reservation(self, record: ActionRecord) -> tuple[dict[str, Any] | None, bool]:
         candidates = [("kortravel/action_id", record.action_id)]
@@ -271,6 +284,11 @@ class WeatherActions:
             decision = await self._observed_failure(record)
             if decision.result == "accepted":
                 return decision
+        elif record.action in COLLECTION_ACTIONS:
+            assert self.collections is not None
+            seen = await self.collections.console.observe(record)
+            if seen is not None and seen.result == "accepted":
+                return Decision(seen.result, effect=seen.effect)
         elif record.action.startswith("run."):
             decision = await self._run_control(record, recover=True)
             if decision.result == "accepted":
@@ -489,6 +507,16 @@ class WeatherActions:
                         return await self._observed_failure(record)
                     async with self.engine.begin() as conn:
                         return await _change_failure(conn, record)
+                if record.action in COLLECTION_ACTIONS:
+                    assert self.collections is not None
+                    try:
+                        saved = await self.collections.decide(record, recover=recover)
+                    except SQLAlchemyError:
+                        # commit 뒤에 끊겼을 수 있다. 결과 확인이 저장된 번호를 다시 본다.
+                        return Decision("unknown", "ACTION_FAILED")
+                    return Decision(
+                        saved.result, saved.code, saved.effect, asynchronous=saved.asynchronous
+                    )
                 if record.action in _LAUNCH:
                     result = await self._launch(record)
                     if recover and result.result == "blocked":
@@ -621,7 +649,7 @@ def install_actions(router: APIRouter, service: WeatherActions) -> None:
         key = _key(idempotency_key)
         if body.action in ACTION_SPECS and not access.permits(body.action):
             raise reject("FORBIDDEN", key, 403)
-        validate(body, key)
+        validate(body, key, service.collections)
         begun = await service.store.begin(
             actor=access.actor,
             action_id=key,

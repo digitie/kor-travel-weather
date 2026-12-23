@@ -164,7 +164,7 @@ def _collect(repository, root, *, hours=1, value="18.4", failed=False):
 
     class Client(KmaClient):
         async def now(self, **kwargs):
-            return await super().now(**kwargs, when=clock)
+            return await super().now(**{**kwargs, "when": clock})
 
     def respond(request):
         if failed:

@@ -8,7 +8,7 @@ const full = weatherOpsGroups(["logs", "calls", "dagster", "overview", "datasets
 describe("날씨 운영 메뉴", () => {
   it("공통 순서를 따르고 수집 실행을 한 번만 노출한다", () => {
     expect(full.map((group) => [group.label, group.items.map((item) => item.label)])).toEqual([
-      ["수집 파이프라인", ["운영 개요", "Dagster 카탈로그", "실패 알림", "스케줄·센서", "데이터셋 신선도", "자원·실시간 지표"]],
+      ["수집 파이프라인", ["운영 개요", "Dagster 카탈로그", "실패 알림", "스케줄·센서", "수집 일정", "데이터셋 신선도", "자원·실시간 지표"]],
       ["모니터링", ["API 호출", "로그·요청 타임라인"]],
       ["수집 도구", ["수집 실행"]],
     ]);
@@ -16,7 +16,7 @@ describe("날씨 운영 메뉴", () => {
     expect(full.map((group) => group.id)).toContain("ops-extensions");
     expect(full.find((group) => group.id === "ops-extensions")?.label).toBe("수집 도구");
     expect(full.flatMap((group) => group.items.map((item) => item.href))).toEqual([
-      "/admin/ops", "/admin/ops/dagster", "/admin/ops/failures", "/admin/ops/schedules",
+      "/admin/ops", "/admin/ops/dagster", "/admin/ops/failures", "/admin/ops/schedules", "/admin/ops/collections",
       "/admin/ops/datasets", "/admin/ops/resources", "/admin/ops/calls", "/admin/ops/logs", "/sync-runs",
     ]);
   });
@@ -27,7 +27,7 @@ describe("날씨 운영 메뉴", () => {
     ["/admin/ops/dagster/runs/run-id", "ops-dagster"], ["/admin/ops/schedules", "ops-schedules"],
     ["/admin/ops/failures/hash", "ops-failures"], ["/admin/ops/calls/call-id", "ops-calls"],
     ["/admin/ops/timeline/request-id", "ops-logs"], ["/admin/ops/timeline", "ops-logs"],
-    ["/admin/ops/unknown", null], ["/sync-runs", "sync-runs"],
+    ["/admin/ops/collections", "ops-collections"], ["/admin/ops/collections/daily_job", "ops-collections"], ["/admin/ops/unknown", null], ["/sync-runs", "sync-runs"],
   ])("%s의 부모 항목을 선택한다", (path, expected) => {
     expect(activeWeatherMenuId(full, path)).toBe(expected);
   });

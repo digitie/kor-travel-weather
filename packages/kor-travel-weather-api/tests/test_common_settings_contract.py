@@ -9,11 +9,7 @@ from dataclasses import fields
 
 from kortravelcommon import admin_roles, settings
 from kortravelweather_api.roles import ROLE_ORDER, expand_roles, parse_roles
-from kortravelweather_api.routers.admin_settings import AuthEventRecord, SecretStatus
-
-
-def test_secret_status_fields_match_common() -> None:
-    assert set(SecretStatus.model_fields) == {item.name for item in fields(settings.SecretStatus)}
+from kortravelweather_api.routers.admin_settings import AuthEventRecord
 
 
 def test_auth_event_fields_match_common() -> None:

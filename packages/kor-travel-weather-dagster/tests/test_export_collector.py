@@ -97,7 +97,7 @@ def _client(*, one_metric=False, bad_reh=None, when=None):
 
     class Client(KmaClient):
         async def now(self, **kwargs):
-            return await super().now(**kwargs, when=when)
+            return await super().now(**{**kwargs, "when": when})
 
     return Client(
         "private-key", session=httpx.AsyncClient(transport=httpx.MockTransport(respond)), retries=0
@@ -213,7 +213,8 @@ def test_partial_provider_outage_preserves_previous_heads_and_raw_successes(repo
 
 
 @pytest.mark.parametrize("mode,completed_calls,wire_calls", [
-    ("empty", 2, 2), ("server", 0, 2), ("second_dataset_failed", 2, 4),
+    # 이번 시각이 비면 직전 시각도 한 번 묻는다(두 격자 × 두 시각).
+    ("empty", 4, 4), ("server", 0, 2), ("second_dataset_failed", 2, 4),
 ])
 def test_failed_asset_preserves_completed_logical_reads_in_metadata_and_database(
     repository, monkeypatch, mode, completed_calls, wire_calls,

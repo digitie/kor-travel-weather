@@ -22,11 +22,9 @@ from kortravelweather.models import SyncRun, WeatherKind, WeatherLocation, Weath
 from kortravelweather.providers import PROVIDER_CATALOG, catalog_dicts
 from kortravelweather.repository import (
     WeatherRepository,
-    provider_credential_fingerprint,
-    provider_credential_last4,
 )
 
-from ..auth import admin_actor, require_admin
+from ..auth import require_admin
 from ..public_response import (
     NotModified,
     PublicRequest,
@@ -39,7 +37,7 @@ from ..public_response import (
 )
 from ..read_limits import PublicReadBusy
 from ..response import BundleMeta, Envelope, envelope
-from ..roles import require_admin_role, require_operator, require_viewer
+from ..roles import require_operator, require_viewer
 
 ProviderFilter = Annotated[
     list[Annotated[str, Field(min_length=1, max_length=120)]] | None,
@@ -319,35 +317,6 @@ class ProviderOut(BaseModel):
 
 
 ProviderListResponse = Envelope[list[ProviderOut]]
-
-
-class ProviderCredentialOut(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    provider: str
-    configured: bool
-    source: Literal["database", "environment", "none"]
-    fingerprint: str | None = None
-    last4: str | None = None
-    updated_at: datetime | None = None
-
-
-class ProviderCredentialPut(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    api_key: str = Field(min_length=8, max_length=4096)
-
-    @field_validator("api_key")
-    @classmethod
-    def normalize_api_key(cls, value: str) -> str:
-        normalized = value.strip()
-        if len(normalized) < 8:
-            raise ValueError("provider api key는 8자 이상이어야 합니다.")
-        return normalized
-
-
-ProviderCredentialListResponse = Envelope[list[ProviderCredentialOut]]
-ProviderCredentialResponse = Envelope[ProviderCredentialOut]
 
 
 class AdminSessionAction(BaseModel):
@@ -1328,140 +1297,15 @@ async def admin_locations(
 async def admin_providers(request: Request) -> dict[str, Any]:
     """credential 자체가 아닌 configured 여부와 dataset 계약만 노출한다."""
     started = perf_counter()
-    runtime_settings = request.app.state.settings
-    repo = request.app.state.repository
-    database_credentials = {
-        row["provider"]
-        for row in await run_in_threadpool(repo.list_provider_credential_metadata)
+    stored = {
+        item.key.name: item.status.configured
+        for item in await run_in_threadpool(request.app.state.provider_keys.statuses)
     }
     configured = {
-        spec.key: (
-            not spec.auth_required
-            or spec.key in database_credentials
-            or runtime_settings.provider_api_key(spec.key) is not None
-        )
+        spec.key: not spec.auth_required or stored.get(spec.key, False)
         for spec in PROVIDER_CATALOG
     }
     return envelope(request, started, catalog_dicts(configured=configured))
-
-
-def _credential_provider_spec(provider: str) -> Any:
-    for spec in PROVIDER_CATALOG:
-        if spec.key == provider:
-            if not spec.auth_required:
-                raise HTTPException(
-                    status_code=409, detail="이 provider는 API key를 사용하지 않습니다."
-                )
-            return spec
-    raise HTTPException(status_code=404, detail="provider를 찾을 수 없습니다.")
-
-
-def _credential_out(
-    provider: str,
-    *,
-    database: dict[str, Any] | None,
-    environment_key: str | None,
-) -> ProviderCredentialOut:
-    if database is not None:
-        return ProviderCredentialOut(
-            provider=provider,
-            configured=True,
-            source="database",
-            fingerprint=f"sha256:{database['fingerprint']}",
-            last4=database["last4"],
-            updated_at=database["updated_at"],
-        )
-    if environment_key is not None:
-        return ProviderCredentialOut(
-            provider=provider,
-            configured=True,
-            source="environment",
-            fingerprint=f"sha256:{provider_credential_fingerprint(environment_key)}",
-            last4=provider_credential_last4(environment_key),
-        )
-    return ProviderCredentialOut(provider=provider, configured=False, source="none")
-
-
-@admin_router.get(
-    "/provider-credentials",
-    response_model=ProviderCredentialListResponse,
-    dependencies=[Depends(require_viewer)],
-)
-async def provider_credentials(
-    request: Request,
-    repo: Annotated[WeatherRepository, Depends(repository)],
-) -> dict[str, Any]:
-    """List provider credential status without exposing key material."""
-    started = perf_counter()
-    runtime_settings = request.app.state.settings
-    rows = {
-        row["provider"]: row
-        for row in await run_in_threadpool(repo.list_provider_credential_metadata)
-    }
-    data = [
-        _credential_out(
-            spec.key,
-            database=rows.get(spec.key),
-            environment_key=runtime_settings.provider_api_key(spec.key),
-        ).model_dump(mode="json")
-        for spec in PROVIDER_CATALOG
-        if spec.auth_required
-    ]
-    return envelope(request, started, data)
-
-
-@admin_router.put(
-    "/provider-credentials/{provider}",
-    response_model=ProviderCredentialResponse,
-    dependencies=[Depends(require_admin_role)],
-)
-async def put_provider_credential(
-    provider: str,
-    body: ProviderCredentialPut,
-    request: Request,
-    repo: Annotated[WeatherRepository, Depends(repository)],
-) -> dict[str, Any]:
-    """Encrypt and store an admin-managed provider API key."""
-    spec = _credential_provider_spec(provider)
-    started = perf_counter()
-    runtime_settings = request.app.state.settings
-    # key가 없으면 SecretKeyMissing → 503 SECRET_KEY_MISSING(app 예외 처리기). 키 재료나
-    # Fernet 검증 세부는 응답에 넣지 않는다.
-    cipher = runtime_settings.require_credential_cipher()
-    metadata = await run_in_threadpool(
-        partial(
-            repo.set_provider_credential, spec.key, body.api_key, cipher,
-            actor=admin_actor(request),
-        )
-    )
-    result = _credential_out(spec.key, database=metadata, environment_key=None)
-    return envelope(request, started, result.model_dump(mode="json"))
-
-
-@admin_router.delete(
-    "/provider-credentials/{provider}",
-    response_model=ProviderCredentialResponse,
-    dependencies=[Depends(require_admin_role)],
-)
-async def delete_provider_credential(
-    provider: str,
-    request: Request,
-    repo: Annotated[WeatherRepository, Depends(repository)],
-) -> dict[str, Any]:
-    """Remove a database override and reveal only the resulting status."""
-    spec = _credential_provider_spec(provider)
-    started = perf_counter()
-    await run_in_threadpool(
-        partial(repo.delete_provider_credential, spec.key, actor=admin_actor(request))
-    )
-    runtime_settings = request.app.state.settings
-    metadata = await run_in_threadpool(repo.get_provider_credential_metadata, spec.key)
-    result = _credential_out(
-        spec.key,
-        database=metadata,
-        environment_key=runtime_settings.provider_api_key(spec.key),
-    )
-    return envelope(request, started, result.model_dump(mode="json"))
 
 
 @admin_router.post(

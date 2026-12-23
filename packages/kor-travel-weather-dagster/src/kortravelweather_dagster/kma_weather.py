@@ -9,8 +9,16 @@ import logging
 import re
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
-from contextlib import AsyncExitStack, aclosing
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import AsyncExitStack, aclosing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -22,7 +30,7 @@ from kma.exceptions import KmaError
 from kortravelcommon.backoff import exponential_delay
 from kortravelcommon.pg_errors import original_sqlstate
 from pydantic import ValidationError
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from kortravelweather.metrics import (
     initialize_sync_values_skipped,
@@ -30,7 +38,7 @@ from kortravelweather.metrics import (
     observe_sync_values_skipped,
     provider_request,
 )
-from kortravelweather.models import WeatherLocation, WeatherValue, kst_now
+from kortravelweather.models import KST, WeatherLocation, WeatherValue, kst_now
 from kortravelweather.partitions import is_lock_conflict
 from kortravelweather.providers.base import ProviderSchemaDriftError, is_schema_drift
 from kortravelweather.providers.kma import (
@@ -176,6 +184,90 @@ class KmaAllGridsFailedError(RuntimeError):
 
 class KmaGridNoDataError(ValueError):
     """정상 응답이지만 현재 격자에 게시할 관측값이 없는 경우."""
+
+
+#: 이만큼 확인하면 그 시각의 초단기실황이 아직 없는 것(또는 원천에 자료가 없는 것)으로 본다.
+NOWCAST_PROBE_GRIDS = 3
+#: 자료가 늦을 때 한 실행이 격자 수보다 더 부르는 최대 횟수. 정하지 못한 격자와 함께 보낸 격자다.
+NOWCAST_EXTRA_CALLS = 2 * NOWCAST_PROBE_GRIDS - 1 + GRID_FETCH_CONCURRENCY - 1
+#: 보충 호출의 하루 상한. 정기 수집의 몫을 먼저 빼고 남는 만큼만 보충한다.
+NOWCAST_DAILY_CALLS = 9000
+NOWCAST_BACKFILL_KEY = "kma-ultra-short-nowcast-backfill"
+
+
+@dataclass(slots=True)
+class NowcastBase:
+    """한 실행에서 초단기실황을 이번 시각으로 받을지, 직전 시각으로 받을지 정한다.
+
+    자료는 보통 정시 10분 뒤에 나오지만 늦을 때가 있다. 이번 시각이 비면 직전 시각을 한 번 더
+    부르되, 격자마다 두 번씩 부르지 않도록 몇 격자만 확인하고 정한다.
+
+    - 직전 시각은 있는 격자가 이어지면 아직 올라오지 않은 것이다. 남은 격자는 직전 시각만 부른다.
+    - 직전 시각도 빈 격자가 이어지면 시각 문제가 아니다. 남은 격자는 이번 시각만 부른다.
+    - 이번 시각을 한 번이라도 받았으면 빈 격자만 자료가 없는 것이다. 더 부르지 않는다.
+
+    둘 다 비면 전과 같이 그 격자만 미완료로 남고 저장한 값은 그대로다.
+    """
+
+    published: bool = False
+    empty_responses: int = 0
+    fallbacks: int = 0
+    _late: int = 0
+    _missing: int = 0
+
+    async def fetch(self, call: Callable[[datetime | None], Awaitable[Any]]) -> Any:
+        """``call(None)``은 이번 시각, ``call(시각)``은 그때 기준의 최신 시각을 부른다."""
+        if self.published or self._late < NOWCAST_PROBE_GRIDS:
+            latest = await call(None)
+            if _snapshot_items(latest):
+                self.published = True
+                return latest
+            self.empty_responses += 1
+            if self.published or self._missing >= NOWCAST_PROBE_GRIDS:
+                return latest
+        previous = await call(kst_now() - timedelta(hours=1))
+        if _snapshot_items(previous):
+            self.fallbacks += 1
+            self._late += 1
+        else:
+            self._missing += 1
+        return previous
+
+
+@dataclass(frozen=True, slots=True)
+class _NowcastAt:
+    """정한 시각의 초단기실황만 한 번 부른다. 비면 빈 채로 끝난다."""
+
+    when: datetime
+
+    async def fetch(self, call: Callable[[datetime | None], Awaitable[Any]]) -> Any:
+        return await call(self.when)
+
+
+def nowcast_backfill_limit(*, grids: int, runs_today: int, now: datetime) -> int:
+    """오늘 보충에 쓸 수 있는 호출 수. 오늘 시작한 실행과 남은 매시 실행의 몫을 뺀 나머지다."""
+    # 이 시각의 정기 실행 앞에 손으로 돌린 것일 수 있어 이번 시각도 남은 것으로 센다.
+    runs = runs_today + 24 - now.astimezone(KST).hour
+    return max(0, NOWCAST_DAILY_CALLS - runs * (grids + NOWCAST_EXTRA_CALLS))
+
+
+@contextmanager
+def _single_attempt(client: Any) -> Iterator[None]:
+    """이 블록의 호출은 라이브러리가 다시 보내지 않는다. 하루 횟수를 정확히 세기 위해서다."""
+    retries = getattr(client, "retries", None)
+    if retries is None:
+        yield
+        return
+    client.retries = 0
+    try:
+        yield
+    finally:
+        client.retries = retries
+
+
+def _snapshot_items(snapshot: Any) -> Any:
+    raw = getattr(snapshot, "raw", None)
+    return raw.get("items", []) if isinstance(raw, Mapping) else []
 
 
 class KmaAllValuesSkippedError(RuntimeError):
@@ -673,6 +765,7 @@ async def stage_grid(
     max_normalized_values: int | None = None,
     skipped: Counter[str] | None = None,
     timings: Counter[str] | None = None,
+    nowcast_base: NowcastBase | _NowcastAt | None = None,
 ) -> list[StagedResponse]:
     """Fetch one grid with bounded row/value materialization.
 
@@ -713,15 +806,19 @@ async def stage_grid(
     active_base_datasets = base_datasets if base_datasets is not None else BASE_GRID_DATASETS
     if include_base and KMA_ULTRA_SHORT_NOWCAST in active_base_datasets:
         require_remaining()
-        snapshot = await _kma_provider_call(
-            lambda: client.now(nx=location.nx, ny=location.ny),
-            dataset="kma_ultra_short_nowcast",
-            retries=retries,
-            timings=timings,
-        )
-        raw_snapshot = getattr(snapshot, "raw", None)
-        raw_items = raw_snapshot.get("items", []) if isinstance(raw_snapshot, Mapping) else []
-        now_items = _bounded_rows(raw_items, limit=row_limit(), label="초단기실황")
+
+        async def fetch_now(when: datetime | None) -> Any:
+            return await _kma_provider_call(
+                lambda: client.now(
+                    nx=location.nx, ny=location.ny, **({} if when is None else {"when": when})
+                ),
+                dataset="kma_ultra_short_nowcast",
+                retries=retries,
+                timings=timings,
+            )
+
+        snapshot = await (nowcast_base or NowcastBase()).fetch(fetch_now)
+        now_items = _bounded_rows(_snapshot_items(snapshot), limit=row_limit(), label="초단기실황")
         _nowcast_grid(now_items, location.nx, location.ny)
         if rows_budget is not None:
             rows_budget -= len(now_items)
@@ -1078,6 +1175,7 @@ async def _stage_and_publish_weather(
     published_values = 0
     timings: Counter[str] = Counter()
     grid_failures: Counter[str] = Counter()
+    nowcast_base = NowcastBase()
     deferred_grid_ids: list[str] = []
     completed_grid_with_values = False
     authoritative_count_required = False
@@ -1092,6 +1190,10 @@ async def _stage_and_publish_weather(
             "planned_grids": timings["planned_grids"],
             "failed_grids": grid_failures.total(),
             "deferred_grids": grid_failures.total(),
+            "nowcast_empty_responses": nowcast_base.empty_responses,
+            "nowcast_fallbacks": nowcast_base.fallbacks,
+            "nowcast_backfilled": timings["nowcast_backfilled"],
+            "nowcast_backfill_skipped": timings["nowcast_backfill_skipped"],
         }
 
     async def timed_publish(call: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -1309,6 +1411,7 @@ async def _stage_and_publish_weather(
             group_targets: Sequence[WeatherTarget],
             include_mid_for_group: bool,
             source_entity_id: str,
+            nowcast_at: _NowcastAt | None = None,
         ) -> tuple[Sequence[WeatherTarget], list[StagedResponse], Counter[str]] | GridFetchFailure:
             remaining_rows = min(GRID_RESPONSE_ROWS, max_response_rows - response_rows_total)
             remaining_values = max_values - normalized_values_total
@@ -1325,7 +1428,9 @@ async def _stage_and_publish_weather(
                     target=group_targets[0],
                     include_mid=include_mid_for_group,
                     include_base=include_base and not include_mid_for_group,
-                    base_datasets=base_datasets,
+                    base_datasets=(
+                        frozenset({KMA_ULTRA_SHORT_NOWCAST}) if nowcast_at else base_datasets
+                    ),
                     data_client=data_client,
                     retries=retries,
                     source_entity_id=source_entity_id,
@@ -1335,6 +1440,7 @@ async def _stage_and_publish_weather(
                 ),
                 skipped=skipped,
                 timings=phase_timings,
+                nowcast_base=nowcast_at or nowcast_base,
                 )
             except (KmaError, KmaGridNoDataError, ProviderSchemaDriftError) as exc:
                 # SDK의 유한 재시도가 끝난 한 격자만 격리한다. 인증·할당량·요청
@@ -1494,6 +1600,99 @@ async def _stage_and_publish_weather(
                         await flush_grid_batch()
             keep_alive()
 
+        async def backfill_nowcast(hour: datetime) -> None:
+            """앞 회차가 직전 시각으로 물러나 비어 있는 한 시간을 한 번 더 받는다.
+
+            ``hour``는 이번에 받은 관측 시각이다. 앞 회차가 받았는데도 그 한 시간 전 값이 없는
+            격자만 한 번씩 부른다. 순환으로 새로 온 격자는 앞 회차가 부르지 않았으므로 빈 시간으로
+            세지 않는다.
+            다음 회차는 그다음 시각을 보므로 같은 시각을 다시 부르지 않는다. 이번 수집은 이미
+            끝났으므로 원천이나 저장이 실패하면 보충만 그만둔다.
+            """
+            nonlocal normalized_values_total, published_values, response_rows_total
+            lookup = getattr(repository, "locations_without_value_at", None)
+            if not callable(lookup):
+                return
+            previous = hour - timedelta(hours=1)
+            fetched = await asyncio.to_thread(
+                repository.source_entities_fetched, provider=KMA_PROVIDER_NAME,
+                dataset_key=KMA_ULTRA_SHORT_NOWCAST, start=previous, end=hour,
+            )
+            representatives = {
+                group[0].location.location_id: (key, group)
+                for key, group in grid_groups.items() if f"grid:{key[0]}:{key[1]}" in fetched
+            }
+            missing = await asyncio.to_thread(
+                lookup, list(representatives), provider=KMA_PROVIDER_NAME,
+                dataset_key=KMA_ULTRA_SHORT_NOWCAST, target_at=previous,
+            )
+            if not missing:
+                return
+            now = kst_now()
+            runs_today = await asyncio.to_thread(
+                repository.sync_runs_started_since, run,
+                now.replace(hour=0, minute=0, second=0, microsecond=0),
+            )
+            limit = nowcast_backfill_limit(
+                grids=len(grid_groups), runs_today=runs_today, now=now
+            )
+            if not limit:
+                timings["nowcast_backfill_skipped"] += len(missing)
+                return
+            # 다음 자료가 나오기 1분 전을 기준으로 부르면 라이브러리가 바로 그 시각을 고른다.
+            at = _NowcastAt(hour - timedelta(minutes=1))
+
+            async def fetch_missing(location_id: str) -> Any:
+                if not await take():
+                    timings["nowcast_backfill_skipped"] += 1
+                    return None
+                key, group = representatives[location_id]
+                return await fetch_group(group, False, f"grid:{key[0]}:{key[1]}", at)
+
+            pending = [
+                (lambda location_id=location_id: fetch_missing(location_id))
+                for location_id in missing
+            ]
+            async with (
+                repository.daily_calls(NOWCAST_BACKFILL_KEY, limit=limit) as take,
+                aclosing(_prefetch_grids(pending)) as prefetched,
+            ):
+                async for frame in prefetched:
+                    if frame is None:
+                        continue
+                    if isinstance(frame, GridFetchFailure):
+                        if frame.code == "PROVIDER_NO_DATA":
+                            continue
+                        return
+                    group_targets, responses, _ = frame
+                    records = [
+                        {**response.source_record, "run_id": run.run_id} for response in responses
+                    ]
+                    late = [
+                        value.model_copy(update={"location_id": target.location.location_id})
+                        for response in responses
+                        for target in group_targets
+                        for value in response.values
+                        if value.observed_at == previous
+                    ]
+                    rows = sum(len(record["payload"].get("rows", [])) for record in records)
+                    if (
+                        normalized_values_total + len(late) > max_values
+                        or response_rows_total + rows > max_response_rows
+                    ):
+                        return
+                    normalized_values_total += len(late)
+                    response_rows_total += rows
+                    for chunk_sources, chunk in chunk_publications(
+                        records, late,
+                        max_locations=GRID_PUBLISH_LOCATIONS, max_values=GRID_PUBLISH_VALUES,
+                    ):
+                        keep_alive()
+                        published_values += await timed_publish(
+                            repository.ingest_batch, source_records=chunk_sources, values=chunk
+                        )
+                    timings["nowcast_backfilled"] += bool(late)
+
         if export_collector is not None:
             # 모든 격자의 export를 HTTP·ingest 파이프라인 전에 준비한다(중기·SDK·AirKorea와
             # 같은 방식). 준비(begin/claim/declare)는 run 행을 FOR UPDATE로 잡는다. 파이프라인
@@ -1538,6 +1737,7 @@ async def _stage_and_publish_weather(
             )
             for mid_region_codes, group_targets in mid_groups.items() if not mid_export_mode
         )
+        nowcast_hours: set[datetime] = set()
         # aclosing은 append/DB 실패 시에도 generator의 finally를 즉시 실행한다.
         keep_alive()
         try:
@@ -1552,6 +1752,13 @@ async def _stage_and_publish_weather(
                         continue
                     group_targets, responses, skipped = frame
                     del frame
+                    nowcast_hours.update(
+                        value.observed_at
+                        for response in responses
+                        if response.source_record["dataset_key"] == KMA_ULTRA_SHORT_NOWCAST
+                        for value in response.values
+                        if value.observed_at is not None
+                    )
                     started = time.monotonic()
                     publish_before = timings["publish_ms"]
                     facts_before = normalized_values_total
@@ -1614,6 +1821,15 @@ async def _stage_and_publish_weather(
                         collector._reject(item.identity, "NOT_INGESTED")
 
                 await asyncio.to_thread(reject_leftovers)
+        if nowcast_base.published and nowcast_hours:
+            try:
+                with _single_attempt(client):
+                    await backfill_nowcast(max(nowcast_hours))
+            except (KmaError, ProviderSchemaDriftError, SQLAlchemyError, ValueError) as exc:
+                logger.warning(
+                    "kma_nowcast_backfill_stopped run_id=%s error=%s",
+                    run.run_id, type(exc).__name__,
+                )
         if mid_export_mode:
             from .mid_export import collect_mid_exports
 

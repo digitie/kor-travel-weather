@@ -25,7 +25,9 @@ Dagster는 `/var/run/kor-travel-weather-metrics` tmpfs를
 14103 listener에서 합산한다. listener bind 충돌은
 `ktw_metrics_server_bind_failures_total`로 확인할 수 있다. listener는 code server(gRPC server)
 프로세스만 띄운다. 판정은 interpreter 명령행 `sys.orig_argv`의 `api grpc` 진입점이다
-(`kortravelcommon.process_role`). run worker(multiprocessing spawn 자식)와 multiprocess
+(`kortravelcommon.process_role`). `dagster code-server start`가 뒤에 띄우는 자식도 이 명령행이다.
+위치를 다시 읽으면 새 자식이 옛 자식보다 먼저 뜨므로 처음에는 port를 잡지 못한다. 그때는 5초마다 다시
+시도해 옛 자식이 끝나면 이어받는다. 실패 counter는 처음 한 번만 오른다. run worker(multiprocessing spawn 자식)와 multiprocess
 executor의 forkserver(code location module을 preload하고 `parent_process()`가 비어 있을 수 있다)는
 `-c` 명령으로 시작해 port를 잡으려 하지 않는다. 예전에는 run마다 bind에 실패하며 실패 counter·상태
 gauge 파일을 새로 남겼다.

@@ -63,6 +63,11 @@ def test_read_token_is_required_and_admin_token_does_not_open_it(repository, tmp
     assert client.get(url, headers={"x-kor-travel-weather-service-token": ADMIN}).status_code == 401
     body = client.get(url, headers=HEADERS).json()
     assert body["data"]["valkey"] == "not_configured"
+    rotating = _client(repository, tmp_path, service_read_token_next="next-" + READ)
+    for value in (READ, "next-" + READ):
+        assert rotating.get(
+            url, headers={"x-kor-travel-weather-service-token": value}
+        ).status_code == 200
     assert {d["dataset"] for d in body["data"]["datasets"]} >= {"locations", "current"}
 
 

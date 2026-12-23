@@ -12,16 +12,29 @@ from dagster import (
     InitResourceContext,
     OpExecutionContext,
 )
+from kortravelcommon.collection_sampler import mark_current_run
 from kortravelcommon.ops.context import bind_call_context, run_id_var
 from kortravelcommon.ops.request_id import is_valid_request_id
 
 from kortravelweather.ops_calllog import collection_call_log, provider_client
+from kortravelweather.provider_keys import effective_key
 from kortravelweather.providers import create_configured_provider
 from kortravelweather.repository import WeatherRepository
 from kortravelweather.settings import WeatherSettings
 
+from .location_schedules import CODE_SERVER_NAME
+
 if TYPE_CHECKING:
     from collections.abc import Generator
+
+
+def _stored_or_environment(
+    provider: str, settings: WeatherSettings, repository: WeatherRepository | None
+) -> str | None:
+    """관리 화면에서 저장한 키, 없으면 환경 설정. 저장한 키를 쓸 수 없으면 예외로 run을 멈춘다."""
+    return effective_key(
+        provider, settings=settings, engine=repository.engine if repository else None
+    )
 
 
 class KmaClientResource(ConfigurableResource):
@@ -36,15 +49,7 @@ class KmaClientResource(ConfigurableResource):
         from kma import KmaClient
 
         runtime = settings or WeatherSettings()
-        database_key = (
-            repository.get_provider_credential(
-                "python-kma-api", runtime.credential_cipher()
-            )
-            if repository
-            else None
-        )
-        configured_key = runtime.provider_api_key("python-kma-api")
-        key = database_key or configured_key or ""
+        key = _stored_or_environment("python-kma-api", runtime, repository)
         if not key:
             raise RuntimeError("KOR_TRAVEL_WEATHER_DATA_GO_KR_SERVICE_KEY가 필요합니다.")
         return provider_client(
@@ -66,15 +71,7 @@ class KmaClientResource(ConfigurableResource):
         from kma import DataGoKrClient
 
         runtime = settings or WeatherSettings()
-        database_key = (
-            repository.get_provider_credential(
-                "python-kma-api", runtime.credential_cipher()
-            )
-            if repository
-            else None
-        )
-        configured_key = runtime.provider_api_key("python-kma-api")
-        key = database_key or configured_key or ""
+        key = _stored_or_environment("python-kma-api", runtime, repository)
         if not key:
             raise RuntimeError("KOR_TRAVEL_WEATHER_DATA_GO_KR_SERVICE_KEY가 필요합니다.")
         return provider_client(
@@ -107,6 +104,8 @@ class WeatherRepositoryResource(ConfigurableResource):
         if run is None:
             yield self
             return
+        # code server가 이 프로세스의 부하를 어느 실행으로 셀지 알린다(실패해도 수집은 돈다).
+        mark_current_run(run.run_id, run.job_name)
         tagged_request = run.tags.get("kortravel/request_id")
         request_id = tagged_request if is_valid_request_id(tagged_request) else None
         if settings.ops_telemetry_active:
@@ -131,7 +130,8 @@ class WeatherRepositoryResource(ConfigurableResource):
         run_id = run_id_var.get()
         repository = WeatherRepository(
             settings.database_url, export_status_enabled=settings.service_exports_enabled,
-            application_name=f"dagster-run:{run_id[:8]}" if run_id else None,
+            application_name=f"dagster-run:{run_id[:8]}" if run_id else CODE_SERVER_NAME,
+            pool=settings.run_db_pool,
             ops_sync_events=settings.ops_bridge_enabled,
         )
         repository.orchestrator_run_id = run_id
@@ -157,14 +157,7 @@ class AirKoreaResource(ConfigurableResource):
         from airkorea import AirKoreaClient
 
         runtime = settings or WeatherSettings()
-        database_key = (
-            repository.get_provider_credential(
-                "python-airkorea-api", runtime.credential_cipher()
-            )
-            if repository
-            else None
-        )
-        key = database_key or runtime.provider_api_key("python-airkorea-api") or ""
+        key = _stored_or_environment("python-airkorea-api", runtime, repository)
         if not key:
             raise RuntimeError("KOR_TRAVEL_WEATHER_AIRKOREA_API_KEY가 필요합니다.")
         return provider_client(
@@ -195,14 +188,7 @@ def _provider_key(
     database value wins over the environment when both are present.
     """
     runtime = settings or WeatherSettings()
-    database_key = (
-        repository.get_provider_credential(
-            provider, runtime.credential_cipher()
-        )
-        if repository
-        else None
-    )
-    key = database_key or runtime.provider_api_key(provider) or ""
+    key = _stored_or_environment(provider, runtime, repository)
     if not key:
         raise RuntimeError(f"{provider} credential이 설정되지 않았습니다.")
     return key

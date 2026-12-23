@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import httpx
 from dagster import job, op
+from kortravelweather_dagster import alert_schedule
 from kortravelweather_dagster.resources import WeatherRepositoryResource
 from sqlalchemy import create_engine, text
 
@@ -59,3 +60,24 @@ def test_run_context_labels_db_and_provider_call(weather_test_database_url, monk
             )
     finally:
         engine.dispose()
+
+
+def test_collection_processes_share_a_small_pool_and_name_themselves(
+    weather_test_database_url, monkeypatch
+) -> None:
+    """실행이 아닌 일정 평가·이력 조회도 이름이 있고, 모두 수집 쪽 접속 수를 쓴다."""
+    monkeypatch.setenv("KOR_TRAVEL_WEATHER_RUN_DB_POOL", "1+1")
+    repositories = [
+        WeatherRepositoryResource(database_url=weather_test_database_url).create_repository(),
+        alert_schedule._history_repository(weather_test_database_url),
+    ]
+    try:
+        for repository in repositories:
+            pool = repository.engine.pool
+            assert (pool.size(), pool._max_overflow) == (1, 1)
+            with repository.engine.connect() as conn:
+                assert conn.scalar(text("SHOW application_name")) == "weather-code-server"
+    finally:
+        alert_schedule._REPOSITORIES.pop(weather_test_database_url, None)
+        for repository in repositories:
+            repository.engine.dispose()

@@ -13,11 +13,14 @@ from kortravelcommon.ops.cursor import CursorCodec, CursorTampered, query_finger
 from kortravelcommon.ops.events import read_live_position
 from kortravelcommon.ops.models import OpsMeta, OpsPageMeta, OpsSourceStatus, to_kst_iso
 from kortravelcommon.ops.redaction import redact_url
+from kortravelcommon.schedule_settings import read_settings
 from kortravelcommon.sync_freshness import FreshnessInputs, freshness_state, scheduled_datasets
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from kortravelweather.collection_catalog import applied_times, with_applied_crons
 from kortravelweather.ops_telemetry import LEDGER
+from kortravelweather.repository import SCHEDULE_SETTINGS_TABLE
 from kortravelweather.sync_catalog import SCHEDULED_DATASETS
 
 from .ops_live import OpsHttpError
@@ -186,7 +189,11 @@ _OPS_STATES: dict[str, OpsDatasetState] = {
 
 async def datasets(conn: AsyncConnection, settings: WeatherSettings) -> list[OpsDataset]:
     now = datetime.now(UTC)
-    entries = scheduled_datasets(SCHEDULED_DATASETS, settings.enabled_providers)
+    saved = await conn.run_sync(lambda sync: read_settings(sync, SCHEDULE_SETTINGS_TABLE))
+    applied = applied_times(saved)
+    entries = with_applied_crons(
+        scheduled_datasets(SCHEDULED_DATASETS, settings.enabled_providers), saved
+    )
     evidence = {
         row["dataset"]: row
         for row in await rows(
@@ -210,13 +217,16 @@ async def datasets(conn: AsyncConnection, settings: WeatherSettings) -> list[Ops
         status = current["status"]
         failed = status in {"failed", "abandoned", "canceled"}
         updated = current["updated_at"]
+        # 주기를 줄인 직후 지난 성공이 오래돼 보이지 않게, 반영한 때보다 앞선 성공은 그때로 센다.
+        since = applied.get((entry.provider, entry.dataset))
+        counted = max(complete, since) if complete and since else complete
         partial = status == "partial" or bool(updated and (complete is None or updated > complete))
         # common 판정(enabled·ever_attempted를 넘기지 않으므로 never_run·disabled는 나오지 않는다 —
         # 나오면 _OPS_STATES가 KeyError로 드러낸다).
         state = _OPS_STATES[
             freshness_state(
                 FreshnessInputs(
-                    last_success_at=complete, failed=failed, partial=partial, skipped=skipped
+                    last_success_at=counted, failed=failed, partial=partial, skipped=skipped
                 ),
                 now=now,
                 interval_seconds=interval,

@@ -40,9 +40,9 @@ feature 대신 weather location과 provider run을 중심으로 구성한다.
   `i`, `/weather` 전용 compact 헤더만 반영했다. 특보·오류·오래됨·수집 시각은 접지 않으며 공용 높이 전체 수용은 미완이다.
 - 로그인·로그아웃을 포함한 상태 변경 요청은 Docker Manager와 동일하게
   등록된 same-origin Origin 검증과 HttpOnly signed session을 거친다. 로그인 응답은
-  검증된 `username`과 안전한 local `next`를 반환하고 세션 cookie는 `SameSite=Strict`다.
+  안전한 local `next`를 반환하고 세션 cookie는 `SameSite=Strict`다.
   Next server proxy가 `x-admin-token`을 주입하며 browser/client bundle에는 token을
-  포함하지 않는다. proxy는 `v1/` API와 상태 점검(`health`·`ready` 읽기)만 중계하고, middleware와 같은
+  포함하지 않는다. proxy는 `v1/` API와 상태 점검(`health`·`ready` 읽기)만 중계하고, `proxy.ts`와 같은
   세션 확인을 route에서도 한다(`lib/route-session.ts`). Web UI는 Geo와 같이 signed session만 사용하고 Basic Auth는
   별도 Dagster gateway 경계에서만 사용한다.
 - `/admin/dagster`의 GraphQL은 server-side internal URL로만 전달한다. 운영 외부
@@ -77,16 +77,19 @@ Compose에서는
 `DAGSTER_UI_INTERNAL_URL=http://dagster-webserver:14102`를 web 컨테이너에 주입한다. 세션
 서명키와 backend token은 저장소/브라우저 로그에 기록하지 않는다. production 세션
 서명키는 최소 32바이트의 무작위 값이어야 하며, 예제의 placeholder는 거부된다.
-`WEATHER_UI_TRUST_PROXY=true`는 reverse proxy가 `X-Forwarded-For`를 신뢰된 마지막
-hop으로 다시 쓰거나 append하는 경우에만 설정한다(기본값은 신뢰하지 않음). 문서화된
+`WEATHER_UI_TRUSTED_PROXY_HOPS`는 화면 앞에서 `X-Forwarded-For`를 덧붙이는 reverse proxy의 수다.
+비우면 옛 이름 `WEATHER_UI_TRUST_PROXY`를 읽고 `true`는 1과 같다(기본값은 신뢰하지 않음). 문서화된
 loopback Compose 프로필은 외부에 노출되지 않으므로 IP를 제공하지 않는 경우에도 제한된
-`untrusted` bucket으로 로그인 smoke를 허용한다. 비-loopback production origin에서
+공용 bucket으로 로그인 smoke를 허용한다. 비-loopback production origin에서
 신뢰된 IP가 없으면 login endpoint는 rate-limit 우회를 막기 위해 503으로 닫힌다.
 운영에서는 HAProxy 등 신뢰된 경계에서 클라이언트 IP를 덮어써 전달하고 이 옵션을 켠다.
 실패 bucket은 API의 PostgreSQL 공유 저장소에도 SHA-256으로
 기록하므로 web 재시작·다중 replica에서도 5회/10분 제한이 유지된다. 내부 API가
 응답하지 않으면 production 로그인은 fail-closed(503)하며, gateway/WAF에도 보조
 rate-limit을 둘 수 있다.
+로그인·로그아웃·비밀번호 변경은 common `@kor-travel/ui/admin-auth`의 처리기를 쓰고 `lib/admin-auth.ts`가
+Weather 설정을 넘긴다. 비밀번호를 바꾸면 바꾼 기기에는 새 세션을 주고, 그 전에 발급한 다른 세션은 화면과
+API에서 모두 끝난다. 이 판정은 비밀번호 저장소(SQLite)를 읽으므로 화면 진입 검사는 Node에서 도는 `proxy.ts`가 한다.
 production 상태 변경 요청은 `WEATHER_UI_PUBLIC_ORIGIN` 또는
 `WEATHER_UI_PUBLIC_ORIGINS`에 등록된 Origin만 허용한다. 이 값을 비워 두면
 CSRF 검사는 fail-closed로 동작하며, 요청자가 보낸 `X-Forwarded-Host`/`X-Forwarded-Proto`는
@@ -95,7 +98,7 @@ Origin 검증에 사용하지 않는다. 로그아웃한 세션 cookie는 서버
 다중 replica에서도 같은 cookie가 계속 승인되지는 않는다. 다만 web은 GET/HEAD 요청의 폐기
 확인 active 판정을 프로세스 메모리에 `WEATHER_UI_SESSION_CHECK_CACHE_SECONDS`(기본 10초,
 최대 60초, `0`이면 끔) 동안 재사용한다. 그래서 로그아웃을 처리한 같은 프로세스에서는 즉시
-반영되지만, 다른 replica나 같은 서버의 다른 runtime(Edge middleware·Node route handler)에서는
+반영되지만, 다른 replica에서는
 읽기 요청에 최대 그 시간만큼 늦게 반영되고, 그 사이 탈취된 cookie가 읽기를 통과할 수 있다.
 상태 변경 요청(POST/PATCH/PUT/DELETE, Dagster console·주소 갱신 POST 포함)은 캐시 없이 매번
 저장소에서 확인하고, 저장소 장애(확인 실패)는 캐시하지 않고 계속 503으로 닫힌다. 자세한 계약은
@@ -151,6 +154,12 @@ Provider API key override는 시스템 › 설정(`/settings`)에서 관리한�
 제공처 필터의 특보는 이벤트별 revision·상한을 적용한 key를 먼저 확정하고,
 `(value_id, known_at)` PK LATERAL 조회와 날짜 범위로 전체 fact를 읽는다.
 큰 fact JOIN이 특보 ranking 앞에 배치되는 계획을 피하며 원본 payload는 보존한다.
+
+## 수집 일정 화면
+
+`/admin/ops/collections`는 공용 화면이다. 일정마다 언제·왜 그 간격인지, 최근 실행의 시간과 부하, 하루 호출
+한도를 보인다. 로그인하면 볼 수 있고, `admin` 역할만 바꾼다. 바꿀 수 있는 일정과 규칙은
+[dagster-boundary.md](dagster-boundary.md) "화면에서 바꾸는 수집 일정"에 있다. Dagster 연결이 꺼져 있으면 메뉴에 나오지 않는다.
 
 ## 운영 콘솔의 호출과 로그 조회
 

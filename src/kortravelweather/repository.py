@@ -16,7 +16,16 @@ import re
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -24,9 +33,15 @@ from typing import Any, Literal, TypeVar
 
 from kma.exceptions import KmaError
 from kortravelcommon.backoff import exponential_delay
+from kortravelcommon.collection_load import collection_load_tables
 from kortravelcommon.pg_errors import original_sqlstate
+from kortravelcommon.provider_keys import provider_key_table
 from kortravelcommon.reverse_address import reverse_address_tables
-from kortravelcommon.secrets import SecretCipher, SecretDecryptError, SecretKeyMissing
+from kortravelcommon.schedule_settings import (
+    ScheduleSetting,
+    read_settings,
+    schedule_settings_table,
+)
 from kortravelcommon.sync_freshness import SyncFreshness, SyncStateSnapshot
 from psycopg.types.json import Json as PsycopgJson
 from sqlalchemy import (
@@ -127,6 +142,7 @@ from .metrics import (
     observe_sync_started,
 )
 from .models import (
+    KST,
     ForecastStyle,
     PurgeReport,
     SyncRun,
@@ -184,7 +200,7 @@ from .retention import (
     retained_short_forecast,
     short_forecast_cutoff,
 )
-from .settings import CREDENTIAL_KEY_ENV, WeatherSettings, get_settings
+from .settings import WeatherSettings, get_settings
 from .sync_catalog import FIRST_RUN_WINDOW_HOURS
 
 
@@ -832,24 +848,25 @@ class SyncRunSourceRow(Base):
     recorded_at: Mapped[datetime] = mapped_column(AwareDateTime(), nullable=False)
 
 
-class ProviderCredentialRow(Base):
-    """Encrypted provider credential override managed by the admin API.
+#: 관리 화면에서 저장한 외부 API 키. 열과 읽기·쓰기 규칙은 common ``provider_keys``가 갖는다.
+PROVIDER_KEYS_TABLE = provider_key_table(Base.metadata, name="weather_provider_keys")
 
-    The table intentionally contains only ciphertext and non-sensitive
-    lookup metadata.  Provider keys are never persisted in plaintext and the
-    ORM row is never returned across an API boundary.
-    """
+#: 관리 화면에서 바꾼 수집 주기와, 실행마다 잰 CPU·메모리·DB 사용. 열과 규칙은 common이 갖는다.
+SCHEDULE_SETTINGS_TABLE = schedule_settings_table(Base.metadata)
+COLLECTION_LOAD_TABLES = collection_load_tables(Base.metadata)
 
-    __tablename__ = "weather_provider_credentials"
 
-    provider: Mapped[str] = mapped_column(String(120), primary_key=True)
-    ciphertext: Mapped[str] = mapped_column(Text, nullable=False)
-    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
-    last4: Mapped[str] = mapped_column(String(4), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(AwareDateTime(), nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(AwareDateTime(), nullable=False)
-    # 마지막으로 값을 바꾼 관리자 경로의 actor. 0063 이전 행은 비어 있다.
-    updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+class OutboundRateRow(Base):
+    """외부 호출의 하루 횟수. 열은 common ``rate_state_ddl``과 같고 ``PgRateLimiter``가 쓴다."""
+
+    __tablename__ = "weather_outbound_rate"
+
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    minute_start: Mapped[datetime] = mapped_column(AwareDateTime(), nullable=False)
+    minute_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    minute_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
+    day: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
+    day_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
 
 
 class AdminAuthEventRow(Base):
@@ -930,52 +947,8 @@ class AdminLoginRateLimitRow(Base):
     updated_at: Mapped[datetime] = mapped_column(AwareDateTime(), nullable=False)
 
 
-def _require_cipher(cipher: SecretCipher | None) -> SecretCipher:
-    """DB에 저장한 키를 읽거나 쓰려면 암호화 key가 있어야 한다(AC-16: env로 대체 금지)."""
-    if cipher is None:
-        raise SecretKeyMissing(CREDENTIAL_KEY_ENV)
-    return cipher
-
-
-def normalize_provider_credential(api_key: str) -> str:
-    """Normalize and bound an admin-supplied credential before encryption."""
-    normalized = api_key.strip()
-    if len(normalized) < 8:
-        raise ValueError("provider api key는 8자 이상이어야 합니다.")
-    if len(normalized) > 4096:
-        raise ValueError("provider api key는 4096자를 초과할 수 없습니다.")
-    return normalized
-
-
-def provider_credential_fingerprint(api_key: str) -> str:
-    """Return a non-reversible SHA-256 fingerprint for display/auditing."""
-    return hashlib.sha256(api_key.encode("utf-8")).hexdigest()
-
-
-def provider_credential_last4(api_key: str) -> str | None:
-    """Return a safe suffix without exposing short credentials verbatim."""
-    return api_key[-4:] if len(api_key) >= 8 else None
-
-
 #: 로그인 기록 보존 기간(일). 새 기록을 남길 때 이보다 오래된 행을 지운다.
 ADMIN_AUTH_EVENT_RETENTION_DAYS = 365
-
-
-def read_secret_override(engine: Engine, key: str, cipher: SecretCipher | None) -> str | None:
-    """설정 키 하나의 암호화된 DB override를 engine만으로 읽어 복호화한다.
-
-    주소 갱신처럼 ``WeatherRepository`` 없이 engine만 가진 실행 경계도 같은 우선순위
-    (DB → env)를 따르게 한다. 행이 없으면 ``None``이다.
-    """
-    with engine.connect() as connection:
-        ciphertext = connection.execute(
-            select(ProviderCredentialRow.ciphertext).where(ProviderCredentialRow.provider == key)
-        ).scalar_one_or_none()
-    if ciphertext is None:
-        return None
-    # key가 없거나(SecretKeyMissing) 복호화하지 못하면(SecretDecryptError) 그대로 실패한다.
-    # 저장한 값을 건너뛰고 환경변수 키로 조용히 넘어가지 않는다(common AC-16).
-    return _require_cipher(cipher).decrypt(ciphertext)
 
 
 def _payload_hash(payload: dict[str, Any]) -> str:
@@ -1925,6 +1898,7 @@ class WeatherRepository:
         self, database_url: str, *, export_status_enabled: bool = False,
         application_name: str | None = None,
         ops_sync_events: bool = False,
+        pool: tuple[int, int] = (5, 7),
     ) -> None:
         self.orchestrator_run_id: str | None = None
         self._ops_sync_events = ops_sync_events
@@ -1934,20 +1908,20 @@ class WeatherRepository:
         normalized_url = database_url
         if normalized_url.startswith("postgresql://"):
             normalized_url = "postgresql+psycopg://" + normalized_url.removeprefix("postgresql://")
-        # Marker/detail requests can overlap with the three provider schedules
-        # and with one another.  The SQL itself is bounded, but the default
-        # SQLAlchemy pool (5 connections) makes the API wait behind a burst of
-        # map marker reads.  Keep a modest bounded pool so concurrent reads do
-        # not serialize while still putting an upper bound on database
-        # connections per API/Dagster process.
+        # Concurrent map/detail reads must not serialize behind one another, and
+        # each process must keep a bound on its connections.  ``pool`` is
+        # (kept open, extra under load); the API and the collection runs pass
+        # their own (``api_db_pool``/``run_db_pool``).
         self.engine: Engine = create_engine(
             normalized_url,
             future=True,
-            pool_size=10,
-            max_overflow=10,
+            pool_size=pool[0],
+            max_overflow=pool[1],
             pool_timeout=15,
             poolclass=ReadDeadlineQueuePool,
             pool_pre_ping=True,
+            # 오류 메시지에 조회 값(좌표, 검색어)을 싣지 않는다.
+            hide_parameters=True,
             connect_args={
                 "connect_timeout": 10,
                 **guc.startup_options(normalized_url, guc.APP_STARTUP_OPTIONS),
@@ -4396,6 +4370,88 @@ class WeatherRepository:
                 metric_keys=metric_keys,
             )
 
+    def locations_without_value_at(
+        self, location_ids: Sequence[str], *, provider: str, dataset_key: str, target_at: datetime
+    ) -> list[str]:
+        """``target_at``의 값이 하나도 없는 위치. 받은 순서를 지킨다."""
+        if not location_ids:
+            return []
+        with self._session_factory() as session:
+            stored = set(session.scalars(
+                select(WeatherCurrentValueRow.location_id)
+                .where(
+                    WeatherCurrentValueRow.location_id.in_(location_ids),
+                    WeatherCurrentValueRow.provider == provider,
+                    WeatherCurrentValueRow.dataset_key == dataset_key,
+                    WeatherCurrentValueRow.target_at == target_at,
+                )
+                .distinct()
+            ))
+        return [location_id for location_id in location_ids if location_id not in stored]
+
+    def source_entities_fetched(
+        self, *, provider: str, dataset_key: str, start: datetime, end: datetime
+    ) -> set[str]:
+        """``start`` 이상 ``end`` 전에 시작한 실행이 응답을 받아 저장한 원천 대상(격자)."""
+        with self._session_factory() as session:
+            return set(session.scalars(
+                select(SourceRecordRow.source_entity_id)
+                .join(
+                    SyncRunSourceRow,
+                    SyncRunSourceRow.source_record_key == SourceRecordRow.source_record_key,
+                )
+                .join(SyncRunRow, SyncRunRow.run_id == SyncRunSourceRow.run_id)
+                .where(
+                    SyncRunRow.provider == provider,
+                    SyncRunRow.started_at >= start,
+                    SyncRunRow.started_at < end,
+                    SourceRecordRow.dataset_key == dataset_key,
+                )
+            ))
+
+    def sync_runs_started_since(self, run: SyncRun, since: datetime) -> int:
+        """``run``과 같은 수집이 ``since`` 뒤에 시작한 횟수. 실패한 것과 ``run``도 센다."""
+        with self._session_factory() as session:
+            return session.scalar(
+                select(func.count()).select_from(SyncRunRow).where(
+                    SyncRunRow.provider == run.provider,
+                    SyncRunRow.dataset_key == run.dataset_key,
+                    SyncRunRow.started_at >= since,
+                )
+            ) or 0
+
+    @asynccontextmanager
+    async def daily_calls(self, key: str, *, limit: int) -> AsyncIterator[
+        Callable[[], Awaitable[bool]]
+    ]:
+        """외부 호출 직전마다 하루(KST) 횟수를 하나 쓴다. 남은 것이 없으면 ``False``다.
+
+        횟수는 부르기 전에 DB에 남으므로 프로세스가 다시 떠도 이어진다.
+        """
+        from kortravelcommon.outbound_rate import PgRateLimiter, RateExhausted, RateLimits
+        from sqlalchemy.ext.asyncio import async_sessionmaker
+
+        from .ops_telemetry import telemetry_engine
+
+        engine = telemetry_engine(self.engine.url.render_as_string(hide_password=False))
+        # 1분 한도는 쓰지 않는다. 초당 속도는 라이브러리가 지킨다.
+        limiter = PgRateLimiter(
+            async_sessionmaker(engine), table=OutboundRateRow.__tablename__,
+            limits=RateLimits(rpm=limit, tpm=1, rpd=limit, day_tz=KST),
+        )
+
+        async def take() -> bool:
+            try:
+                await limiter.acquire(key)
+            except RateExhausted:
+                return False
+            return True
+
+        try:
+            yield take
+        finally:
+            await engine.dispose()
+
     def marker_values_many(
         self,
         location_ids: Sequence[str],
@@ -6706,6 +6762,12 @@ class WeatherRepository:
         ]
         return SyncStateSnapshot(states, freshness, now, window_start)
 
+    def schedule_settings(self) -> dict[str, ScheduleSetting]:
+        """화면에서 바꾼 수집 주기. 지연 판정이 실제로 반영된 주기를 쓴다."""
+        with self.engine.begin() as connection:
+            connection.execute(text("SET LOCAL statement_timeout = '2s'"))
+            return read_settings(connection, SCHEDULE_SETTINGS_TABLE)
+
     def record_sync_skip(self, provider: str, dataset_keys: Iterable[str], reason: str) -> None:
         """의도된 건너뜀(run 행 없이 끝난 tick)을 pair마다 한 행으로 덮어쓴다.
 
@@ -6930,167 +6992,6 @@ class WeatherRepository:
                 "imported_at": row.imported_at,
             }
 
-    @staticmethod
-    def _provider_credential_metadata(row: ProviderCredentialRow) -> dict[str, Any]:
-        """Return only safe metadata; never include the encrypted value."""
-        return {
-            "provider": row.provider,
-            "fingerprint": row.fingerprint,
-            "last4": row.last4,
-            "updated_at": row.updated_at,
-            "updated_by": row.updated_by,
-        }
-
-    def list_provider_credential_metadata(self) -> list[dict[str, Any]]:
-        """List encrypted provider overrides without decrypting them."""
-        with self._session_factory() as session:
-            rows = session.scalars(
-                select(ProviderCredentialRow).order_by(ProviderCredentialRow.provider)
-            ).all()
-            return [self._provider_credential_metadata(row) for row in rows]
-
-    def get_provider_credential_metadata(self, provider: str) -> dict[str, Any] | None:
-        """Read one provider override's safe metadata without decrypting it."""
-        with self._session_factory() as session:
-            row = session.get(ProviderCredentialRow, provider)
-            return self._provider_credential_metadata(row) if row else None
-
-    @staticmethod
-    def _lock_credential(session: Session, provider: str) -> None:
-        session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtext(:credential_scope))"),
-            {"credential_scope": f"provider-credential:{provider}"},
-        )
-
-    @classmethod
-    def _upsert_credential(
-        cls,
-        session: Session,
-        provider: str,
-        normalized: str,
-        cipher: SecretCipher,
-        *,
-        now: datetime,
-        actor: str | None,
-    ) -> dict[str, Any]:
-        ciphertext = cipher.encrypt(normalized)
-        cls._lock_credential(session, provider)
-        row = session.get(ProviderCredentialRow, provider)
-        if row is None:
-            row = ProviderCredentialRow(provider=provider, created_at=now)
-            session.add(row)
-        row.ciphertext = ciphertext
-        row.fingerprint = provider_credential_fingerprint(normalized)
-        row.last4 = provider_credential_last4(normalized)
-        row.updated_at = now
-        row.updated_by = actor
-        return cls._provider_credential_metadata(row)
-
-    @classmethod
-    def _delete_credential(cls, session: Session, provider: str) -> bool:
-        cls._lock_credential(session, provider)
-        row = session.get(ProviderCredentialRow, provider)
-        if row is None:
-            return False
-        session.delete(row)
-        return True
-
-    @staticmethod
-    def _add_admin_audit(
-        session: Session,
-        *,
-        now: datetime,
-        actor: str | None,
-        action: str,
-        target: str | None,
-        payload: dict[str, Any],
-    ) -> None:
-        session.add(
-            AdminAuditEventRow(
-                at=now,
-                actor=(actor or "admin-token")[:64],
-                action=action,
-                target=target,
-                payload=payload,
-            )
-        )
-
-    def set_provider_credential(
-        self,
-        provider: str,
-        api_key: str,
-        cipher: SecretCipher | None,
-        *,
-        actor: str | None = None,
-    ) -> dict[str, Any]:
-        """Encrypt and atomically upsert one provider credential override."""
-        normalized = normalize_provider_credential(api_key)
-        active = _require_cipher(cipher)
-        now = kst_now().astimezone(UTC)
-        with self._session_factory.begin() as session:
-            metadata = self._upsert_credential(
-                session, provider, normalized, active, now=now, actor=actor
-            )
-            # 감사 기록에는 값 대신 "***"만 남긴다.
-            self._add_admin_audit(
-                session, now=now, actor=actor, action="provider_credential.set",
-                target=provider, payload={provider: "***"},
-            )
-        return metadata
-
-    def delete_provider_credential(self, provider: str, *, actor: str | None = None) -> bool:
-        """Delete only a database override; environment settings are untouched."""
-        now = kst_now().astimezone(UTC)
-        with self._session_factory.begin() as session:
-            deleted = self._delete_credential(session, provider)
-            if deleted:
-                self._add_admin_audit(
-                    session, now=now, actor=actor, action="provider_credential.clear",
-                    target=provider, payload={provider: None},
-                )
-            return deleted
-
-    def apply_secret_settings(
-        self,
-        changes: Mapping[str, str | None],
-        cipher: SecretCipher | None,
-        *,
-        actor: str | None = None,
-    ) -> dict[str, Any]:
-        """설정 화면의 비밀값 변경을 한 transaction으로 반영한다.
-
-        값이 문자열이면 암호화해 저장(교체)하고, ``None``이면 DB override를 지워 env
-        fallback으로 돌린다. 키 허용 여부는 호출자가 먼저 검사한다. 감사 기록 하나에
-        바뀐 키를 모두 남기되 값은 ``"***"``로 가린다.
-        """
-        normalized = {
-            key: normalize_provider_credential(value) if value is not None else None
-            for key, value in changes.items()
-        }
-        # 삭제만 있는 변경은 key 없이도 된다(env로 돌아가기). 저장이 하나라도 있으면 key 필수.
-        active = (
-            _require_cipher(cipher)
-            if any(value is not None for value in normalized.values())
-            else None
-        )
-        now = kst_now().astimezone(UTC)
-        audit: dict[str, Any] = {}
-        with self._session_factory.begin() as session:
-            # 고정 순서로 잠가 동시 PATCH 사이의 교착을 피한다.
-            for key in sorted(normalized):
-                value = normalized[key]
-                if value is not None and active is not None:
-                    self._upsert_credential(session, key, value, active, now=now, actor=actor)
-                    audit[key] = "***"
-                elif value is None and self._delete_credential(session, key):
-                    audit[key] = None
-            if audit:
-                self._add_admin_audit(
-                    session, now=now, actor=actor, action="settings.update",
-                    target="provider_keys", payload=audit,
-                )
-        return audit
-
     def record_admin_auth_event(
         self,
         *,
@@ -7146,71 +7047,6 @@ class WeatherRepository:
             ).all()
             total = session.scalar(select(func.count()).select_from(AdminAuthEventRow)) or 0
             return [self._admin_auth_event(row) for row in rows], int(total)
-
-    def get_provider_credential(
-        self, provider: str, cipher: SecretCipher | None
-    ) -> str | None:
-        """Decrypt one override for the provider-construction boundary only.
-
-        Callers must use the returned value immediately to construct a client;
-        this method is intentionally not used by API response code.
-        """
-        with self._session_factory() as session:
-            row = session.get(ProviderCredentialRow, provider)
-            if row is None:
-                return None
-            ciphertext = row.ciphertext
-        # 행이 있으면 key 없음·복호화 실패를 그대로 올린다 — env 키로 대체하지 않는다(AC-16).
-        return _require_cipher(cipher).decrypt(ciphertext)
-
-    def unreadable_provider_credentials(
-        self, cipher: SecretCipher | None
-    ) -> dict[str, SecretKeyMissing | SecretDecryptError]:
-        """지금 key 목록으로 읽을 수 없는 DB override와 그 이유(설정 상태 응답용).
-
-        평문은 이 메서드 밖으로 나가지 않는다. 읽을 수 있는 행은 결과에 없다.
-        """
-        with self._session_factory() as session:
-            rows = session.execute(
-                select(ProviderCredentialRow.provider, ProviderCredentialRow.ciphertext)
-            ).all()
-        failures: dict[str, SecretKeyMissing | SecretDecryptError] = {}
-        for provider, ciphertext in rows:
-            if cipher is None:
-                failures[provider] = SecretKeyMissing(CREDENTIAL_KEY_ENV)
-                continue
-            try:
-                cipher.decrypt(ciphertext)
-            except SecretDecryptError as exc:
-                failures[provider] = exc
-        return failures
-
-    def rotate_provider_credentials(self, cipher: SecretCipher) -> dict[str, int]:
-        """저장한 provider 키를 모두 첫 key로 다시 암호화한다(key 교체 3단계, AC-16).
-
-        행마다 쓰기와 같은 advisory lock을 잡아 동시 저장과 겹치지 않는다. 하나라도 복호화하지
-        못하면 아무것도 바꾸지 않고 ``SecretDecryptError``다(옛 key를 아직 빼면 안 된다는 신호).
-        """
-        now = kst_now().astimezone(UTC)
-        with self._session_factory.begin() as session:
-            providers = session.scalars(
-                select(ProviderCredentialRow.provider).order_by(ProviderCredentialRow.provider)
-            ).all()
-            for provider in providers:
-                self._lock_credential(session, provider)
-            rows = session.scalars(
-                select(ProviderCredentialRow)
-                .where(ProviderCredentialRow.provider.in_(providers))
-                .order_by(ProviderCredentialRow.provider)
-            ).all()
-            for row in rows:
-                row.ciphertext = cipher.rotate(row.ciphertext)
-            if rows:
-                self._add_admin_audit(
-                    session, now=now, actor="ktwctl", action="provider_credential.rotate",
-                    target="provider_keys", payload={row.provider: "***" for row in rows},
-                )
-        return {"rotated": len(rows)}
 
     @staticmethod
     def _session_digest(session_value: str) -> str:
@@ -7357,5 +7193,6 @@ class WeatherRepository:
 def repository_from_settings(settings: WeatherSettings | None = None) -> WeatherRepository:
     runtime = settings or get_settings()
     return WeatherRepository(
-        runtime.database_url, export_status_enabled=runtime.service_exports_enabled
+        runtime.database_url, export_status_enabled=runtime.service_exports_enabled,
+        application_name="weather-api", pool=runtime.api_db_pool,
     )

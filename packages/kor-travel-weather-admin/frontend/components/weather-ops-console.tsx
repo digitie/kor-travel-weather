@@ -2,7 +2,7 @@
 
 import {
   createOpsActionStateStore, DagsterCatalog, DatasetFreshness, FailureInbox, FailureSignatureDetail,
-  JobDetail, OPS_NAV_ITEMS, OpsLiveBadge, OpsLiveRejection, opsNavLabel, OpsScreenFallback,
+  JobDetail, OPS_COLLECTIONS_LABEL, OPS_NAV_ITEMS, OpsLiveBadge, OpsLiveRejection, opsNavLabel, OpsScreenFallback,
   OpsSessionBoundary, OpsStatusProvider, OpsResourceScreen, RunDetail, ScheduleBoard,
   type OpsActionHandlers, type OpsAllowedAction, opsCapabilitiesKey,
   isOpsAccessDenied, projectOpsRunDetail, useOpsRunEvents, useOpsScreenLive,
@@ -10,6 +10,7 @@ import {
 } from "@kor-travel/ui/ops";
 import { useOpsFailurePaging } from "@kor-travel/ui/ops-failure-paging";
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 
@@ -20,7 +21,9 @@ import { useWeatherOpsCapabilities } from "@/lib/ops-menu";
 import { WeatherLogPanel } from "@/components/weather-log-panel";
 import { WeatherCalls, WeatherRequestSearch, WeatherTimeline } from "@/components/weather-ops-explorers";
 import { weatherConnection, type WeatherLive } from "@/components/weather-ops-live";
-import { checkOpsAction, opsHref, opsPath, opsQuery, readOps, submitOpsAction, subscribeOpsSession } from "@/lib/ops-client";
+import {
+  checkOpsAction, opsHref, opsPath, opsQuery, readOps, submitOpsAction, subscribeOpsSession, weatherReaders,
+} from "@/lib/ops-client";
 import {
   catalogView, datasetView, eventView, failureView, jobView,
   type WeatherOverview, runListItem, runView, scheduleView, type WeatherItems, weatherStatusRegistry,
@@ -36,6 +39,16 @@ const descriptions: Record<OpsNavView, string> = {
   calls: "제공처별 호출과 인바운드 요청",
   logs: "시스템, 실행, 감사와 요청 기록",
 };
+// 부하 화면의 차트가 크므로 수집 화면을 열 때만 받는다.
+const OpsCollectionsScreen = dynamic(
+  () => import("@kor-travel/ui/ops-collections").then(module => module.OpsCollectionsScreen),
+  { ssr: false, loading: () => <OpsScreenFallback loading slot="weather-collections" /> },
+);
+const COLLECTIONS = {
+  list: opsHref("collections"), load: opsHref("collections", "load"),
+  detail: (schedule: string) => opsHref("collections", schedule),
+};
+const collectionActions = { run: submitOpsAction, checkStatus: checkOpsAction };
 const DAGSTER = ["dagster"];
 const POSTGRES = ["postgres"];
 function detailLinks(enabled: ReadonlySet<string>) {
@@ -254,8 +267,15 @@ function Run({ id, live, grants, enabled }: ViewProps & { id: string }) {
   </>;
 }
 
+function Collections({ schedule, grants }: { schedule?: string; grants: ReadonlySet<string> }) {
+  return <OpsCollectionsScreen read={weatherReaders.read} links={COLLECTIONS}
+    actions={grants.has("schedule.set_cron") ? collectionActions : undefined}
+    view={schedule === undefined ? { name: "list" } : schedule === "load" ? { name: "load" } : { name: "detail", schedule }} />;
+}
+
 function view(route: string[], props: ViewProps) {
   const [screen = "overview", kind, id] = route;
+  if (screen === "collections" && route.length <= 2) return <Collections key={kind} schedule={kind} grants={props.grants} />;
   if (screen === "dagster" && kind === "jobs" && id && route.length === 3) return <Job key={id} {...props} id={id} />;
   if (screen === "dagster" && kind === "runs" && id && route.length === 3) return <Run key={id} {...props} id={id} />;
   if (route.length === 2 && screen === "failures") return <Failure key={kind} {...props} id={kind} />;
@@ -283,6 +303,9 @@ function screenInfo(screen: string, detail?: string) {
       title: detail ? "요청 타임라인" : opsNavLabel("logs"),
       description: "같은 요청에서 발생한 호출, 로그와 운영 동작",
     };
+  }
+  if (screen === "collections") {
+    return { capability: "dagster", title: OPS_COLLECTIONS_LABEL, description: "수집마다 받는 것과 주기, 서버에 준 부하" };
   }
   const item = OPS_NAV_ITEMS.find(({ view }) => view === screen);
   if (!item) return { capability: null, title: "운영 콘솔" };

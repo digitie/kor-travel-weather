@@ -1023,10 +1023,13 @@ wheels = [
 
 [[package]]
 name = "kor-travel-common"
-version = "1.11.0"
-source = { git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=38e00854b93ba5364a1252a1c17eb8f506c4094c#38e00854b93ba5364a1252a1c17eb8f506c4094c" }
+version = "1.12.0"
+source = { git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=921bb02bf8ca8affde867f4aa4f0e4ead1f6c512#921bb02bf8ca8affde867f4aa4f0e4ead1f6c512" }
 
 [package.optional-dependencies]
+cron = [
+    { name = "croniter" },
+]
 dagster = [
     { name = "dagster" },
 ]
@@ -1039,6 +1042,7 @@ ops = [
     { name = "fastapi" },
     { name = "httpx" },
     { name = "pydantic" },
+    { name = "pyyaml" },
     { name = "sqlalchemy", extra = ["asyncio"] },
 ]
 pg = [
@@ -1071,7 +1075,7 @@ dependencies = [
     { name = "cryptography" },
     { name = "fastapi" },
     { name = "httpx" },
-    { name = "kor-travel-common", extra = ["ops", "pg", "prometheus", "reverse-address", "secrets", "web"] },
+    { name = "kor-travel-common", extra = ["cron", "ops", "pg", "prometheus", "reverse-address", "secrets", "web"] },
     { name = "prometheus-client" },
     { name = "psycopg", extra = ["binary"] },
     { name = "pydantic" },
@@ -1119,8 +1123,8 @@ requires-dist = [
     { name = "httpx", specifier = "==0.29.0" },
     { name = "httpx", marker = "extra == 'dev'", specifier = "==0.29.0" },
     { name = "httpx2", marker = "extra == 'dev'", specifier = ">=2.18,<3" },
-    { name = "kor-travel-common", extras = ["dagster", "grpc-health", "ops", "pg", "prometheus", "reverse-address", "secrets", "web"], marker = "extra == 'dagster'", git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=38e00854b93ba5364a1252a1c17eb8f506c4094c" },
-    { name = "kor-travel-common", extras = ["ops", "pg", "prometheus", "reverse-address", "secrets", "web"], git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=38e00854b93ba5364a1252a1c17eb8f506c4094c" },
+    { name = "kor-travel-common", extras = ["cron", "ops", "pg", "prometheus", "reverse-address", "secrets", "web"], git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=921bb02bf8ca8affde867f4aa4f0e4ead1f6c512" },
+    { name = "kor-travel-common", extras = ["dagster", "grpc-health", "ops", "pg", "prometheus", "reverse-address", "secrets", "web"], marker = "extra == 'dagster'", git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=921bb02bf8ca8affde867f4aa4f0e4ead1f6c512" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.13" },
     { name = "prometheus-client", specifier = ">=0.20,<1" },
     { name = "psycopg", extras = ["binary"], specifier = "==3.3.10" },
@@ -1131,7 +1135,7 @@ requires-dist = [
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.23" },
     { name = "python-airkorea-api", git = "https://github.com/digitie/python-airkorea-api.git?rev=62f9b316c68060ead7ba6ee30f53d04ef6d25aef" },
     { name = "python-khoa-api", git = "https://github.com/digitie/python-khoa-api.git?rev=008f65ef3b9bf9bcee254c99f5227d85b1a0505d" },
-    { name = "python-kma-api", git = "https://github.com/digitie/python-kma-api.git?rev=666ad76f2593693c1cb6fe1bbfdcdd975d0bca00" },
+    { name = "python-kma-api", git = "https://github.com/digitie/python-kma-api.git?rev=77927181fa2460d488a4454a3a743bc01e1c8547" },
     { name = "python-krex-api", git = "https://github.com/digitie/python-krex-api.git?rev=9ef46801ecff3009082bbddf4037130820a1ab94" },
     { name = "python-krforest-api", git = "https://github.com/digitie/python-krforest-api.git?rev=d88a87b76b7530db91698eed15042163dd540367" },
     { name = "python-vworld-api", git = "https://github.com/digitie/python-vworld-api?rev=f38411a5ef5e7ad72090d3bc74ef04d34f56cc20" },
@@ -2234,7 +2238,7 @@ dependencies = [
 [[package]]
 name = "python-kma-api"
 version = "0.1.0"
-source = { git = "https://github.com/digitie/python-kma-api.git?rev=666ad76f2593693c1cb6fe1bbfdcdd975d0bca00#666ad76f2593693c1cb6fe1bbfdcdd975d0bca00" }
+source = { git = "https://github.com/digitie/python-kma-api.git?rev=77927181fa2460d488a4454a3a743bc01e1c8547#77927181fa2460d488a4454a3a743bc01e1c8547" }
 dependencies = [
     { name = "httpx" },
     { name = "pydantic" },

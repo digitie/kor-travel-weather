@@ -846,6 +846,28 @@ tests:
               summary: "An enabled weather provider has been skipped for a missing credential for 24 hours"
               description: "openweathermap/openweathermap_forecast is in KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS and has been skipped every scheduled tick for 24 hours because no credential is configured (env or admin provider credentials). Restore the key, or remove the provider from KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS if it is meant to be off."
 
+  # 저장한 키를 풀지 못하면 5분 뒤 울리고, 바로잡으면 풀린다. 다른 사유의 0은 울리지 않는다.
+  - interval: 1m
+    input_series:
+      - series: 'ktw_secret_unreadable{job="kor-travel-weather-api",code="SECRET_DECRYPT_FAILED"}'
+        values: '0x2 1x10 0x10'
+      - series: 'ktw_secret_unreadable{job="kor-travel-weather-api",code="SECRET_KEY_MISSING"}'
+        values: '0x23'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: KorTravelWeatherProviderKeyUnreadable
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: KorTravelWeatherProviderKeyUnreadable
+        exp_alerts:
+          - exp_labels: {severity: "warning", code: "SECRET_DECRYPT_FAILED"}
+            exp_annotations:
+              summary: "A stored weather provider API key cannot be used"
+              description: "The API reports SECRET_DECRYPT_FAILED for at least one stored provider API key. SECRET_KEY_MISSING and SECRET_DECRYPT_FAILED mean KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY does not match the stored values; PROVIDER_KEYS_NOT_LOADED means the key table could not be read. Collection for the affected providers is stopped. See the settings page for the key."
+      - eval_time: 15m
+        alertname: KorTravelWeatherProviderKeyUnreadable
+        exp_alerts: []
+
   - interval: 1m
     input_series:
       - series: 'up{job="kor-travel-weather-api",host="odroid"}'

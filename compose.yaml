@@ -25,6 +25,9 @@ x-dagster-environment: &dagster-environment
   KOR_TRAVEL_WEATHER_ADDRESS_REFRESH_TIMEOUT_SECONDS: ${KOR_TRAVEL_WEATHER_ADDRESS_REFRESH_TIMEOUT_SECONDS:-5}
   KOR_TRAVEL_WEATHER_KMA_ALERT_STATION_ID: ${KOR_TRAVEL_WEATHER_KMA_ALERT_STATION_ID:-108}
   KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS: ${KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS:-["python-kma-api","python-airkorea-api","open_meteo","weatherapi","openweathermap","tomorrow_io","weatherbit","weatherstack","accuweather"]}
+  # 프로세스마다 여는 DB 접속 수(늘 두는 수+몰릴 때 더 여는 수). 앞은 API, 뒤는 수집 실행이다.
+  KOR_TRAVEL_WEATHER_API_DB_POOL: ${KOR_TRAVEL_WEATHER_API_DB_POOL:-5+7}
+  KOR_TRAVEL_WEATHER_RUN_DB_POOL: ${KOR_TRAVEL_WEATHER_RUN_DB_POOL:-2+2}
   # 15s/1 retry (2 attempts total) was too thin for data.go.kr's gateway,
   # which has a documented SERVICETIMEOUT_ERROR mode -- KMA and AirKorea
   # both saw runs fail outright on a single slow response. 20s/3 retries
@@ -127,6 +130,7 @@ services:
       KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY: ${KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY:-}
       # ADR-107 상세 읽기 token과 Valkey. 비우면 /v1/service/weather/*는 404, 상세는 DB에서 읽는다.
       KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN: ${KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN:-}
+      KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN_NEXT: ${KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN_NEXT:-}
       KOR_TRAVEL_WEATHER_OPS_TELEMETRY_ACTIVE: ${KOR_TRAVEL_WEATHER_OPS_TELEMETRY_ACTIVE:-false}
       KOR_TRAVEL_WEATHER_OPS_REQUEST_ID_PEER_CIDRS: ${KOR_TRAVEL_WEATHER_OPS_REQUEST_ID_PEER_CIDRS:-}
       KOR_TRAVEL_WEATHER_VALKEY_URL: ${KOR_TRAVEL_WEATHER_VALKEY_URL:-}
@@ -210,11 +214,13 @@ services:
   # bundled this code-server as an internal child watched only by dagster
   # dev's own supervision, which could not tell "the process is alive but
   # wedged" from "the process is fine" and had no path back from the former
-  # (see deploy/n150.md's incident writeup). A standalone `dagster api grpc`
-  # here is never passed --heartbeat, so it has no self-destruct clock at
-  # all; it now only stops for a real crash or OOM, which `restart:
-  # unless-stopped` already handles the same way it does for every other
-  # service in this file.
+  # (see deploy/n150.md's incident writeup). Here `dagster code-server start`
+  # keeps a proxy in front of the process that loads the definitions, so a
+  # changed collection schedule is picked up by reloading the location without
+  # restarting the container (`dagster api grpc` ignores a reload). The Common
+  # heartbeat probe checks the loaded process behind the proxy and ends PID 1
+  # when it stays broken with no run in flight; `restart: unless-stopped`
+  # brings it back.
   dagster-code-server:
     build:
       context: .
@@ -232,6 +238,9 @@ services:
       <<: *dagster-environment
       KOR_TRAVEL_WEATHER_METRICS_PORT: ${KOR_TRAVEL_WEATHER_METRICS_PORT:-14103}
       PROMETHEUS_MULTIPROC_DIR: /var/run/kor-travel-weather-metrics
+      # 프로세스마다 여는 DB 접속 수(늘 두는 수+몰릴 때 더 여는 수). 앞은 API, 뒤는 수집 실행이다.
+      KOR_TRAVEL_WEATHER_API_DB_POOL: ${KOR_TRAVEL_WEATHER_API_DB_POOL:-5+7}
+      KOR_TRAVEL_WEATHER_RUN_DB_POOL: ${KOR_TRAVEL_WEATHER_RUN_DB_POOL:-2+2}
       # 15s/1 retry (2 attempts total) was too thin for data.go.kr's gateway,
       # which has a documented SERVICETIMEOUT_ERROR mode -- KMA and AirKorea
       # both saw runs fail outright on a single slow response. 20s/3 retries
@@ -309,15 +318,16 @@ services:
       - ./deploy/dagster.yaml:/opt/dagster/home/dagster.yaml:ro
     tmpfs:
       - /var/run/kor-travel-weather-metrics
-    # H1: Common heartbeat 래퍼가 같은 프로세스에서 code server를 실행하고, 래퍼 스레드가 30초마다 자기 gRPC 포트의
-    # `DagsterApi` SERVING(옛 `grpc_health --check live`와 같은 판정)을 확인해 성공할 때만 /tmp/kt-heartbeat를 갱신한다.
+    # H1: Common heartbeat 래퍼가 같은 프로세스에서 code server를 실행하고, 래퍼 스레드가 30초마다 proxy와
+    # 그 뒤에서 정의를 읽은 자식을 함께 확인해 둘 다 성공할 때만 /tmp/kt-heartbeat를 갱신한다. proxy는 자식이 죽어도
+    # SERVING이라 포트만 보면 안 된다.
     command:
       [
         "python", "-m", "kortravelcommon.heartbeat", "run", "--file", "/tmp/kt-heartbeat",
-        "--grpc-port", "14106", "--",
+        "--probe", "kortravelcommon.dagster_heartbeat:code_server_probe", "--",
         "dagster",
-        "api",
-        "grpc",
+        "code-server",
+        "start",
         "-h",
         "0.0.0.0",
         "-p",
@@ -522,7 +532,9 @@ services:
       # 세션 폐기 확인의 active 판정을 프로세스 메모리에 재사용하는 초(0이면 끔, GET/HEAD만).
       # 다른 replica에서 한 로그아웃은 읽기에 최대 이 시간만큼 늦게 반영된다. write는 매번 확인한다.
       WEATHER_UI_SESSION_CHECK_CACHE_SECONDS: ${WEATHER_UI_SESSION_CHECK_CACHE_SECONDS:-10}
-      # Enable only when the front proxy strips and rewrites forwarding headers.
+      # 화면 앞에서 X-Forwarded-For를 덧붙이는 프록시 수. 프록시로만 접속할 수 있을 때 0보다 크게 둔다.
+      # 비우면 옛 이름을 읽는다(true는 1).
+      WEATHER_UI_TRUSTED_PROXY_HOPS: ${WEATHER_UI_TRUSTED_PROXY_HOPS:-}
       WEATHER_UI_TRUST_PROXY: ${WEATHER_UI_TRUST_PROXY:-false}
       # CSRF accepts browser Origins only from this explicit public allowlist.
       # The default compose surface is loopback; production n150 deployments
@@ -532,7 +544,7 @@ services:
       - "127.0.0.1:14105:14105"
     healthcheck:
       # 자격증명 없이 /login만 GET한다(세션 cookie가 없으면 API를 부르지 않는다). 첫 점검이
-      # Next route 모듈과 middleware를 올려 두어 첫 사용자 요청의 적재 비용을 줄인다.
+      # Next route 모듈과 proxy를 올려 두어 첫 사용자 요청의 적재 비용을 줄인다.
       # redirect를 따라가지 않고 2xx만 정상으로 본다. 점검마다 Node를 띄우지 않게 runner 이미지의 curl을
       # 셸 없이 부른다(H1).
       test: ["CMD", "curl", "-q", "--silent", "--fail", "--location", "--max-redirs", "0", "--max-time", "4", "--max-filesize", "1048576", "--noproxy", "*", "--output", "/dev/null", "http://127.0.0.1:14105/login"]

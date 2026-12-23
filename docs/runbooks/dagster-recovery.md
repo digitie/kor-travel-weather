@@ -108,7 +108,15 @@ root `dagster` extra에 `kor-travel-common[grpc-health]`를 명시한다. API-on
 이 extra를 요구하지 않는다. API HTTP healthcheck와 stdlib cache 준비는
 [별도 도입 문서](../archive/weather-health-bytecode.md)의 경량 CLI를 사용한다.
 
-코드서버 Docker healthcheck는 다음의 조회 전용 CLI를 사용한다.
+code server는 `dagster code-server start`로 띄운다. 앞의 proxy와 뒤에서 정의를 읽는 자식으로 나뉘고,
+위치를 다시 읽으면 자식만 새로 뜬다. 그래서 컨테이너를 다시 띄우지 않고 바꾼 수집 일정을 반영한다.
+proxy는 자식이 죽어도 SERVING이므로 컨테이너의 heartbeat 래퍼는
+`kortravelcommon.dagster_heartbeat:code_server_probe`로 자식의 정의 조회까지 확인한다. 자식의 실패가
+이어지면(불러오기 오류·닿지 못함 90초, 시간 초과 5분) 도는 실행이 없을 때 컨테이너를 끝내 다시 뜨게 한다.
+실패한 지 2시간이 넘으면 도는 실행이 있어도 끝낸다. 처음 정상이 된 뒤에는 이 컨테이너가 뜨기 전에
+시작해 주인이 없어진 실행을 실패로 정리한다.
+
+손으로 proxy의 응답만 볼 때는 다음 조회 전용 CLI를 쓴다.
 
 ```bash
 python -m kortravelcommon.grpc_health 14106 --check live
@@ -127,7 +135,7 @@ SERVING은 프로세스 응답성만 뜻한다. 정의 load·scheduler tick·wor
 한해 `python -m kortravelcommon.grpc_health 14106 --check ready --repository __repository__`
 또는 실제 native workspace/정의 응답을 확인한다. live는 Dagster 버전 검사를 하지 않는다.
 
-복구는 별도 계층이다. 기존 run monitoring·bounded retry·recovery sensor와 부모/자식
+수집 상태의 복구는 별도 계층이다. 기존 run monitoring·bounded retry·recovery sensor와 부모/자식
 run 소유권·원천 보존 정책은 유지한다. 이 health CLI는 kill/reap/restart/metadata 변경을
 하지 않는다. 저장소 밖 Manager의 기존 health 종료 정책까지 수정·배포된 것으로 해석하지
 않는다. CPU/메모리 개선과 장애 후 실제 복구·UI E2E는 배포 후 별도로 측정한다.

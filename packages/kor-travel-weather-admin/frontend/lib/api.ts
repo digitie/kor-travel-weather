@@ -1,4 +1,4 @@
-import type { SecretStatusError } from "@kor-travel/ui/settings";
+import type { ProviderKeyItem } from "@kor-travel/ui/settings";
 import type { RegionalAlertEvents } from "@/lib/alert-event-types";
 import { failureMessage, readBody } from "@/lib/http";
 
@@ -238,7 +238,24 @@ function waitBeforeRetry(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-type ApiPayload<T> = (ApiEnvelope<T> & { detail?: string }) | { detail?: string };
+type ApiPayload<T> = (ApiEnvelope<T> & { detail?: string }) | { detail?: string; code?: unknown };
+
+/** 서버가 거절한 요청. `code`는 problem 응답의 오류 코드이며 없으면 null이다. */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string | null;
+
+  constructor(message: string, status: number, code: string | null) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function errorCode(data: object | null): string | null {
+  return data && "code" in data && typeof data.code === "string" ? data.code : null;
+}
 type ApiBody<T> = { data: ApiPayload<T> | null; text: string };
 
 async function send<T>(
@@ -262,7 +279,7 @@ async function send<T>(
 }
 
 function unwrap<T>(response: Response, body: ApiBody<T>): ApiEnvelope<T> {
-  if (!response.ok) throw new Error(failureMessage(response, body));
+  if (!response.ok) throw new ApiError(failureMessage(response, body), response.status, errorCode(body.data));
   if (!body.data) throw new Error(`응답을 해석하지 못했습니다 (${response.status})`);
   return body.data as ApiEnvelope<T>;
 }
@@ -680,58 +697,9 @@ export function getProviders(): Promise<ApiEnvelope<Provider[]>> {
   return request<Provider[]>("/v1/admin/providers");
 }
 
-export type ProviderCredential = {
-  provider: string;
-  configured: boolean;
-  source: "database" | "environment" | "none";
-  fingerprint: string | null;
-  last4: string | null;
-  updated_at: string | null;
-};
-
-export function getProviderCredentials(): Promise<ApiEnvelope<ProviderCredential[]>> {
-  return request<ProviderCredential[]>("/v1/admin/provider-credentials");
-}
-
-export function updateProviderCredential(
-  provider: string,
-  apiKey: string,
-): Promise<ApiEnvelope<ProviderCredential>> {
-  return request<ProviderCredential>(
-    `/v1/admin/provider-credentials/${encodeURIComponent(provider)}`,
-    { method: "PUT", body: { api_key: apiKey } },
-  );
-}
-
-export function deleteProviderCredential(
-  provider: string,
-): Promise<ApiEnvelope<ProviderCredential>> {
-  return request<ProviderCredential>(
-    `/v1/admin/provider-credentials/${encodeURIComponent(provider)}`,
-    { method: "DELETE" },
-  );
-}
-
-/**
- * 공용 설정 계약(`kortravelcommon.settings`)의 비밀값 상태. hint는 끝 4자만 보이는 가림 문자열이다.
- * `error`는 DB에 저장한 값을 지금 읽을 수 없을 때(key 없음·복호화 실패)만 온다.
- */
-export type SecretStatus = {
-  configured: boolean;
-  hint: string | null;
-  error?: SecretStatusError | null;
-};
-
-export type ProviderKeySetting = SecretStatus & {
-  label: string;
-  source: "db" | "env" | "none";
-  env_var: string;
-  updated_at: string | null;
-  updated_by: string | null;
-};
-
 export type AdminSettings = {
-  provider_keys: Record<string, ProviderKeySetting>;
+  /** 서버의 허용 목록 순서. 한 줄은 공용 `ProviderKeyItem`이다. */
+  provider_keys: ProviderKeyItem[];
   /** DB에 키를 저장할 수 있는지(암호화 키 설정 여부). */
   writable: boolean;
 };

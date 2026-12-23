@@ -172,6 +172,18 @@ groups:
           summary: "An enabled weather provider has been skipped for a missing credential for 24 hours"
           description: "{{ $labels.provider }}/{{ $labels.dataset }} is in KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS and has been skipped every scheduled tick for 24 hours because no credential is configured (env or admin provider credentials). Restore the key, or remove the provider from KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS if it is meant to be off."
 
+      # 화면에서 저장한 외부 API 키가 있는데 쓸 수 없다. 환경변수 값으로 대신하지 않으므로 그 제공처의
+      # 수집이 모두 멈춘다. 수집 정지 경보보다 먼저, 다음 수집을 기다리지 않고 알린다. 어느 키인지는
+      # 관리 화면과 API 로그의 provider_key_unreadable에서 본다.
+      - alert: KorTravelWeatherProviderKeyUnreadable
+        expr: max by (code) (ktw_secret_unreadable{job="kor-travel-weather-api"}) == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A stored weather provider API key cannot be used"
+          description: "The API reports {{ $labels.code }} for at least one stored provider API key. SECRET_KEY_MISSING and SECRET_DECRYPT_FAILED mean KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY does not match the stored values; PROVIDER_KEYS_NOT_LOADED means the key table could not be read. Collection for the affected providers is stopped. See the settings page for the key."
+
       # Both skip-value rules take the counter minus its value a window ago,
       # not increase().  The Dagster sum is merged from per-worker mmap files,
       # and a file skipped for one scrape (malformed while a live worker

@@ -127,19 +127,19 @@ describe("weather BFF 위치 GET 전송 복구", () => {
 
   it("공급자 키 상태 GET도 헤더 전 socket 종료만 한 번 복구한다", async () => {
     const fetcher = vi.fn().mockRejectedValueOnce(socketFailure())
-      .mockResolvedValueOnce(Response.json({ data: [{ provider: "p", configured: false }] }));
+      .mockResolvedValueOnce(Response.json({ data: { provider_keys: [], writable: true } }));
     vi.stubGlobal("fetch", fetcher);
-    const response = await GET(request(), context(["v1", "admin", "provider-credentials"]));
+    const response = await GET(request(), context(["v1", "admin", "settings"]));
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ data: [{ provider: "p", configured: false }] });
+    expect(await response.json()).toEqual({ data: { provider_keys: [], writable: true } });
     expect(fetcher).toHaveBeenCalledTimes(2);
-    expect(String(fetcher.mock.calls[0][0])).toContain("/v1/admin/provider-credentials?");
+    expect(String(fetcher.mock.calls[0][0])).toContain("/v1/admin/settings?");
     expect(String(fetcher.mock.calls[1][0])).toBe(String(fetcher.mock.calls[0][0]));
   });
 
   it.each([401, 403, 429, 503])("공급자 키 상태의 HTTP%s 응답도 재시도하지 않는다", async (status) => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("original", { status })));
-    const response = await GET(request(), context(["v1", "admin", "provider-credentials"]));
+    const response = await GET(request(), context(["v1", "admin", "settings"]));
     expect(response.status).toBe(status);
     expect(await response.text()).toBe("original");
     expect(fetch).toHaveBeenCalledTimes(1);
@@ -153,7 +153,7 @@ describe("weather BFF 위치 GET 전송 복구", () => {
       init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true });
     }));
     vi.stubGlobal("fetch", fetcher);
-    const pending = GET(request(), context(["v1", "admin", "provider-credentials"]));
+    const pending = GET(request(), context(["v1", "admin", "settings"]));
     await vi.advanceTimersByTimeAsync(15_000);
     expect((await pending).status).toBe(504);
     expect(fetcher).toHaveBeenCalledTimes(2);

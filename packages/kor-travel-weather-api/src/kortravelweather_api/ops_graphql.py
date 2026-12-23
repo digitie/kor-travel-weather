@@ -152,28 +152,59 @@ class OpsDagster:
         self.url = origin + "/graphql" if origin else None
 
     async def execute(self, operation: str, variables: Mapping[str, Any]) -> dict[str, Any]:
+        return await self.send(OPERATIONS[operation], variables, operation=operation)
+
+    async def send(
+        self,
+        query: str,
+        variables: Mapping[str, Any],
+        *,
+        operation: str | None = None,
+        seconds: float = 8,
+    ) -> dict[str, Any]:
+        """``data``만 돌려준다. 일부라도 실패한 응답은 쓰지 않는다."""
+        payload = await self.request(query, variables, operation=operation, seconds=seconds)
+        data = payload.get("data") if not payload.get("errors") else None
+        if not isinstance(data, dict):
+            raise DagsterUnavailable("DAGSTER_UNAVAILABLE")
+        return data
+
+    async def request(
+        self,
+        query: str,
+        variables: Mapping[str, Any],
+        *,
+        operation: str | None = None,
+        seconds: float = 8,
+    ) -> dict[str, Any]:
+        """응답 본문 전체를 돌려준다(common ``dagster_ops.GraphQL``). 부분 실패는 받는 쪽이 가른다.
+
+        ``operation``이 없으면 동작이 하나인 문서다.
+        """
         if self.url is None:
             raise DagsterUnavailable("DAGSTER_NOT_CONFIGURED")
-        query = OPERATIONS[operation]
         try:
             response = await bounded_request(
                 self.client,
                 "POST",
                 self.url,
-                json={"operationName": operation, "query": query, "variables": variables},
+                json={
+                    **({"operationName": operation} if operation else {}),
+                    "query": query,
+                    "variables": variables,
+                },
                 max_response_bytes=4 * 1024 * 1024,
-                total_timeout_seconds=8,
+                total_timeout_seconds=seconds,
+                # client의 기본 읽기 제한(5초)이 더 짧으면 그쪽이 먼저 끊는다.
+                timeout=httpx.Timeout(seconds, connect=min(seconds, 5)),
             )
             response.raise_for_status()
             payload = response.json()
         except (httpx.HTTPError, TimeoutError, ValueError) as exc:
             raise DagsterUnavailable("DAGSTER_UNAVAILABLE") from exc
-        data = (
-            payload.get("data") if isinstance(payload, dict) and not payload.get("errors") else None
-        )
-        if not isinstance(data, dict):
+        if not isinstance(payload, dict):
             raise DagsterUnavailable("DAGSTER_UNAVAILABLE")
-        return data
+        return payload
 
     async def catalog(self) -> tuple[dict[str, Any], dict[str, Any] | None]:
         data = await self.execute(

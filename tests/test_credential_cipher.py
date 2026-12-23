@@ -7,15 +7,11 @@ import os
 
 import pytest
 from cryptography.fernet import Fernet
-from kortravelcommon.secrets import (
-    SecretCipher,
-    SecretDecryptError,
-    SecretKeyInvalid,
-    SecretKeyMissing,
-)
+from kortravelcommon.secrets import SecretCipher, SecretKeyInvalid
 from sqlalchemy import text
 
 from kortravelweather import cli
+from kortravelweather.provider_keys import effective_key
 from kortravelweather.repository import WeatherRepository
 from kortravelweather.settings import CREDENTIAL_KEY_ENV, WeatherSettings
 
@@ -63,7 +59,7 @@ def repository() -> WeatherRepository:
     repo.create_schema()
     with repo.engine.begin() as connection:
         connection.execute(text(
-            "TRUNCATE weather_provider_credentials, weather_admin_audit_events RESTART IDENTITY"
+            "TRUNCATE weather_provider_keys, weather_admin_audit_events RESTART IDENTITY"
         ))
     yield repo
     repo.engine.dispose()
@@ -73,9 +69,8 @@ def _store_legacy_row(repository: WeatherRepository, provider: str, ciphertext: 
     with repository.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO weather_provider_credentials "
-                "(provider, ciphertext, fingerprint, last4, created_at, updated_at) "
-                "VALUES (:provider, :ciphertext, 'legacy', '0001', now(), now())"
+                "INSERT INTO weather_provider_keys (key, ciphertext, hint, updated_at) "
+                "VALUES (:provider, :ciphertext, '0001', now())"
             ),
             {"provider": provider, "ciphertext": ciphertext},
         )
@@ -109,28 +104,15 @@ def test_row_sealed_by_cryptography_50_is_read(repository: WeatherRepository, ke
         "gKcaQJyReJWne6m4ErZUPGmvpfAe-lbVY68siTRk74o="
     )
     _store_legacy_row(repository, "weatherapi", sealed)
-    assert repository.get_provider_credential("weatherapi", _settings(key).credential_cipher()) == (
+    assert effective_key("weatherapi", settings=_settings(key), engine=repository.engine) == (
         "시험용-provider-키"
     )
-
-
-def test_legacy_row_is_read_through_repository(repository: WeatherRepository) -> None:
-    key = _openssl_style_key()
-    _store_legacy_row(repository, "weatherapi", _legacy_encrypt(key, "legacy-weatherapi-0001"))
-    settings = _settings(key)
-    assert repository.get_provider_credential("weatherapi", settings.credential_cipher()) == (
-        "legacy-weatherapi-0001"
-    )
-    assert repository.unreadable_provider_credentials(settings.credential_cipher()) == {}
 
 
 def test_key_setting_is_parsed_strictly_and_named_without_values() -> None:
     assert CREDENTIAL_KEY_ENV == "KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY"
     assert _settings(None).credential_cipher() is None
     assert _settings("   ").credential_cipher() is None
-    with pytest.raises(SecretKeyMissing) as missing:
-        _settings(None).require_credential_cipher()
-    assert CREDENTIAL_KEY_ENV in str(missing.value)
     bad = "not-a-fernet-key"
     with pytest.raises(SecretKeyInvalid) as invalid:
         _settings(bad).credential_cipher()
@@ -147,114 +129,6 @@ def test_app_refuses_to_start_with_malformed_key(repository: WeatherRepository) 
 
     with pytest.raises(SecretKeyInvalid):
         create_app(_settings("bad-key-value"), repository)
-
-
-def test_missing_key_never_falls_back_to_env(repository: WeatherRepository) -> None:
-    key = SecretCipher.generate_key()
-    repository.apply_secret_settings(
-        {"weatherapi": "db-weatherapi-0002"}, _settings(key).credential_cipher()
-    )
-    from kortravelweather.providers import create_configured_provider
-
-    no_key = _settings(None, weatherapi_api_key="env-weatherapi-0001",
-                       enabled_providers=["weatherapi"])
-    with pytest.raises(SecretKeyMissing):
-        create_configured_provider("weatherapi", settings=no_key, repository=repository)
-    other = _settings(SecretCipher.generate_key(), weatherapi_api_key="env-weatherapi-0001",
-                      enabled_providers=["weatherapi"])
-    with pytest.raises(SecretDecryptError):
-        create_configured_provider("weatherapi", settings=other, repository=repository)
-    with pytest.raises(SecretKeyMissing):
-        repository.apply_secret_settings({"kakao": "db-kakao-key-0003"}, None)
-    # 삭제만 있는 변경은 key 없이도 된다.
-    assert repository.apply_secret_settings({"weatherapi": None}, None) == {"weatherapi": None}
-
-
-def test_rotate_reencrypts_with_first_key_then_old_key_can_go(
-    repository: WeatherRepository, monkeypatch: pytest.MonkeyPatch, capsys
-) -> None:
-    old = SecretCipher.generate_key()
-    new = SecretCipher.generate_key()
-    _store_legacy_row(repository, "weatherapi", _legacy_encrypt(old, "rotate-me-0001"))
-    repository.apply_secret_settings(
-        {"kakao": "rotate-kakao-0002"}, _settings(old).credential_cipher()
-    )
-
-    # ② 새 key를 앞에 둔 목록으로 ③ rotate.
-    settings = _settings(f"{new},{old}")
-    monkeypatch.setattr(cli, "get_settings", lambda: settings)
-    assert cli.main(["rotate-credentials"]) == 0
-    out = capsys.readouterr().out
-    assert '"rotated": 2' in out
-    assert "rotate-me-0001" not in out and new not in out and old not in out
-
-    # ④ 옛 key를 빼도 읽힌다.
-    only_new = _settings(new).credential_cipher()
-    assert repository.get_provider_credential("weatherapi", only_new) == "rotate-me-0001"
-    assert repository.get_provider_credential("kakao", only_new) == "rotate-kakao-0002"
-    with repository.engine.connect() as connection:
-        action, payload = connection.execute(text(
-            "SELECT action, payload FROM weather_admin_audit_events ORDER BY id DESC LIMIT 1"
-        )).one()
-    assert action == "provider_credential.rotate"
-    assert payload == {"kakao": "***", "weatherapi": "***"}
-
-
-def test_rotate_is_all_or_nothing(repository: WeatherRepository) -> None:
-    old = SecretCipher.generate_key()
-    stranger = SecretCipher.generate_key()
-    _store_legacy_row(repository, "kakao", _legacy_encrypt(old, "keep-me-0001"))
-    _store_legacy_row(repository, "weatherapi", _legacy_encrypt(stranger, "lost-0002"))
-    with repository.engine.connect() as connection:
-        before = dict(connection.execute(text(
-            "SELECT provider, ciphertext FROM weather_provider_credentials"
-        )).all())
-    with pytest.raises(SecretDecryptError):
-        repository.rotate_provider_credentials(SecretCipher([SecretCipher.generate_key(), old]))
-    with repository.engine.connect() as connection:
-        after = dict(connection.execute(text(
-            "SELECT provider, ciphertext FROM weather_provider_credentials"
-        )).all())
-    assert after == before
-
-
-def test_rotate_without_key_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cli, "get_settings", lambda: _settings(None))
-    with pytest.raises(SecretKeyMissing):
-        cli.main(["rotate-credentials"])
-
-
-def test_rotate_check_finds_rows_the_primary_key_cannot_read(
-    repository: WeatherRepository, monkeypatch: pytest.MonkeyPatch, capsys
-) -> None:
-    """③ 뒤 옛 설정 프로세스가 옛 key로 쓴 행은 ④ 전에 ``--check``가 이름으로 잡는다."""
-    old = SecretCipher.generate_key()
-    new = SecretCipher.generate_key()
-    _store_legacy_row(repository, "weatherapi", _legacy_encrypt(new, "fresh-0001"))
-    _store_legacy_row(repository, "kakao", _legacy_encrypt(old, "late-writer-0002"))
-    monkeypatch.setattr(cli, "get_settings", lambda: _settings(f"{new},{old}"))
-    assert cli.main(["rotate-credentials", "--check"]) == 1
-    out = capsys.readouterr().out
-    assert '"needs_rotation": ["kakao"]' in out
-    assert "late-writer-0002" not in out and new not in out and old not in out
-    assert cli.main(["rotate-credentials"]) == 0
-    capsys.readouterr()
-    assert cli.main(["rotate-credentials", "--check"]) == 0
-    assert '"needs_rotation": []' in capsys.readouterr().out
-
-
-def test_rotate_names_unreadable_rows_and_changes_nothing(
-    repository: WeatherRepository, monkeypatch: pytest.MonkeyPatch, capsys
-) -> None:
-    key = SecretCipher.generate_key()
-    _store_legacy_row(repository, "kakao", _legacy_encrypt(key, "keep-0001"))
-    _store_legacy_row(repository, "weatherapi", _legacy_encrypt(SecretCipher.generate_key(), "x"))
-    monkeypatch.setattr(cli, "get_settings", lambda: _settings(key))
-    assert cli.main(["rotate-credentials"]) == 1
-    assert '"unreadable": ["weatherapi"]' in capsys.readouterr().out
-    assert repository.get_provider_credential("kakao", _settings(key).credential_cipher()) == (
-        "keep-0001"
-    )
 
 
 @pytest.mark.parametrize(
@@ -279,3 +153,31 @@ def test_env_values_the_old_code_tolerated_now_stop_startup_but_lose_nothing(dec
     assert key not in str(caught.value)
     cipher = _settings(key).credential_cipher()
     assert cipher is not None and cipher.decrypt(token) == "keep-0001"
+
+
+def test_command_rotates_to_the_first_key_and_checks_before_the_old_key_goes(
+    repository: WeatherRepository, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """``ktwctl provider-keys``가 Weather의 설정과 표로 공용 명령을 돌린다."""
+    old, new = SecretCipher.generate_key(), SecretCipher.generate_key()
+    _store_legacy_row(repository, "weatherapi", _legacy_encrypt(old, "rotate-me-0001"))
+    monkeypatch.setattr(cli, "get_settings", lambda: _settings(f"{new},{old}"))
+    assert cli.main(["provider-keys", "rotate", "--check"]) == 1
+    assert cli.main(["provider-keys", "rotate"]) == 0
+    assert cli.main(["provider-keys", "rotate", "--check"]) == 0
+    assert cli.main(["provider-keys", "status"]) == 0
+    out = capsys.readouterr().out
+    assert "pending=1 weatherapi" in out and "rotated=1 weatherapi" in out
+    assert "weatherapi=available source=db" in out
+    assert "rotate-me-0001" not in out and new not in out and old not in out
+    # 옛 키를 빼도 읽힌다.
+    assert effective_key("weatherapi", settings=_settings(new), engine=repository.engine) == (
+        "rotate-me-0001"
+    )
+    with repository.engine.connect() as connection:
+        assert connection.execute(text(
+            "SELECT actor, action, target FROM weather_admin_audit_events"
+        )).all() == [("ktwctl", "provider_key.rotate", "weatherapi")]
+    # 암호화 키가 없으면 바꾸지 않고 알린다.
+    monkeypatch.setattr(cli, "get_settings", lambda: _settings(None))
+    assert cli.main(["provider-keys", "rotate"]) == 1

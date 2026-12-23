@@ -71,9 +71,9 @@ Weather는 기존 header·env 이름, 128자 상한, 개발 환경 fallback만 �
 
 | 경로 | 최소 역할 |
 | --- | --- |
-| `GET /v1/admin/locations·providers·provider-credentials·sync-runs·address-refresh·settings·me` | viewer |
+| `GET /v1/admin/locations·providers·sync-runs·address-refresh·settings·me` | viewer |
 | `POST /v1/admin/locations`, `PATCH /v1/admin/locations/{id}` | operator |
-| `PUT·DELETE /v1/admin/provider-credentials/{p}`, `PATCH /v1/admin/settings`, `GET /v1/admin/auth-events` | admin |
+| `PATCH /v1/admin/settings`, `GET /v1/admin/auth-events` | admin |
 | `POST /v1/admin/auth-events`, `session-revocations/*`, `login-rate-limit/*` | token만(로그인 경계, 브라우저 proxy는 차단) |
 | `/v1/ops/*` 읽기·로그 | viewer |
 | `/v1/ops/actions` 등급 0~2(실행·일정·센서·취소·실패 음소거) | operator |
@@ -85,22 +85,23 @@ ops `capabilities.actions`는 역할로 좁힌 동작만 보여 준다. 주소 �
 
 #### 설정 화면 (provider 키·로그인 기록)
 
-공용 설정 계약(`kortravelcommon.settings`, kor-travel-common 1.7.0)과 같은 필드다. hint 형식(`***` + 끝 4자)과
-로그인 기록의 정수 `id`는 기존 응답을 유지하고, 관리 웹 어댑터가 공용 UI 모양으로 바꾼다.
+외부 API 키는 공용 `kortravelcommon.provider_keys`의 응답을 그대로 쓴다. 로그인 기록의 정수 `id`는 기존 응답을
+유지하고 관리 웹 어댑터가 공용 UI 모양으로 바꾼다.
 모든 경로가 `x-admin-token` 뒤에 있고 token이 설정돼 있으면 없거나 틀린 요청은 401이다.
 
-- `GET /v1/admin/settings` → `{provider_keys: {키: {configured, hint, error, label, source, env_var,
-  updated_at, updated_by}}, writable}`. `configured`·`hint`·`error`가 공용 `SecretStatus`다. `error`는
-  DB에 저장한 값을 지금 읽을 수 없을 때만 `SECRET_KEY_MISSING`(key 없음)·`SECRET_DECRYPT_FAILED`(지금 key
-  목록으로 복호화 불가)이고 평소에는 `null`이다(500 아님, env 값으로 대체하지 않음). `hint`는
-  `***1234`처럼 끝 4자만 보이고(8자 미만 키는 `***`), 값이 없으면 `null`이다. `source`는 `db|env|none`.
-  `writable=false`면 `KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY`가 없어 DB 저장이 불가능하다.
-  key 없이 저장하면 503 problem `code=SECRET_KEY_MISSING`(예전 `PUT /v1/admin/provider-credentials/*`도 같다).
-- `PATCH /v1/admin/settings` 본문 `{provider_keys: {키: 값}}`. 문자열은 저장·교체(8~4096자),
+- `GET /v1/admin/settings` → `{writable, provider_keys: [{key, label, env_var, env_visible, source, status,
+  updated_at, updated_by}]}`. `status`는 `{configured, hint, error}`이고 `hint`는 끝 네 글자다. `error`는 저장한
+  값을 지금 읽을 수 없을 때만 `SECRET_KEY_MISSING`(암호화 키 없음)·`SECRET_DECRYPT_FAILED`(지금 키 목록으로 풀 수
+  없음)이고 평소에는 `null`이다. 이때 환경변수 값으로 대신하지 않으므로 그 제공처의 수집은 멈춘다. `source`는
+  `db|env|none`이다. `writable=false`면 `KOR_TRAVEL_WEATHER_CREDENTIAL_ENCRYPTION_KEY`가 없어 저장할 수 없고, 저장하면
+  503 problem `code=SECRET_KEY_MISSING`이다.
+- `PATCH /v1/admin/settings` 본문 `{provider_keys: {키: 값}}`. 문자열은 저장·교체(공백 없는 ASCII 8~1024자),
   빈 문자열은 유지, `null`은 DB 값 삭제(환경변수로 복귀). 허용 목록 밖의 키는 422이고 오류에 값을
-  담지 않는다. 저장은 기존 암호화 표(`weather_provider_credentials`, common `SecretCipher`·Fernet)에 하며, 한 요청의
-  변경 전체가 한 transaction과 감사 기록 한 줄(`weather_admin_audit_events`, 값은 `"***"`)이다.
+  담지 않는다. 저장은 공용 표(`weather_provider_keys`, common `SecretCipher`·Fernet)에 하고, 한 요청의 변경
+  전체와 키마다 한 줄인 감사 기록(`weather_admin_audit_events`, 값 없음)이 한 transaction이다.
   actor는 관리 웹 proxy가 붙이는 `x-weather-admin-actor`(세션 사용자)이고 없으면 `admin-token`이다.
+- `ktwctl provider-keys status|rotate [--check]|clear <이름>`은 상태를 보고 암호화 키를 바꾼다. 값은 출력하지 않는다.
+  저장한 키를 쓸 수 없으면 지표 `ktw_secret_unreadable{code}`가 1이고 `KorTravelWeatherProviderKeyUnreadable`이 울린다.
 - `GET /v1/admin/auth-events?limit=&offset=` 로그인·로그아웃 기록 최신순. 행은 공용
   `AuthEventRecord` `{id, at(UTC), type: login|logout, outcome: success|failure, username?,
   reason?, client?}`. 기록은 365일 보존한다.
@@ -506,7 +507,8 @@ PinVi 서버가 상세 화면(예보 팝업·"+N" 펼침·지난 날의 아침/�
 
 **인증.** `x-kor-travel-weather-service-token: <KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN>`. 없거나 다르면 401,
 production에서 token이 설정되지 않았으면 404. admin token은 401이다. server-to-server 전용이다
-(브라우저에 token을 주지 않는다).
+(브라우저에 token을 주지 않는다). 키를 바꾸는 동안은 `KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN_NEXT`도 받는다
+([순서](../runbooks/detail-state-valkey.md#읽기-token-바꾸기)). 같은 헤더가 둘 이상이면 값이 맞아도 401이다.
 
 **응답 모양.** Map `/v1/service/weather/*`(Map ADR-114 W7) 묶음과 같고 Map 전용 `feature_id`만 없다.
 PinVi Map 묶음 parser(`weather_map_state.py`)에서 바꿀 것은 셋이다: `MapWeatherLocation.feature_id`,
