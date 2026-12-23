@@ -1240,197 +1240,6 @@
         ]
       }
     },
-    "/v1/admin/provider-credentials": {
-      "get": {
-        "tags": [
-          "admin"
-        ],
-        "summary": "Provider Credentials",
-        "description": "List provider credential status without exposing key material.",
-        "operationId": "provider_credentials_v1_admin_provider_credentials_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Envelope_list_ProviderCredentialOut__"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Request validation failed",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Admin authentication required",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "AdminToken": []
-          }
-        ]
-      }
-    },
-    "/v1/admin/provider-credentials/{provider}": {
-      "put": {
-        "tags": [
-          "admin"
-        ],
-        "summary": "Put Provider Credential",
-        "description": "Encrypt and store an admin-managed provider API key.",
-        "operationId": "put_provider_credential_v1_admin_provider_credentials__provider__put",
-        "parameters": [
-          {
-            "name": "provider",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Provider"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ProviderCredentialPut"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Envelope_ProviderCredentialOut_"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Request validation failed",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Admin authentication required",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Resource conflict",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "AdminToken": []
-          }
-        ]
-      },
-      "delete": {
-        "tags": [
-          "admin"
-        ],
-        "summary": "Delete Provider Credential",
-        "description": "Remove a database override and reveal only the resulting status.",
-        "operationId": "delete_provider_credential_v1_admin_provider_credentials__provider__delete",
-        "parameters": [
-          {
-            "name": "provider",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Provider"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Envelope_ProviderCredentialOut_"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Request validation failed",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Admin authentication required",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Resource conflict",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "AdminToken": []
-          }
-        ]
-      }
-    },
     "/v1/admin/locations/{location_id}": {
       "patch": {
         "tags": [
@@ -1697,7 +1506,7 @@
           "admin"
         ],
         "summary": "Get Admin Settings",
-        "description": "provider 키마다 설정 여부·가림 hint·출처(db|env|none)를 돌려준다.",
+        "description": "외부 API 키마다 설정 여부, 끝 네 글자, 출처(db|env|none)를 돌려준다.",
         "operationId": "get_admin_settings_v1_admin_settings_get",
         "responses": {
           "200": {
@@ -1705,7 +1514,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Envelope_AdminSettingsOut_"
+                  "$ref": "#/components/schemas/Envelope_ProviderKeySettings_"
                 }
               }
             }
@@ -1742,13 +1551,13 @@
           "admin"
         ],
         "summary": "Patch Admin Settings",
-        "description": "허용된 provider 키만 저장·교체·삭제한다. 빈 값은 기존 값을 유지한다.",
+        "description": "허용한 키만 저장하거나 지운다. 빈 값은 그대로 두고 ``null``은 저장한 값을 지운다.",
         "operationId": "patch_admin_settings_v1_admin_settings_patch",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AdminSettingsPatch"
+                "$ref": "#/components/schemas/ProviderKeyUpdate"
               }
             }
           },
@@ -1760,7 +1569,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Envelope_AdminSettingsOut_"
+                  "$ref": "#/components/schemas/Envelope_ProviderKeySettings_"
                 }
               }
             }
@@ -5401,54 +5210,6 @@
         "title": "AdminIdentity",
         "description": "공용 AdminIdentity footer가 보여 줄 현재 actor와 실효 역할(낮은 순)."
       },
-      "AdminSettingsOut": {
-        "properties": {
-          "provider_keys": {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/ProviderKeySetting"
-            },
-            "type": "object",
-            "title": "Provider Keys"
-          },
-          "writable": {
-            "type": "boolean",
-            "title": "Writable"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "provider_keys",
-          "writable"
-        ],
-        "title": "AdminSettingsOut"
-      },
-      "AdminSettingsPatch": {
-        "properties": {
-          "provider_keys": {
-            "additionalProperties": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "type": "object",
-            "maxProperties": 32,
-            "title": "Provider Keys"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "provider_keys"
-        ],
-        "title": "AdminSettingsPatch",
-        "description": "키별 변경. 문자열은 저장·교체, 빈 문자열은 유지, ``null``은 DB 값 삭제(env로 복귀)."
-      },
       "AlertEventsOut": {
         "properties": {
           "namespace": {
@@ -7209,23 +6970,6 @@
         ],
         "title": "Envelope[AdminIdentity]"
       },
-      "Envelope_AdminSettingsOut_": {
-        "properties": {
-          "data": {
-            "$ref": "#/components/schemas/AdminSettingsOut"
-          },
-          "meta": {
-            "$ref": "#/components/schemas/Meta"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "data",
-          "meta"
-        ],
-        "title": "Envelope[AdminSettingsOut]"
-      },
       "Envelope_AlertEventsOut_": {
         "properties": {
           "data": {
@@ -7277,10 +7021,10 @@
         ],
         "title": "Envelope[LocationOut]"
       },
-      "Envelope_ProviderCredentialOut_": {
+      "Envelope_ProviderKeySettings_": {
         "properties": {
           "data": {
-            "$ref": "#/components/schemas/ProviderCredentialOut"
+            "$ref": "#/components/schemas/ProviderKeySettings"
           },
           "meta": {
             "$ref": "#/components/schemas/Meta"
@@ -7292,7 +7036,7 @@
           "data",
           "meta"
         ],
-        "title": "Envelope[ProviderCredentialOut]"
+        "title": "Envelope[ProviderKeySettings]"
       },
       "Envelope_RegionLocationsOut_": {
         "properties": {
@@ -7390,27 +7134,6 @@
           "meta"
         ],
         "title": "Envelope[list[NearbyOut]]"
-      },
-      "Envelope_list_ProviderCredentialOut__": {
-        "properties": {
-          "data": {
-            "items": {
-              "$ref": "#/components/schemas/ProviderCredentialOut"
-            },
-            "type": "array",
-            "title": "Data"
-          },
-          "meta": {
-            "$ref": "#/components/schemas/Meta"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "data",
-          "meta"
-        ],
-        "title": "Envelope[list[ProviderCredentialOut]]"
       },
       "Envelope_list_ProviderOut__": {
         "properties": {
@@ -12213,85 +11936,6 @@
         "title": "Problem",
         "type": "object"
       },
-      "ProviderCredentialOut": {
-        "properties": {
-          "provider": {
-            "type": "string",
-            "title": "Provider"
-          },
-          "configured": {
-            "type": "boolean",
-            "title": "Configured"
-          },
-          "source": {
-            "type": "string",
-            "enum": [
-              "database",
-              "environment",
-              "none"
-            ],
-            "title": "Source"
-          },
-          "fingerprint": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Fingerprint"
-          },
-          "last4": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Last4"
-          },
-          "updated_at": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Updated At"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "provider",
-          "configured",
-          "source"
-        ],
-        "title": "ProviderCredentialOut"
-      },
-      "ProviderCredentialPut": {
-        "properties": {
-          "api_key": {
-            "type": "string",
-            "maxLength": 4096,
-            "minLength": 8,
-            "title": "Api Key"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "api_key"
-        ],
-        "title": "ProviderCredentialPut"
-      },
       "ProviderDatasetOut": {
         "properties": {
           "key": {
@@ -12331,41 +11975,24 @@
         ],
         "title": "ProviderDatasetOut"
       },
-      "ProviderKeySetting": {
+      "ProviderKeyItem": {
         "properties": {
-          "configured": {
-            "type": "boolean",
-            "title": "Configured"
-          },
-          "hint": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Hint"
-          },
-          "error": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "SECRET_KEY_MISSING",
-                  "SECRET_DECRYPT_FAILED"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error"
+          "key": {
+            "type": "string",
+            "title": "Key"
           },
           "label": {
             "type": "string",
             "title": "Label"
+          },
+          "env_var": {
+            "type": "string",
+            "title": "Env Var"
+          },
+          "env_visible": {
+            "type": "boolean",
+            "title": "Env Visible",
+            "description": "API가 이 환경 변수를 볼 수 있는가. 거짓이면 `none`은 저장하지 않았다는 뜻이다."
           },
           "source": {
             "type": "string",
@@ -12374,11 +12001,11 @@
               "env",
               "none"
             ],
-            "title": "Source"
+            "title": "Source",
+            "description": "쓰는 값의 출처. `db`는 관리 화면에서 저장한 값, `env`는 환경 설정이다."
           },
-          "env_var": {
-            "type": "string",
-            "title": "Env Var"
+          "status": {
+            "$ref": "#/components/schemas/ProviderKeySecretStatus"
           },
           "updated_at": {
             "anyOf": [
@@ -12407,12 +12034,112 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "configured",
+          "key",
           "label",
+          "env_var",
+          "env_visible",
           "source",
-          "env_var"
+          "status"
         ],
-        "title": "ProviderKeySetting"
+        "title": "ProviderKeyItem",
+        "description": "외부 API 키 하나의 상태."
+      },
+      "ProviderKeySecretStatus": {
+        "properties": {
+          "configured": {
+            "type": "boolean",
+            "title": "Configured"
+          },
+          "hint": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hint",
+            "description": "끝 네 글자"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "SECRET_KEY_MISSING",
+                  "SECRET_DECRYPT_FAILED"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error",
+            "description": "저장한 값을 풀 수 없는 까닭. 이때 환경 설정의 값으로 대신하지 않는다."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "configured"
+        ],
+        "title": "ProviderKeySecretStatus",
+        "description": "저장한 값의 상태. 값은 담지 않는다."
+      },
+      "ProviderKeySettings": {
+        "properties": {
+          "writable": {
+            "type": "boolean",
+            "title": "Writable",
+            "description": "암호화 키가 있어 새 값을 저장할 수 있는가. 지우기는 거짓이어도 된다."
+          },
+          "provider_keys": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderKeyItem"
+            },
+            "type": "array",
+            "title": "Provider Keys"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "writable",
+          "provider_keys"
+        ],
+        "title": "ProviderKeySettings",
+        "description": "관리 화면의 응답. 순서는 앱이 정한 허용 목록의 순서다."
+      },
+      "ProviderKeyUpdate": {
+        "properties": {
+          "provider_keys": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "password",
+                  "writeOnly": true
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "maxProperties": 64,
+            "title": "Provider Keys",
+            "description": "이름 → 값. 빈 값은 그대로 두고 `null`은 저장한 값을 지운다."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "provider_keys"
+        ],
+        "title": "ProviderKeyUpdate",
+        "description": "이름별 값. 빠진 이름과 빈 값은 그대로 두고 ``null``은 저장한 값을 지운다.\n\n형식이 틀리면 받은 값을 뺀 오류를 낸다. FastAPI의 기본 422 응답은 오류의 ``input``을 그대로\n싣기 때문에, 이름을 잘못 적은 요청의 키가 응답과 로그에 남을 수 있다."
       },
       "ProviderOut": {
         "properties": {

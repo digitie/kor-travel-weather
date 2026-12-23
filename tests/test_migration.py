@@ -301,7 +301,10 @@ def test_alembic_postgresql_schema_has_shared_safety_contract(monkeypatch) -> No
             assert "ix_weather_current_values_location_style_target" not in (
                 projection_index_names
             )
-            assert "weather_provider_credentials" in inspect(engine).get_table_names()
+            # 0066: 저장한 키는 공용 모양의 표에 있다. 옛 표는 되돌리기용으로 남는다.
+            assert {"weather_provider_keys", "weather_provider_credentials"} <= set(
+                inspect(engine).get_table_names()
+            )
             assert "weather_admin_session_revocations" in inspect(engine).get_table_names()
             assert "weather_admin_login_rate_limits" in inspect(engine).get_table_names()
             # 0063: 설정 화면의 로그인 기록·감사 기록과 provider 키 변경자.

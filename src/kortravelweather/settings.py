@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from kortravelcommon.origins import normalize_origin
-from kortravelcommon.secrets import SecretCipher, SecretKeyMissing, credential_key_env_name
+from kortravelcommon.secrets import SecretCipher, credential_key_env_name
 from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
@@ -869,8 +869,8 @@ class WeatherSettings(BaseSettings):
 
         값은 쉼표로 구분한 Fernet key 목록이다(첫 key로 암호화, 모두로 복호화 — 교체 절차는
         common AC-16). 설정이 없으면 ``None``: 환경변수 자격 증명만 쓰는 배포도 시작은 된다.
-        DB 키를 쓰는 경로는 ``None``이면 :class:`~kortravelcommon.secrets.SecretKeyMissing`
-        으로 막는다(503 ``SECRET_KEY_MISSING``). 형식이 틀린 값은 "없음"으로 넘기지 않고
+        그때 새 값을 저장하면 503 ``SECRET_KEY_MISSING``이다. 형식이 틀린 값은 "없음"으로
+        넘기지 않고
         :class:`~kortravelcommon.secrets.SecretKeyInvalid`다.
 
         ``.env``를 대소문자 무시로 읽는 설정 모델 값을 쓰므로 ``from_env``가 아니라
@@ -885,27 +885,6 @@ class WeatherSettings(BaseSettings):
             required=False,
             env_name=CREDENTIAL_KEY_ENV,
         )
-
-    def primary_credential_cipher(self) -> SecretCipher | None:
-        """목록의 첫 key만 가진 암호화기 — 옛 key를 빼기 전(교체 ④) 점검용.
-
-        모든 저장 행이 이것으로 읽혀야 옛 key를 뺄 수 있다. 목록 형식 검사는
-        :meth:`credential_cipher`와 같다(먼저 그것으로 검사한다).
-        """
-        if self.credential_cipher() is None or self.credential_encryption_key is None:
-            return None
-        return SecretCipher.from_value(
-            self.credential_encryption_key.get_secret_value().split(",", 1)[0].strip(),
-            required=True,
-            env_name=CREDENTIAL_KEY_ENV,
-        )
-
-    def require_credential_cipher(self) -> SecretCipher:
-        """:meth:`credential_cipher`와 같되 설정이 없으면 ``SecretKeyMissing``이다."""
-        cipher = self.credential_cipher()
-        if cipher is None:
-            raise SecretKeyMissing(CREDENTIAL_KEY_ENV)
-        return cipher
 
     def provider_api_key(self, provider: str) -> str | None:
         """provider key를 SecretStr 외부로 노출하지 않고 필요한 순간에만 반환한다."""

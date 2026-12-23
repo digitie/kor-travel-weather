@@ -8,8 +8,8 @@ from kortravelcommon.reverse_address import (
 )
 from sqlalchemy import select
 
+from .provider_keys import build_provider_keys, environment_key
 from .repository import WeatherLocationRow
-from .secret_settings import resolve_secret, secret_configured
 
 
 def address_source(repository):
@@ -26,9 +26,16 @@ def address_source(repository):
 
 
 def configured(settings, engine=None):
-    # 관리 설정 화면의 DB override(복호화 없이 존재만)와 환경변수를 함께 본다.
+    # 저장한 값을 지금 풀 수 없어도 "설정됨"이다. 실행하면 환경 설정으로 넘어가지 않고 실패한다.
+    names = ("vworld", "kakao")
+    if any(environment_key(settings, name) for name in names):
+        return True
+    if engine is None:
+        return False
     return any(
-        secret_configured(key, settings=settings, engine=engine) for key in ("vworld", "kakao")
+        item.source == "db"
+        for item in build_provider_keys(engine, settings).statuses()
+        if item.key.name in names
     )
 
 
@@ -42,9 +49,9 @@ def address_summary(repository, settings):
 
 def run_address_refresh(repository, settings, *, force=False, resolver=None):
     if resolver is None:
-        # 실행 시점에 DB override → 환경변수 순서로 다시 읽어 재시작 없이 키 교체를 반영한다.
-        vworld_key = resolve_secret("vworld", settings=settings, engine=repository.engine)
-        kakao_key = resolve_secret("kakao", settings=settings, engine=repository.engine)
+        # 실행할 때 다시 읽어 재시작 없이 바꾼 키를 쓴다.
+        keys = build_provider_keys(repository.engine, settings)
+        vworld_key, kakao_key = keys.get("vworld"), keys.get("kakao")
         if not (vworld_key or kakao_key):
             return {"status": "not_configured"}
     source = address_source(repository)

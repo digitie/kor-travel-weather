@@ -19,6 +19,9 @@ def create_configured_provider(
     repository: WeatherRepository | None = None,
     **overrides: Any,
 ) -> WeatherProvider:
+    # provider_keys가 이 패키지의 catalog를 읽으므로 모듈을 읽을 때 가져오면 서로 물린다.
+    from kortravelweather.provider_keys import effective_key
+
     runtime = settings or WeatherSettings()
     if provider_key == "python-kma-api":
         raise ValueError(
@@ -28,14 +31,9 @@ def create_configured_provider(
     if provider_key not in runtime.enabled_providers:
         raise ValueError(f"provider가 비활성화되어 있습니다: {provider_key}")
     spec = provider_spec(provider_key)
-    database_key = (
-        repository.get_provider_credential(
-            provider_key, runtime.credential_cipher()
-        )
-        if repository
-        else None
+    configured_key = effective_key(
+        provider_key, settings=runtime, engine=repository.engine if repository else None
     )
-    configured_key = database_key or runtime.provider_api_key(provider_key)
     if spec.auth_required and configured_key is None:
         raise CredentialError(provider_key)
     kwargs: dict[str, Any] = {

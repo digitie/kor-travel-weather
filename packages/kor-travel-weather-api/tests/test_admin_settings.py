@@ -9,7 +9,9 @@ from fastapi.testclient import TestClient
 from kortravelcommon.secrets import SecretCipher
 from kortravelweather_api.app import create_app
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 
+from kortravelweather.provider_keys import effective_key
 from kortravelweather.repository import WeatherRepository
 from kortravelweather.settings import WeatherSettings
 
@@ -25,7 +27,7 @@ def _repository() -> WeatherRepository:
     repository.create_schema()
     with repository.engine.begin() as connection:
         connection.execute(text(
-            "TRUNCATE weather_provider_credentials, weather_admin_auth_events, "
+            "TRUNCATE weather_provider_keys, weather_admin_auth_events, "
             "weather_admin_audit_events RESTART IDENTITY"
         ))
     return repository
@@ -85,138 +87,6 @@ def test_settings_routes_fail_closed_without_admin_token(method, path, body) -> 
     assert getattr(client, method)(path, **kwargs).status_code == 401
 
 
-def test_get_settings_reports_secret_status_without_values() -> None:
-    env_secret = "env-weatherapi-secret-9876"
-    client, _, _ = _client(weatherapi_api_key=env_secret)
-    response = client.get("/v1/admin/settings")
-    assert response.status_code == 200
-    assert env_secret not in response.text
-    data = response.json()["data"]
-    assert data["writable"] is True
-    keys = data["provider_keys"]
-    assert {"python-kma-api", "weatherapi", "vworld", "kakao"} <= set(keys)
-    # 키가 필요 없는 provider는 허용 목록에 없다.
-    assert "open_meteo" not in keys
-    assert keys["weatherapi"] == {
-        "configured": True,
-        "hint": "***9876",
-        "error": None,
-        "label": "WeatherAPI",
-        "source": "env",
-        "env_var": "KOR_TRAVEL_WEATHER_WEATHERAPI_API_KEY",
-        "updated_at": None,
-        "updated_by": None,
-    }
-    assert keys["accuweather"]["configured"] is False
-    assert keys["accuweather"]["hint"] is None
-    assert keys["accuweather"]["source"] == "none"
-
-
-def test_patch_sets_replaces_keeps_and_clears_with_masked_audit() -> None:
-    env_secret = "env-weatherapi-secret-9876"
-    client, repository, settings = _client(weatherapi_api_key=env_secret)
-    db_secret = "db-weatherapi-secret-1234"
-    vworld_secret = "db-vworld-secret-5555"
-    response = client.patch(
-        "/v1/admin/settings",
-        json={"provider_keys": {"weatherapi": db_secret, "vworld": vworld_secret}},
-        headers={"x-weather-admin-actor": "operator"},
-    )
-    assert response.status_code == 200
-    assert db_secret not in response.text and vworld_secret not in response.text
-    keys = response.json()["data"]["provider_keys"]
-    assert keys["weatherapi"]["source"] == "db"
-    assert keys["weatherapi"]["hint"] == "***1234"
-    assert keys["weatherapi"]["updated_by"] == "operator"
-    assert keys["vworld"]["source"] == "db"
-    encryption_key = settings.credential_cipher()
-    assert repository.get_provider_credential("weatherapi", encryption_key) == db_secret
-
-    # 빈 값은 유지다. 저장된 값도 감사 기록도 바뀌지 않는다.
-    kept = client.patch(
-        "/v1/admin/settings", json={"provider_keys": {"weatherapi": "  ", "vworld": ""}}
-    )
-    assert kept.status_code == 200
-    assert repository.get_provider_credential("weatherapi", encryption_key) == db_secret
-    assert len(_audit_rows(repository)) == 1
-
-    # 교체
-    replaced_secret = "db-weatherapi-secret-4321"
-    replaced = client.patch(
-        "/v1/admin/settings", json={"provider_keys": {"weatherapi": replaced_secret}}
-    )
-    assert replaced.json()["data"]["provider_keys"]["weatherapi"]["hint"] == "***4321"
-    assert repository.get_provider_credential("weatherapi", encryption_key) == replaced_secret
-
-    # null은 DB 값을 지우고 환경변수로 돌아간다.
-    cleared = client.patch("/v1/admin/settings", json={"provider_keys": {"weatherapi": None}})
-    weatherapi = cleared.json()["data"]["provider_keys"]["weatherapi"]
-    assert weatherapi["source"] == "env"
-    assert weatherapi["hint"] == "***9876"
-    assert repository.get_provider_credential_metadata("weatherapi") is None
-
-    audit = _audit_rows(repository)
-    assert [row[:3] for row in audit] == [
-        ("operator", "settings.update", "provider_keys"),
-        ("admin-token", "settings.update", "provider_keys"),
-        ("admin-token", "settings.update", "provider_keys"),
-    ]
-    assert audit[0][3] == {"vworld": "***", "weatherapi": "***"}
-    assert audit[1][3] == {"weatherapi": "***"}
-    assert audit[2][3] == {"weatherapi": None}
-    with repository.engine.connect() as connection:
-        dumped = connection.execute(text(
-            "SELECT string_agg(payload::text, ' ') FROM weather_admin_audit_events"
-        )).scalar_one()
-    for secret in (db_secret, vworld_secret, replaced_secret):
-        assert secret not in dumped
-
-
-def test_patch_rejects_unknown_and_short_keys_without_echoing_values() -> None:
-    client, repository, _ = _client()
-    unknown = client.patch(
-        "/v1/admin/settings", json={"provider_keys": {"open_meteo": "some-long-secret-value"}}
-    )
-    assert unknown.status_code == 422
-    assert "some-long-secret-value" not in unknown.text
-    short = client.patch("/v1/admin/settings", json={"provider_keys": {"weatherapi": "abc"}})
-    assert short.status_code == 422
-    assert "abc\"" not in short.text
-    assert repository.list_provider_credential_metadata() == []
-    assert _audit_rows(repository) == []
-
-
-def test_patch_write_needs_encryption_key_but_clear_does_not() -> None:
-    client, repository, _ = _client(encryption=False)
-    assert client.get("/v1/admin/settings").json()["data"]["writable"] is False
-    blocked = client.patch(
-        "/v1/admin/settings", json={"provider_keys": {"weatherapi": "must-not-persist-1"}}
-    )
-    assert blocked.status_code == 503
-    assert blocked.json()["code"] == "SECRET_KEY_MISSING"
-    assert "must-not-persist-1" not in blocked.text
-    assert repository.list_provider_credential_metadata() == []
-    assert client.patch(
-        "/v1/admin/settings", json={"provider_keys": {"weatherapi": None}}
-    ).status_code == 200
-
-
-def test_legacy_credential_routes_are_audited_with_actor() -> None:
-    client, repository, _ = _client()
-    secret = "legacy-route-secret-7777"
-    stored = client.put(
-        "/v1/admin/provider-credentials/weatherapi",
-        json={"api_key": secret},
-        headers={"x-weather-admin-actor": "bad actor!"},
-    )
-    assert stored.status_code == 200
-    assert client.delete("/v1/admin/provider-credentials/weatherapi").status_code == 200
-    assert _audit_rows(repository) == [
-        ("admin-token", "provider_credential.set", "weatherapi", {"weatherapi": "***"}),
-        ("admin-token", "provider_credential.clear", "weatherapi", {"weatherapi": None}),
-    ]
-
-
 def test_auth_events_record_and_page_newest_first() -> None:
     client, _, _ = _client()
     bodies = [
@@ -259,55 +129,144 @@ def test_auth_event_rejects_invalid_shapes(body) -> None:
     assert client.post("/v1/admin/auth-events", json=body).status_code == 422
 
 
-def test_legacy_put_without_key_is_secret_key_missing() -> None:
+def _keys(response) -> dict[str, dict]:
+    assert response.status_code == 200
+    return {item["key"]: item for item in response.json()["data"]["provider_keys"]}
+
+
+def _stored(repository: WeatherRepository) -> int:
+    with repository.engine.connect() as connection:
+        return connection.scalar(text("SELECT count(*) FROM weather_provider_keys"))
+
+
+def test_get_settings_reports_status_without_values() -> None:
+    env_secret = "env-weatherapi-secret-9876"
+    client, _, _ = _client(weatherapi_api_key=env_secret)
+    response = client.get("/v1/admin/settings")
+    assert env_secret not in response.text
+    assert response.json()["data"]["writable"] is True
+    keys = _keys(response)
+    assert {"python-kma-api", "weatherapi", "vworld", "kakao"} <= set(keys)
+    # 키가 필요 없는 제공처는 허용 목록에 없다.
+    assert "open_meteo" not in keys
+    assert keys["weatherapi"] == {
+        "key": "weatherapi",
+        "label": "WeatherAPI",
+        "env_var": "KOR_TRAVEL_WEATHER_WEATHERAPI_API_KEY",
+        "env_visible": True,
+        "source": "env",
+        "status": {"configured": True, "hint": "9876", "error": None},
+        "updated_at": None,
+        "updated_by": None,
+    }
+    assert keys["accuweather"]["source"] == "none"
+    assert keys["accuweather"]["status"] == {"configured": False, "hint": None, "error": None}
+
+
+def test_patch_saves_keeps_and_clears_with_actor_in_audit() -> None:
+    client, repository, settings = _client(weatherapi_api_key="env-weatherapi-secret-9876")
+    db_secret = "db-weatherapi-secret-1234"
+    saved = client.patch(
+        "/v1/admin/settings",
+        json={"provider_keys": {"weatherapi": db_secret, "vworld": "db-vworld-secret-5555"}},
+        headers={"x-weather-admin-actor": "operator"},
+    )
+    assert db_secret not in saved.text
+    keys = _keys(saved)
+    assert keys["weatherapi"]["source"] == keys["vworld"]["source"] == "db"
+    assert keys["weatherapi"]["status"]["hint"] == "1234"
+    assert keys["weatherapi"]["updated_by"] == "operator"
+    assert effective_key("weatherapi", settings=settings, engine=repository.engine) == db_secret
+    providers = client.get("/v1/admin/providers").json()["data"]
+    configured = {item["provider"]: item["credential_configured"] for item in providers}
+    assert configured["weatherapi"] is True and configured["accuweather"] is False
+
+    # 빈 값은 그대로 둔다. 저장된 값도 감사 기록도 바뀌지 않는다.
+    client.patch("/v1/admin/settings", json={"provider_keys": {"weatherapi": "  ", "vworld": ""}})
+    assert effective_key("weatherapi", settings=settings, engine=repository.engine) == db_secret
+    assert len(_audit_rows(repository)) == 2
+
+    # null은 저장한 값을 지우고 환경 설정으로 돌아간다.
+    cleared = _keys(client.patch(
+        "/v1/admin/settings", json={"provider_keys": {"weatherapi": None}},
+        headers={"x-weather-admin-actor": "bad actor!"},
+    ))
+    assert cleared["weatherapi"]["source"] == "env"
+    assert _audit_rows(repository) == [
+        ("operator", "provider_key.set", "vworld", {}),
+        ("operator", "provider_key.set", "weatherapi", {}),
+        ("admin-token", "provider_key.clear", "weatherapi", {}),
+    ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"provider_keys": {"open_meteo": "leaked-secret-value-1"}},
+        {"provider_keys": {"leaked-secret-value-1": "some-long-value"}},
+        {"provider_keys": {"weatherapi": "leaked secret-value-1"}},
+        {"provider_keys": {"weatherapi": ["leaked-secret-value-1"]}},
+        {"weatherapi": "leaked-secret-value-1"},
+    ],
+)
+def test_patch_rejects_bad_requests_without_echoing_values(body) -> None:
+    client, repository, _ = _client()
+    response = client.patch("/v1/admin/settings", json=body)
+    assert response.status_code == 422
+    assert "leaked" not in response.text
+    assert _stored(repository) == 0 and _audit_rows(repository) == []
+
+
+def test_patch_needs_encryption_key_to_save_but_not_to_clear() -> None:
     client, repository, _ = _client(encryption=False)
-    blocked = client.put(
-        "/v1/admin/provider-credentials/weatherapi", json={"api_key": "must-not-persist-2"}
+    assert client.get("/v1/admin/settings").json()["data"]["writable"] is False
+    blocked = client.patch(
+        "/v1/admin/settings", json={"provider_keys": {"weatherapi": "must-not-persist-1"}}
     )
     assert blocked.status_code == 503
     assert blocked.json()["code"] == "SECRET_KEY_MISSING"
-    assert "must-not-persist-2" not in blocked.text
-    assert repository.list_provider_credential_metadata() == []
+    assert "must-not-persist-1" not in blocked.text
+    assert _stored(repository) == 0
+    assert client.patch(
+        "/v1/admin/settings", json={"provider_keys": {"weatherapi": None}}
+    ).status_code == 200
 
 
-def test_unreadable_stored_values_are_reported_not_replaced_by_env() -> None:
-    """저장한 값을 읽을 수 없으면 상태에 error를 싣는다(500 아님, env로 대체하지 않음)."""
-    env_secret = "env-weatherapi-secret-9876"
-    db_secret = "db-weatherapi-secret-1234"
-    old_key = SecretCipher.generate_key()
-    client, repository, _ = _client(key=old_key, weatherapi_api_key=env_secret)
+def test_unreadable_saved_value_is_reported_not_replaced_by_env() -> None:
+    """저장한 값을 풀 수 없으면 상태에 까닭을 싣는다(500 아님, 환경 설정으로 대신하지 않음)."""
+    env_secret, db_secret = "env-weatherapi-secret-9876", "db-weatherapi-secret-1234"
+    client, _, _ = _client(weatherapi_api_key=env_secret)
     assert client.patch(
         "/v1/admin/settings", json={"provider_keys": {"weatherapi": db_secret}}
     ).status_code == 200
+    for encryption, error in ((False, "SECRET_KEY_MISSING"), (True, "SECRET_DECRYPT_FAILED")):
+        other, _, _ = _client(
+            encryption=encryption, keep_rows=True, weatherapi_api_key=env_secret
+        )
+        response = other.get("/v1/admin/settings")
+        item = _keys(response)["weatherapi"]
+        assert item["source"] == "db"
+        assert item["status"] == {"configured": True, "hint": "1234", "error": error}
+        assert db_secret not in response.text and env_secret not in response.text
 
-    # key를 잃음: 상태는 SECRET_KEY_MISSING, 쓰기는 503, 값·env 힌트는 싣지 않는다.
-    missing, _, _ = _client(
-        encryption=False, keep_rows=True, weatherapi_api_key=env_secret
-    )
-    status_missing = missing.get("/v1/admin/settings")
-    assert status_missing.status_code == 200
-    item = status_missing.json()["data"]["provider_keys"]["weatherapi"]
-    assert item["error"] == "SECRET_KEY_MISSING"
-    assert item["configured"] is True and item["source"] == "db"
-    assert item["hint"] == "***1234"
-    assert status_missing.json()["data"]["writable"] is False
-    assert db_secret not in status_missing.text and env_secret not in status_missing.text
 
-    # 다른 key: 상태는 SECRET_DECRYPT_FAILED, provider 경계는 env로 넘어가지 않고 실패한다.
-    wrong, _, wrong_settings = _client(keep_rows=True, weatherapi_api_key=env_secret)
-    item = wrong.get("/v1/admin/settings").json()["data"]["provider_keys"]["weatherapi"]
-    assert item["error"] == "SECRET_DECRYPT_FAILED"
-    assert item["hint"] == "***1234"
-    from kortravelcommon.secrets import SecretDecryptError
+def test_database_failure_is_a_retryable_problem(monkeypatch: pytest.MonkeyPatch) -> None:
+    client, _, _ = _client()
 
-    with pytest.raises(SecretDecryptError):
-        repository.get_provider_credential("weatherapi", wrong_settings.credential_cipher())
+    def fail(*_args, **_kwargs):
+        raise OperationalError("SELECT secret", {}, Exception("host=db.internal"))
 
-    # 새 key를 앞에 두고 옛 key를 뒤에 둔 목록(교체 2단계)이면 다시 읽힌다.
-    rotated, _, rotated_settings = _client(
-        key=f"{SecretCipher.generate_key()},{old_key}", keep_rows=True
-    )
-    item = rotated.get("/v1/admin/settings").json()["data"]["provider_keys"]["weatherapi"]
-    assert item["error"] is None
-    cipher = rotated_settings.require_credential_cipher()
-    assert repository.get_provider_credential("weatherapi", cipher) == db_secret
+    monkeypatch.setattr(client.app.state.provider_keys, "_read", fail)
+    response = client.get("/v1/admin/settings")
+    assert response.status_code == 503
+    assert response.json()["code"] == "PROVIDER_KEYS_UNAVAILABLE"
+    assert response.headers["retry-after"] == "5"
+    assert "db.internal" not in response.text
+
+
+def test_old_credential_routes_are_gone() -> None:
+    client, _, _ = _client()
+    assert client.get("/v1/admin/provider-credentials").status_code == 404
+    assert client.put(
+        "/v1/admin/provider-credentials/weatherapi", json={"api_key": "some-long-value"}
+    ).status_code == 404

@@ -33,7 +33,7 @@ def _client(*, production: bool) -> TestClient:
     repository.create_schema()
     with repository.engine.begin() as connection:
         connection.execute(text(
-            "TRUNCATE weather_provider_credentials, weather_admin_auth_events, "
+            "TRUNCATE weather_provider_keys, weather_admin_auth_events, "
             "weather_admin_audit_events RESTART IDENTITY"
         ))
     app = create_app(settings, repository)
@@ -51,15 +51,11 @@ LOCATION = {"location_id": "roles-seoul", "name": "서울", "latitude": 37.5, "l
 MATRIX = [
     ("get", "/v1/admin/locations", None, "viewer"),
     ("get", "/v1/admin/providers", None, "viewer"),
-    ("get", "/v1/admin/provider-credentials", None, "viewer"),
     ("get", "/v1/admin/sync-runs", None, "viewer"),
     ("get", "/v1/admin/settings", None, "viewer"),
     ("get", "/v1/admin/me", None, "viewer"),
     ("post", "/v1/admin/locations", LOCATION, "operator"),
     ("patch", "/v1/admin/locations/roles-missing", {"enabled": False}, "operator"),
-    ("put", "/v1/admin/provider-credentials/weatherapi", {"api_key": "roles-secret-0001"},
-     "admin"),
-    ("delete", "/v1/admin/provider-credentials/weatherapi", None, "admin"),
     ("patch", "/v1/admin/settings", {"provider_keys": {"weatherapi": None}}, "admin"),
     ("get", "/v1/admin/auth-events", None, "admin"),
 ]
