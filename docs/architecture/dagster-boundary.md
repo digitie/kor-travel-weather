@@ -422,8 +422,8 @@ in-process executor("Executing steps in process")로 돌았다 — `STEP_WORKER_
 슬롯과 전역 상한(5)의 한 자리를 늘 쥐고 run worker 하나(RSS 150~200MB, 운영 host는 swap 사용 중)가
 상주한다. 같은 슬롯을 쓰는 `kma_weather_alerts_job`은 batch 뒤로 밀린다.
 같은 날 code server CPU의 대부분은 run 기동이 아니라 metrics scrape 적체(core 약 1.5개)였으므로,
-적체를 없앤 뒤 다시 재고 Manager 상한(weather location·전역 각 +1)과 함께 결정한다. 상세 상태·사전
-구성 job을 합치는 안은 실행 시간(상세 현황 p50 7분)이 간격(15분)에 가까워 coalescing으로 tick을 잃거나
+적체를 없앤 뒤 다시 재고 Manager 상한(weather location·전역 각 +1)과 함께 결정한다. 상세 상태
+job을 합치는 안은 실행 시간(상세 현황 p50 7분)이 간격(15분)에 가까워 coalescing으로 tick을 잃거나
 예약 슬롯을 batch 작업이 쥐게 되어 고르지 않았다.
 
 ## 예보 상세 상태 순회
