@@ -1,3 +1,8 @@
+## 2026-12-23 — API 접근 로그 정리
+
+- [x] `W-API-ACCESS-LOG-20261223` — API 로그의 위치, 검색어, 키 값을 공용 필터로 가린다. 실제 uvicorn을 띄운 시험으로
+  확인했다. 컨테이너 로그의 크기 제한은 `W-CONTAINER-LOG-LIMIT-20261223`으로 나눴다. 배포는 NOT_RUN.
+
 ## 2026-11-16 — 실황 마커 하늘 상태 보완
 
 - [x] **MARKER-SKY-FALLBACK-20261116** — 실황의 기온·PTY=0 때문에 현재 시간 예보 SKY를 버리던 경로를 재현·수정했다. WSL/Docker 각각61개, 정적 품질 검사를 통과했다. CI·소스 머지는 PR 원장, 운영 반영은 별도다. [검증·제한](reports/2026-11-16-weather-marker-unknown.md).

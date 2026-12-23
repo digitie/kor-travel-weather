@@ -63,6 +63,8 @@ def test_the_shipped_server_writes_no_private_value(tmp_path, weather_test_datab
         "KOR_TRAVEL_WEATHER_ENV": "development",
         "KOR_TRAVEL_WEATHER_DATABASE_URL": weather_test_database_url,
         "PYTHONUNBUFFERED": "1",
+        # pytest가 더한 경로는 하위 프로세스로 넘어가지 않는다.
+        "PYTHONPATH": os.pathsep.join(filter(None, sys.path)),
     }
     lat, lon = PLACE
     with output.open("wb") as stream:
@@ -79,7 +81,9 @@ def test_the_shipped_server_writes_no_private_value(tmp_path, weather_test_datab
                         client.get("/healthz")
                         break
                     except httpx.TransportError:
-                        assert process.poll() is None and time.monotonic() < deadline
+                        assert process.poll() is None and time.monotonic() < deadline, (
+                            output.read_text(encoding="utf-8")[-3000:]
+                        )
                         time.sleep(0.2)
                 found = client.get(f"/v1/weather/nearby?lat={lat}&lon={lon}&key={SECRET}&limit=3")
                 assert found.status_code == 200
