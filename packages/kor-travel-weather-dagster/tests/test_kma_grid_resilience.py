@@ -1,6 +1,7 @@
 """한 격자의 재시도 소진은 정상 격자의 저장·원본 신선도를 바꾸지 않는다."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
@@ -8,11 +9,12 @@ import pytest
 from kma.exceptions import KmaError
 from kma.time_utils import ULTRA_SRT_NCST_DELAY
 from kortravelweather_dagster import kma_weather
+from sqlalchemy import delete
 from test_kma_grid_publish import _Client, _targets
 from test_kma_weather import FakeRepository
 
-from kortravelweather.models import KST
-from kortravelweather.repository import WeatherRepository
+from kortravelweather.models import KST, kst_now
+from kortravelweather.repository import OutboundRateRow, WeatherRepository
 
 
 class Repository(FakeRepository):
@@ -311,6 +313,16 @@ class _Stored(Repository):
         stored = {value.location_id for value in self.values if value.target_at == target_at}
         return [item for item in location_ids if item not in stored]
 
+    def sync_runs_started_since(self, run, since):
+        return 1
+
+    @asynccontextmanager
+    async def daily_calls(self, key, *, limit):
+        async def take():
+            self.calls_today = getattr(self, "calls_today", 0) + 1
+            return self.calls_today <= limit
+        yield take
+
 
 def _hours(repository):
     return {value.target_at.astimezone(KST).hour for value in repository.values}
@@ -379,3 +391,77 @@ def test_backfill_keeps_the_newest_value_in_the_database(monkeypatch, weather_te
         ) == []
     latest = repository.latest_values(ids[0], limit=1, now=HOUR + timedelta(hours=2, minutes=30))
     assert [value.target_at for value in latest] == [HOUR + timedelta(hours=2)]
+
+
+@pytest.mark.parametrize("grids", [1, 171, 300, 360])
+def test_a_day_of_collection_and_backfill_stays_under_the_limit(grids):
+    per_run = grids + kma_weather.NOWCAST_EXTRA_CALLS
+    used = 0
+    # 늦은 회차와 정상 회차가 번갈아 온 날. 정기 수집은 늘 가장 많이 부른 것으로 센다.
+    for hour in range(24):
+        now = datetime(2026, 12, 23, hour, 20, tzinfo=KST)
+        limit = kma_weather.nowcast_backfill_limit(grids=grids, runs_today=hour + 1, now=now)
+        if hour % 2:
+            used = max(used, min(used + grids, limit))
+    assert 24 * per_run + used <= kma_weather.NOWCAST_DAILY_CALLS
+    # 손으로 더 돌린 실행의 몫도 먼저 뺀다.
+    now = datetime(2026, 12, 23, 12, 20, tzinfo=KST)
+    plain, extra = (
+        kma_weather.nowcast_backfill_limit(grids=grids, runs_today=runs, now=now)
+        for runs in (13, 15)
+    )
+    assert extra == max(0, plain - 2 * per_run)
+
+
+def test_the_daily_limit_skips_only_the_backfill(monkeypatch):
+    repository = _Stored()
+    monkeypatch.setattr(kma_weather, "nowcast_backfill_limit", lambda **_: 4)
+    first = _Hours(HOUR)
+    result = _hourly(repository, first, monkeypatch)
+    assert (result["nowcast_backfilled"], result["nowcast_backfill_skipped"]) == (4, 2)
+    assert result["status"] == "success" and len(first.calls) == 6 + 4
+    # 남은 몫이 없으면 보충을 부르지 않고 정상 수집은 그대로 한다.
+    monkeypatch.setattr(kma_weather, "nowcast_backfill_limit", lambda **_: 0)
+    _hourly(repository, _Hours(HOUR + timedelta(hours=1), late=True), monkeypatch)
+    client = _Hours(HOUR + timedelta(hours=2))
+    result = _hourly(repository, client, monkeypatch)
+    assert (result["nowcast_backfilled"], result["nowcast_backfill_skipped"]) == (0, 6)
+    assert result["status"] == "success" and len(client.calls) == 6
+    assert result["completed_grids"] == 6
+
+
+def test_backfill_is_sent_once_without_library_retries(monkeypatch):
+    seen = []
+
+    class Client(_Hours):
+        retries = 3
+
+        async def now(self, *, nx, ny, when=None):
+            seen.append((when is not None, self.retries))
+            return await super().now(nx=nx, ny=ny, when=when)
+
+    client = Client(HOUR, error=KmaError("x", failure_kind="server"))
+    _hourly(_Stored(), client, monkeypatch)
+    assert set(seen) == {(False, 3), (True, 0)} and client.retries == 3
+
+
+def test_the_daily_count_survives_a_restart(monkeypatch, weather_test_database_url):
+    monkeypatch.setattr(kma_weather, "nowcast_backfill_limit", lambda **_: 3)
+    setup = WeatherRepository(weather_test_database_url)
+    with setup.engine.begin() as connection:
+        connection.execute(delete(OutboundRateRow))
+    setup.engine.dispose()
+    skipped = []
+    for step in (0, 2):
+        # 실행마다 새 저장소를 만들어 다시 뜬 프로세스를 흉내 낸다.
+        repository = WeatherRepository(weather_test_database_url)
+        for target in _targets(2, 2) if not step else ():
+            repository.create_location(target.location)
+        result = _hourly(repository, _Hours(HOUR + timedelta(hours=step)), monkeypatch, grids=2)
+        assert result["status"] == "success"
+        skipped.append((result["nowcast_backfilled"], result["nowcast_backfill_skipped"]))
+        run = repository.list_sync_runs(limit=1)[0]
+        midnight = kst_now().replace(hour=0, minute=0, second=0, microsecond=0)
+        assert repository.sync_runs_started_since(run, midnight) == step // 2 + 1
+        repository.engine.dispose()
+    assert skipped == [(2, 0), (1, 1)]

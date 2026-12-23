@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 
 from alembic.config import Config
+from kortravelcommon.outbound_rate import rate_state_ddl
 from kortravelcommon.schedule_settings import ScheduleSetting, check_change
 from kortravelcommon.sync_freshness import ScheduledDataset, SyncFreshness
 from sqlalchemy import create_engine, inspect, text
@@ -125,6 +126,43 @@ def test_0067_makes_the_tables_the_code_declares_and_can_go_back(
         command.upgrade(config, "head")
         with engine.connect() as connection:
             assert connection.scalar(text("SELECT count(*) FROM collection_run_load")) == 0
+    finally:
+        engine.dispose()
+        get_settings.cache_clear()
+
+
+def test_0068_makes_the_shared_rate_table_and_can_go_back(monkeypatch, weather_test_database_url):
+    name = "weather_outbound_rate"
+
+    def shape(engine):
+        found = inspect(engine)
+        return (
+            [(c["name"], str(c["type"]), c["nullable"], c["default"])
+             for c in found.get_columns(name)],
+            found.get_pk_constraint(name)["constrained_columns"],
+        )
+
+    monkeypatch.setenv("KOR_TRAVEL_WEATHER_DATABASE_URL", weather_test_database_url)
+    get_settings.cache_clear()
+    engine = create_engine(weather_test_database_url)
+    config = Config("alembic.ini")
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
+            connection.exec_driver_sql("DROP SCHEMA public CASCADE")
+            connection.exec_driver_sql("CREATE SCHEMA public")
+        command.upgrade(config, "0068_outbound_rate")
+        migrated = shape(engine)
+        for make in (
+            lambda connection: connection.execute(text(rate_state_ddl(name))),
+            lambda connection: Base.metadata.tables[name].create(connection),
+        ):
+            command.downgrade(config, "0067_collection_console")
+            assert name not in inspect(engine).get_table_names()
+            with engine.begin() as connection:
+                make(connection)
+            assert shape(engine) == migrated
+            command.upgrade(config, "head")
     finally:
         engine.dispose()
         get_settings.cache_clear()

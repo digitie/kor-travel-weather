@@ -9,8 +9,16 @@ import logging
 import re
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
-from contextlib import AsyncExitStack, aclosing
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import AsyncExitStack, aclosing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -22,7 +30,7 @@ from kma.exceptions import KmaError
 from kortravelcommon.backoff import exponential_delay
 from kortravelcommon.pg_errors import original_sqlstate
 from pydantic import ValidationError
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from kortravelweather.metrics import (
     initialize_sync_values_skipped,
@@ -30,7 +38,7 @@ from kortravelweather.metrics import (
     observe_sync_values_skipped,
     provider_request,
 )
-from kortravelweather.models import WeatherLocation, WeatherValue, kst_now
+from kortravelweather.models import KST, WeatherLocation, WeatherValue, kst_now
 from kortravelweather.partitions import is_lock_conflict
 from kortravelweather.providers.base import ProviderSchemaDriftError, is_schema_drift
 from kortravelweather.providers.kma import (
@@ -180,6 +188,11 @@ class KmaGridNoDataError(ValueError):
 
 #: 이만큼 확인하면 그 시각의 초단기실황이 아직 없는 것(또는 원천에 자료가 없는 것)으로 본다.
 NOWCAST_PROBE_GRIDS = 3
+#: 자료가 늦을 때 한 실행이 격자 수보다 더 부르는 최대 횟수. 정하지 못한 격자와 함께 보낸 격자다.
+NOWCAST_EXTRA_CALLS = 2 * NOWCAST_PROBE_GRIDS - 1 + GRID_FETCH_CONCURRENCY - 1
+#: 보충 호출의 하루 상한. 정기 수집의 몫을 먼저 빼고 남는 만큼만 보충한다.
+NOWCAST_DAILY_CALLS = 9000
+NOWCAST_BACKFILL_KEY = "kma-ultra-short-nowcast-backfill"
 
 
 @dataclass(slots=True)
@@ -229,6 +242,26 @@ class _NowcastAt:
 
     async def fetch(self, call: Callable[[datetime | None], Awaitable[Any]]) -> Any:
         return await call(self.when)
+
+
+def nowcast_backfill_limit(*, grids: int, runs_today: int, now: datetime) -> int:
+    """오늘 보충에 쓸 수 있는 호출 수. 오늘 시작한 실행과 남은 매시 실행의 몫을 뺀 나머지다."""
+    runs = runs_today + 23 - now.astimezone(KST).hour
+    return max(0, NOWCAST_DAILY_CALLS - runs * (grids + NOWCAST_EXTRA_CALLS))
+
+
+@contextmanager
+def _single_attempt(client: Any) -> Iterator[None]:
+    """이 블록의 호출은 라이브러리가 다시 보내지 않는다. 하루 횟수를 정확히 세기 위해서다."""
+    retries = getattr(client, "retries", None)
+    if retries is None:
+        yield
+        return
+    client.retries = 0
+    try:
+        yield
+    finally:
+        client.retries = retries
 
 
 def _snapshot_items(snapshot: Any) -> Any:
@@ -1159,6 +1192,7 @@ async def _stage_and_publish_weather(
             "nowcast_empty_responses": nowcast_base.empty_responses,
             "nowcast_fallbacks": nowcast_base.fallbacks,
             "nowcast_backfilled": timings["nowcast_backfilled"],
+            "nowcast_backfill_skipped": timings["nowcast_backfill_skipped"],
         }
 
     async def timed_publish(call: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -1584,16 +1618,40 @@ async def _stage_and_publish_weather(
                 lookup, list(representatives), provider=KMA_PROVIDER_NAME,
                 dataset_key=KMA_ULTRA_SHORT_NOWCAST, target_at=previous,
             )
+            if not missing:
+                return
+            now = kst_now()
+            runs_today = await asyncio.to_thread(
+                repository.sync_runs_started_since, run,
+                now.replace(hour=0, minute=0, second=0, microsecond=0),
+            )
+            limit = nowcast_backfill_limit(
+                grids=len(grid_groups), runs_today=runs_today, now=now
+            )
+            if not limit:
+                timings["nowcast_backfill_skipped"] += len(missing)
+                return
             # 다음 자료가 나오기 1분 전을 기준으로 부르면 라이브러리가 바로 그 시각을 고른다.
             at = _NowcastAt(hour - timedelta(minutes=1))
+
+            async def fetch_missing(location_id: str) -> Any:
+                if not await take():
+                    timings["nowcast_backfill_skipped"] += 1
+                    return None
+                key, group = representatives[location_id]
+                return await fetch_group(group, False, f"grid:{key[0]}:{key[1]}", at)
+
             pending = [
-                (lambda group=group, key=key: fetch_group(
-                    group, False, f"grid:{key[0]}:{key[1]}", at
-                ))
-                for key, group in (representatives[location_id] for location_id in missing)
+                (lambda location_id=location_id: fetch_missing(location_id))
+                for location_id in missing
             ]
-            async with aclosing(_prefetch_grids(pending)) as prefetched:
+            async with (
+                repository.daily_calls(NOWCAST_BACKFILL_KEY, limit=limit) as take,
+                aclosing(_prefetch_grids(pending)) as prefetched,
+            ):
                 async for frame in prefetched:
+                    if frame is None:
+                        continue
                     if isinstance(frame, GridFetchFailure):
                         if frame.code == "PROVIDER_NO_DATA":
                             continue
@@ -1757,8 +1815,9 @@ async def _stage_and_publish_weather(
                 await asyncio.to_thread(reject_leftovers)
         if nowcast_base.published and nowcast_hours:
             try:
-                await backfill_nowcast(max(nowcast_hours))
-            except (KmaError, ProviderSchemaDriftError, OperationalError, ValueError) as exc:
+                with _single_attempt(client):
+                    await backfill_nowcast(max(nowcast_hours))
+            except (KmaError, ProviderSchemaDriftError, SQLAlchemyError, ValueError) as exc:
                 logger.warning(
                     "kma_nowcast_backfill_stopped run_id=%s error=%s",
                     run.run_id, type(exc).__name__,

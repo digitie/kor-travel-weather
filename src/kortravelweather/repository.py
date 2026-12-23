@@ -16,7 +16,16 @@ import re
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -133,6 +142,7 @@ from .metrics import (
     observe_sync_started,
 )
 from .models import (
+    KST,
     ForecastStyle,
     PurgeReport,
     SyncRun,
@@ -844,6 +854,19 @@ PROVIDER_KEYS_TABLE = provider_key_table(Base.metadata, name="weather_provider_k
 #: 관리 화면에서 바꾼 수집 주기와, 실행마다 잰 CPU·메모리·DB 사용. 열과 규칙은 common이 갖는다.
 SCHEDULE_SETTINGS_TABLE = schedule_settings_table(Base.metadata)
 COLLECTION_LOAD_TABLES = collection_load_tables(Base.metadata)
+
+
+class OutboundRateRow(Base):
+    """외부 호출의 하루 횟수. 열은 common ``rate_state_ddl``과 같고 ``PgRateLimiter``가 쓴다."""
+
+    __tablename__ = "weather_outbound_rate"
+
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    minute_start: Mapped[datetime] = mapped_column(AwareDateTime(), nullable=False)
+    minute_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    minute_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
+    day: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
+    day_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
 
 
 class AdminAuthEventRow(Base):
@@ -4363,6 +4386,49 @@ class WeatherRepository:
                 .distinct()
             ))
         return [location_id for location_id in location_ids if location_id not in stored]
+
+    def sync_runs_started_since(self, run: SyncRun, since: datetime) -> int:
+        """``run``과 같은 수집이 ``since`` 뒤에 시작한 횟수. 실패한 것과 ``run``도 센다."""
+        with self._session_factory() as session:
+            return session.scalar(
+                select(func.count()).select_from(SyncRunRow).where(
+                    SyncRunRow.provider == run.provider,
+                    SyncRunRow.dataset_key == run.dataset_key,
+                    SyncRunRow.started_at >= since,
+                )
+            ) or 0
+
+    @asynccontextmanager
+    async def daily_calls(self, key: str, *, limit: int) -> AsyncIterator[
+        Callable[[], Awaitable[bool]]
+    ]:
+        """외부 호출 직전마다 하루(KST) 횟수를 하나 쓴다. 남은 것이 없으면 ``False``다.
+
+        횟수는 부르기 전에 DB에 남으므로 프로세스가 다시 떠도 이어진다.
+        """
+        from kortravelcommon.outbound_rate import PgRateLimiter, RateExhausted, RateLimits
+        from sqlalchemy.ext.asyncio import async_sessionmaker
+
+        from .ops_telemetry import telemetry_engine
+
+        engine = telemetry_engine(self.engine.url.render_as_string(hide_password=False))
+        # 1분 한도는 쓰지 않는다. 초당 속도는 라이브러리가 지킨다.
+        limiter = PgRateLimiter(
+            async_sessionmaker(engine), table=OutboundRateRow.__tablename__,
+            limits=RateLimits(rpm=limit, tpm=1, rpd=limit, day_tz=KST),
+        )
+
+        async def take() -> bool:
+            try:
+                await limiter.acquire(key)
+            except RateExhausted:
+                return False
+            return True
+
+        try:
+            yield take
+        finally:
+            await engine.dispose()
 
     def marker_values_many(
         self,

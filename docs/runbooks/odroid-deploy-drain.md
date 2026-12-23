@@ -157,7 +157,7 @@ $Q status
     생긴다. §2.0보다 앞 이미지로 되돌릴 때는 꼭 먼저 한다.
   - 지운 행은 돌아오지 않는다. 다시 만들 수 있는 응답 사본이다.
 
-### 2.0.2 공용 1.12.0 배포(`0066_provider_keys`, `0067_collection_console`)
+### 2.0.2 공용 1.12.0 배포(`0066_provider_keys`, `0067_collection_console`, `0068_outbound_rate`)
 
 배포 전
 
@@ -194,6 +194,7 @@ $Q status
   지연값을 다시 정한다. 한 시각의 관측이 다음 회차 값과 다른지도 함께 본다.
 - 배포한 뒤 첫 실행은 `nowcast_backfilled`가 격자 수만큼 나올 수 있다. 이 배포부터 `:20`이 한 시간 전이 아니라 그
   시각의 자료를 받으므로 그 사이 한 시간을 채우는 것이다. 그 뒤에는 `nowcast_fallbacks`가 있던 회차 다음에만 나온다.
+  `nowcast_backfill_skipped`가 0이 아니면 보충 호출의 하루 상한에 닿은 것이다. 정상 수집은 계속된다.
 - `pg_stat_activity`에 `weather-api`와 `dagster-run:…` 이름이 보인다.
 - 접속을 기다린 시간: 배포한 직후, 한 시간 뒤, 하루 뒤에 API 로그의 `slow_request`에서 `pool_ms`를 본다. 배포 전 같은
   길이의 기록과 견주어 1,000을 넘는 요청이 늘지 않아야 한다. 공개 조회가 접속을 얻지 못하면 `POOL_BUSY` 503으로
@@ -212,7 +213,8 @@ $Q status
 - 접속 수만 되돌릴 때는 `KOR_TRAVEL_WEATHER_API_DB_POOL=10+10`(API)과 `KOR_TRAVEL_WEATHER_RUN_DB_POOL=10+10`(code
   server와 수집 실행)으로 두고 두 컨테이너를 다시 만든다. 이미지와 DB는 그대로 둔다. code server를 다시 만들 때도
   도는 수집이 없는지 먼저 본다([docker-app.md](docker-app.md) "프로세스별 DB 접속 수").
-- 이미지를 되돌릴 때는 **새 이미지로** 먼저 `alembic downgrade 0065_export_prebuilt_drop`을 한다. `0067`을 내리면 바꾼
+- 이미지를 되돌릴 때는 **새 이미지로** 먼저 `alembic downgrade 0065_export_prebuilt_drop`을 한다. `0068`을 내리면
+  보충 호출의 횟수가, `0067`을 내리면 바꾼
   일정과 측정 기록이 지워지고 기본 일정으로 돈다. `0066`을 내리면 옛 키 표를 다시 쓴다.
 
 ### 2.1 다른 배포 도구와 절대 함께 돌리지 않는다
