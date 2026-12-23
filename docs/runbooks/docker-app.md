@@ -201,5 +201,5 @@ code-server의 Dagster는 공용 webserver·daemon보다 높으면 안 된다. �
 - 되돌릴 때는 두 값을 이전 값 `10+10`으로 두고 API와 code server를 다시 띄운다. 이미지는 그대로 쓴다.
 - `pg_stat_activity.application_name`으로 구분한다. API는 `weather-api`, 수집 실행은 `dagster-run:<실행 번호 앞 8자>`,
   일정 평가와 센서는 `weather-code-server`다.
-- 접속을 기다리다 15초가 지나면 `QueuePool limit … reached` 오류가 난다. API의 느린 요청 기록에서는 연결 대기
-  시간(`pool_admission`)으로 먼저 보인다.
+- 접속을 기다리다 15초가 지나면 `QueuePool limit … reached` 오류가 난다. 공개 조회는 오류 로그 없이
+  `POOL_BUSY` 503으로 답한다. 둘 다 그 전에 API의 느린 요청 기록(`slow_request`)의 `pool_ms`로 먼저 보인다.

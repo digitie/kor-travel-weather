@@ -164,6 +164,8 @@ $Q status
 - 호스트 compose의 code server 명령을 `dagster code-server start`로 바꾼다. 이 저장소 `compose.yaml`과 같게 heartbeat의
   probe도 `kortravelcommon.dagster_heartbeat:code_server_probe`로 바꾼다. `dagster api grpc`로 두면 수집은
   돌지만 화면에서 바꾼 일정이 반영되지 않는다.
+- 호스트 compose의 API에 `KOR_TRAVEL_WEATHER_API_DB_POOL`, code server에 `KOR_TRAVEL_WEATHER_RUN_DB_POOL`을 이 저장소
+  `compose.yaml`과 같게 넣는다. 매핑이 없으면 기본값으로 돌고, `.env`만 고쳐서는 되돌릴 수 없다.
 - 표를 만드는 역할과 API·수집이 쓰는 역할이 다르면 새 표의 권한을 준다.
 - 배포하는 동안 외부 API 키를 바꾸지 않는다. 바꾸면 옛 표에만 남는다.
 - 저장한 키가 새 상한(1,024자)을 넘지 않는지 개수로만 확인한다. 암호문이 1,464자를 넘는 행이 없으면 된다
@@ -181,11 +183,24 @@ $Q status
   지연값을 다시 정한다. 한 시각의 관측이 다음 회차 값과 다른지도 함께 본다.
 - 배포한 시각의 앞뒤로 관측 시각이 하나 비는 곳이 있을 수 있다. 이 배포부터 `:20`이 한 시간 전이 아니라 그 시각의
   자료를 받기 때문이며, 새 자료가 없어진 것이 아니다.
-- `pg_stat_activity`에 `weather-api`와 `dagster-run:…` 이름이 보이고 `QueuePool limit` 오류가 없다.
+- `pg_stat_activity`에 `weather-api`와 `dagster-run:…` 이름이 보인다.
+- 접속을 기다린 시간: 배포한 직후, 한 시간 뒤, 하루 뒤에 API 로그의 `slow_request`에서 `pool_ms`를 본다. 배포 전 같은
+  길이의 기록과 견주어 1,000을 넘는 요청이 늘지 않아야 한다. 공개 조회가 접속을 얻지 못하면 `POOL_BUSY` 503으로
+  답하고 오류 로그는 남기지 않으므로 이 값으로만 보인다.
+
+  ```bash
+  docker logs --since 1h "$API" 2>&1 | grep -oP 'slow_request .*\bpool_ms=\K[0-9.]+' \
+    | awk '{n++; if ($1 > m) m = $1; if ($1 >= 1000) w++} END {printf "느린 요청 %d, 최대 %.0fms, 1초 넘게 기다림 %d\n", n, m, w}'
+  ```
+
+- 접속 묶음 부족: API와 code server 로그, 실패한 수집 실행의 오류에 `QueuePool limit`이 없다. 하나라도 있거나 위의
+  1초 넘게 기다린 요청이 늘면 아래 두 설정을 되돌린다.
 
 되돌리기
 
-- 접속 수만 되돌릴 때는 설정만 바꾼다([docker-app.md](docker-app.md) "프로세스별 DB 접속 수").
+- 접속 수만 되돌릴 때는 `KOR_TRAVEL_WEATHER_API_DB_POOL=10+10`(API)과 `KOR_TRAVEL_WEATHER_RUN_DB_POOL=10+10`(code
+  server와 수집 실행)으로 두고 두 컨테이너를 다시 만든다. 이미지와 DB는 그대로 둔다. code server를 다시 만들 때도
+  도는 수집이 없는지 먼저 본다([docker-app.md](docker-app.md) "프로세스별 DB 접속 수").
 - 이미지를 되돌릴 때는 **새 이미지로** 먼저 `alembic downgrade 0065_export_prebuilt_drop`을 한다. `0067`을 내리면 바꾼
   일정과 측정 기록이 지워지고 기본 일정으로 돈다. `0066`을 내리면 옛 키 표를 다시 쓴다.
 
