@@ -13,7 +13,8 @@ from sqlalchemy import delete
 from test_kma_grid_publish import _Client, _targets
 from test_kma_weather import FakeRepository
 
-from kortravelweather.models import KST, kst_now
+from kortravelweather import repository as weather_repository
+from kortravelweather.models import KST
 from kortravelweather.repository import OutboundRateRow, WeatherRepository
 
 
@@ -298,12 +299,13 @@ class _Hours(_Client):
         }]})
 
 
-def _hourly(repository, client, monkeypatch, *, grids=6):
-    monkeypatch.setattr(
-        kma_weather, "kst_now", lambda: client.now_hour + timedelta(minutes=20)
-    )
+def _hourly(repository, client, monkeypatch, *, grids=6, targets=None):
+    for module in (kma_weather, weather_repository):
+        monkeypatch.setattr(
+            module, "kst_now", lambda: client.now_hour + timedelta(minutes=20)
+        )
     return kma_weather.run_weather_sync(
-        repository=repository, client=client, targets=_targets(grids, 2),
+        repository=repository, client=client, targets=targets or _targets(grids, 2),
         base_datasets=frozenset({kma_weather.KMA_ULTRA_SHORT_NOWCAST}),
     )
 
@@ -312,6 +314,12 @@ class _Stored(Repository):
     def locations_without_value_at(self, location_ids, *, provider, dataset_key, target_at):
         stored = {value.location_id for value in self.values if value.target_at == target_at}
         return [item for item in location_ids if item not in stored]
+
+    def source_entities_fetched(self, *, provider, dataset_key, start, end):
+        return {
+            source["source_entity_id"] for source in self.sources
+            if start <= source["fetched_at"] < end
+        }
 
     def sync_runs_started_since(self, run, since):
         return 1
@@ -324,6 +332,14 @@ class _Stored(Repository):
         yield take
 
 
+def _late_then(repository, client, monkeypatch, **options):
+    """정상 회차와 늦은 회차를 한 번씩 지난 뒤 ``client``로 돈 결과."""
+    before = client.now_hour - timedelta(hours=2)
+    _hourly(repository, _Hours(before), monkeypatch, **options)
+    _hourly(repository, _Hours(before + timedelta(hours=1), late=True), monkeypatch, **options)
+    return _hourly(repository, client, monkeypatch, **options)
+
+
 def _hours(repository):
     return {value.target_at.astimezone(KST).hour for value in repository.values}
 
@@ -334,14 +350,36 @@ def test_the_hour_skipped_by_a_late_run_is_fetched_once_by_the_next(monkeypatch)
     for step, late in ((0, False), (1, True), (2, False), (3, False)):
         client = _Hours(HOUR + timedelta(hours=step), late=late)
         runs.append((client, _hourly(repository, client, monkeypatch)))
-    assert _hours(repository) == {9, 10, 11, 12, 13}
-    # 첫 실행은 저장한 것이 없어 바로 앞 시각을 채운다. 늦은 회차 다음에만 격자마다 한 번 더 부른다.
-    assert [result["nowcast_backfilled"] for _, result in runs] == [6, 0, 6, 0]
+    assert _hours(repository) == {10, 11, 12, 13}
+    # 늦은 회차 다음에만 격자마다 한 번 더 부른다.
+    assert [result["nowcast_backfilled"] for _, result in runs] == [0, 0, 6, 0]
     assert [len(client.calls) for client, _ in runs[2:]] == [12, 6]
     assert runs[2][1]["requests_fetched"] == 12
     assert all(result["status"] == "success" for _, result in runs)
     filled = [v for v in repository.values if v.target_at == HOUR + timedelta(hours=1)]
     assert len(filled) == 12 and {v.value_number for v in filled} == {11}
+
+
+@pytest.mark.parametrize("period", [2, 4])
+def test_grids_new_to_the_rotation_are_not_a_gap(monkeypatch, period):
+    """매시 도는 두 격자와 ``period``회차마다 한 번 오는 격자가 섞인 수집."""
+    repository, every = _Stored(), _targets(2 + 2 * period, 1)
+    backfilled = {}
+    for step in range(10):
+        slot = 2 + 2 * (step % period)
+        client = _Hours(HOUR + timedelta(hours=step), late=step == 6)
+        result = _hourly(
+            repository, client, monkeypatch, targets=every[:2] + every[slot:slot + 2]
+        )
+        backfilled[step] = result["nowcast_backfilled"]
+    # 늦은 회차가 받은 격자 가운데 이번에도 온 것은 매시 도는 둘뿐이다.
+    assert {step: count for step, count in backfilled.items() if count} == {7: 2}
+    for target in every[:2]:
+        stored = {
+            value.target_at for value in repository.values
+            if value.location_id == target.location.location_id
+        }
+        assert stored == {HOUR + timedelta(hours=step) for step in range(10)}
 
 
 def test_consecutive_late_runs_leave_no_gap_and_ask_for_nothing_more(monkeypatch):
@@ -351,15 +389,15 @@ def test_consecutive_late_runs_leave_no_gap_and_ask_for_nothing_more(monkeypatch
         client = _Hours(HOUR + timedelta(hours=step), late=True)
         assert _hourly(repository, client, monkeypatch)["nowcast_backfilled"] == 0
         assert len(client.calls) <= 6 + PROBES
-    assert _hours(repository) == {9, 10, 11, 12}
+    assert _hours(repository) == {10, 11, 12}
 
 
 def test_an_hour_the_source_never_had_is_asked_once(monkeypatch):
-    repository = _Stored()
-    first = _Hours(HOUR, gone={HOUR - timedelta(hours=1)})
-    assert _hourly(repository, first, monkeypatch)["nowcast_backfilled"] == 0
+    repository, lost = _Stored(), HOUR + timedelta(hours=1)
+    first = _Hours(HOUR + timedelta(hours=2), gone={lost})
+    assert _late_then(repository, first, monkeypatch)["nowcast_backfilled"] == 0
     assert len(first.calls) == 12
-    second = _Hours(HOUR + timedelta(hours=1), gone={HOUR - timedelta(hours=1)})
+    second = _Hours(HOUR + timedelta(hours=3), gone={lost})
     result = _hourly(repository, second, monkeypatch)
     assert result["status"] == "success" and len(second.calls) == 6
 
@@ -369,9 +407,11 @@ def test_an_hour_the_source_never_had_is_asked_once(monkeypatch):
 ])
 def test_a_failed_backfill_keeps_the_finished_run(monkeypatch, error):
     repository = _Stored()
-    result = _hourly(repository, _Hours(HOUR, error=error), monkeypatch)
-    assert result["status"] == repository.runs[-1].status == "success"
-    assert result["nowcast_backfilled"] == 0 and _hours(repository) == {10}
+    result = _late_then(
+        repository, _Hours(HOUR + timedelta(hours=2), error=error), monkeypatch
+    )
+    assert result["status"] == "success" and repository.runs[-1].error is None
+    assert result["nowcast_backfilled"] == 0 and _hours(repository) == {10, 12}
 
 
 def test_backfill_keeps_the_newest_value_in_the_database(monkeypatch, weather_test_database_url):
@@ -411,23 +451,20 @@ def test_a_day_of_collection_and_backfill_stays_under_the_limit(grids):
         for runs in (13, 15)
     )
     assert extra == max(0, plain - 2 * per_run)
+    # 정기 실행 앞에 손으로 돌려도 그 시각의 정기 실행 몫이 남는다.
+    assert plain <= max(0, kma_weather.NOWCAST_DAILY_CALLS - 24 * per_run)
 
 
 def test_the_daily_limit_skips_only_the_backfill(monkeypatch):
-    repository = _Stored()
-    monkeypatch.setattr(kma_weather, "nowcast_backfill_limit", lambda **_: 4)
-    first = _Hours(HOUR)
-    result = _hourly(repository, first, monkeypatch)
-    assert (result["nowcast_backfilled"], result["nowcast_backfill_skipped"]) == (4, 2)
-    assert result["status"] == "success" and len(first.calls) == 6 + 4
-    # 남은 몫이 없으면 보충을 부르지 않고 정상 수집은 그대로 한다.
-    monkeypatch.setattr(kma_weather, "nowcast_backfill_limit", lambda **_: 0)
-    _hourly(repository, _Hours(HOUR + timedelta(hours=1), late=True), monkeypatch)
-    client = _Hours(HOUR + timedelta(hours=2))
-    result = _hourly(repository, client, monkeypatch)
-    assert (result["nowcast_backfilled"], result["nowcast_backfill_skipped"]) == (0, 6)
-    assert result["status"] == "success" and len(client.calls) == 6
-    assert result["completed_grids"] == 6
+    # 남은 몫이 적거나 없으면 보충만 줄이고 정상 수집은 그대로 한다.
+    for limit, filled in ((4, 4), (0, 0)):
+        monkeypatch.setattr(kma_weather, "nowcast_backfill_limit", lambda limit=limit, **_: limit)
+        client = _Hours(HOUR + timedelta(hours=2))
+        result = _late_then(_Stored(), client, monkeypatch)
+        assert result["nowcast_backfilled"] == filled
+        assert result["nowcast_backfill_skipped"] == 6 - filled
+        assert result["status"] == "success" and result["completed_grids"] == 6
+        assert len(client.calls) == 6 + filled
 
 
 def test_backfill_is_sent_once_without_library_retries(monkeypatch):
@@ -441,7 +478,7 @@ def test_backfill_is_sent_once_without_library_retries(monkeypatch):
             return await super().now(nx=nx, ny=ny, when=when)
 
     client = Client(HOUR, error=KmaError("x", failure_kind="server"))
-    _hourly(_Stored(), client, monkeypatch)
+    _late_then(_Stored(), client, monkeypatch)
     assert set(seen) == {(False, 3), (True, 0)} and client.retries == 3
 
 
@@ -450,18 +487,18 @@ def test_the_daily_count_survives_a_restart(monkeypatch, weather_test_database_u
     setup = WeatherRepository(weather_test_database_url)
     with setup.engine.begin() as connection:
         connection.execute(delete(OutboundRateRow))
+    for target in _targets(2, 2):
+        setup.create_location(target.location)
     setup.engine.dispose()
     skipped = []
-    for step in (0, 2):
+    for step, late in enumerate((False, True, False, True, False)):
         # 실행마다 새 저장소를 만들어 다시 뜬 프로세스를 흉내 낸다.
         repository = WeatherRepository(weather_test_database_url)
-        for target in _targets(2, 2) if not step else ():
-            repository.create_location(target.location)
-        result = _hourly(repository, _Hours(HOUR + timedelta(hours=step)), monkeypatch, grids=2)
+        client = _Hours(HOUR + timedelta(hours=step), late=late)
+        result = _hourly(repository, client, monkeypatch, grids=2)
         assert result["status"] == "success"
         skipped.append((result["nowcast_backfilled"], result["nowcast_backfill_skipped"]))
         run = repository.list_sync_runs(limit=1)[0]
-        midnight = kst_now().replace(hour=0, minute=0, second=0, microsecond=0)
-        assert repository.sync_runs_started_since(run, midnight) == step // 2 + 1
+        assert repository.sync_runs_started_since(run, HOUR.replace(hour=0)) == step + 1
         repository.engine.dispose()
-    assert skipped == [(2, 0), (1, 1)]
+    assert skipped == [(0, 0), (0, 0), (2, 0), (0, 0), (1, 1)]

@@ -192,7 +192,7 @@ $Q status
 - 첫날에는 `kma_ultra_short_nowcast_job`의 실행 결과에서 `nowcast_empty_responses`와 `nowcast_fallbacks`를 본다.
   둘 다 대개 0이어야 한다. `nowcast_fallbacks`가 여러 회차에서 격자 대부분이면 15분이 이른 것이므로 라이브러리의
   지연값을 다시 정한다. 한 시각의 관측이 다음 회차 값과 다른지도 함께 본다.
-- 배포한 뒤 첫 실행은 `nowcast_backfilled`가 격자 수만큼 나올 수 있다. 이 배포부터 `:20`이 한 시간 전이 아니라 그
+- 배포한 뒤 첫 실행은 `nowcast_backfilled`가 앞 실행과 함께 받은 격자 수만큼 나올 수 있다. 이 배포부터 `:20`이 한 시간 전이 아니라 그
   시각의 자료를 받으므로 그 사이 한 시간을 채우는 것이다. 그 뒤에는 `nowcast_fallbacks`가 있던 회차 다음에만 나온다.
   `nowcast_backfill_skipped`가 0이 아니면 보충 호출의 하루 상한에 닿은 것이다. 정상 수집은 계속된다.
 - `pg_stat_activity`에 `weather-api`와 `dagster-run:…` 이름이 보인다.
@@ -213,9 +213,10 @@ $Q status
 - 접속 수만 되돌릴 때는 `KOR_TRAVEL_WEATHER_API_DB_POOL=10+10`(API)과 `KOR_TRAVEL_WEATHER_RUN_DB_POOL=10+10`(code
   server와 수집 실행)으로 두고 두 컨테이너를 다시 만든다. 이미지와 DB는 그대로 둔다. code server를 다시 만들 때도
   도는 수집이 없는지 먼저 본다([docker-app.md](docker-app.md) "프로세스별 DB 접속 수").
-- 이미지를 되돌릴 때는 **새 이미지로** 먼저 `alembic downgrade 0065_export_prebuilt_drop`을 한다. `0068`을 내리면
-  보충 호출의 횟수가, `0067`을 내리면 바꾼
-  일정과 측정 기록이 지워지고 기본 일정으로 돈다. `0066`을 내리면 옛 키 표를 다시 쓴다.
+- 이미지를 되돌릴 때는 **새 이미지로** 먼저 `alembic downgrade 0065_export_prebuilt_drop`을 한다. 내리면 이렇게 된다.
+  - `0068`: 그날 센 보충 호출의 횟수가 지워진다.
+  - `0067`: 바꾼 일정과 측정 기록이 지워지고 기본 일정으로 돈다.
+  - `0066`: 옛 키 표를 다시 쓴다.
 
 ### 2.1 다른 배포 도구와 절대 함께 돌리지 않는다
 

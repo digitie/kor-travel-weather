@@ -1920,6 +1920,8 @@ class WeatherRepository:
             pool_timeout=15,
             poolclass=ReadDeadlineQueuePool,
             pool_pre_ping=True,
+            # 오류 메시지에 조회 값(좌표, 검색어)을 싣지 않는다.
+            hide_parameters=True,
             connect_args={
                 "connect_timeout": 10,
                 **guc.startup_options(normalized_url, guc.APP_STARTUP_OPTIONS),
@@ -4386,6 +4388,26 @@ class WeatherRepository:
                 .distinct()
             ))
         return [location_id for location_id in location_ids if location_id not in stored]
+
+    def source_entities_fetched(
+        self, *, provider: str, dataset_key: str, start: datetime, end: datetime
+    ) -> set[str]:
+        """``start`` 이상 ``end`` 전에 시작한 실행이 응답을 받아 저장한 원천 대상(격자)."""
+        with self._session_factory() as session:
+            return set(session.scalars(
+                select(SourceRecordRow.source_entity_id)
+                .join(
+                    SyncRunSourceRow,
+                    SyncRunSourceRow.source_record_key == SourceRecordRow.source_record_key,
+                )
+                .join(SyncRunRow, SyncRunRow.run_id == SyncRunSourceRow.run_id)
+                .where(
+                    SyncRunRow.provider == provider,
+                    SyncRunRow.started_at >= start,
+                    SyncRunRow.started_at < end,
+                    SourceRecordRow.dataset_key == dataset_key,
+                )
+            ))
 
     def sync_runs_started_since(self, run: SyncRun, since: datetime) -> int:
         """``run``과 같은 수집이 ``since`` 뒤에 시작한 횟수. 실패한 것과 ``run``도 센다."""

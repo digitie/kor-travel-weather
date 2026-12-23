@@ -12,6 +12,7 @@ import pytest
 from kortravelcommon.web.access_log import REDACTED_LOGGERS, SecretQueryLogFilter
 from kortravelweather_api.access_log import REDACTOR
 from kortravelweather_api.app import create_app
+from sqlalchemy import create_engine
 from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
 
@@ -36,6 +37,8 @@ def test_private_values_are_masked(name, separator):
     "/v1/weather/nearby?radius_km=5&limit=3",
     "/v1/weather/markers?view=compact&provider=python-kma-api&location_id=kma-grid-60-127",
     "/v1/service/weather/resolve?radius_m=3000",
+    "/v1/weather/locations/x/forecast?dataset_key=kma_short_forecast&metric_key=TMP",
+    "/v1/ops/dagster/runs?job_key=kma_short_job&page_size=20",
     "/readyz",
 ])
 def test_values_used_for_diagnosis_stay(text):
@@ -95,6 +98,27 @@ def test_the_shipped_server_writes_no_private_value(tmp_path, weather_test_datab
                 ):
                     client.get(f"/v1/weather/nearby?{query}")
                 client.get(f"/v1/weather/locations?search={SECRET}")
+                # DB 오류의 traceback에도 조회 값이 없어야 한다.
+                engine = create_engine(weather_test_database_url)
+                try:
+                    with engine.begin() as connection:
+                        connection.exec_driver_sql(
+                            "ALTER TABLE weather_locations RENAME TO weather_locations_away"
+                        )
+                    try:
+                        for query in (f"nearby?lat={lat}&lon={lon}", f"locations?search={SECRET}"):
+                            # 처리하지 못한 오류 뒤에는 uvicorn이 연결을 닫으므로 새 연결로 부른다.
+                            failed = httpx.get(
+                                f"http://127.0.0.1:{port}/v1/weather/{query}", timeout=30
+                            )
+                            assert failed.status_code == 500
+                    finally:
+                        with engine.begin() as connection:
+                            connection.exec_driver_sql(
+                                "ALTER TABLE weather_locations_away RENAME TO weather_locations"
+                            )
+                finally:
+                    engine.dispose()
             with pytest.raises((WebSocketException, OSError)), connect(
                 f"ws://127.0.0.1:{port}/v1/ops/none?token={SECRET}&lat={lat}", open_timeout=10
             ):
@@ -108,6 +132,7 @@ def test_the_shipped_server_writes_no_private_value(tmp_path, weather_test_datab
                 process.wait(10)
     text = output.read_text(encoding="utf-8")
     assert "/v1/weather/nearby?lat=[REDACTED]&lon=[REDACTED]&key=[REDACTED]&limit=3 " in text
-    assert text.count("/v1/weather/nearby?") == 5 and "/v1/ops/none?" in text
+    assert text.count("Traceback") >= 2 and "UndefinedTable" in text
+    assert text.count("/v1/weather/nearby?") == 6 and "/v1/ops/none?" in text
     for value in (SECRET, *PLACE, "127.1,37.6"):
         assert value not in text

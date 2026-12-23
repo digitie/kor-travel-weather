@@ -246,7 +246,8 @@ class _NowcastAt:
 
 def nowcast_backfill_limit(*, grids: int, runs_today: int, now: datetime) -> int:
     """오늘 보충에 쓸 수 있는 호출 수. 오늘 시작한 실행과 남은 매시 실행의 몫을 뺀 나머지다."""
-    runs = runs_today + 23 - now.astimezone(KST).hour
+    # 이 시각의 정기 실행 앞에 손으로 돌린 것일 수 있어 이번 시각도 남은 것으로 센다.
+    runs = runs_today + 24 - now.astimezone(KST).hour
     return max(0, NOWCAST_DAILY_CALLS - runs * (grids + NOWCAST_EXTRA_CALLS))
 
 
@@ -1602,7 +1603,9 @@ async def _stage_and_publish_weather(
         async def backfill_nowcast(hour: datetime) -> None:
             """앞 회차가 직전 시각으로 물러나 비어 있는 한 시간을 한 번 더 받는다.
 
-            ``hour``는 이번에 받은 관측 시각이다. 그 한 시간 전 값이 없는 격자만 한 번씩 부른다.
+            ``hour``는 이번에 받은 관측 시각이다. 앞 회차가 받았는데도 그 한 시간 전 값이 없는
+            격자만 한 번씩 부른다. 순환으로 새로 온 격자는 앞 회차가 부르지 않았으므로 빈 시간으로
+            세지 않는다.
             다음 회차는 그다음 시각을 보므로 같은 시각을 다시 부르지 않는다. 이번 수집은 이미
             끝났으므로 원천이나 저장이 실패하면 보충만 그만둔다.
             """
@@ -1610,10 +1613,15 @@ async def _stage_and_publish_weather(
             lookup = getattr(repository, "locations_without_value_at", None)
             if not callable(lookup):
                 return
-            representatives = {
-                group[0].location.location_id: (key, group) for key, group in grid_groups.items()
-            }
             previous = hour - timedelta(hours=1)
+            fetched = await asyncio.to_thread(
+                repository.source_entities_fetched, provider=KMA_PROVIDER_NAME,
+                dataset_key=KMA_ULTRA_SHORT_NOWCAST, start=previous, end=hour,
+            )
+            representatives = {
+                group[0].location.location_id: (key, group)
+                for key, group in grid_groups.items() if f"grid:{key[0]}:{key[1]}" in fetched
+            }
             missing = await asyncio.to_thread(
                 lookup, list(representatives), provider=KMA_PROVIDER_NAME,
                 dataset_key=KMA_ULTRA_SHORT_NOWCAST, target_at=previous,
