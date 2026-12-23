@@ -429,9 +429,10 @@ def test_public_pool_wait_uses_deadline_without_changing_collector_pool(reposito
     client = TestClient(create_app(WeatherSettings(
         environment="development", public_read_timeout_seconds=budget_seconds,
     ), repository))
-    # 현재 공용 pool 10 + overflow 10을 실제 PostgreSQL 연결로 채운다.
+    # 이 프로세스가 열 수 있는 접속을 실제 PostgreSQL 연결로 모두 채운다.
+    pool = repository.engine.pool
     with ExitStack() as held:
-        for _ in range(20):
+        for _ in range(pool.size() + pool._max_overflow):
             held.enter_context(repository.engine.connect())
         # 응답 전체가 아닌 SQLAlchemy가 포화 큐에 넘기는 실제 대기 예산을 확인한다.
         queue = repository.engine.pool._pool

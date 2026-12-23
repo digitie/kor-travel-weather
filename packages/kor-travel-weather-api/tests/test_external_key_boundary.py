@@ -20,7 +20,6 @@ def test_public_api_key_never_opens_an_internal_route(repository) -> None:
         admin_token="admin-0123456789-abcdefghij-token",
         service_read_token="reader-0123456789-abcdefghij-token",
         metrics_token="metrics-0123456789-abcdefghij-token",
-        ops_bridge_enabled=True,
     )
     app = create_app(settings, repository)
     calls = assert_external_key_stays_outside(
