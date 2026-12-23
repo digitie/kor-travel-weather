@@ -177,6 +177,8 @@ class OpsDagster:
                 },
                 max_response_bytes=4 * 1024 * 1024,
                 total_timeout_seconds=seconds,
+                # client의 기본 읽기 제한(5초)이 더 짧으면 그쪽이 먼저 끊는다.
+                timeout=httpx.Timeout(seconds, connect=min(seconds, 5)),
             )
             response.raise_for_status()
             payload = response.json()

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -203,6 +204,26 @@ def test_failed_reload_keeps_the_change_and_dagster_outage_refuses_new_ones(
     assert (refused.status_code, refused.json()["code"]) == (409, "LOCATION_LOAD_FAILED")
     # Dagster가 멈춰도 설명과 저장한 값은 보인다.
     assert _item(client)["revision"] == 1
+
+
+async def test_slow_reload_is_not_cut_by_the_client_default():
+    """client의 기본 읽기 제한이 짧아도 호출이 정한 시간까지 기다린다."""
+
+    async def answer(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        await asyncio.sleep(0.4)
+        body = b'{"data": {"change": null}}'
+        writer.write(b"HTTP/1.1 200 OK\r\ncontent-length: %d\r\n\r\n" % len(body) + body)
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(answer, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    async with server, httpx.AsyncClient(timeout=0.05, trust_env=False) as client:
+        dagster = ops_graphql.OpsDagster(client, f"http://127.0.0.1:{port}")
+        assert await dagster.send("mutation", {}, seconds=5) == {"change": None}
+        with pytest.raises(ops_graphql.DagsterUnavailable):
+            await dagster.send("mutation", {}, seconds=0.1)
 
 
 async def test_bridge_checks_saved_settings_once_a_minute(monkeypatch):
