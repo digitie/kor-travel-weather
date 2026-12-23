@@ -12,16 +12,16 @@ import { AdminSettingsView } from "./admin-settings";
 
 const settings: AdminSettings = {
   writable: true,
-  provider_keys: {
-    kma: {
-      configured: true, hint: "***1234", label: "기상청", source: "db",
-      env_var: "KOR_TRAVEL_WEATHER_KMA_API_KEY", updated_at: "2026-12-17T01:00:00Z", updated_by: "ops-user",
+  provider_keys: [
+    {
+      key: "kma", label: "기상청", env_var: "KOR_TRAVEL_WEATHER_KMA_API_KEY", env_visible: true, source: "db",
+      status: { configured: true, hint: "1234", error: null }, updated_at: "2026-12-17T01:00:00Z", updated_by: "ops-user",
     },
-    kakao: {
-      configured: true, hint: "***5678", label: "카카오 로컬 REST API", source: "env",
-      env_var: "KOR_TRAVEL_WEATHER_KAKAO_REST_API_KEY", updated_at: null, updated_by: null,
+    {
+      key: "kakao", label: "카카오 로컬 REST API", env_var: "KOR_TRAVEL_WEATHER_KAKAO_REST_API_KEY", env_visible: true, source: "env",
+      status: { configured: true, hint: "5678", error: null }, updated_at: null, updated_by: null,
     },
-  },
+  ],
 };
 const events: AuthEventRecord[] = [
   { id: 3, at: "2026-12-17T01:00:00Z", type: "login", outcome: "failure", username: "admin", reason: "bad_password", client: "127.0.0.1" },
@@ -56,10 +56,12 @@ describe("관리자 설정 화면", () => {
     expect(html).not.toContain('data-readonly="true"');
     expect(html.match(/data-slot="secret-field"/g)?.length).toBeGreaterThanOrEqual(2);
     expect(html).toContain("····1234");
-    expect(html).toContain('id="provider-key-kma"');
-    // 환경 변수 키는 지울 수 없고 관리 화면에서 저장한 키만 삭제 버튼이 있다.
-    expect(html.match(/저장한 키 삭제<\/button>|aria-label="[^"]* 저장한 키 삭제"/g)).toHaveLength(1);
-    expect(html).toContain('aria-label="기상청 저장한 키 삭제"');
+    // 데이터셋 화면이 이 anchor로 온다.
+    expect(html).toContain('id="provider-keys"');
+    expect(html).toContain("환경 변수 KOR_TRAVEL_WEATHER_KMA_API_KEY");
+    // 환경 변수 키는 지울 수 없고 관리 화면에서 저장한 키만 지우기 버튼이 있다.
+    expect(html.match(/data-slot="secret-field-clear"/g)).toHaveLength(1);
+    expect(html).toContain('aria-label="기상청 저장한 값 지우기"');
     expect(html).toContain('data-slot="auth-event-table"');
     expect(html).toContain('data-slot="auth-event-row"');
     expect(html).toContain("bad_password");
@@ -73,18 +75,26 @@ describe("관리자 설정 화면", () => {
     expect(html).not.toContain("관리자 비밀번호");
     expect(html).toContain('data-readonly="true"');
     expect(html).toContain("관리자만 변경할 수 있습니다.");
-    expect(html).not.toContain("저장한 키 삭제");
+    expect(html).not.toContain("저장한 값 지우기");
     expect(html.match(/data-section="[^"]+"/g)).toEqual(['data-section="providers"']);
     expect(html).not.toContain('data-slot="auth-event-table"');
     expect(html).not.toContain('type="password"');
   });
 
-  it("암호화 키가 없으면 관리자도 읽기 전용이다", () => {
+  it("암호화 키가 없으면 새 값은 저장할 수 없지만 저장한 값은 지울 수 있다", () => {
     const html = render(admin, { ...settings, writable: false });
     expect(html).toContain('data-readonly="true"');
-    expect(html).toContain("환경 변수로만 관리합니다");
-    expect(html).not.toContain("저장한 키 삭제");
+    expect(html).toContain("새 값을 저장할 수 없습니다");
+    expect(html).not.toContain('name="kma"');
+    expect(html).toContain('aria-label="기상청 저장한 값 지우기"');
     expect(html).toContain('data-slot="auth-event-table"');
+  });
+
+  it("풀 수 없는 값은 이유를 보이고 입력 대신 지우기를 연다", () => {
+    const broken = { ...settings.provider_keys[0], status: { configured: true, hint: null, error: "SECRET_DECRYPT_FAILED" as const } };
+    const html = render(admin, { ...settings, provider_keys: [broken] });
+    expect(html).toContain('data-state="error"');
+    expect(html).toContain('aria-label="기상청 저장한 값 지우기"');
   });
 });
 

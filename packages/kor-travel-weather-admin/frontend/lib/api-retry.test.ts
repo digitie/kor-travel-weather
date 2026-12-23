@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   createLocation,
-  deleteProviderCredential,
   GET_ATTEMPT_TIMEOUT_MS,
   getMarkerSummaries,
   getProviders,
@@ -10,7 +9,7 @@ import {
   getSyncRuns,
   retryDelayMs,
   updateLocation,
-  updateProviderCredential,
+  updateAdminSettings,
 } from "./api";
 
 const envelope = { data: [{ location_id: "seoul" }], meta: { request_id: "r", generated_at: "t", duration_ms: 1 } };
@@ -247,8 +246,7 @@ describe("비멱등 요청", () => {
   const writes = [
     ["POST", () => createLocation({ location_id: "a", name: "a", latitude: 37, longitude: 127, nx: null, ny: null })],
     ["PATCH", () => updateLocation("a", { enabled: false })],
-    ["PUT", () => updateProviderCredential("python-kma-api", "test-only-key")],
-    ["DELETE", () => deleteProviderCredential("python-kma-api")],
+    ["PATCH", () => updateAdminSettings({ provider_keys: { "python-kma-api": null } })],
   ] as const;
 
   it.each(writes)("%s의 503은 다시 보내지 않는다", async (method, call) => {

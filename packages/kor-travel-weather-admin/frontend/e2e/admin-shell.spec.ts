@@ -38,12 +38,12 @@ async function routeWeather(page: Page) {
 }
 
 async function routeAdminSettings(page: Page) {
-  const key = (configured: boolean, source: string, hint: string | null) => ({
-    configured, hint, source, label: source === "db" ? "기상청" : "카카오 로컬 REST API",
-    env_var: source === "db" ? "KOR_TRAVEL_WEATHER_KMA_API_KEY" : "KOR_TRAVEL_WEATHER_KAKAO_REST_API_KEY",
-    updated_at: source === "db" ? "2026-12-17T01:00:00Z" : null, updated_by: source === "db" ? "admin" : null,
-  });
-  const settings = { writable: true, provider_keys: { "python-kma-api": key(true, "db", "***1234"), kakao: key(false, "none", null) } };
+  const settings = { writable: true, provider_keys: [
+    { key: "python-kma-api", label: "기상청", env_var: "KOR_TRAVEL_WEATHER_KMA_API_KEY", env_visible: true, source: "db",
+      status: { configured: true, hint: "1234", error: null }, updated_at: "2026-12-17T01:00:00Z", updated_by: "admin" },
+    { key: "kakao", label: "카카오 로컬 REST API", env_var: "KOR_TRAVEL_WEATHER_KAKAO_REST_API_KEY", env_visible: true, source: "none",
+      status: { configured: false, hint: null, error: null }, updated_at: null, updated_by: null },
+  ] };
   const patches: unknown[] = [];
   await page.route("**/api/weather/v1/admin/me", (route) => route.fulfill({ json: { data: { actor: "admin", roles: ["viewer", "operator", "admin"] }, meta: {} } }));
   await page.route("**/api/weather/v1/admin/auth-events?*", (route) => route.fulfill({ json: { data: [
@@ -390,13 +390,13 @@ test("설정 화면은 공용 설정 구역과 브랜드 rail·계정 표시를 
   expect(patches).toEqual([{ provider_keys: { kakao: "kakao-key-0123456789" } }]);
   await expect(form.getByLabel("카카오 로컬 REST API")).toHaveValue("");
   // 저장 키 삭제는 확인 후 null을 보낸다.
-  await page.getByRole("button", { name: "기상청 저장한 키 삭제" }).click();
-  await page.getByRole("alertdialog").getByRole("button", { name: "삭제" }).click();
+  await page.getByRole("button", { name: "기상청 저장한 값 지우기" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "지우기" }).click();
   await expect.poll(() => patches.length).toBe(2);
   expect(patches[1]).toEqual({ provider_keys: { "python-kma-api": null } });
   await expect(page.locator('[data-slot="auth-event-row"]')).toHaveCount(1);
   // 복원 직전 열어 둔 확인 창도 이전 세대의 저장을 실행할 수 없다.
-  await page.getByRole("button", { name: "기상청 저장한 키 삭제" }).click();
+  await page.getByRole("button", { name: "기상청 저장한 값 지우기" }).click();
   let release!: () => void;
   const delayed = new Promise<void>(resolve => { release = resolve; });
   await page.route("**/api/weather/v1/admin/me", async route => {
@@ -406,7 +406,7 @@ test("설정 화면은 공용 설정 구역과 브랜드 rail·계정 표시를 
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
   await expect(page.locator('[data-slot="auth-event-row"]')).toHaveCount(0);
   await expect(form).toHaveCount(0);
-  await page.getByRole("alertdialog").getByRole("button", { name: "삭제" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "지우기" }).click();
   release();
   await expect(rail.locator('[data-slot="admin-identity"]')).toContainText("next");
   await expect(page.locator('[data-slot="auth-event-row"]')).toHaveCount(0);
@@ -435,10 +435,10 @@ test("역할 없는 /me 응답은 최소 권한·권한 확인 불가·다시 �
   });
   await page.route("**/api/weather/v1/admin/settings", (route) => route.fulfill({ json: { data: {
     writable: true,
-    provider_keys: { kakao: {
-      configured: false, hint: null, source: "none", label: "카카오 로컬 REST API",
-      env_var: "KOR_TRAVEL_WEATHER_KAKAO_REST_API_KEY", updated_at: null, updated_by: null,
-    } },
+    provider_keys: [{
+      key: "kakao", label: "카카오 로컬 REST API", env_var: "KOR_TRAVEL_WEATHER_KAKAO_REST_API_KEY", env_visible: true,
+      source: "none", status: { configured: false, hint: null, error: null }, updated_at: null, updated_by: null,
+    }],
   }, meta: {} } }));
   await login(page, "/settings");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("날씨 - 설정");

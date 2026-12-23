@@ -10,12 +10,12 @@ const MAX_PROXY_BODY_BYTES = 1_048_576;
 // 느린 조회는 API 503 또는 이 504로 끝나고, 둘 다 retry-after를 브라우저에 전달해 다시 시도하게
 // 한다(API 응답의 retry-after는 그대로 넘긴다). 관리 GET은 API에 DB 마감이 없어 이 504 뒤
 // 브라우저가 다시 보내지 않는다(lib/api.ts timeoutRetryAllowed).
-// 위치 목록과 공급자 키 상태의 읽기만 이 예산 안에서 헤더 전 전송 장애를 한 번 복구한다.
+// 위치 목록과 설정(외부 API 키 상태)의 읽기만 이 예산 안에서 헤더 전 전송 장애를 한 번 복구한다.
 // headers 이후 stream과 관리 write(POST/PATCH/PUT/DELETE)에는 상한을 두지 않는다.
 const READ_HEADERS_BUDGET_MS = 15_000;
 const RECOVERABLE_READ_PATHS = new Set([
   "v1/weather/locations",
-  "v1/admin/provider-credentials",
+  "v1/admin/settings",
 ]);
 /** `v1/` 밖에서 중계하는 경로. 관리 화면의 서버 상태·시작 준비 표시가 읽는다. */
 const STATUS_PATHS = new Set(["health", "ready"]);
