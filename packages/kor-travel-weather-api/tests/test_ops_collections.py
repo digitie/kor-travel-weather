@@ -1,0 +1,232 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""수집 화면의 조회와 주기 저장을 migration된 PostgreSQL과 가짜 Dagster로 확인한다."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from kortravelweather_api import ops_bridge, ops_graphql
+from kortravelweather_api.app import create_app
+from kortravelweather_api.ops_dagster import LOCATION, REPOSITORY
+from kortravelweather_api.roles import ADMIN_ROLES_HEADER
+from sqlalchemy import text
+
+from kortravelweather.collection_catalog import DEFAULT_CRONS
+from kortravelweather.settings import WeatherSettings
+
+AUTH = {"x-admin-token": "local-weather-ops-admin"}
+PREFIX = "/v1/ops"
+NAME = "three_hourly_open_meteo_current_weather"
+LOCKED = "hourly_kma_ultra_short_nowcast"
+SLOWER = "47 0,6,12,18 * * *"
+
+
+@pytest.fixture
+def collections(monkeypatch, repository):
+    """다시 읽으라고 하면 저장한 값을 싣는 Dagster. ``reload``를 거짓으로 두면 읽지 못한다."""
+    with repository.engine.begin() as connection:
+        connection.execute(text("TRUNCATE dagster_schedule_settings"))
+    state = {"reload": True, "unavailable": False, "reloads": 0}
+    loaded = {name: (cron, 0) for name, cron in DEFAULT_CRONS.items()}
+
+    async def graphql(_client, method, url, *, json, **options):
+        request, query = httpx.Request(method, url), json["query"]
+        if state["unavailable"]:
+            return httpx.Response(503, request=request)
+        if "reloadRepositoryLocation" in query:
+            assert json["variables"] == {"name": LOCATION} and "operationName" not in json
+            assert options["total_timeout_seconds"] == 25
+            state["reloads"] += 1
+            if state["reload"]:
+                saved = repository.schedule_settings()
+                for name, cron in DEFAULT_CRONS.items():
+                    found = saved.get(name)
+                    loaded[name] = (
+                        (found.cron or cron, found.revision) if found is not None else (cron, 0)
+                    )
+            kind = "RepositoryLocation" if state["reload"] else "PythonError"
+            data = {"change": {
+                "__typename": "WorkspaceLocationEntry", "name": LOCATION,
+                "locationOrLoadError": {"__typename": kind},
+            }}
+        elif "repositoriesOrError" in query:
+            assert options["total_timeout_seconds"] == 8
+            data = {"repositoriesOrError": {"__typename": "RepositoryConnection", "nodes": [{
+                "name": REPOSITORY, "location": {"name": LOCATION},
+                "schedules": [
+                    {
+                        "name": name, "cronSchedule": cron, "executionTimezone": "Asia/Seoul",
+                        "pipelineName": f"{name}_job", "scheduleState": {"status": "RUNNING"},
+                        "metadataEntries": [
+                            {"label": "kortravel/default_cron", "text": DEFAULT_CRONS[name]},
+                            {"label": "kortravel/cron_source",
+                             "text": "setting" if revision else "default"},
+                            {"label": "kortravel/cron_revision", "text": str(revision)},
+                        ],
+                    }
+                    for name, (cron, revision) in loaded.items()
+                ],
+            }]}}
+        else:
+            data = {name: {"__typename": "Runs", "results": []} for name in json["variables"]}
+            data = {name.replace("f", "r", 1): value for name, value in data.items()}
+            data["runs"] = {"__typename": "Runs", "results": []}
+        return httpx.Response(200, json={"data": data}, request=request)
+
+    monkeypatch.setattr(ops_graphql, "bounded_request", graphql)
+    settings = WeatherSettings(
+        environment="development",
+        database_url=repository.engine.url.render_as_string(hide_password=False),
+        admin_token=AUTH["x-admin-token"],
+        ops_dagster_origin="http://127.0.0.1:9",
+        enabled_providers=["open_meteo"],
+        provider_location_caps={"open_meteo": 10},
+    )
+    with TestClient(create_app(settings, repository)) as client:
+        yield client, state
+    with repository.engine.begin() as connection:
+        connection.execute(text("TRUNCATE dagster_schedule_settings"))
+
+
+def _change(client, name=NAME, cron=SLOWER, *, revision=0, shown=None, role="admin", **extra):
+    action = "schedule.clear_cron" if cron is None else "schedule.set_cron"
+    return client.post(
+        f"{PREFIX}/actions",
+        headers={**AUTH, ADMIN_ROLES_HEADER: role, "Idempotency-Key": str(uuid4())},
+        json={
+            "action": action, "target": {"kind": "schedule", "id": name}, "reason": "호출 수 조절",
+            "params": {
+                "expected_revision": revision, "expected_cron": shown or DEFAULT_CRONS[name],
+                **({} if cron is None else {"cron": cron}), **extra,
+            },
+        },
+    )
+
+
+def _item(client, name=NAME):
+    page = client.get(f"{PREFIX}/collections", headers=AUTH)
+    assert page.status_code == 200, page.text
+    return next(row for row in page.json()["data"]["items"] if row["schedule"] == name)
+
+
+def test_screens_describe_every_collection_and_need_the_admin_token(collections):
+    client, _ = collections
+    assert client.get(f"{PREFIX}/collections").status_code == 403
+    page = client.get(f"{PREFIX}/collections", headers=AUTH).json()["data"]["items"]
+    assert {row["schedule"] for row in page} == set(DEFAULT_CRONS)
+    assert _item(client)["applied"] and _item(client, LOCKED)["edit"]["locked_reason"]
+    for path in (NAME, "timeline", "live"):
+        found = client.get(f"{PREFIX}/collections/{path}", headers=AUTH)
+        assert found.status_code == 200, found.text
+    shown = client.get(
+        f"{PREFIX}/collections/{NAME}/preview", headers=AUTH, params={"cron": SLOWER}
+    )
+    assert shown.status_code == 200, shown.text
+    assert client.get(f"{PREFIX}/collections/none", headers=AUTH).status_code == 404
+
+
+def test_saved_cron_is_applied_judged_and_restored(collections, repository):
+    client, state = collections
+    saved = _change(client)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["data"]["effect"]["applied"] is True and state["reloads"] == 1
+    setting = repository.schedule_settings()[NAME]
+    assert (setting.applied_cron, setting.applied_revision) == (SLOWER, 1)
+    assert _item(client)["revision"] == 1
+
+    def interval():
+        rows = client.get(f"{PREFIX}/datasets", headers=AUTH).json()["data"]["items"]
+        return {row["dataset_key"]: row["policy"]["expected_interval_ms"] for row in rows}
+
+    # 지연 판정이 새 간격을 쓴다. 바꾸지 않은 예보는 그대로다.
+    hour = 3_600_000
+    assert interval()["open_meteo_current"] == 6 * hour
+    assert interval()["open_meteo_forecast"] == 3 * hour
+    # 화면이 오래된 값을 보고 저장하면 막는다.
+    assert _change(client, revision=0).json()["code"] == "REVISION_CONFLICT"
+    restored = _change(client, cron=None, revision=1, shown=SLOWER)
+    assert restored.status_code == 200, restored.text
+    assert interval()["open_meteo_current"] == 3 * hour
+
+
+@pytest.mark.parametrize(
+    ("change", "status", "code"),
+    [
+        ({"name": LOCKED, "cron": "25 * * * *"}, 409, "SCHEDULE_LOCKED"),
+        ({"name": NAME, "cron": "47 * * * *"}, 409, None),
+        ({"name": NAME, "cron": "47 9 * * *"}, 409, None),
+        ({"name": NAME, "cron": "매일"}, 409, "PARAM_INVALID_CRON"),
+        ({"name": NAME, "cron": ""}, 422, "PARAM_INVALID_CRON"),
+        ({"name": NAME, "extra": 1}, 422, "INVALID_ACTION_PARAMETERS"),
+        ({"name": NAME, "role": "operator"}, 403, "FORBIDDEN"),
+        ({"name": NAME, "role": "viewer"}, 403, "FORBIDDEN"),
+    ],
+)
+def test_changes_outside_the_rules_are_refused(collections, repository, change, status, code):
+    client, state = collections
+    refused = _change(client, **change)
+    assert refused.status_code == status, refused.text
+    assert code is None or refused.json()["code"] == code
+    assert repository.schedule_settings() == {} and state["reloads"] == 0
+
+
+def test_unknown_schedule_is_a_bad_target(collections):
+    client, _ = collections
+    answer = client.post(
+        f"{PREFIX}/actions", headers={**AUTH, "Idempotency-Key": str(uuid4())},
+        json={
+            "action": "schedule.set_cron", "target": {"kind": "schedule", "id": "none"},
+            "reason": "시험", "params": {"expected_revision": 0, "expected_cron": "0 * * * *",
+                                       "cron": "0 * * * *"},
+        },
+    )
+    assert (answer.status_code, answer.json()["code"]) == (422, "INVALID_ACTION_TARGET")
+
+
+def test_failed_reload_keeps_the_change_and_dagster_outage_refuses_new_ones(
+    collections, repository
+):
+    client, state = collections
+    state["reload"] = False
+    saved = _change(client)
+    assert saved.status_code == 202, saved.text
+    assert saved.json()["data"]["effect"]["applied"] is False
+    assert repository.schedule_settings()[NAME].applied_cron is None
+    assert not _item(client)["applied"]
+    state["unavailable"] = True
+    refused = _change(client, cron="47 0,12 * * *", revision=1, shown=SLOWER)
+    assert (refused.status_code, refused.json()["code"]) == (409, "LOCATION_LOAD_FAILED")
+    # Dagster가 멈춰도 설명과 저장한 값은 보인다.
+    assert _item(client)["revision"] == 1
+
+
+async def test_bridge_checks_saved_settings_once_a_minute(monkeypatch):
+    """leader일 때만 부르고, 실패해도 실행 관찰은 이어진다."""
+    ticks = iter([0.0, 0.0, 10.0, 61.0, 61.0])
+    monkeypatch.setattr(ops_bridge, "monotonic", lambda: next(ticks))
+    applier = SimpleNamespace(reconcile=AsyncMock(side_effect=[RuntimeError("x"), None]))
+    stats = SimpleNamespace(open_runs=0, epoch=1)
+    bridge = SimpleNamespace(
+        election_interval=0, active_interval=0, idle_interval=0,
+        poll_once=AsyncMock(side_effect=[None, stats, stats, stats, KeyboardInterrupt]),
+    )
+    with pytest.raises(KeyboardInterrupt):
+        await ops_bridge._poll(bridge, None, applier)
+    assert applier.reconcile.await_count == 2
+
+
+def test_saving_twice_at_once_does_not_block_reads(collections, repository):
+    """저장은 표를 잠그고 하나씩 처리한다. 잠겨 있으면 저장하지 않고 모른다고 답한다."""
+    client, _ = collections
+    with repository.engine.begin() as connection:
+        connection.execute(
+            text("LOCK TABLE dagster_schedule_settings IN SHARE ROW EXCLUSIVE MODE")
+        )
+        waiting = _change(client)
+        assert waiting.status_code == 202 and waiting.json()["data"]["result"] == "unknown"
+    assert repository.schedule_settings() == {}

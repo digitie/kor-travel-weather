@@ -102,7 +102,8 @@ def test_common_health_is_pinned_installed_and_scoped_to_dagster_extra() -> None
 def test_code_server_health_is_liveness_without_changing_monitoring() -> None:
     compose = yaml.safe_load((ROOT / "compose.yaml").read_text())
     check = compose["services"]["dagster-code-server"]["healthcheck"]
-    # H1: 판정은 heartbeat 래퍼(`--grpc-port`, grpc_health live와 같은 판정)가 프로세스 안에서 한다.
+    # H1: 판정은 heartbeat 래퍼가 프로세스 안에서 한다.
+    # proxy는 자식이 죽어도 SERVING이라 자식까지 본다.
     assert check == {
         "test": ["CMD", "find", "/tmp/kt-heartbeat", "-mmin", "+2", "-exec", "false", "{}", "+"],
         "interval": "90s", "timeout": "10s", "retries": 5, "start_period": "30s",
@@ -110,9 +111,10 @@ def test_code_server_health_is_liveness_without_changing_monitoring() -> None:
     command = compose["services"]["dagster-code-server"]["command"]
     assert command[:9] == [
         "python", "-m", "kortravelcommon.heartbeat", "run", "--file", "/tmp/kt-heartbeat",
-        "--grpc-port", "14106", "--",
+        "--probe", "kortravelcommon.dagster_heartbeat:code_server_probe", "--",
     ]
-    assert command[9:12] == ["dagster", "api", "grpc"]
+    # 수집 일정을 바꾸면 이 위치를 다시 읽는다. `dagster api grpc`는 다시 읽기를 무시한다.
+    assert command[9:12] == ["dagster", "code-server", "start"]
     assert command[command.index("-p") + 1] == "14106"
     instance = yaml.safe_load((ROOT / "deploy/dagster.yaml").read_text())
     assert instance["run_monitoring"]["enabled"] is True

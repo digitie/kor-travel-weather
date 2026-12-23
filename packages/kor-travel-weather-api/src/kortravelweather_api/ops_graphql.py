@@ -152,17 +152,31 @@ class OpsDagster:
         self.url = origin + "/graphql" if origin else None
 
     async def execute(self, operation: str, variables: Mapping[str, Any]) -> dict[str, Any]:
+        return await self.send(OPERATIONS[operation], variables, operation=operation)
+
+    async def send(
+        self,
+        query: str,
+        variables: Mapping[str, Any],
+        *,
+        operation: str | None = None,
+        seconds: float = 8,
+    ) -> dict[str, Any]:
+        """common이 가진 문서도 같은 주소로 보낸다. ``operation``이 없으면 동작이 하나인 문서다."""
         if self.url is None:
             raise DagsterUnavailable("DAGSTER_NOT_CONFIGURED")
-        query = OPERATIONS[operation]
         try:
             response = await bounded_request(
                 self.client,
                 "POST",
                 self.url,
-                json={"operationName": operation, "query": query, "variables": variables},
+                json={
+                    **({"operationName": operation} if operation else {}),
+                    "query": query,
+                    "variables": variables,
+                },
                 max_response_bytes=4 * 1024 * 1024,
-                total_timeout_seconds=8,
+                total_timeout_seconds=seconds,
             )
             response.raise_for_status()
             payload = response.json()

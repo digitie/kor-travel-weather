@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -25,11 +26,15 @@ from .ops_failures import RunRecorder
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
+    from kortravelcommon.schedule_apply import ScheduleApplier
     from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
     from kortravelweather.settings import WeatherSettings
 
+    from .ops_collections import WeatherCollections
+
 _LOGGER = logging.getLogger(__name__)
+_RECONCILE_SECONDS = 60
 _CLAIM = text("""
     WITH due AS (
         SELECT delivery_id
@@ -101,8 +106,20 @@ class TelegramDelivery:
         )
 
 
-async def _poll(bridge: DagsterBridge, delivery: TelegramDelivery | None) -> None:
+async def _reconcile(applier: ScheduleApplier) -> None:
+    try:
+        await applier.reconcile()
+    except Exception as error:  # noqa: BLE001 - 실행 관찰은 계속한다.
+        _LOGGER.warning("weather schedule settings check failed (%s)", type(error).__name__)
+
+
+async def _poll(
+    bridge: DagsterBridge,
+    delivery: TelegramDelivery | None,
+    applier: ScheduleApplier | None = None,
+) -> None:
     backoff = 1.0
+    reconcile_at = 0.0
     while True:
         delay = bridge.election_interval
         try:
@@ -115,6 +132,10 @@ async def _poll(bridge: DagsterBridge, delivery: TelegramDelivery | None) -> Non
                     and bridge.epoch == stats.epoch
                 ):
                     await delivery.send_due(bridge.engine, epoch=stats.epoch)
+                if applier is not None and monotonic() >= reconcile_at:
+                    # 저장했지만 아직 반영되지 않은 수집 주기를 leader 하나만 1분마다 맞춘다.
+                    reconcile_at = monotonic() + _RECONCILE_SECONDS
+                    await _reconcile(applier)
             backoff = 1.0
         except Fenced:
             await bridge.step_down()
@@ -126,7 +147,9 @@ async def _poll(bridge: DagsterBridge, delivery: TelegramDelivery | None) -> Non
 
 
 @asynccontextmanager
-async def ops_bridge_lifespan(settings: WeatherSettings, *, enabled: bool) -> AsyncIterator[None]:
+async def ops_bridge_lifespan(
+    settings: WeatherSettings, *, enabled: bool, collections: WeatherCollections | None = None
+) -> AsyncIterator[None]:
     if not enabled:
         yield
         return
@@ -164,6 +187,8 @@ async def ops_bridge_lifespan(settings: WeatherSettings, *, enabled: bool) -> As
                 delivery = TelegramDelivery(
                     telegram, token.get_secret_value(), chat, settings.ops_app
                 )
+                if collections is not None:
+                    collections.notify = delivery._send
             bridge = DagsterBridge(
                 engine=engine,
                 leader_engine=leader_engine,
@@ -177,7 +202,10 @@ async def ops_bridge_lifespan(settings: WeatherSettings, *, enabled: bool) -> As
                 runs_limit=300,
                 max_run_pages=8,
             )
-            task = asyncio.create_task(_poll(bridge, delivery), name="weather-ops-dagster-bridge")
+            applier = None if collections is None else collections.applier
+            task = asyncio.create_task(
+                _poll(bridge, delivery, applier), name="weather-ops-dagster-bridge"
+            )
             try:
                 yield
             finally:

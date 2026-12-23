@@ -514,7 +514,7 @@ def test_only_the_code_server_binds_the_metrics_listener(monkeypatch, code_serve
     monkeypatch.setenv("KOR_TRAVEL_WEATHER_METRICS_PORT", "12203")
     monkeypatch.setattr(definitions, "is_code_server_process", lambda: code_server)
     monkeypatch.setattr(
-        definitions, "start_metrics_server", lambda port: calls.append(port) or True
+        definitions, "start_metrics_server", lambda port, **_: calls.append(port) or True
     )
     definitions._start_metrics_server_from_env()
     assert calls == started

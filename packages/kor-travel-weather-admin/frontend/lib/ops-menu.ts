@@ -5,7 +5,7 @@ import {
 } from "@kor-travel/ui/ops";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  ActivityIcon, BellIcon, CalendarClockIcon, ChartNoAxesCombinedIcon, CloudSunIcon, CodeIcon, DatabaseIcon,
+  ActivityIcon, BellIcon, CalendarClockIcon, CalendarCogIcon, ChartNoAxesCombinedIcon, CloudSunIcon, CodeIcon, DatabaseIcon,
   HeartPulseIcon, HomeIcon, KeyRoundIcon, LayoutDashboardIcon, ListTreeIcon, MapPinIcon, NetworkIcon, WorkflowIcon,
 } from "lucide-react";
 import { createElement, useEffect } from "react";
@@ -34,7 +34,11 @@ export function weatherOpsGroups(capabilities: readonly string[]) {
       resources: icon(ChartNoAxesCombinedIcon), calls: icon(NetworkIcon), logs: icon(ListTreeIcon),
     },
     // 수집 실행은 운영 콘솔과 별개인 기존 관리자 업무다. 그룹 id는 공용 `ops-extensions` 그대로다.
-    extensions: [{ id: "sync-runs", href: "/sync-runs", label: "수집 실행", icon: icon(ActivityIcon) }],
+    extensions: [
+      ...(capabilities.includes("dagster")
+        ? [{ id: "collections", href: opsHref("collections"), label: "수집 일정", icon: icon(CalendarCogIcon) }] : []),
+      { id: "sync-runs", href: "/sync-runs", label: "수집 실행", icon: icon(ActivityIcon) },
+    ],
     extensionsLabel: "수집 도구",
   });
 }

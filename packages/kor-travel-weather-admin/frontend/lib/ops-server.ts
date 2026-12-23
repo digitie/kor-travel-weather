@@ -12,7 +12,7 @@ const SAFE_ID = /^[A-Za-z0-9_:.~-]{1,200}$/;
 const READS = new Set([
   "capabilities", "overview", "datasets", "dependencies", "logs", "live/events",
   "calls", "calls/outbound", "calls/inbound", "dagster/catalog", "dagster/runs",
-  "dagster/schedules", "failures", "resources",
+  "dagster/schedules", "failures", "resources", "collections",
 ]);
 
 function allowed(method: string, path: string[]) {
@@ -21,7 +21,8 @@ function allowed(method: string, path: string[]) {
   }
   if (method !== "GET") return false;
   if (READS.has(path.join("/"))) return true;
-  if (path.length === 2) return ["actions", "calls", "failures", "timeline"].includes(path[0]);
+  if (path.length === 2) return ["actions", "calls", "collections", "failures", "timeline"].includes(path[0]);
+  if (path[0] === "collections") return path.length === 3 && path[2] === "preview";
   return path[0] === "dagster" && (
     (path.length === 3 && ["runs", "jobs"].includes(path[1]))
     || (path.length === 4 && path[1] === "runs" && ["events", "stall"].includes(path[3]))

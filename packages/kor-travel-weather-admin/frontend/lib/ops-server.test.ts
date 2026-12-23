@@ -130,3 +130,21 @@ test("persisted result requery uses a fresh session and never sends a mutation",
   expect(upstream.mock.calls[0][1]).toMatchObject({ method: "GET", body: undefined });
   expect(sessionHttpStatus).toHaveBeenCalledWith(expect.anything(), true);
 });
+
+test("collection screens reach only the read routes and keep the previewed cron", async () => {
+  const upstream = vi.fn().mockImplementation(async () => Response.json({ data: {} }));
+  vi.stubGlobal("fetch", upstream);
+  for (const path of [["collections"], ["collections", "timeline"], ["collections", "live"], ["collections", "daily_job"]]) {
+    expect((await handleOps(request(path.join("/")), path)).status).toBe(200);
+  }
+  const preview = ["collections", "daily_job", "preview"];
+  await handleOps(request(preview.join("/") + "?cron=47+0%2C12+*+*+*"), preview);
+  const url = upstream.mock.calls.at(-1)![0] as URL;
+  expect(url.pathname).toBe("/v1/ops/collections/daily_job/preview");
+  expect(url.searchParams.get("cron")).toBe("47 0,12 * * *");
+  for (const path of [["collections", "daily_job", "other"], ["collections", "daily_job", "preview", "x"]]) {
+    expect((await handleOps(request(path.join("/")), path)).status).toBe(404);
+  }
+  expect((await handleOps(request("collections", { method: "POST" }), ["collections"])).status).toBe(404);
+  expect(upstream).toHaveBeenCalledTimes(5);
+});

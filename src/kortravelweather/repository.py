@@ -24,9 +24,15 @@ from typing import Any, Literal, TypeVar
 
 from kma.exceptions import KmaError
 from kortravelcommon.backoff import exponential_delay
+from kortravelcommon.collection_load import collection_load_tables
 from kortravelcommon.pg_errors import original_sqlstate
 from kortravelcommon.provider_keys import provider_key_table
 from kortravelcommon.reverse_address import reverse_address_tables
+from kortravelcommon.schedule_settings import (
+    ScheduleSetting,
+    read_settings,
+    schedule_settings_table,
+)
 from kortravelcommon.sync_freshness import SyncFreshness, SyncStateSnapshot
 from psycopg.types.json import Json as PsycopgJson
 from sqlalchemy import (
@@ -834,6 +840,10 @@ class SyncRunSourceRow(Base):
 
 #: 관리 화면에서 저장한 외부 API 키. 열과 읽기·쓰기 규칙은 common ``provider_keys``가 갖는다.
 PROVIDER_KEYS_TABLE = provider_key_table(Base.metadata, name="weather_provider_keys")
+
+#: 관리 화면에서 바꾼 수집 주기와, 실행마다 잰 CPU·메모리·DB 사용. 열과 규칙은 common이 갖는다.
+SCHEDULE_SETTINGS_TABLE = schedule_settings_table(Base.metadata)
+COLLECTION_LOAD_TABLES = collection_load_tables(Base.metadata)
 
 
 class AdminAuthEventRow(Base):
@@ -1874,12 +1884,10 @@ class WeatherRepository:
         normalized_url = database_url
         if normalized_url.startswith("postgresql://"):
             normalized_url = "postgresql+psycopg://" + normalized_url.removeprefix("postgresql://")
-        # Marker/detail requests can overlap with the three provider schedules
-        # and with one another.  The SQL itself is bounded, but the default
-        # SQLAlchemy pool (5 connections) makes the API wait behind a burst of
-        # map marker reads.  Keep a modest bounded pool so concurrent reads do
-        # not serialize while still putting an upper bound on database
-        # connections per API/Dagster process.
+        # Concurrent map/detail reads must not serialize behind one another, and
+        # each process must keep a bound on its connections.  ``pool`` is
+        # (kept open, extra under load); the API and the collection runs pass
+        # their own (``api_db_pool``/``run_db_pool``).
         self.engine: Engine = create_engine(
             normalized_url,
             future=True,
@@ -6645,6 +6653,12 @@ class WeatherRepository:
             for row in alive_rows
         ]
         return SyncStateSnapshot(states, freshness, now, window_start)
+
+    def schedule_settings(self) -> dict[str, ScheduleSetting]:
+        """화면에서 바꾼 수집 주기. 지연 판정이 실제로 반영된 주기를 쓴다."""
+        with self.engine.begin() as connection:
+            connection.execute(text("SET LOCAL statement_timeout = '2s'"))
+            return read_settings(connection, SCHEDULE_SETTINGS_TABLE)
 
     def record_sync_skip(self, provider: str, dataset_keys: Iterable[str], reason: str) -> None:
         """의도된 건너뜀(run 행 없이 끝난 tick)을 pair마다 한 행으로 덮어쓴다.

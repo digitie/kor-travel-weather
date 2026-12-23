@@ -12,6 +12,7 @@ from dagster import (
     InitResourceContext,
     OpExecutionContext,
 )
+from kortravelcommon.collection_sampler import mark_current_run
 from kortravelcommon.ops.context import bind_call_context, run_id_var
 from kortravelcommon.ops.request_id import is_valid_request_id
 
@@ -101,6 +102,8 @@ class WeatherRepositoryResource(ConfigurableResource):
         if run is None:
             yield self
             return
+        # code server가 이 프로세스의 부하를 어느 실행으로 셀지 알린다(실패해도 수집은 돈다).
+        mark_current_run(run.run_id, run.job_name)
         tagged_request = run.tags.get("kortravel/request_id")
         request_id = tagged_request if is_valid_request_id(tagged_request) else None
         if settings.ops_telemetry_active:

@@ -2,6 +2,7 @@
 
 from kortravelcommon.ops.action_handler import ActionAccess
 from kortravelcommon.ops.actions import DEFAULT_ACTION_TIERS
+from kortravelcommon.ops.collection_console import COLLECTION_ACTIONS
 from kortravelcommon.ops.dagster_actions import DAGSTER_TARGETS
 from kortravelcommon.ops.failure_actions import FAILURE_TARGETS
 from kortravelcommon.ops.live import Principal
@@ -32,6 +33,7 @@ _TARGETS = {
         )
         if name in FAILURE_TARGETS
     },
+    **COLLECTION_ACTIONS,
 }
 ACTION_SPECS = {name: (kind, DEFAULT_ACTION_TIERS[name]) for name, kind in _TARGETS.items()}
 ACTION_SCOPES = {name: f"ops:action:{name}" for name in ACTION_SPECS}

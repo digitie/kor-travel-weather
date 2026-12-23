@@ -325,7 +325,7 @@ async def test_bridge_keeps_weather_store_and_isolates_telegram(
     started = asyncio.Event()
     observed = []
 
-    async def capture(bridge: DagsterBridge, delivery: TelegramDelivery | None) -> None:
+    async def capture(bridge: DagsterBridge, delivery: TelegramDelivery | None, _) -> None:
         observed.append((bridge, delivery))
         started.set()
 

@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
 from kortravelcommon.ops.action_handler import ActionAccess
 from kortravelcommon.ops.capabilities import build_ops_capabilities
+from kortravelcommon.ops.collection_console import COLLECTION_ACTIONS
 from kortravelcommon.ops.live import (
     DEFAULT_TOPICS,
     LiveHub,
@@ -40,11 +41,12 @@ if TYPE_CHECKING:
 OPS_PREFIX = "/v1/ops"
 ADMIN_OPS_SCOPES = frozenset({"ops:read", "ops:logs", "ops:metrics", *ACTION_SCOPES.values()})
 #: 공용 동작 등급 3 이상(실행 강제 종료)은 파괴적 작업이라 admin만 쓴다.
+#: 수집 주기 변경은 등급이 낮아도 모든 회차에 영향을 주므로 admin만 쓴다.
 DESTRUCTIVE_ACTION_TIER = 3
 _ACTION_SCOPE_VALUES = frozenset(ACTION_SCOPES.values())
 OPERATOR_ACTION_SCOPES = frozenset(
     scope for name, scope in ACTION_SCOPES.items()
-    if ACTION_SPECS[name][1] < DESTRUCTIVE_ACTION_TIER
+    if ACTION_SPECS[name][1] < DESTRUCTIVE_ACTION_TIER and name not in COLLECTION_ACTIONS
 )
 
 

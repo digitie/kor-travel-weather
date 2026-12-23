@@ -211,11 +211,13 @@ services:
   # bundled this code-server as an internal child watched only by dagster
   # dev's own supervision, which could not tell "the process is alive but
   # wedged" from "the process is fine" and had no path back from the former
-  # (see deploy/n150.md's incident writeup). A standalone `dagster api grpc`
-  # here is never passed --heartbeat, so it has no self-destruct clock at
-  # all; it now only stops for a real crash or OOM, which `restart:
-  # unless-stopped` already handles the same way it does for every other
-  # service in this file.
+  # (see deploy/n150.md's incident writeup). Here `dagster code-server start`
+  # keeps a proxy in front of the process that loads the definitions, so a
+  # changed collection schedule is picked up by reloading the location without
+  # restarting the container (`dagster api grpc` ignores a reload). The Common
+  # heartbeat probe checks the loaded process behind the proxy and ends PID 1
+  # when it stays broken with no run in flight; `restart: unless-stopped`
+  # brings it back.
   dagster-code-server:
     build:
       context: .
@@ -310,15 +312,16 @@ services:
       - ./deploy/dagster.yaml:/opt/dagster/home/dagster.yaml:ro
     tmpfs:
       - /var/run/kor-travel-weather-metrics
-    # H1: Common heartbeat 래퍼가 같은 프로세스에서 code server를 실행하고, 래퍼 스레드가 30초마다 자기 gRPC 포트의
-    # `DagsterApi` SERVING(옛 `grpc_health --check live`와 같은 판정)을 확인해 성공할 때만 /tmp/kt-heartbeat를 갱신한다.
+    # H1: Common heartbeat 래퍼가 같은 프로세스에서 code server를 실행하고, 래퍼 스레드가 30초마다 proxy와
+    # 그 뒤에서 정의를 읽은 자식을 함께 확인해 둘 다 성공할 때만 /tmp/kt-heartbeat를 갱신한다. proxy는 자식이 죽어도
+    # SERVING이라 포트만 보면 안 된다.
     command:
       [
         "python", "-m", "kortravelcommon.heartbeat", "run", "--file", "/tmp/kt-heartbeat",
-        "--grpc-port", "14106", "--",
+        "--probe", "kortravelcommon.dagster_heartbeat:code_server_probe", "--",
         "dagster",
-        "api",
-        "grpc",
+        "code-server",
+        "start",
         "-h",
         "0.0.0.0",
         "-p",

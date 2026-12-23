@@ -1,0 +1,130 @@
+"""수집 화면의 하루 호출 수, 지연 판정, 표."""
+
+from datetime import UTC, datetime, timedelta
+
+from alembic.config import Config
+from kortravelcommon.schedule_settings import ScheduleSetting, check_change
+from kortravelcommon.sync_freshness import ScheduledDataset, SyncFreshness
+from sqlalchemy import create_engine, inspect, text
+
+from alembic import command
+from kortravelweather.collection_catalog import (
+    DEFAULT_CRONS,
+    collection_catalog,
+    daily_budgets,
+    since_applied,
+    with_applied_crons,
+)
+from kortravelweather.repository import Base
+from kortravelweather.settings import WeatherSettings, get_settings
+
+NAME = "three_hourly_open_meteo_current_weather"
+NOW = datetime(2026, 12, 23, 12, tzinfo=UTC)
+
+
+def _setting(*, applied: str | None) -> ScheduleSetting:
+    return ScheduleSetting(
+        schedule=NAME, cron="47 0,12 * * *", base_cron=DEFAULT_CRONS[NAME], revision=2,
+        applied_cron=applied, applied_revision=2 if applied else None,
+        applied_at=NOW if applied else None, updated_at=NOW, updated_by="weather-admin",
+        reason="시험",
+    )
+
+
+def _codes(cron: str, *, caps: dict[str, int], now: str = DEFAULT_CRONS[NAME]) -> list[str]:
+    catalog = collection_catalog(_settings(caps))
+    return [blocker.code for blocker in check_change(
+        next(spec for spec in catalog.specs if spec.schedule == NAME), cron,
+        default_cron=DEFAULT_CRONS[NAME], current={**DEFAULT_CRONS, NAME: now},
+        specs=catalog.specs, budgets=daily_budgets(catalog),
+    )]
+
+
+def _settings(caps: dict[str, int]) -> WeatherSettings:
+    return WeatherSettings(_env_file=None, KOR_TRAVEL_WEATHER_PROVIDER_LOCATION_CAPS=caps)
+
+
+def test_a_provider_never_spends_more_calls_than_by_default():
+    caps = {"open_meteo": 100}
+    slower = "47 0,6,12,18 * * *"
+    assert daily_budgets(collection_catalog(_settings(caps))) == {"open_meteo": 1600}
+    # 시각을 옮기거나 간격을 늘리는 것은 되고, 더 자주 받는 것은 안 된다.
+    assert _codes("50 1,4,7,10,13,16,19,22 * * *", caps=caps) == []
+    assert _codes(slower, caps=caps) == []
+    assert _codes("47 */2 * * *", caps=caps) != []
+    # 위치 상한을 몰라도 간격을 늘렸다가 기본값으로 되돌릴 수 있다.
+    for known in (caps, {}):
+        assert _codes(slower, caps=known) == []
+        assert _codes(DEFAULT_CRONS[NAME], caps=known, now=slower) == []
+
+
+def test_lateness_follows_the_cron_that_is_really_loaded():
+    entry = ScheduledDataset.from_cron("open_meteo", "open_meteo_current", DEFAULT_CRONS[NAME])
+    other = ScheduledDataset.from_cron("weatherapi", "weatherapi_current", "7 */3 * * *")
+    waiting = with_applied_crons([entry, other], {NAME: _setting(applied=None)})
+    assert waiting == (entry, other)
+    changed = with_applied_crons([entry, other], {NAME: _setting(applied="47 0,12 * * *")})
+    assert changed == (
+        ScheduledDataset.from_cron("open_meteo", "open_meteo_current", "47 0,12 * * *"), other,
+    )
+
+
+def test_success_before_the_change_counts_from_the_change():
+    def row(dataset: str, at: datetime | None) -> SyncFreshness:
+        return SyncFreshness(
+            provider="open_meteo", dataset=dataset, last_alive_at=at, last_skipped_at=None,
+            skip_reason=None, run_after_skip_at=None, first_run_at=None,
+        )
+
+    old, new = NOW - timedelta(hours=11), NOW + timedelta(hours=1)
+    settings = {NAME: _setting(applied="47 0,12 * * *")}
+    found = since_applied(
+        [row("open_meteo_current", old), row("open_meteo_forecast", old)], settings
+    )
+    assert [item.last_alive_at for item in found] == [NOW, old]
+    for at in (new, None):
+        assert since_applied([row("open_meteo_current", at)], settings)[0].last_alive_at == at
+
+
+def test_0067_makes_the_tables_the_code_declares_and_can_go_back(
+    monkeypatch, weather_test_database_url
+):
+    names = ("dagster_schedule_settings", "collection_run_load", "collection_run_load_watch")
+
+    def shape(engine):
+        found = inspect(engine)
+        return {
+            name: (
+                [(c["name"], str(c["type"]), c["nullable"]) for c in found.get_columns(name)],
+                found.get_pk_constraint(name)["constrained_columns"],
+                sorted((c["name"], c["sqltext"]) for c in found.get_check_constraints(name)),
+                sorted((i["name"], tuple(i["column_names"])) for i in found.get_indexes(name)),
+            )
+            for name in names
+        }
+
+    monkeypatch.setenv("KOR_TRAVEL_WEATHER_DATABASE_URL", weather_test_database_url)
+    get_settings.cache_clear()
+    engine = create_engine(weather_test_database_url)
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
+            connection.exec_driver_sql("DROP SCHEMA public CASCADE")
+            connection.exec_driver_sql("CREATE SCHEMA public")
+        config = Config("alembic.ini")
+        command.upgrade(config, "0067_collection_console")
+        migrated = shape(engine)
+        command.downgrade(config, "0066_provider_keys")
+        assert not set(names) & set(inspect(engine).get_table_names())
+        with engine.begin() as connection:
+            Base.metadata.create_all(
+                connection, tables=[Base.metadata.tables[name] for name in names]
+            )
+        assert shape(engine) == migrated
+        # 개발 경로가 먼저 만든 표가 있어도 migration이 통과한다.
+        command.upgrade(config, "head")
+        with engine.connect() as connection:
+            assert connection.scalar(text("SELECT count(*) FROM collection_run_load")) == 0
+    finally:
+        engine.dispose()
+        get_settings.cache_clear()

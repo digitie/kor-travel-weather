@@ -18,8 +18,8 @@ import struct
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from datetime import datetime
-from threading import Lock
-from time import perf_counter
+from threading import Lock, Thread
+from time import perf_counter, sleep
 from typing import Any, Protocol
 
 from kortravelcommon import sync_freshness_metrics
@@ -1063,8 +1063,30 @@ _server_ports: set[int] = set()
 _SCRAPE_REGISTRY = SingleFlightRegistry(REGISTRY, max_age_seconds=10.0, wait_seconds=5.0)
 
 
-def start_metrics_server(port: int, *, address: str = "0.0.0.0") -> bool:
-    """Start a worker metrics listener once and expose bind failures in metrics."""
+def start_metrics_server(
+    port: int, *, address: str = "0.0.0.0", retry_seconds: float | None = None
+) -> bool:
+    """Start a worker metrics listener once and expose bind failures in metrics.
+
+    ``retry_seconds``를 주면 port가 비지 않았을 때 열릴 때까지 뒤에서 다시 시도한다. 코드 위치를
+    다시 읽으면 옛 code server가 돌던 실행을 마칠 때까지 port를 쥐고 있어, 한 번만 시도하면 옛
+    프로세스가 끝난 뒤 아무도 listener를 열지 않는다. 그동안의 값은 옛 프로세스가 모아 보인다.
+    """
+    if _bind_metrics_server(port, address=address):
+        return True
+    _safe("metrics_server_bind", lambda: METRICS_SERVER_BIND_FAILURES.inc())
+    _safe("metrics_server_state", lambda: METRICS_SERVER_UP.set(0))
+    if retry_seconds is not None:
+
+        def retry() -> None:
+            while not _bind_metrics_server(port, address=address):
+                sleep(retry_seconds)
+
+        Thread(target=retry, name="weather-metrics-listener", daemon=True).start()
+    return False
+
+
+def _bind_metrics_server(port: int, *, address: str) -> bool:
     if not 1024 <= port <= 65535:
         raise ValueError("metrics port는 1024~65535 범위여야 합니다.")
     with _server_lock:
@@ -1074,8 +1096,6 @@ def start_metrics_server(port: int, *, address: str = "0.0.0.0") -> bool:
             # 요청마다 thread를 만드는 listener라, 겹친 scrape가 수집을 각자 다시 하지 않게 한다.
             start_http_server(port, addr=address, registry=_SCRAPE_REGISTRY)
         except OSError:
-            _safe("metrics_server_bind", lambda: METRICS_SERVER_BIND_FAILURES.inc())
-            _safe("metrics_server_state", lambda: METRICS_SERVER_UP.set(0))
             return False
         _server_ports.add(port)
         _safe("metrics_server_state", lambda: METRICS_SERVER_UP.set(1))

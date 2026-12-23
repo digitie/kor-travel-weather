@@ -6,6 +6,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from types import MappingProxyType
 from typing import Any
 
@@ -19,14 +20,22 @@ from dagster import (
     asset,
 )
 from kma.exceptions import KmaError
+from kortravelcommon.collection_load import delete_old_loads
+from kortravelcommon.collection_sampler import start_collection_sampler
 from kortravelcommon.dagster import RecoveryPolicy
-from kortravelcommon.dagster_catch_up import CatchUpCron, catch_up_schedule, scheduled_tick
+from kortravelcommon.dagster_catch_up import (
+    CATCH_UP_SUFFIX,
+    CatchUpCron,
+    catch_up_schedule,
+    scheduled_tick,
+)
 from kortravelcommon.dagster_jobs import JobFactory, asset_job_resolver
 from kortravelcommon.dagster_runtime import SINGLE_PROCESS_EXECUTOR
 from kortravelcommon.deadline import DeadlineExceeded
 from kortravelcommon.process_role import is_code_server_process
 from kortravelcommon.scheduling import staggered_cron
 from kortravelcommon.secrets import SecretCipher
+from sqlalchemy import text
 
 from kortravelweather.metrics import start_metrics_server
 from kortravelweather.models import kst_now
@@ -45,7 +54,11 @@ from kortravelweather.providers.krex import KREX_PROVIDER, KREX_RESTAREA_DATASET
 from kortravelweather.providers.krforest import KRFOREST_MOUNTAIN_DATASET, KRFOREST_PROVIDER
 from kortravelweather.providers.krforest_dust import KRFOREST_DUST_DATASET
 from kortravelweather.providers.sampling import spatially_even_subset
-from kortravelweather.repository import SyncRunAlreadyActive, WeatherRepository
+from kortravelweather.repository import (
+    COLLECTION_LOAD_TABLES,
+    SyncRunAlreadyActive,
+    WeatherRepository,
+)
 from kortravelweather.settings import CREDENTIAL_KEY_ENV, WeatherSettings
 from kortravelweather.sync_catalog import SKIP_CREDENTIAL_MISSING, SKIP_MID_TARGETS_MISSING
 
@@ -79,7 +92,12 @@ from .kma_weather import (
     run_weather_sync,
     targets_from_settings,
 )
-from .location_schedules import LOCATION_NAME
+from .location_schedules import (
+    LOCATION_NAME,
+    SCHEDULE_SETTINGS,
+    console_engine,
+    saved_schedule,
+)
 from .overlap import log_overlap_skip, overlap_skip_result, skips_live_overlap
 from .recovery import optional_recovery_sensors
 from .regional_sources import (
@@ -128,15 +146,17 @@ def _start_metrics_server_from_env() -> None:
         port = int(raw_port)
     except ValueError as exc:
         raise RuntimeError("KOR_TRAVEL_WEATHER_METRICS_PORT가 정수가 아닙니다.") from exc
-    if not start_metrics_server(port):
+    if not start_metrics_server(port, retry_seconds=5.0):
         logger.warning(
-            "Dagster metrics listener port %s is already bound; "
+            "Dagster metrics listener port %s is already bound; retrying until it is free. "
             "worker samples use PROMETHEUS_MULTIPROC_DIR aggregation",
             port,
         )
 
 
 _start_metrics_server_from_env()
+# 수집 실행의 CPU·메모리·디스크·DB 사용을 잰다. code server가 아니면 아무 일도 하지 않는다.
+start_collection_sampler(console_engine, COLLECTION_LOAD_TABLES)
 
 
 def _check_credential_key_from_env() -> None:
@@ -1067,9 +1087,13 @@ def _weather_schedule(**kwargs):
         settings = WeatherSettings()
         return WeatherRepository(settings.database_url, export_status_enabled=True)
 
-    return schedule_with_export_status(
-        project="weather", location_name=LOCATION_NAME,
-        source_keys=sources, repository_factory=repository_factory, **kwargs,
+    return saved_schedule(
+        partial(
+            schedule_with_export_status,
+            project="weather", location_name=LOCATION_NAME,
+            source_keys=sources, repository_factory=repository_factory,
+        ),
+        **kwargs,
     )
 
 
@@ -1727,6 +1751,15 @@ def weather_retention_purge(context: AssetExecutionContext) -> dict[str, object]
         result["export_attempts"].get("resume_after")
     )
     context.log_event(AssetObservation(asset_key=context.asset_key, metadata=observed))
+    try:
+        # 하루에 쌓이는 행은 한 번에 지우는 양보다 훨씬 적다. 남으면 다음 날 이어서 지운다.
+        for _ in range(5):
+            with repository.engine.begin() as connection:
+                connection.execute(text("SET LOCAL statement_timeout = '10s'"))
+                if not delete_old_loads(connection, COLLECTION_LOAD_TABLES):
+                    break
+    except Exception as error:
+        context.log.warning("collection load purge failed: %s", type(error).__name__)
     if runtime.ops_telemetry_active or runtime.ops_bridge_enabled:
         remaining = _job_policy(weather_retention_job.name).max_runtime_seconds
         budget = min(30.0, remaining - (time.monotonic() - started) - 600.0)
@@ -2170,6 +2203,15 @@ MISSED_TICK_CATCH_UPS = {
         (daily_weather_retention_schedule, (1, 2, 3)),
     )
 }
+
+
+def _catch_up_metadata(regular_name: str) -> dict[str, str]:
+    """수집 화면이 읽는 표시. 보충 일정은 화면에서 바꿀 수 없어 cron은 계산한 값 그대로다."""
+    name = f"{regular_name}{CATCH_UP_SUFFIX}"
+    SCHEDULE_SETTINGS.cron(name, MISSED_TICK_CATCH_UPS[regular_name].catch_up_cron)
+    return SCHEDULE_SETTINGS.metadata(name)
+
+
 missed_tick_catch_up_schedules = [
     catch_up_schedule(
         regular=schedule,
@@ -2177,6 +2219,7 @@ missed_tick_catch_up_schedules = [
         project="weather",
         location_name=LOCATION_NAME,
         default_status=DefaultScheduleStatus.RUNNING,
+        metadata=_catch_up_metadata(schedule.name),
     )
     for schedule in (
         kma_short_forecast_schedule, kma_mid_forecast_schedule, daily_weather_retention_schedule,

@@ -31,6 +31,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from kortravelweather.collection_catalog import since_applied, with_applied_crons
 from kortravelweather.detail_store import DetailStateStore, DetailStoreError
 from kortravelweather.detail_store import make_client as make_detail_client
 from kortravelweather.export_cancellation import install_export_cancellation
@@ -258,7 +259,9 @@ def create_app(
                 ops.lifespan(),
                 live.lifespan(),
                 rest.lifespan(),
-                ops_bridge_lifespan(runtime_settings, enabled=bridge_enabled),
+                ops_bridge_lifespan(
+                    runtime_settings, enabled=bridge_enabled, collections=rest.collections
+                ),
             ):
                 yield
         finally:
@@ -522,6 +525,7 @@ def create_app(
             )
         snapshot = getattr(runtime_repository, "sync_state_snapshot", None)
         sync_states = getattr(runtime_repository, "latest_sync_states", None)
+        settings = getattr(runtime_repository, "schedule_settings", None)
         if callable(snapshot) or callable(sync_states):
             # 상태 경보(KorTravelWeatherSyncFailed)와 수집 정지 경보
             # (KorTravelWeatherCollectionStalled)의 원천: run 행에서 매 scrape 계산한다. 한
@@ -534,9 +538,10 @@ def create_app(
                     read = await run_in_threadpool(
                         snapshot, [(entry.provider, entry.dataset) for entry in scheduled]
                     )
+                    saved = await run_in_threadpool(settings) if callable(settings) else {}
                     return sync_failing_exposition(read.states) + sync_freshness_exposition(
-                        scheduled,
-                        read.freshness,
+                        with_applied_crons(scheduled, saved),
+                        since_applied(read.freshness, saved),
                         now=read.now,
                         window_start=read.window_start,
                         observed_since=observed_since,
