@@ -116,9 +116,14 @@ $Q status
   `openweathermap_forecast_weather_job`을 한 번 돌린다. 이전 버전으로 되돌릴 때는 그 한 시간에 두 번 돌 수 있다.
 - `weather_export_prebuild` 일정은 새 버전에 없다. snapshot을 만들 때는 STOPPED라서
   `--expect-stopped weather_export_prebuild`를 더한다.
-- Manager는 교체 뒤 일정 목록이 교체 전과 같은지 보고, 다르면 되돌린다. 이 일정이 사라지는 것을 허용하는 Manager
-  버전을 먼저 설치한다. `restore`는 나머지를 되돌린 뒤 이 일정을 "새 release에 없는 instigator"로 알리고 종료 코드 2로
-  끝난다. 다른 이름이 함께 나오면 멈추고 확인한다. 이 일정 하나뿐이면 `status`로 나머지 상태를 확인하고 끝낸다.
+- Manager는 교체 뒤 일정 목록이 교체 전과 다르면 발행하지 않고 멈춘다. 이때 컨테이너는 이미 새 버전이다. 이 일정이
+  사라지는 것을 허용하는 Manager 버전(Manager PR #779)을 먼저 설치한다.
+- `restore`에는 Manager 결과의 `instigators_removed`를 `--expect-removed weather_export_prebuild`로 넘긴다. 이 이름만
+  사라졌으면 0으로 끝난다. 2면 다른 일정이 빠졌거나 되돌리지 못한 것이 있으니 멈추고 확인한다. 이 옵션이 있는 transport
+  버전(transport PR #476)의 스크립트를 쓴다.
+- 이전 버전으로 되돌리면 이 일정이 다시 나타난다. Dagster는 코드에서 사라진 일정의 꺼짐 상태를 약 11~12시간 뒤에 지운다.
+  그 안에 되돌리면 꺼진 채 돌아온다. 그 뒤에는 코드 기본값대로 **켜진 채** 돌아온다. 이미지를 바꿔 되돌렸다면 바로
+  이 일정을 멈추고, 코드를 되돌려 배포한다면 `default_status`를 `STOPPED`로 바꾼다.
 - 표 `weather_export_prebuilt_builds`·`weather_export_prebuilt_pages`는 DB에 남았지만 모델에는 없다. 지우는
   migration(`W-EXPORT-PREBUILT-DROP-20261223`)이 들어가기 전에 `alembic revision --autogenerate`를 쓰면 두 표의
   삭제가 섞인다. 그 줄은 빼고 커밋한다.
