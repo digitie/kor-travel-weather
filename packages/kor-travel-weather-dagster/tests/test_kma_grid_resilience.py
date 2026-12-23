@@ -198,6 +198,10 @@ async def test_cancel_after_recoverable_failure_joins_all_remaining_fetches():
     assert not active and repository.runs[-1].status == "failed"
 
 
+# 정하기 전에 함께 보낸 요청은 그대로 끝난다.
+PROBES = kma_weather.NOWCAST_PROBE_GRIDS + kma_weather.GRID_FETCH_CONCURRENCY - 1
+
+
 def _nowcast(current, previous, *, grids=40):
     """``current``·``previous``가 참인 격자만 이번 시각·직전 시각 자료가 있다."""
     calls = []
@@ -220,10 +224,9 @@ def _nowcast(current, previous, *, grids=40):
 def test_late_nowcast_falls_back_without_asking_every_grid_twice():
     """이번 시각이 아직 없으면 몇 격자만 확인하고 나머지는 직전 시각만 부른다."""
     result, calls, repository = _nowcast(lambda _: False, lambda _: True)
-    limit = kma_weather.NOWCAST_PROBE_GRIDS + 1  # 먼저 보낸 요청 하나가 더 끝날 수 있다.
     assert result["status"] == "success" and len(repository.values) == 40
     assert result["nowcast_fallbacks"] == 40
-    assert result["nowcast_empty_responses"] == len(calls) - 40 <= limit
+    assert result["nowcast_empty_responses"] == len(calls) - 40 <= PROBES
     assert result["requests_fetched"] == len(calls)
     late = [when for _, when in calls if when is not None]
     age = (kma_weather.kst_now() - max(late)).total_seconds()
@@ -235,7 +238,7 @@ def test_grids_without_any_nowcast_do_not_hide_the_current_hour():
     result, calls, _ = _nowcast(lambda nx: nx >= 55, lambda nx: nx >= 55)
     assert result["completed_grids"] == 35 and result["nowcast_fallbacks"] == 0
     assert result["grid_failure_counts"] == {"PROVIDER_NO_DATA": 5}
-    assert len(calls) - 40 <= kma_weather.NOWCAST_PROBE_GRIDS + 1
+    assert len(calls) - 40 <= PROBES
 
 
 def test_empty_source_costs_only_a_few_extra_calls_and_keeps_saved_values():
@@ -245,7 +248,7 @@ def test_empty_source_costs_only_a_few_extra_calls_and_keeps_saved_values():
             lambda _: False,
             lambda nx: repository_calls.append(nx) or False,
         )
-    assert len(repository_calls) <= kma_weather.NOWCAST_PROBE_GRIDS + 1
+    assert len(repository_calls) <= PROBES
     assert caught.value.kma_diagnostics["nowcast_empty_responses"] == 40
     assert caught.value.kma_diagnostics["nowcast_fallbacks"] == 0
 
@@ -254,3 +257,10 @@ def test_a_grid_missing_after_the_hour_is_published_is_asked_once():
     result, calls, _ = _nowcast(lambda nx: nx != 70, lambda _: True)
     assert len(calls) == 40 and result["nowcast_empty_responses"] == 1
     assert result["deferred_grid_ids"] == ["grid:70:127"]
+
+
+def test_mixed_grids_keep_the_extra_calls_bounded():
+    """직전 시각이 있는 격자와 없는 격자가 섞여도 추가 호출이 정해진 수를 넘지 않는다."""
+    result, calls, _ = _nowcast(lambda _: False, lambda nx: nx % 2 == 0)
+    assert len(calls) - 40 <= PROBES + kma_weather.NOWCAST_PROBE_GRIDS - 1
+    assert result["status"] == "partial"
