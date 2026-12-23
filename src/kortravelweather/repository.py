@@ -4463,8 +4463,8 @@ class WeatherRepository:
                         alert_active_at=marker_instant if is_alert else None,
                         alert_locations=alert_locations if is_alert else None,
                     )
-                    for key, values in rows.items():
-                        result[key].extend(values)
+                    for key, found in rows.items():
+                        result[key].extend(found)
             return result
         # PostgreSQL's DISTINCT ON can use the marker lookup index to read
         # one recent row per location/metric without ranking all append-only

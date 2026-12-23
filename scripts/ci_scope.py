@@ -1,6 +1,9 @@
-"""PR이 바꾼 파일로 화면 job을 돌릴지 정한다. 결과를 GITHUB_OUTPUT에 ``frontend=true|false``로 적는다.
+"""PR이 바꾼 파일로 화면 job을 돌릴지 정한다.
 
-``--base``가 비면 모두 돌린다. base가 기본 branch가 아닌 PR과 main push가 그렇다. 비교하지 못해도 모두 돌린다.
+결과를 GITHUB_OUTPUT에 ``frontend=true|false``로 적는다.
+
+``--base``가 비면 모두 돌린다. base가 기본 branch가 아닌 PR과 main push가 그렇다.
+비교하지 못해도 모두 돌린다.
 Python 시험은 문서·배포·화면 파일도 읽으므로 여기서 줄이지 않는다.
 """
 
