@@ -1,3 +1,27 @@
+## 2026-12-23 — export 사전 구성 제거와 일정 조정 후속
+
+- [ ] `W-EXPORT-PREBUILT-DROP-20261223` — 쓰지 않는 표 `weather_export_prebuilt_builds`·`weather_export_prebuilt_pages`와
+  함수 `weather_export_prebuilt_pages_reject_update`를 지우는 migration. 사전 구성을 읽고 쓰지 않는 버전이
+  운영에서 안정된 뒤에 한다. 먼저 지우면 이전 이미지로 되돌릴 때 표가 없어 실패한다. 행은 참조하는 snapshot이
+  정리되면 함께 지워진다(`ON DELETE CASCADE`). 되돌리기는 migration `0044`와 같은 빈 표를 다시 만드는 것이다.
+  `W-EXPORT-RETIRE-20261223`에서 export 표를 정리하게 되면 거기에 합친다.
+- [ ] `W-NOWCAST-DELAY-20261223` — 초단기실황의 제공 지연값 확인. `python-kma-api`는 `HH:40`부터 `HH:00` 자료가
+  나온다고 보고(`ULTRA_SRT_NCST_DELAY`), common #321이 인용한 제공처 가이드는 10분 뒤로 적는다. 가이드가 맞으면
+  `:20` 수집이 한 시간 새로운 자료를 받는다.
+  - 운영 기록으로는 확인할 수 없다. 라이브러리가 `:40` 전에는 늘 한 시간 전 자료를 요청해, 이른 요청의 응답이
+    남아 있지 않다.
+  - 2026-12-23 16시 자료를 격자 5곳(서울·강릉·광주·부산·제주)에서 16:12, 16:18, 16:33에 물었다(소유자 승인, 15건).
+    16:12에 이미 다섯 곳 모두 나왔고 세 번의 값이 같았다. 17:20 수집이 저장한
+    16시 값도 네 곳에서 같았다(강릉은 그 회차의 순회 대상이 아니라 견줄 값이 없다). 한 시각만 본 결과이며 16:12보다
+    이른 때는 보지 않았다.
+  - 남은 확인 둘: `HH:20`에 `HH:00` 자료가 전국 격자에서 나오는지, 그때 받은 값이 나중에 바뀌는지. 바뀌면 같은
+    시각의 값이 두 개가 되므로 저장 규칙도 함께 정한다.
+  - 고치는 곳은 `python-kma-api`다. 이 저장소에서 발표 시각을 따로 계산하지 않는다. 고친 뒤 고정 커밋과
+    `test_nowcast_tick_fetches_the_published_base_the_top_of_hour_did`,
+    [dagster-boundary.md](architecture/dagster-boundary.md) "신선도"를 함께 바꾼다.
+- [ ] `W-OWM-FORECAST-SLOT-20261223` — 옮긴 시각을 배포한 뒤 하루치 run으로 `openweathermap_forecast`가 단기예보
+  전에 끝나는지, `weatherapi_forecast`의 대기와 01:45 보존 정리가 늘지 않았는지 본다.
+
 ## 2026-12-23 — [향후] 쓰는 곳이 없어진 service export 퇴역 검토
 
 - [ ] `W-EXPORT-RETIRE-20261223` — `/v1/service/exports/*`를 부르는 곳이 남았는지 확인하고, 없으면 퇴역할지
@@ -6,7 +30,7 @@
     geo·Manager·common의 main에서 호출하는 코드를 찾지 못했다(PinVi에는 계약 사본만 있다). 운영 API 로그의
     마지막 호출은 2026-12-21 21:40 UTC다.
   - 남는 것: export reader 코드는 Dagster의 상세 상태 writer(ADR-107)가 함께 쓰므로 API 경로와 나눠 본다.
-    API의 페이지·선택 캐시와 사전 구성(`export_prebuilt`)은 export 전용인지 확인한다.
+    API의 페이지·선택 캐시가 export 전용인지 확인한다. 사전 구성은 2026-12-23에 먼저 없앴다.
   - 먼저 볼 이유: export를 다시 부르면 API가 몇 초씩 멈추는 현상이 되살아날 수 있다
     ([observability.md](architecture/observability.md)).
   - 효과: export를 받은 API 프로세스는 메모리가 약 130MB에서 460MB로 늘었다(2026-12-21 운영 기록).
@@ -118,8 +142,8 @@
   10초 상한). 첫 밤부터 보존 run metadata `export_attempts`의 `deleted`(밤마다 최대 40만)·`complete`·`timeouts`·
   `batch_size`·`error`와 observation `export_attempts_resume_after`를 본다. 첫 정리 대상 약 151만 → 약 4~5밤, 밤마다
   WAL 약 1.1 GB. run 전체가 7200초 상한 안에 끝나는지(정리 예산은 남은 시간에서 600초를 뺀다), 그 시간대 export
-  503(재사용 페이지)이 없는지, 사전 구성 build가 다음 tick에 다시 지어지는지 확인한다. 첫 정리 밤에는 batch마다
-  선택 캐시·사전 구성이 무효가 되어 Map :25·:40 읽기가 전체 freeze 경로로 느려질 수 있다(정상, 결과는 같다). 그 뒤 attempt `n_live_tup`가
+  503(재사용 페이지)이 없는지 확인한다. 첫 정리 밤에는 batch마다
+  선택 캐시가 무효가 되어 Map :25·:40 읽기가 전체 freeze 경로로 느려질 수 있다(정상, 결과는 같다). 그 뒤 attempt `n_live_tup`가
   7일치(약 30~50만)에서 멈추는지, 표 파일 크기가 더 커지지 않는지(줄지는 않는다) 본다.
 
 ## 2026-12-12 — 공용 운영 콘솔(common ops console) 채택
@@ -242,13 +266,13 @@ W5 순회, DB 경로 `detail_fallback.fallback_daily`)의 원천이다. 퇴역�
 코드 항목은 모두 머지됐다([검토 문서 §9](reports/2026-11-24-map-call-performance-review.md)). 아래는 남은 일이다.
 
 - [ ] **MAP-CALL-ACCEPT-20261124 / P1** — odroid weather API·Dagster를 #290~#305 이후 이미지와 migration 0044로 배포(Codex)한 뒤 검토 문서 §7 수용 기준을 잰다: Map current run 시간·상한 초과 건수(7일 전후), 응답 header `x-export-status-proof`·`x-export-prebuilt` 분포, 첫 페이지 304 비율, 499(`weather_service_export_cancelled`) 건수, 야간 유지보수 중 지도 읽기 p95·`partitions_deferred`, 배포 직후 첫 마커 묶음 대 두 번째 묶음. `W-EXPORT-CURSOR-REUSE-20261124`의 수용과 함께 한다. 로컬 수치를 운영 수치로 옮기지 않는다.
-- [x] **W-EXPORT-PREBUILT-TIMING-20261125 / 소유자 결정** — 결정 (a): cron `23,38` 유지, `weather_export_prebuild_job`의 `dagster/priority` 0→10(공통 규칙 예외). queue 대기 원인은 공용 instance 상한(weather location 3·instance 5)이 찬 동안의 대기와 tick 30초·직렬 launch 바닥(45~60초)이라 우선순위만으로는 꼬리(최대 5,742→579초, 시뮬레이션)만 줄고 예상 적중은 18%→19%다([`export-prebuilt-pages.md`](architecture/export-prebuilt-pages.md) "결정과 적용").
-- [ ] **W-EXPORT-PREBUILT-ACCEPT-20261126 / P2** — 우선순위 10 배포(Codex) 뒤 하루: 사전 구성 run 생성→시작 분포·꼬리, `ktw_export_prebuilt_decisions_total{outcome}` 적중 비율, 같은 기간 특보 발표 관측·transport 10 run의 queue 대기가 늘지 않았는지 본다(근거 수치는 위 문서 표).
+- [x] **W-EXPORT-PREBUILT-TIMING-20261125 / 소유자 결정** — 결정 (a): cron `23,38` 유지, `weather_export_prebuild_job`의 `dagster/priority` 0→10(공통 규칙 예외). queue 대기 원인은 공용 instance 상한(weather location 3·instance 5)이 찬 동안의 대기와 tick 30초·직렬 launch 바닥(45~60초)이라 우선순위만으로는 꼬리(최대 5,742→579초, 시뮬레이션)만 줄고 예상 적중은 18%→19%다([`export-prebuilt-pages.md`](archive/export-prebuilt-pages.md) "결정과 적용").
+- [x] **W-EXPORT-PREBUILT-ACCEPT-20261126 / P2** — 우선순위 10 배포(Codex) 뒤 하루: 사전 구성 run 생성→시작 분포·꼬리, `ktw_export_prebuilt_decisions_total{outcome}` 적중 비율, 같은 기간 특보 발표 관측·transport 10 run의 queue 대기가 늘지 않았는지 본다(근거 수치는 위 문서 표). **닫음(2026-12-23)**: 사전 구성을 없애 더 볼 것이 없다(취소).
 - [x] **W-EXPORT-PREBUILT-CAPACITY-20261126 / 소유자 결정 (Manager 저장소)** — 적중 29%(시작 지연 ≤30초 가정 수치)에 닿으려면 공용 instance 용량이 필요하다: 시뮬레이션상 weather `dagster/code_location` 상한 3→4만이면 22%, 4 + `max_concurrent_runs` 5→6이면 29%(우선순위 무관). odroid 부하·provider 동시 호출과 함께 Manager가 정한다. 37%를 넘으려면 Map 순회 시각(b) 또는 부분 재사용(d)이다. **결정·머지(2026-11-28)**: 소유자가 odroid weather location 상한 3→4·`max_concurrent_runs` 5→6을 승인했고 Manager PR #657(머지 `4f7ede8`, Manager ADR-69)이 `hosts.odroid`에 반영했다. transport 3·geo 1은 그대로다. 우선순위 10 예외도 Manager `docs/dagster-tenant-fairness.md` §3에 기록됐다. 운영 적용(Manager 설치 → `dagster-plane converge`)은 소유자 몫이며 아직이다 — 2026-11-28 읽기 전용 확인으로 odroid daemon은 여전히 5·weather 3이다.
-- [ ] **W-EXPORT-PREBUILT-CAPACITY-DEPLOY-20261128 / P2** — Manager #657 운영 적용 뒤: daemon `dagster.yaml`이 `max_concurrent_runs` 6·weather 4인지, 사전 구성 run 생성→시작 p75(시뮬레이션 42초)와 적중 비율(`W-EXPORT-PREBUILT-ACCEPT-20261126`과 함께), weather code-server 메모리(상한 2.5 GB)·OOM, 외부 provider 429, 다른 테넌트(transport·geo) queue 대기와 odroid load를 1~2주 본다. 나빠지면 Manager에서 두 값을 되돌린다.
-- [ ] **W-EXPORT-PREBUILT-W5-20261124 / P2** — A3의 W5(daily-summaries, days 14) 사전 구성 프로필. 설계 `docs/design/weather-performance-use-cases-20261109.md` §P0-A대로 요약 watermark·coverage digest·날짜창·partial 경계를 key/proof에 넣고, 가산 opt-in 계약(`summary_watermark`·`summary_as_of`·전체 count/hash)을 OpenAPI·TS 타입과 Map 소비자 검증과 함께 바꾼다([`docs/architecture/export-prebuilt-pages.md`](architecture/export-prebuilt-pages.md)).
+- [ ] **W-EXPORT-PREBUILT-CAPACITY-DEPLOY-20261128 / P2** — Manager #657 운영 적용 뒤: daemon `dagster.yaml`이 `max_concurrent_runs` 6·weather 4인지, 사전 구성 run 생성→시작 p75(시뮬레이션 42초)와 적중 비율(`W-EXPORT-PREBUILT-ACCEPT-20261126`과 함께), weather code-server 메모리(상한 2.5 GB)·OOM, 외부 provider 429, 다른 테넌트(transport·geo) queue 대기와 odroid load를 1~2주 본다. 나빠지면 Manager에서 두 값을 되돌린다. **2026-12-23**: 사전 구성 run 항목은 빠진다. 상한 두 값의 관찰만 남는다.
+- [x] **W-EXPORT-PREBUILT-W5-20261124 / P2** — A3의 W5(daily-summaries, days 14) 사전 구성 프로필. 설계 `docs/design/weather-performance-use-cases-20261109.md` §P0-A대로 요약 watermark·coverage digest·날짜창·partial 경계를 key/proof에 넣고, 가산 opt-in 계약(`summary_watermark`·`summary_as_of`·전체 count/hash)을 OpenAPI·TS 타입과 Map 소비자 검증과 함께 바꾼다([`docs/archive/export-prebuilt-pages.md`](archive/export-prebuilt-pages.md)). **닫음(2026-12-23)**: 사전 구성을 없애 더 볼 것이 없다(취소).
 - [ ] **W-EXPORT-FREEZE-STALE-20261124 / 소유자 결정** — current freeze 예산 초과 때 503 대신 `_previous_success`를 `source_status=stale`로 줄지 정한다. Map #1542가 503을 상류 미준비로 건너뛰므로 지금은 필요가 크지 않다. 근거 [`reports/2026-11-24-export-freeze-split.md`](reports/2026-11-24-export-freeze-split.md).
-- [ ] **MGR-WEATHER-READY-20261124 / P2 (Manager 저장소)** — Manager 배포 verify가 `/ready`를 최대 60초 보고(초과는 경고), web healthcheck를 Manager 선언에 옮기고, 운영 배포 뒤 `python -m kortravelweather.export_prebuilt` hook을 한 번 돌린다. HAProxy 트래픽 게이트 여부도 Manager가 정한다([`weather-api-prewarm.md`](architecture/weather-api-prewarm.md)).
+- [ ] **MGR-WEATHER-READY-20261124 / P2 (Manager 저장소)** — Manager 배포 verify가 `/ready`를 최대 60초 보고(초과는 경고), web healthcheck를 Manager 선언에 옮긴다(사전 구성 hook은 2026-12-23에 없어졌다). HAProxy 트래픽 게이트 여부도 Manager가 정한다([`weather-api-prewarm.md`](architecture/weather-api-prewarm.md)).
 
 ## 2026-11-17 — 공통화 재조사 계획 포인터
 

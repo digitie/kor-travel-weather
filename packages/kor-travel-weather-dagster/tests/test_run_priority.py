@@ -32,7 +32,6 @@ from kortravelweather_dagster import (
     alert_schedule,
     detail_state,
     export_maintenance,
-    export_prebuild,
 )
 from kortravelweather_dagster import definitions as definitions
 from kortravelweather_dagster.recovery import (
@@ -51,10 +50,9 @@ MAINTENANCE_JOBS = frozenset({
     "weather_export_maintenance_job",
     "address_refresh_job",
 })
-#: 규칙과 다른 값을 소유자가 정한 job. export 사전 구성은 규칙대로면 export라 0이지만 Map 첫
-#: 페이지 전에 끝나야 쓸모가 있어 queue 대기를 줄이려고 10이다(소유자 결정 2026-11-26,
-#: ``docs/architecture/export-prebuilt-pages.md``). 새 예외는 결정 근거와 함께만 넣는다.
-OWNER_EXCEPTIONS = {"weather_export_prebuild_job": 10}
+#: 규칙과 다른 값을 소유자가 정한 job. 지금은 없다(하나뿐이던 export 사전 구성은 2026-12-23에
+#: job과 함께 없앴다). 새 예외는 결정 근거와 함께만 넣는다.
+OWNER_EXCEPTIONS: dict[str, int] = {}
 
 
 def _jobs():
@@ -149,8 +147,6 @@ def test_priority_follows_the_scheduled_period() -> None:
     # 중기예보는 2026-11-27부터 하루 1회(18시)라 0이다. 12시간 경계는 지역 원천이 고정한다.
     assert seen["kma_mid_forecast_job"] == (timedelta(days=1), 0)
     assert seen["krforest_mountain_job"] == (timedelta(hours=12), 5)
-    # :23·:38 사이 가장 긴 간격은 45분이다. 값은 주기가 아니라 소유자 예외에서 온다.
-    assert seen["weather_export_prebuild_job"] == (timedelta(minutes=45), 10)
     assert seen["weather_detail_state_current_job"] == (timedelta(minutes=45), 10)
     assert seen["weather_detail_state_forecast_job"] == (timedelta(hours=1), 5)
     # schedule이 없는 외부 provider는 관리자 수동 실행 전용이다. 지금은 여섯이 있다 — 모두
@@ -165,11 +161,11 @@ def test_priority_follows_the_scheduled_period() -> None:
         assert seen[name] == (None, 0), name
 
 
-def test_only_the_five_minute_collection_and_the_owner_exception_are_on_top() -> None:
+def test_only_sub_hourly_state_jobs_and_owner_exceptions_are_on_top() -> None:
     values = definitions.JOB_PRIORITIES
     assert {name for name, value in values.items() if value == 10} == {
         "kma_regional_alert_events_job",
-        # 규칙상 10(1시간 미만 상태 적재, ADR-107 — Map W2 1분 뒤 :26·:41). 예외가 아니다.
+        # 규칙상 10(1시간 미만 상태 적재, ADR-107 — :26·:41). 예외가 아니다.
         "weather_detail_state_current_job",
         *(name for name, value in OWNER_EXCEPTIONS.items() if value == 10),
     }
@@ -226,8 +222,6 @@ def test_every_schedule_tick_leaves_the_job_priority_in_place(monkeypatch, histo
     # export 정리 schedule은 publisher sensor가 RUNNING이고 export가 켜진 곳에서만 run을 만든다.
     monkeypatch.setattr(export_maintenance, "maintenance_enabled", lambda settings: True)
     monkeypatch.setattr(export_maintenance, "publisher_sensor_running", lambda instance: True)
-    # export 사전 구성 schedule도 같은 조건(+ 사전 구성 설정)에서만 run을 만든다.
-    monkeypatch.setattr(export_prebuild, "prebuild_enabled", lambda settings: True)
     # 상세 상태 writer(ADR-107)는 Valkey와 export가 설정된 곳에서만 run을 만든다.
     monkeypatch.setattr(detail_state, "detail_state_enabled", lambda settings: True)
     monkeypatch.setattr(alert_schedule, "_read_history", lambda database_url: rows)

@@ -52,8 +52,8 @@ export(W1~W5)는 전체 집합을 cursor로 순회하는 Map 동기화용이라 
   격자)을 내고 부분별 선택을 더한다 — 상세 경로로 옮겨도 측정소 값(PM10·PM2.5)이 빠지지 않는다.
 - 새 장애면(Valkey)과 운영 비용(컨테이너·메모리·비밀번호)이 생긴다. Valkey가 없어도 표면은 DB로
   동작하지만, 그동안 상세 읽기 비용은 DB로 간다.
-- Map과 weather의 Valkey가 같은 export를 따로 읽어 export 읽기 부하가 늘어난다(같은 사전 구성
-  페이지·승인 선택 캐시를 쓴다).
+- Map과 weather의 Valkey가 같은 export를 따로 읽어 export 읽기 부하가 늘어난다(같은 승인 선택
+  캐시를 쓴다).
 - 키 모양·TTL·메모리 추정·장애 대응은 [`../design/weather-detail-state-cache.md`](../design/weather-detail-state-cache.md),
   응답 계약은 [`../architecture/weather-api.md`](../architecture/weather-api.md) "소비자 상세 읽기",
   운영 절차는 [`../runbooks/detail-state-valkey.md`](../runbooks/detail-state-valkey.md)가 정본이다.

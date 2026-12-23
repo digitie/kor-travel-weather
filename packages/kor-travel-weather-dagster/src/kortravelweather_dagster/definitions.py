@@ -65,11 +65,6 @@ from .export_maintenance import (
     weather_export_maintenance_job,
     weather_export_maintenance_schedule,
 )
-from .export_prebuild import (
-    prebuild_policy,
-    weather_export_prebuild_job,
-    weather_export_prebuild_schedule,
-)
 from .export_publisher import weather_export_publisher_sensor
 from .external_weather import run_external_weather_sync
 from .kma_weather import (
@@ -870,7 +865,7 @@ if not set(EXTERNAL_PROVIDER_KEYS) >= SLOW_EXTERNAL_PROVIDER_KEYS:
 #:   CPU 몫이 그대로이고, 같은 provider의 두 run도 겹치지 않는다 — 요청 간격(openweathermap
 #:   1.25초, 무료 등급 분당 60회 안)은 프로세스 안에서만 지켜지므로 겹치면 분당 호출이 두 배가
 #:   된다. current는 앞 sweep이 끝나면 바로 돌고 자기 run이 끝나면 곧 공개된다.
-#: - forecast schedule은 current보다 ``SPLIT_FORECAST_PHASE_OFFSET_MINUTES`` 늦게 시작한다.
+#: - forecast schedule은 current보다 ``split_forecast_offset_minutes`` 늦게 시작한다.
 #: - 하루 호출 수는 그대로다: 각 dataset이 3시간마다 한 번씩, 같은 위치 상한으로 돈다.
 #:
 #: 기본 위치 상한이 있는(실제로 sweep하는) provider 집합과 같다. 다른 provider를 켜려면
@@ -881,6 +876,20 @@ EXTERNAL_PART_FORECAST = "forecast"
 #: 같은 provider의 current 시작 뒤 forecast가 시작하기까지의 분. 3시간 주기의 절반으로,
 #: 기존 provider phase(20분 간격) 사이의 빈 10분 자리에 forecast가 들어간다.
 SPLIT_FORECAST_PHASE_OFFSET_MINUTES = 90
+#: 위 90분과 다르게 정한 provider. openweathermap forecast는 0시부터 3시간마다 :57이다(소유자 승인
+#: 2026-12-23, common #321). 90분이면 01:57·04:57…이라 여덟 회차 모두 18분 뒤에 단기예보(02:15·
+#: 05:15…, 중앙값 33분)가 시작해 겹쳤다. forecast sweep은 중앙값 16분·최대 49분이라 이제 단기예보
+#: 전에 끝난다. 30분은 같은 provider current sweep(중앙값 7분·최대 16분)보다 길고, 넘겨도 slow
+#: 그룹 상한 1이 뒤 run을 큐에서 기다리게 해 분당 호출은 늘지 않는다. 하루 8회는 그대로다.
+#: 지금 꺼 둔 open_meteo를 다시 켜면 current(:47)가 이 시각과 10분 차이로 겹치므로 시각을
+#: 다시 정한다.
+SPLIT_FORECAST_PHASE_OFFSET_OVERRIDES = {"openweathermap": 30}
+
+
+def split_forecast_offset_minutes(provider_key: str) -> int:
+    return SPLIT_FORECAST_PHASE_OFFSET_OVERRIDES.get(
+        provider_key, SPLIT_FORECAST_PHASE_OFFSET_MINUTES,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -919,7 +928,7 @@ class ExternalCollection:
     def phase_minutes(self) -> int:
         phase = _EXTERNAL_PHASE_MINUTES[self.provider_key]
         if self.part == EXTERNAL_PART_FORECAST:
-            phase += SPLIT_FORECAST_PHASE_OFFSET_MINUTES
+            phase += split_forecast_offset_minutes(self.provider_key)
         return phase
 
     def dataset_keys(self) -> tuple[str, ...]:
@@ -987,9 +996,6 @@ def _job_policy(job_name: str) -> RecoveryPolicy:
         seconds = 300
     if job_name == "address_refresh_job":
         seconds = 120
-    if job_name == weather_export_prebuild_job.name:
-        # 사전 구성 job의 상한·태그는 그 모듈이 정한다(job 정의의 tags와 같은 객체).
-        return prebuild_policy()
     if job_name in {job.name for job in DETAIL_STATE_JOBS}:
         # 상세 상태 writer(ADR-107)도 상한·태그를 그 모듈이 정한다.
         return detail_state_policy()
@@ -1852,13 +1858,8 @@ JOB_PRIORITIES: Mapping[str, int] = MappingProxyType({
     # 0 — export 일괄 퇴역·artifact GC(매시 :52지만 정리). tag는 export_maintenance가 job 정의에
     # 직접 단다(이 모듈을 import할 수 없다) — 이 값과의 일치는 시험이 본다.
     weather_export_maintenance_job.name: PRIORITY_BATCH,
-    # 10 — export 사전 구성(:23·:38, Map W2 직전). 규칙대로면 export라 0이지만 소유자 결정
-    # (2026-11-26, W-EXPORT-PREBUILT-TIMING 선택지 a)으로 queue 대기를 줄이는 예외다. build가 Map
-    # 첫 페이지보다 늦으면 쓸모가 없고 run은 1분 안팎·시간당 2개다. tag는 export_prebuild가 job
-    # 정의에 직접 단다(정리 job과 같은 이유).
-    weather_export_prebuild_job.name: PRIORITY_REALTIME,
     # 상세 상태 Valkey 적재(ADR-107). tag는 detail_state가 job 정의에 직접 단다.
-    # 10 — 위치·관측·요약(:26·:41, Map W2 1분 뒤): 1시간 미만 주기 상태 적재(공통 규칙).
+    # 10 — 위치·관측·요약(:26·:41): 1시간 미만 주기 상태 적재(공통 규칙).
     "weather_detail_state_current_job": PRIORITY_REALTIME,
     # 5 — 예보(매시 :18).
     "weather_detail_state_forecast_job": PRIORITY_HOURLY,
@@ -1876,10 +1877,6 @@ if weather_export_maintenance_job.tags.get(RUN_PRIORITY_TAG) != str(
     JOB_PRIORITIES[weather_export_maintenance_job.name]
 ):
     raise RuntimeError("export 정리 job의 dagster/priority가 JOB_PRIORITIES와 다릅니다.")
-if weather_export_prebuild_job.tags.get(RUN_PRIORITY_TAG) != str(
-    JOB_PRIORITIES[weather_export_prebuild_job.name]
-):
-    raise RuntimeError("export 사전 구성 job의 dagster/priority가 JOB_PRIORITIES와 다릅니다.")
 if any(
     job.tags.get(RUN_PRIORITY_TAG) != str(JOB_PRIORITIES[job.name]) for job in DETAIL_STATE_JOBS
 ):
@@ -2106,7 +2103,7 @@ _EXTERNAL_PHASE_MINUTES = {
     "wttr_in": 167,
 }
 # 분리한 provider(W-EXP-SPLIT-01)의 current는 provider phase 그대로, forecast는
-# ``SPLIT_FORECAST_PHASE_OFFSET_MINUTES`` 뒤(기존 20분 간격 phase 사이의 빈 10분 자리)다.
+# ``split_forecast_offset_minutes`` 뒤(기존 20분 간격 phase 사이의 빈 10분 자리)다.
 # schedule은 ``SCHEDULED_EXTERNAL_COLLECTIONS``(slow 그룹)에만 만든다 — 정의부 주석.
 external_weather_schedules = [
     _weather_schedule(
@@ -2212,8 +2209,6 @@ defs = Definitions(
         hourly_kma_weather_alerts_schedule,
         regional_alert_events_schedule,
         hourly_airkorea_weather_schedule,
-        # job은 이 schedule로 등록된다(Map W2 직전 사전 구성, 호출 검토 A3).
-        weather_export_prebuild_schedule,
         # job은 이 schedule로 등록된다(ADR-107 상세 상태 Valkey 적재).
         *DETAIL_STATE_SCHEDULES,
         *external_weather_schedules,

@@ -714,7 +714,7 @@ class FrozenCurrentExports:
         return descriptors, heads, None, False
 
     def _catalog_locations(self, connection):
-        """freeze가 읽는 활성 catalog 행(상한+1). 사전 구성 proof도 같은 조회를 쓴다."""
+        """freeze가 읽는 활성 catalog 행(상한+1)."""
         catalog = self.heads.metadata.tables["weather_locations"]
         from .export_inventory_selection import catalog_source_projection
 
@@ -740,7 +740,7 @@ class FrozenCurrentExports:
         )
 
     def _address_entries(self, connection, locations):
-        """manifest 위치 항목의 법정동·시도·시군구 원천. 사전 구성 proof도 같은 조회를 쓴다."""
+        """manifest 위치 항목의 법정동·시도·시군구 원천."""
         entries = self.heads.metadata.tables["reverse_address_entries"]
         return {
             row["target_key"]: row
@@ -769,12 +769,12 @@ class FrozenCurrentExports:
 
         두 transaction으로 나눈다(호출 검토 A4·L8).
 
-        1. 선택 RR(``_freeze_plan``, READ ONLY): catalog·승인 선택·세대 ref·주소·상태 판정·사전
-           구성 proof를 한 MVCC snapshot에서 읽고 manifest와 digest를 계산한다. 쓰지 않는다.
+        1. 선택 RR(``_freeze_plan``, READ ONLY): catalog·승인 선택·세대 ref·주소·상태 판정을
+           한 MVCC snapshot에서 읽고 manifest와 digest를 계산한다. 쓰지 않는다.
         2. 발급 TX(``_issue_frozen``, READ COMMITTED + ``lock_timeout``): 1에서 계산한 값만 쓴다.
            같은 digest의 최신 handle을 재사용하거나 snapshot·ref를 INSERT한다.
 
-        RR 일관성은 그대로다. manifest·digest·상태 판정·proof가 모두 1의 같은 snapshot에서
+        RR 일관성은 그대로다. manifest·digest·상태 판정이 모두 1의 같은 snapshot에서
         나오고, 2는 다시 읽어 manifest를 바꾸지 않는다. 같은 digest면 manifest 전체(승인 head
         vector·ref·위치·selection)가 같으므로 2에서 찾은 handle이 1 뒤에 발급된 것이어도 내용은
         같다. 재사용 조건의 'selection의 가장 최근 발급'은 1이 본 발급 기준이다(1 뒤에 발급된
@@ -888,13 +888,6 @@ class FrozenCurrentExports:
             digest = bounded_manifest_digest(
                 manifest, MAX_MANIFEST_BYTES - MANIFEST_STATE_RESERVE,
             )
-            if getattr(self, "_prebuild_capture", False):
-                # 사전 구성 builder만 켠다. manifest를 만든 같은 RR의 입력 proof다(export_prebuilt).
-                from .export_prebuilt import state_proof
-
-                self._prebuild_proof = state_proof(
-                    connection, self, locations=locations, addresses=addresses,
-                )
             # 첫 페이지의 상태 판정은 방금 manifest를 만든 같은 RR에서 한다. 같은 승인 선택과
             # catalog를 다른 RR에서 다시 읽고 검산하던 왕복(선택 무결성 2문장·roster)을 없앤다.
             status = self._freeze_state_proof(connection, manifest, status_started)
@@ -946,7 +939,7 @@ class FrozenCurrentExports:
             # '가장 최근'은 선택 RR 기준이다. 이 TX는 READ COMMITTED라 선택 RR 뒤에 commit된
             # handle도 보이는데, 그중 다른 digest(더 새 승인 내용일 수 있다)를 근거로 재사용을
             # 거부하면 오래된 plan의 handle이 그 뒤 순서로 INSERT되어 selection의 최신 handle이
-            # 오래된 내용이 된다(_previous_success·사전 구성 재사용이 그 행을 고른다).
+            # 오래된 내용이 된다(_previous_success가 그 행을 고른다).
             # 1. 선택 RR 뒤에 commit된 같은 digest handle이 지금도 selection의 최신이면 재사용한다.
             # 2. 아니면 선택 RR이 최신으로 본 같은 digest handle을 재사용한다(예전 단일 RR과 같다).
             # 동시에 열린 발급 TX끼리는 서로의 미commit INSERT를 보지 못하므로 같은 digest
@@ -1165,13 +1158,10 @@ class FrozenCurrentExports:
                         (scope["namespace"], tuple(scope["location_ids"]))
                         for scope in manifest["scopes"]
                     }
-                    # 사전 구성 첫 페이지가 "지금 freeze해도 같은 manifest인가"를 확인하는 근거다.
-                    self._state_selection_parity = (bool(latest.unconfirmed), same_scopes)
                     stale |= latest.unconfirmed or not same_scopes
                 except ExportGuardTimeout:
                     raise
                 except (ExportArtifactError, KeyError, ValueError, TypeError):
-                    self._state_selection_parity = None
                     stale = True
             else:
                 expected = sorted(
@@ -1445,7 +1435,6 @@ class FrozenCurrentExports:
             if self.current_selection is None
             else (resource + ":" + self.current_selection["signature"])
         )
-        prebuilt_status = None
         if cursor:
             state = self._decode(cursor)
             if state["r"] != cursor_resource or state["l"] != limit:
@@ -1467,13 +1456,6 @@ class FrozenCurrentExports:
 
             frozen = (self.__dict__.pop("_current_seed_frozen", None)
                       if resource == "current" else None)
-            if frozen is None and resource == "current" and getattr(self, "prebuilt", False):
-                # 사전 구성된 표준 프로필이면 freeze 없이 입력 proof·상태만 검산한다(호출 검토 A3).
-                from .export_prebuilt import prebuilt_first_page
-
-                ready = prebuilt_first_page(self, limit)
-                if ready is not None:
-                    frozen, prebuilt_status = ready
             if frozen is None:
                 frozen = ensure_snapshot_files(
                     self.artifacts, issue, on_retry=self.reset_reuse_proof,
@@ -1499,8 +1481,7 @@ class FrozenCurrentExports:
         # 페이지 식별은 handle이 아니라 selection·limit·시작 위치다
         # (cursor 문자열은 snapshot_id를 담는다).
         page_key = [cursor_resource, limit, cursor is None, [state["g"], state["p"]]]
-        # 사전 구성 첫 페이지는 상태를 이미 판정했다(같은 판정이 cursor 페이지 공용 판정이 된다).
-        status = prebuilt_status
+        status = None
         if cursor is None and self.if_none_match:
             # 첫 페이지 조건부 요청은 상태 판정(freeze RR의 판정을 그대로 쓴다)까지 끝낸 뒤 artifact
             # 본문을 읽기 전에 비교한다. 같은 manifest면 본문도 같으므로 읽기·검증을 건너뛴다.
@@ -1532,15 +1513,7 @@ class FrozenCurrentExports:
             state["p"] = start + len(output)
             more = state["p"] < len(manifest["locations"])
         else:
-            output = None
-            if getattr(self, "prebuilt", False):
-                from .export_prebuilt import prebuilt_page
-
-                found = prebuilt_page(self, frozen, state, limit)
-                if found is not None:
-                    output, more = found
-            if output is None:
-                output, more = self._current_items(manifest["scopes"], state, limit)
+            output, more = self._current_items(manifest["scopes"], state, limit)
         if status is None:
             status = self._page_status(frozen, manifest, reuse=cursor is not None)
         now = datetime.now(UTC)
@@ -1563,10 +1536,7 @@ class FrozenCurrentExports:
         return {"items": output, "meta": meta}, etag
 
     def _current_items(self, scopes, state, limit):
-        """current 값 페이지 하나를 승인 artifact에서 만든다. ``state``(g·p)를 다음 위치로 옮긴다.
-
-        요청 경로와 사전 구성 builder(``export_prebuilt``)가 같은 경계·상한으로 페이지를 자른다.
-        """
+        """승인 artifact에서 current 페이지 하나를 만들고 ``state``(g·p)를 다음 위치로 옮긴다."""
         output, size = [], 0
         if state["g"] > len(scopes):
             raise ExportCursorInvalid("cursor 범위가 올바르지 않습니다.")

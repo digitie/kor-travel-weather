@@ -109,6 +109,44 @@ $Q status
 - 실패 처리는 transport와 같다(transport `docs/runbooks/deployment.md` "Odroid 배포 전후 Transport pause·drain·restore"): apply가
   `--confirm`까지 갔으면 성공이든 실패든 끝난 뒤 `restore`, 배포를 접을 때도 `restore`.
 
+### 2.0 일정이 바뀐 버전의 첫 배포 (2026-12-23, `claude/schedule-cleanup`)
+
+배포 전
+
+- **00:57~01:57부터 3시간마다 같은 한 시간**(03:57~04:57, 06:57~07:57 …)에는 code-server를 바꾸지 않는다.
+  `openweathermap` 예보의 새 시각은 이미 지났고 옛 시각은 오지 않아 한 회차가 빠진다. 피하지 못했으면 배포 뒤
+  `openweathermap_forecast_weather_job`을 한 번 돌린다. 이전 버전으로 되돌릴 때는 그 한 시간에 두 번 돌 수 있다.
+- 켜져 있는 일정마다 마지막 실행이 성공인지 본다. 실패가 있으면 원인을 본 뒤 배포한다.
+- `weather_detail_state_current_job`(:26, :41)의 실행 시간과 `retries`를 배포 전 24시간만큼 재서 비공개 배포 기록에
+  적어 둔다. 배포 뒤에는 이 값과 비교한다.
+- 이 일정이 사라지는 것을 허용하는 Manager 버전(Manager PR #779)을 먼저 설치한다. 그 전 버전은 교체 뒤 일정 목록이
+  다르다며 발행하지 않고 멈춘다. 그때 컨테이너는 이미 새 버전이다.
+- `weather_export_prebuild` 일정은 새 버전에 없다. 지금은 STOPPED라서 snapshot에 `--expect-stopped weather_export_prebuild`를
+  더한다. Manager receipt에는 snapshot의 `instigators`를 그대로 넣는다. 이 일정을 빼면 교체 전에 거절된다.
+
+배포 뒤
+
+- `restore`에 `--expect-removed weather_export_prebuild`를 준다(transport PR #476부터 있는 옵션). 이 이름만 사라졌고 나머지를 모두
+  되돌렸으면 0이다. Manager 결과의 `instigators_removed`도 이 이름 하나여야 한다.
+- 옵션이 없는 옛 스크립트는 종료 코드 2로 끝난다. 출력이 다음과 모두 같을 때만 정상으로 본다: "새 release에 없는 instigator"가
+  `schedule weather_export_prebuild` 하나, "snapshot에 없던 새 instigator" 없음, "restore 뒤 다름"·실패 없음. 하나라도 다르면 멈춘다.
+- 어느 쪽이든 `status`로 나머지 일정이 배포 전 snapshot과 같은지 확인한다.
+- `weather_detail_state_current_job`의 실행 시간과 `retries`를 하루 동안 배포 전 값과 견준다.
+- 배포 전에 만든 일정 snapshot은 되돌릴 버전이 필요 없어질 때까지 보관한다.
+
+되돌리기
+
+- 이전 버전에는 `weather_export_prebuild`가 다시 나타난다. 소유자가 끄기로 한 일정이다. Dagster는 코드에서 사라진 일정의 꺼짐
+  상태를 약 11~12시간 뒤에 지우고, 그 뒤에는 코드 기본값대로 **켜진 채** 돌아온다.
+- 되돌린 직후 `status`로 이 일정을 보고, `RUNNING`이면 다른 일정을 되살리기 전에 공용 Dagster에서 멈춘다. 그다음 `STOPPED`인지 다시 본다.
+- 코드를 되돌려 Manager로 배포한다면 이 일정의 `default_status`를 `STOPPED`로 바꾼다. 켜진 채 나타나면 Manager가 발행하지 않는다.
+
+그 밖에
+
+- 표 `weather_export_prebuilt_builds`·`weather_export_prebuilt_pages`는 DB에 남았지만 모델에는 없다. 지우는
+  migration(`W-EXPORT-PREBUILT-DROP-20261223`)이 들어가기 전에 `alembic revision --autogenerate`를 쓰면 두 표의
+  삭제가 섞인다. 그 줄은 빼고 커밋한다.
+
 ### 2.1 다른 배포 도구와 절대 함께 돌리지 않는다
 
 Codex의 `apply-when-ready.sh`·`rollout.py`(와 `codex-*` systemd unit)는 **자체 pause→drain→restore**를 한다. 이 2단계 절차와

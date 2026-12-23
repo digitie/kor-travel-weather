@@ -19,24 +19,57 @@ publisher_repository = fixtures.publisher_repository
 clear_exports = fixtures.clear_exports
 
 
+PUBLISHED, PENDING, LIMIT = 5000, 200, 2
+
+
+def _nodes(node):
+    yield node
+    for child in node.get("Plans", []):
+        yield from _nodes(child)
+
+
+def _assert_walks_only_the_pending_index(plan):
+    """미결 색인을 ``attempt_id`` 순서로 걷고 ``limit``에서 멈춘다. 발행 이력은 읽지 않는다."""
+    nodes = list(_nodes(plan))
+    assert "Sort" not in {node["Node Type"] for node in nodes}
+    # 표를 다른 길로 한 번 더 읽어도 드러나게, 이 표를 읽는 node 전부를 본다.
+    (attempts,) = [n for n in nodes if n.get("Relation Name") == "weather_export_attempts"]
+    assert attempts["Index Name"] == "ix_weather_export_attempts_pending_ids"
+    # publisher는 다음 쪽이 있는지 보려고 하나 더 읽는다.
+    assert attempts["Actual Loops"] == 1 and attempts["Actual Rows"] == LIMIT + 1
+    assert attempts.get("Rows Removed by Filter", 0) == 0
+    (generations,) = [
+        n for n in nodes if n.get("Relation Name") == "weather_export_generations"
+    ]
+    assert generations["Index Name"] == "weather_export_generations_attempt_id_key"
+    assert generations["Actual Loops"] == LIMIT + 1 and generations["Actual Rows"] == 0
+    assert plan["Actual Rows"] == LIMIT + 1
+
+
+# 앞선 시험이 남긴 run 수와 autovacuum 시점에 따라 ``weather_sync_runs``의 통계가 달라진다.
+# 통계가 없을 때와 있을 때 모두 같은 길이어야 한다.
+@pytest.mark.parametrize("run_statistics", [False, True], ids=["runs-unanalyzed", "runs-analyzed"])
 def test_five_thousand_published_attempts_do_not_enter_pending_history_scan(
-    publisher_repository, tmp_path,
+    publisher_repository, tmp_path, run_statistics,
 ):
     repo, clock = publisher_repository, datetime.now(UTC)
     heads = ExportHeads(repo)
+    if run_statistics:
+        for _ in range(200):
+            other = repo.start_sync_run(provider="test-index", dataset_key="other")
+            repo.finish_sync_run(other.run_id, status="success")
     run = repo.start_sync_run(provider="test-index", dataset_key="synthetic")
     repo.finish_sync_run(run.run_id, status="success")
     attempts, generations = [], []
-    pending = str(uuid.uuid4())
-    for i in range(5001):
-        attempt_id, owner = (pending if i == 5000 else str(uuid.uuid4())), str(uuid.uuid4())
+    for i in range(PUBLISHED + PENDING):
+        published, attempt_id, owner = i < PUBLISHED, str(uuid.uuid4()), str(uuid.uuid4())
         attempts.append(dict(
             attempt_id=attempt_id, owner_id=owner, run_id=run.run_id,
             scope_key="synthetic", execution_mode="native", planned_sources=["0" * 64],
-            plan_digest="0" * 64, status="sealed" if i < 5000 else "preparing",
-            created_at=clock, published_at=clock if i < 5000 else None,
+            plan_digest="0" * 64, status="sealed" if published else "preparing",
+            created_at=clock, published_at=clock if published else None,
         ))
-        if i < 5000:
+        if published:
             generations.append(dict(
                 generation_id=str(uuid.uuid4()), attempt_id=attempt_id, owner_id=owner,
                 seal_digest="0" * 64, namespace="0" * 64, data_revision_at=clock,
@@ -46,33 +79,40 @@ def test_five_thousand_published_attempts_do_not_enter_pending_history_scan(
     with repo.engine.begin() as connection:
         connection.execute(heads.lifecycle.attempts.insert(), attempts)
         connection.execute(heads.generations.insert(), generations)
-        for table in (heads.lifecycle.attempts, heads.generations, heads.plans):
-            connection.execute(text(f"ANALYZE {table.name}"))
-    captured = []
+        tables = [heads.lifecycle.attempts.name, heads.generations.name, heads.plans.name]
+        for name in tables + ["weather_sync_runs"] * run_statistics:
+            connection.execute(text(f"ANALYZE {name}"))
+    captured, settings = [], []
 
     def capture(connection, cursor, statement, parameters, context, executemany):
+        if statement.startswith("SET LOCAL"):
+            settings.append(statement)
         if "plan_id" in statement and "weather_export_attempts.pending" in statement:
-            captured.append((statement, parameters))
+            captured.append((statement, parameters, list(settings)))
 
+    def forget(connection):
+        settings.clear()
+
+    event.listen(repo.engine, "begin", forget)
     event.listen(repo.engine, "before_cursor_execute", capture)
     try:
-        result = publish_pending_exports(repo, tmp_path, limit=2)
+        result = publish_pending_exports(repo, tmp_path, limit=LIMIT)
     finally:
         event.remove(repo.engine, "before_cursor_execute", capture)
-    assert result.processed == 1 and result.results == {"NOT_READY": 1}
+        event.remove(repo.engine, "begin", forget)
+    assert result.processed == LIMIT and result.results == {"NOT_READY": LIMIT}
     assert len(captured) == 1
-    with repo.engine.connect() as connection:
+    # publisher는 이 조회의 거래에서 planner 설정(``enable_sort = off``)을 바꾼다. 같은 설정으로
+    # 보지 않으면 운영과 다른 계획을 시험하고, 결과가 앞선 시험이 남긴 통계에 따라 갈린다.
+    local_settings = captured[0][2]
+    with repo.engine.begin() as connection:
+        for setting in local_settings:
+            connection.exec_driver_sql(setting)
         plan = connection.exec_driver_sql(
             "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + captured[0][0], captured[0][1],
         ).scalar_one()[0]["Plan"]
 
-    def indexes(node):
-        return ([node["Index Name"]] if "Index Name" in node else []) + [
-            name for child in node.get("Plans", []) for name in indexes(child)
-        ]
-
-    assert "ix_weather_export_attempts_pending_ids" in indexes(plan)
-    assert plan["Actual Rows"] == 1
+    _assert_walks_only_the_pending_index(plan)
     # 빈번한 microbatch에서도 generic prepared plan이 전체 성공 이력으로
     # 되돌아가지 않아야 한다. 실제 publisher SQL/parameters를 그대로 재사용한다.
     names = list(dict.fromkeys(re.findall(r"%\((\w+)\)s", captured[0][0])))
@@ -80,6 +120,8 @@ def test_five_thousand_published_attempts_do_not_enter_pending_history_scan(
     for ordinal, name in enumerate(names, start=1):
         prepared = prepared.replace(f"%({name})s", f"${ordinal}")
     with repo.engine.begin() as connection:
+        for setting in local_settings:
+            connection.exec_driver_sql(setting)
         connection.execute(text("SET LOCAL plan_cache_mode = force_generic_plan"))
         connection.exec_driver_sql("PREPARE weather_publisher_pending AS " + prepared)
         try:
@@ -92,8 +134,7 @@ def test_five_thousand_published_attempts_do_not_enter_pending_history_scan(
             ).scalar_one()[0]["Plan"]
         finally:
             connection.exec_driver_sql("DEALLOCATE weather_publisher_pending")
-    assert "ix_weather_export_attempts_pending_ids" in indexes(generic)
-    assert generic["Actual Rows"] == 1
+    _assert_walks_only_the_pending_index(generic)
     (tmp_path / "publisher-pending-explain.json").write_text(
         json.dumps({"custom": plan, "generic": generic}, indent=2), encoding="utf-8",
     )

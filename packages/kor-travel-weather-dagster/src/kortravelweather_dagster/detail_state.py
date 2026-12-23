@@ -3,15 +3,14 @@
 job 둘이다(데이터셋 묶음마다 실패 영역·주기가 다르다).
 
 - ``weather_detail_state_current_job``(:26·:41): 위치·관측·세 구간 요약.
-  Map W2(``weather_state_current`` :25·:40)가 같은 export를 읽은 1분 뒤라, Map 기본 화면(배지)과
-  상세 팝업이 같은 승인 집합을 본다(사전 구성 :23·:38 페이지도 같이 쓴다). 최대 간격 45분이라
-  공통 규칙상 dagster/priority 10(1시간 미만 상태 적재 — 소유자 예외가 아니다). run 상한(20분)이
-  간격(15분)보다 길어도 coalescing schedule이 진행 중 tick을 합치고 writer 잠금이 겹쳐
-  쓰기를 막는다.
+  시각은 Map이 같은 export를 :25·:40에 읽던 때 정했다. Map은 이제 읽지 않으며(kor-travel-map
+  #1706) 시각은 그대로 둔다. 최대 간격 45분이라 공통 규칙상 dagster/priority 10(1시간 미만
+  상태 적재 — 소유자 예외가 아니다). run 상한(20분)이 간격(15분)보다 길어도
+  coalescing schedule이 진행 중 tick을 합치고 writer 잠금이 겹쳐 쓰기를 막는다.
 - ``weather_detail_state_forecast_job``(매시 :18): 예보 네 style. 초단기예보(:00) 뒤.
   단기·중기·외부는 덜 자주 바뀌지만 값이 같으면 새 세대를 만들지 않고 확인 시각만 바꾼다.
 
-실행 조건은 사전 구성 job과 같은 방식이다: Valkey URL과 서비스 export가 설정된 곳에서만 run을 만든다
+실행 조건: Valkey URL과 서비스 export가 설정된 곳에서만 run을 만든다
 (``should_execute``). 그래서 기본 RUNNING이어도 Valkey 없는 배포에는 run이 생기지 않는다.
 한 데이터셋 실패는 나머지를 막지 않으며 run은 실패(Failure)로 끝나 경보가 된다. 실패한 데이터셋은
 직전 세대를 그대로 두고, API는 writer 지연 상한(3시간)을 넘기면 DB에서 읽는다.
