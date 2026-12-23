@@ -117,8 +117,8 @@ $Q status
   `openweathermap` 예보의 새 시각은 이미 지났고 옛 시각은 오지 않아 한 회차가 빠진다. 피하지 못했으면 배포 뒤
   `openweathermap_forecast_weather_job`을 한 번 돌린다. 이전 버전으로 되돌릴 때는 그 한 시간에 두 번 돌 수 있다.
 - 켜져 있는 일정마다 마지막 실행이 성공인지 본다. 실패가 있으면 원인을 본 뒤 배포한다.
-- `weather_detail_state_current_job`(:26, :41)의 최근 24시간 실행 시간과 `retries`를 적어 둔다. 배포 뒤와 견줄 값이다.
-  2026-12-23 16:29까지 24시간은 46회 모두 성공, 중앙 1.8분, p90 3.2분, 최대 4.7분이고 `retries`는 `daily_summaries`에서만 2였다.
+- `weather_detail_state_current_job`(:26, :41)의 실행 시간과 `retries`를 배포 전 24시간만큼 재서 비공개 배포 기록에
+  적어 둔다. 배포 뒤에는 이 값과 비교한다.
 - 이 일정이 사라지는 것을 허용하는 Manager 버전(Manager PR #779)을 먼저 설치한다. 그 전 버전은 교체 뒤 일정 목록이
   다르다며 발행하지 않고 멈춘다. 그때 컨테이너는 이미 새 버전이다.
 - `weather_export_prebuild` 일정은 새 버전에 없다. 지금은 STOPPED라서 snapshot에 `--expect-stopped weather_export_prebuild`를
