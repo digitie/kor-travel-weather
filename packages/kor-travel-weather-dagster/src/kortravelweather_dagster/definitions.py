@@ -643,7 +643,7 @@ def _make_kma_dataset_asset(
                         "fetch_ms", "normalize_ms", "publish_ms",
                         "published_values", "completed_grids", "requests_fetched",
                         "planned_grids", "failed_grids", "deferred_grids",
-                        "nowcast_empty_responses", "nowcast_fallbacks",
+                        "nowcast_empty_responses", "nowcast_fallbacks", "nowcast_backfilled",
                     )
                     if type(counts.get(key)) is int and counts[key] >= 0
                 }

@@ -4345,6 +4345,25 @@ class WeatherRepository:
                 metric_keys=metric_keys,
             )
 
+    def locations_without_value_at(
+        self, location_ids: Sequence[str], *, provider: str, dataset_key: str, target_at: datetime
+    ) -> list[str]:
+        """``target_at``의 값이 하나도 없는 위치. 받은 순서를 지킨다."""
+        if not location_ids:
+            return []
+        with self._session_factory() as session:
+            stored = set(session.scalars(
+                select(WeatherCurrentValueRow.location_id)
+                .where(
+                    WeatherCurrentValueRow.location_id.in_(location_ids),
+                    WeatherCurrentValueRow.provider == provider,
+                    WeatherCurrentValueRow.dataset_key == dataset_key,
+                    WeatherCurrentValueRow.target_at == target_at,
+                )
+                .distinct()
+            ))
+        return [location_id for location_id in location_ids if location_id not in stored]
+
     def marker_values_many(
         self,
         location_ids: Sequence[str],

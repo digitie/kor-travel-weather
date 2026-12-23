@@ -1,13 +1,18 @@
 """한 격자의 재시도 소진은 정상 격자의 저장·원본 신선도를 바꾸지 않는다."""
 
 import asyncio
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 from kma.exceptions import KmaError
+from kma.time_utils import ULTRA_SRT_NCST_DELAY
 from kortravelweather_dagster import kma_weather
 from test_kma_grid_publish import _Client, _targets
 from test_kma_weather import FakeRepository
+
+from kortravelweather.models import KST
+from kortravelweather.repository import WeatherRepository
 
 
 class Repository(FakeRepository):
@@ -264,3 +269,113 @@ def test_mixed_grids_keep_the_extra_calls_bounded():
     result, calls, _ = _nowcast(lambda _: False, lambda nx: nx % 2 == 0)
     assert len(calls) - 40 <= PROBES + kma_weather.NOWCAST_PROBE_GRIDS - 1
     assert result["status"] == "partial"
+
+
+HOUR = datetime(2026, 12, 23, 10, tzinfo=KST)
+
+
+class _Hours(_Client):
+    """``now``시의 원천. ``late``면 이번 시각이 아직 없고 ``gone``에 든 시각은 자료가 없다."""
+
+    def __init__(self, now, *, late=False, gone=(), error=None):
+        self.now_hour, self.late, self.gone, self.error = now, late, gone, error
+        self.calls = []
+
+    async def now(self, *, nx, ny, when=None):
+        hour = self.now_hour
+        if when is not None:
+            hour = (when - ULTRA_SRT_NCST_DELAY).replace(minute=0, second=0, microsecond=0)
+            if self.error is not None:
+                raise self.error
+        self.calls.append((nx, hour))
+        if (when is None and self.late) or hour in self.gone:
+            return SimpleNamespace(raw={"items": []})
+        return SimpleNamespace(raw={"items": [{
+            "baseDate": f"{hour:%Y%m%d}", "baseTime": f"{hour:%H%M}", "nx": nx, "ny": ny,
+            "category": "T1H", "obsrValue": str(hour.hour),
+        }]})
+
+
+def _hourly(repository, client, monkeypatch, *, grids=6):
+    monkeypatch.setattr(
+        kma_weather, "kst_now", lambda: client.now_hour + timedelta(minutes=20)
+    )
+    return kma_weather.run_weather_sync(
+        repository=repository, client=client, targets=_targets(grids, 2),
+        base_datasets=frozenset({kma_weather.KMA_ULTRA_SHORT_NOWCAST}),
+    )
+
+
+class _Stored(Repository):
+    def locations_without_value_at(self, location_ids, *, provider, dataset_key, target_at):
+        stored = {value.location_id for value in self.values if value.target_at == target_at}
+        return [item for item in location_ids if item not in stored]
+
+
+def _hours(repository):
+    return {value.target_at.astimezone(KST).hour for value in repository.values}
+
+
+def test_the_hour_skipped_by_a_late_run_is_fetched_once_by_the_next(monkeypatch):
+    repository = _Stored()
+    runs = []
+    for step, late in ((0, False), (1, True), (2, False), (3, False)):
+        client = _Hours(HOUR + timedelta(hours=step), late=late)
+        runs.append((client, _hourly(repository, client, monkeypatch)))
+    assert _hours(repository) == {9, 10, 11, 12, 13}
+    # 첫 실행은 저장한 것이 없어 바로 앞 시각을 채운다. 늦은 회차 다음에만 격자마다 한 번 더 부른다.
+    assert [result["nowcast_backfilled"] for _, result in runs] == [6, 0, 6, 0]
+    assert [len(client.calls) for client, _ in runs[2:]] == [12, 6]
+    assert runs[2][1]["requests_fetched"] == 12
+    assert all(result["status"] == "success" for _, result in runs)
+    filled = [v for v in repository.values if v.target_at == HOUR + timedelta(hours=1)]
+    assert len(filled) == 12 and {v.value_number for v in filled} == {11}
+
+
+def test_consecutive_late_runs_leave_no_gap_and_ask_for_nothing_more(monkeypatch):
+    repository = _Stored()
+    _hourly(repository, _Hours(HOUR), monkeypatch)
+    for step in (1, 2, 3):
+        client = _Hours(HOUR + timedelta(hours=step), late=True)
+        assert _hourly(repository, client, monkeypatch)["nowcast_backfilled"] == 0
+        assert len(client.calls) <= 6 + PROBES
+    assert _hours(repository) == {9, 10, 11, 12}
+
+
+def test_an_hour_the_source_never_had_is_asked_once(monkeypatch):
+    repository = _Stored()
+    first = _Hours(HOUR, gone={HOUR - timedelta(hours=1)})
+    assert _hourly(repository, first, monkeypatch)["nowcast_backfilled"] == 0
+    assert len(first.calls) == 12
+    second = _Hours(HOUR + timedelta(hours=1), gone={HOUR - timedelta(hours=1)})
+    result = _hourly(repository, second, monkeypatch)
+    assert result["status"] == "success" and len(second.calls) == 6
+
+
+@pytest.mark.parametrize("error", [
+    KmaError("x", failure_kind="server"), KmaError("x", failure_kind="http", status_code=429),
+])
+def test_a_failed_backfill_keeps_the_finished_run(monkeypatch, error):
+    repository = _Stored()
+    result = _hourly(repository, _Hours(HOUR, error=error), monkeypatch)
+    assert result["status"] == repository.runs[-1].status == "success"
+    assert result["nowcast_backfilled"] == 0 and _hours(repository) == {10}
+
+
+def test_backfill_keeps_the_newest_value_in_the_database(monkeypatch, weather_test_database_url):
+    repository = WeatherRepository(weather_test_database_url)
+    targets = _targets(2, 2)
+    for target in targets:
+        repository.create_location(target.location)
+    for step, late in ((0, False), (1, True), (2, False)):
+        client = _Hours(HOUR + timedelta(hours=step), late=late)
+        result = _hourly(repository, client, monkeypatch, grids=2)
+    assert result["nowcast_backfilled"] == 2 and result["values_loaded"] == 8
+    ids = [target.location.location_id for target in targets]
+    for step in range(3):
+        assert repository.locations_without_value_at(
+            ids, provider="python-kma-api", dataset_key=kma_weather.KMA_ULTRA_SHORT_NOWCAST,
+            target_at=HOUR + timedelta(hours=step),
+        ) == []
+    latest = repository.latest_values(ids[0], limit=1, now=HOUR + timedelta(hours=2, minutes=30))
+    assert [value.target_at for value in latest] == [HOUR + timedelta(hours=2)]

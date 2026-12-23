@@ -74,7 +74,9 @@ def test_all_missing_nowcast_grid_closes_its_prepared_attempt(repository, tmp_pa
         repository=repository, client=_client(missing_nx=61), targets=targets,
         base_datasets=frozenset({KMA_ULTRA_SHORT_NOWCAST}), export_artifact_root=tmp_path,
     )
-    assert result["status"] == "success" and result["values_loaded"] == len(METRICS)
+    # 처음 도는 실행이라 60번 격자는 바로 앞 한 시간도 채운다. 그 값은 export에 싣지 않는다.
+    assert result["status"] == "success" and result["nowcast_backfilled"] == 1
+    assert result["values_loaded"] == 2 * len(METRICS)
     heads = ExportHeads(repository)
     attempts = heads.lifecycle.attempts
     with repository.engine.connect() as connection:

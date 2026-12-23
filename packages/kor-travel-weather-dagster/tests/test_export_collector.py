@@ -97,7 +97,7 @@ def _client(*, one_metric=False, bad_reh=None, when=None):
 
     class Client(KmaClient):
         async def now(self, **kwargs):
-            return await super().now(**kwargs, when=when)
+            return await super().now(**{**kwargs, "when": when})
 
     return Client(
         "private-key", session=httpx.AsyncClient(transport=httpx.MockTransport(respond)), retries=0
