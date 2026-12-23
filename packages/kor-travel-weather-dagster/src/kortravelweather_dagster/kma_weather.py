@@ -178,6 +178,54 @@ class KmaGridNoDataError(ValueError):
     """정상 응답이지만 현재 격자에 게시할 관측값이 없는 경우."""
 
 
+#: 이만큼 확인하면 그 시각의 초단기실황이 아직 없는 것(또는 원천에 자료가 없는 것)으로 본다.
+NOWCAST_PROBE_GRIDS = 3
+
+
+@dataclass(slots=True)
+class NowcastBase:
+    """한 실행에서 초단기실황을 이번 시각으로 받을지, 직전 시각으로 받을지 정한다.
+
+    자료는 보통 정시 10분 뒤에 나오지만 늦을 때가 있다. 이번 시각이 비면 직전 시각을 한 번 더
+    부르되, 격자마다 두 번씩 부르지 않도록 몇 격자만 확인하고 정한다.
+
+    - 직전 시각은 있는 격자가 이어지면 아직 올라오지 않은 것이다. 남은 격자는 직전 시각만 부른다.
+    - 직전 시각도 빈 격자가 이어지면 시각 문제가 아니다. 남은 격자는 이번 시각만 부른다.
+    - 이번 시각을 한 번이라도 받았으면 빈 격자만 자료가 없는 것이다. 더 부르지 않는다.
+
+    둘 다 비면 전과 같이 그 격자만 미완료로 남고 저장한 값은 그대로다.
+    """
+
+    published: bool = False
+    empty_responses: int = 0
+    fallbacks: int = 0
+    _late: int = 0
+    _missing: int = 0
+
+    async def fetch(self, call: Callable[[datetime | None], Awaitable[Any]]) -> Any:
+        """``call(None)``은 이번 시각, ``call(시각)``은 그때 기준의 최신 시각을 부른다."""
+        if self.published or self._late < NOWCAST_PROBE_GRIDS:
+            latest = await call(None)
+            if _snapshot_items(latest):
+                self.published = True
+                return latest
+            self.empty_responses += 1
+            if self.published or self._missing >= NOWCAST_PROBE_GRIDS:
+                return latest
+        previous = await call(kst_now() - timedelta(hours=1))
+        if _snapshot_items(previous):
+            self.fallbacks += 1
+            self._late += 1
+        else:
+            self._missing += 1
+        return previous
+
+
+def _snapshot_items(snapshot: Any) -> Any:
+    raw = getattr(snapshot, "raw", None)
+    return raw.get("items", []) if isinstance(raw, Mapping) else []
+
+
 class KmaAllValuesSkippedError(RuntimeError):
     """전부 결측/범위 밖인 응답은 정상 수집과 구분해 실패로 남긴다."""
 
@@ -673,6 +721,7 @@ async def stage_grid(
     max_normalized_values: int | None = None,
     skipped: Counter[str] | None = None,
     timings: Counter[str] | None = None,
+    nowcast_base: NowcastBase | None = None,
 ) -> list[StagedResponse]:
     """Fetch one grid with bounded row/value materialization.
 
@@ -713,15 +762,19 @@ async def stage_grid(
     active_base_datasets = base_datasets if base_datasets is not None else BASE_GRID_DATASETS
     if include_base and KMA_ULTRA_SHORT_NOWCAST in active_base_datasets:
         require_remaining()
-        snapshot = await _kma_provider_call(
-            lambda: client.now(nx=location.nx, ny=location.ny),
-            dataset="kma_ultra_short_nowcast",
-            retries=retries,
-            timings=timings,
-        )
-        raw_snapshot = getattr(snapshot, "raw", None)
-        raw_items = raw_snapshot.get("items", []) if isinstance(raw_snapshot, Mapping) else []
-        now_items = _bounded_rows(raw_items, limit=row_limit(), label="초단기실황")
+
+        async def fetch_now(when: datetime | None) -> Any:
+            return await _kma_provider_call(
+                lambda: client.now(
+                    nx=location.nx, ny=location.ny, **({} if when is None else {"when": when})
+                ),
+                dataset="kma_ultra_short_nowcast",
+                retries=retries,
+                timings=timings,
+            )
+
+        snapshot = await (nowcast_base or NowcastBase()).fetch(fetch_now)
+        now_items = _bounded_rows(_snapshot_items(snapshot), limit=row_limit(), label="초단기실황")
         _nowcast_grid(now_items, location.nx, location.ny)
         if rows_budget is not None:
             rows_budget -= len(now_items)
@@ -1078,6 +1131,7 @@ async def _stage_and_publish_weather(
     published_values = 0
     timings: Counter[str] = Counter()
     grid_failures: Counter[str] = Counter()
+    nowcast_base = NowcastBase()
     deferred_grid_ids: list[str] = []
     completed_grid_with_values = False
     authoritative_count_required = False
@@ -1092,6 +1146,8 @@ async def _stage_and_publish_weather(
             "planned_grids": timings["planned_grids"],
             "failed_grids": grid_failures.total(),
             "deferred_grids": grid_failures.total(),
+            "nowcast_empty_responses": nowcast_base.empty_responses,
+            "nowcast_fallbacks": nowcast_base.fallbacks,
         }
 
     async def timed_publish(call: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -1335,6 +1391,7 @@ async def _stage_and_publish_weather(
                 ),
                 skipped=skipped,
                 timings=phase_timings,
+                nowcast_base=nowcast_base,
                 )
             except (KmaError, KmaGridNoDataError, ProviderSchemaDriftError) as exc:
                 # SDK의 유한 재시도가 끝난 한 격자만 격리한다. 인증·할당량·요청

@@ -642,6 +642,7 @@ def _make_kma_dataset_asset(
                         "fetch_ms", "normalize_ms", "publish_ms",
                         "published_values", "completed_grids", "requests_fetched",
                         "planned_grids", "failed_grids", "deferred_grids",
+                        "nowcast_empty_responses", "nowcast_fallbacks",
                     )
                     if type(counts.get(key)) is int and counts[key] >= 0
                 }
@@ -2031,12 +2032,11 @@ regional_weather_jobs = {
 # p95 13.9 / max 24.3 min, ended past :20 once in 95 runs; nowcast p50 2.5 /
 # p95 7.1 / max 12.5 min; AirKorea p50 1.7 / p95 12.0 / max 18.4 min.
 #
-# :20 costs the nowcast no data.  python-kma-api serves 초단기실황 base HH:00
-# from HH:40 (ULTRA_SRT_NCST_DELAY), so any tick in :00-:39 asks for the
-# previous hour's observation -- the one the :00 tick fetched -- and it has
-# been published for 40 minutes by then.  The run finishes (max 12.5 min)
-# well before :40; if one ever ran past it, the client asks for the newer base
-# only once the library considers it published.
+# :20 gives the nowcast this hour's observation.  python-kma-api serves
+# 초단기실황 base HH:00 from HH:15 (ULTRA_SRT_NCST_DELAY; KMA posts it around
+# HH:10), so the tick asks for the HH:00 reading twenty minutes after it was
+# taken instead of the previous hour's.  When KMA is late the run falls back to
+# the previous hour after a few empty grids (``kma_weather.NowcastBase``).
 hourly_kma_ultra_short_nowcast_schedule = _weather_schedule(
     name="hourly_kma_ultra_short_nowcast",
     cron_schedule="20 * * * *",
