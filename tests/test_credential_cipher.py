@@ -95,6 +95,25 @@ def test_legacy_tokens_decrypt_with_secret_cipher(key_factory) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "key",
+    [
+        "+//+AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxw=",
+        "-__-AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxw=",
+    ],
+)
+def test_row_sealed_by_cryptography_50_is_read(repository: WeatherRepository, key: str) -> None:
+    """cryptography 50.0.2가 만든 고정 값(common AC-16). 두 key는 같은 32바이트이고 시험용이다."""
+    sealed = (
+        "gAAAAABlU_EAAAAAAAAAAAAAAAAAAAAAAJ-gndoNssKi0oV0NUH9ayzMxWcU3a8zARZzIOEQ6vcQ"
+        "gKcaQJyReJWne6m4ErZUPGmvpfAe-lbVY68siTRk74o="
+    )
+    _store_legacy_row(repository, "weatherapi", sealed)
+    assert repository.get_provider_credential("weatherapi", _settings(key).credential_cipher()) == (
+        "시험용-provider-키"
+    )
+
+
 def test_legacy_row_is_read_through_repository(repository: WeatherRepository) -> None:
     key = _openssl_style_key()
     _store_legacy_row(repository, "weatherapi", _legacy_encrypt(key, "legacy-weatherapi-0001"))
