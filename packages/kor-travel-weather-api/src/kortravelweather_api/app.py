@@ -17,7 +17,8 @@ from kortravelcommon.auth import constant_time_equal
 from kortravelcommon.health import liveness, readiness_status_code
 from kortravelcommon.ops.context import bind_call_context
 from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
-from kortravelcommon.provider_keys import ProviderKeyError, provider_keys_exposition
+from kortravelcommon.provider_keys import ProviderKeyError
+from kortravelcommon.provider_keys.metrics import provider_keys_exposition
 from kortravelcommon.secrets import SECRET_KEY_MISSING, SecretKeyMissing
 from kortravelcommon.sync_freshness import scheduled_datasets
 from kortravelcommon.sync_freshness_metrics import collect_scrape_group

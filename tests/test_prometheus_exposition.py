@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
-from kortravelcommon.provider_keys import provider_keys_exposition
+from kortravelcommon.provider_keys.metrics import provider_keys_exposition
 from kortravelcommon.sync_freshness import SyncFreshness
 from kortravelcommon.testing.prometheus import (
     assert_counter_preinitialized,
