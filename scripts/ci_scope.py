@@ -20,7 +20,7 @@ FRONTEND = re.compile(
     r"|\.github/|deploy/"
     r"|scripts/(build-images|weather-build-contract|ci_scope)\.py$"
     r"|scripts/_common/"
-    r"|\.nvmrc$|\.dockerignore$|package(-lock)?\.json$"
+    r"|\.nvmrc$|\.dockerignore$|\.gitattributes$|package(-lock)?\.json$"
     r"|kor-travel-common\.(policy\.toml|lock\.json|vendored\.json)$"
 )
 

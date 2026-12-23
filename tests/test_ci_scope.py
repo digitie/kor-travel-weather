@@ -30,6 +30,7 @@ CI = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-
         "scripts/ci_scope.py",
         ".nvmrc",
         ".dockerignore",
+        ".gitattributes",
         "kor-travel-common.policy.toml",
     ],
 )
