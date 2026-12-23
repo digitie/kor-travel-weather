@@ -881,6 +881,8 @@ SPLIT_FORECAST_PHASE_OFFSET_MINUTES = 90
 #: 05:15…, 중앙값 33분)가 시작해 겹쳤다. forecast sweep은 중앙값 16분·최대 49분이라 이제 단기예보
 #: 전에 끝난다. 30분은 같은 provider current sweep(중앙값 7분·최대 16분)보다 길고, 넘겨도 slow
 #: 그룹 상한 1이 뒤 run을 큐에서 기다리게 해 분당 호출은 늘지 않는다. 하루 8회는 그대로다.
+#: 지금 꺼 둔 open_meteo를 다시 켜면 current(:47)가 이 시각과 10분 차이로 겹치므로 시각을
+#: 다시 정한다.
 SPLIT_FORECAST_PHASE_OFFSET_OVERRIDES = {"openweathermap": 30}
 
 
@@ -1857,7 +1859,7 @@ JOB_PRIORITIES: Mapping[str, int] = MappingProxyType({
     # 직접 단다(이 모듈을 import할 수 없다) — 이 값과의 일치는 시험이 본다.
     weather_export_maintenance_job.name: PRIORITY_BATCH,
     # 상세 상태 Valkey 적재(ADR-107). tag는 detail_state가 job 정의에 직접 단다.
-    # 10 — 위치·관측·요약(:26·:41, Map W2 1분 뒤): 1시간 미만 주기 상태 적재(공통 규칙).
+    # 10 — 위치·관측·요약(:26·:41): 1시간 미만 주기 상태 적재(공통 규칙).
     "weather_detail_state_current_job": PRIORITY_REALTIME,
     # 5 — 예보(매시 :18).
     "weather_detail_state_forecast_job": PRIORITY_HOURLY,

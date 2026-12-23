@@ -109,6 +109,20 @@ $Q status
 - 실패 처리는 transport와 같다(transport `docs/runbooks/deployment.md` "Odroid 배포 전후 Transport pause·drain·restore"): apply가
   `--confirm`까지 갔으면 성공이든 실패든 끝난 뒤 `restore`, 배포를 접을 때도 `restore`.
 
+### 2.0 일정이 바뀐 버전의 첫 배포 (2026-12-23, `claude/schedule-cleanup`)
+
+- **00:57~01:57부터 3시간마다 같은 한 시간**(03:57~04:57, 06:57~07:57 …)에는 code-server를 바꾸지 않는다.
+  `openweathermap` 예보의 새 시각은 이미 지났고 옛 시각은 오지 않아 한 회차가 빠진다. 피하지 못했으면 배포 뒤
+  `openweathermap_forecast_weather_job`을 한 번 돌린다. 이전 버전으로 되돌릴 때는 그 한 시간에 두 번 돌 수 있다.
+- `weather_export_prebuild` 일정은 새 버전에 없다. snapshot을 만들 때는 STOPPED라서
+  `--expect-stopped weather_export_prebuild`를 더한다.
+- Manager는 교체 뒤 일정 목록이 교체 전과 같은지 보고, 다르면 되돌린다. 이 일정이 사라지는 것을 허용하는 Manager
+  버전을 먼저 설치한다. `restore`는 나머지를 되돌린 뒤 이 일정을 "새 release에 없는 instigator"로 알리고 종료 코드 2로
+  끝난다. 다른 이름이 함께 나오면 멈추고 확인한다. 이 일정 하나뿐이면 `status`로 나머지 상태를 확인하고 끝낸다.
+- 표 `weather_export_prebuilt_builds`·`weather_export_prebuilt_pages`는 DB에 남았지만 모델에는 없다. 지우는
+  migration(`W-EXPORT-PREBUILT-DROP-20261223`)이 들어가기 전에 `alembic revision --autogenerate`를 쓰면 두 표의
+  삭제가 섞인다. 그 줄은 빼고 커밋한다.
+
 ### 2.1 다른 배포 도구와 절대 함께 돌리지 않는다
 
 Codex의 `apply-when-ready.sh`·`rollout.py`(와 `codex-*` systemd unit)는 **자체 pause→drain→restore**를 한다. 이 2단계 절차와

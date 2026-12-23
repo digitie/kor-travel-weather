@@ -3,11 +3,10 @@
 job 둘이다(데이터셋 묶음마다 실패 영역·주기가 다르다).
 
 - ``weather_detail_state_current_job``(:26·:41): 위치·관측·세 구간 요약.
-  Map W2(``weather_state_current`` :25·:40)가 같은 export를 읽은 1분 뒤라, Map 기본 화면(배지)과
-  상세 팝업이 같은 승인 집합을 본다. 최대 간격 45분이라
-  공통 규칙상 dagster/priority 10(1시간 미만 상태 적재 — 소유자 예외가 아니다). run 상한(20분)이
-  간격(15분)보다 길어도 coalescing schedule이 진행 중 tick을 합치고 writer 잠금이 겹쳐
-  쓰기를 막는다.
+  시각은 Map이 같은 export를 :25·:40에 읽던 때 정했다. Map은 이제 읽지 않으며(kor-travel-map
+  #1706) 시각은 그대로 둔다. 최대 간격 45분이라 공통 규칙상 dagster/priority 10(1시간 미만
+  상태 적재 — 소유자 예외가 아니다). run 상한(20분)이 간격(15분)보다 길어도
+  coalescing schedule이 진행 중 tick을 합치고 writer 잠금이 겹쳐 쓰기를 막는다.
 - ``weather_detail_state_forecast_job``(매시 :18): 예보 네 style. 초단기예보(:00) 뒤.
   단기·중기·외부는 덜 자주 바뀌지만 값이 같으면 새 세대를 만들지 않고 확인 시각만 바꾼다.
 

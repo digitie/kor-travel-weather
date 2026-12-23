@@ -165,7 +165,7 @@ def test_only_sub_hourly_state_jobs_and_owner_exceptions_are_on_top() -> None:
     values = definitions.JOB_PRIORITIES
     assert {name for name, value in values.items() if value == 10} == {
         "kma_regional_alert_events_job",
-        # 규칙상 10(1시간 미만 상태 적재, ADR-107 — Map W2 1분 뒤 :26·:41). 예외가 아니다.
+        # 규칙상 10(1시간 미만 상태 적재, ADR-107 — :26·:41). 예외가 아니다.
         "weather_detail_state_current_job",
         *(name for name, value in OWNER_EXCEPTIONS.items() if value == 10),
     }

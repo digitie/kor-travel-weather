@@ -769,12 +769,12 @@ class FrozenCurrentExports:
 
         두 transaction으로 나눈다(호출 검토 A4·L8).
 
-        1. 선택 RR(``_freeze_plan``, READ ONLY): catalog·승인 선택·세대 ref·주소·상태 판정·사전
-           구성 proof를 한 MVCC snapshot에서 읽고 manifest와 digest를 계산한다. 쓰지 않는다.
+        1. 선택 RR(``_freeze_plan``, READ ONLY): catalog·승인 선택·세대 ref·주소·상태 판정을
+           한 MVCC snapshot에서 읽고 manifest와 digest를 계산한다. 쓰지 않는다.
         2. 발급 TX(``_issue_frozen``, READ COMMITTED + ``lock_timeout``): 1에서 계산한 값만 쓴다.
            같은 digest의 최신 handle을 재사용하거나 snapshot·ref를 INSERT한다.
 
-        RR 일관성은 그대로다. manifest·digest·상태 판정·proof가 모두 1의 같은 snapshot에서
+        RR 일관성은 그대로다. manifest·digest·상태 판정이 모두 1의 같은 snapshot에서
         나오고, 2는 다시 읽어 manifest를 바꾸지 않는다. 같은 digest면 manifest 전체(승인 head
         vector·ref·위치·selection)가 같으므로 2에서 찾은 handle이 1 뒤에 발급된 것이어도 내용은
         같다. 재사용 조건의 'selection의 가장 최근 발급'은 1이 본 발급 기준이다(1 뒤에 발급된
