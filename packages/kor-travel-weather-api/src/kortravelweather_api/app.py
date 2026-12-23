@@ -56,7 +56,7 @@ from kortravelweather.settings import METRICS_TOKEN_MIN_LENGTH, WeatherSettings,
 from kortravelweather.sync_catalog import SCHEDULED_DATASETS
 
 from . import __version__
-from .auth import SERVICE_READ_TOKEN_HEADER
+from .auth import SERVICE_READ_TOKEN_HEADER, SERVICE_READ_USAGE
 from .ops_actions import ACTION_SPECS
 from .ops_bridge import ops_bridge_lifespan
 from .ops_live import OPS_PREFIX, OpsHttpError, install_ops_live, ops_problem
@@ -209,7 +209,7 @@ def create_app(
         require_usable_metrics_token(
             runtime_settings.require_metrics_token(), min_length=METRICS_TOKEN_MIN_LENGTH
         )
-        runtime_settings.require_service_read_token()
+        runtime_settings.service_read_key()
     # provider 키 암호화 key 형식을 시작 시 확인한다(값이 있을 때만). 틀린 key를 "없음"으로
     # 넘기지 않고 SecretKeyInvalid로 멈춘다 — 메시지에는 변수 이름과 항목 순번만 있다.
     runtime_settings.credential_cipher()
@@ -553,7 +553,7 @@ def create_app(
             # mmap 병합/정리가 느려져도 생존·일반 API의 이벤트 루프를 막지 않는다.
             payload = (
                 await to_thread.run_sync(metrics_payload, limiter=metrics_limiter)
-            ) + forward_sample
+            ) + forward_sample + SERVICE_READ_USAGE.exposition()
         except Exception:
             logger.exception("Prometheus metrics collection failed")
             return Response(

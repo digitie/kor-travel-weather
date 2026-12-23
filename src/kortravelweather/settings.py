@@ -16,6 +16,7 @@ from typing import Annotated, Any, Literal
 
 from kortravelcommon.origins import normalize_origin
 from kortravelcommon.secrets import SecretCipher, credential_key_env_name
+from kortravelcommon.service_tokens import ServiceKey, require_usable_service_keys
 from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
@@ -238,6 +239,11 @@ class WeatherSettings(BaseSettings):
     service_read_token: SecretStr | None = Field(
         default=None,
         validation_alias="KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN",
+    )
+    # 교체할 때만 채우는 다음 키. 두 키를 함께 받는 동안 소비자를 새 키로 바꾼다.
+    service_read_token_next: SecretStr | None = Field(
+        default=None,
+        validation_alias="KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN_NEXT",
     )
     # ADR-107 상세 상태 캐시. ``redis://``·``rediss://`` URL(``redis://127.0.0.1:12204/0``).
     # 비밀번호는 URL에 넣거나 아래 별도 변수로 준다(별도 변수가 이긴다). 비우면 writer는
@@ -764,6 +770,7 @@ class WeatherSettings(BaseSettings):
         "credential_encryption_key",
         "metrics_token",
         "service_read_token",
+        "service_read_token_next",
         "valkey_url",
         "valkey_password",
         "data_go_kr_service_key",
@@ -834,35 +841,50 @@ class WeatherSettings(BaseSettings):
             )
         return value
 
-    def require_service_read_token(self) -> str | None:
-        """상세 읽기 token. 없으면 None(production 표면은 404, development는 열림).
+    def service_read_key(self) -> ServiceKey:
+        """상세 읽기 키. 지금 키와 다음 키(교체용)를 함께 받는다. 둘 다 없으면 표면이 닫힌다.
 
-        production에서 값이 있으면 길이·약한 값·admin/metrics token과의 중복을 거부한다 — 같은
-        값이면 읽기 소비자가 admin 표면까지 열 수 있다.
+        production에서 값이 있으면 길이·예시 값과 admin/metrics token과의 중복을 거부한다 — 같은
+        값이면 읽기 소비자가 admin 표면까지 열 수 있다. 오류에는 이름과 사유만 있다.
         """
-        value = (
-            self.service_read_token.get_secret_value().strip()
-            if self.service_read_token else ""
+        key = ServiceKey(
+            "service-read",
+            *(
+                secret.get_secret_value().strip() if secret is not None else None
+                for secret in (self.service_read_token, self.service_read_token_next)
+            ),
+            strict=self.is_production,
         )
-        if not value:
-            return None
-        if self.is_production:
-            normalized = value.lower().replace("_", "-").replace(" ", "-")
-            others = {
-                secret.get_secret_value().strip()
-                for secret in (self.admin_token, self.metrics_token) if secret is not None
-            }
-            if (
-                len(value) < ADMIN_TOKEN_MIN_LENGTH
-                or normalized in _WEAK_ADMIN_TOKENS
-                or value in others
-            ):
-                raise RuntimeError(
-                    "production에서는 KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN에 "
-                    f"{ADMIN_TOKEN_MIN_LENGTH}자 이상의 admin·metrics token과 다른 무작위 값을 "
-                    "설정해야 합니다."
-                )
-        return value
+        if not self.is_production:
+            return key
+        others = ServiceKey(
+            "other",
+            *(
+                secret.get_secret_value().strip() if secret is not None else None
+                for secret in (self.admin_token, self.metrics_token)
+            ),
+            strict=False,
+        )
+        try:
+            require_usable_service_keys((key,))
+        except ValueError as exc:
+            raise RuntimeError(
+                f"KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN(_NEXT)을 쓸 수 없습니다. {exc}"
+            ) from None
+        if key.sha256 & others.sha256:
+            raise RuntimeError(
+                "KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN(_NEXT)은 admin·metrics token과 "
+                "다른 값이어야 합니다."
+            )
+        return key
+
+    def service_read_tokens(self) -> frozenset[str]:
+        """설정된 상세 읽기 키의 원문. 다른 비밀과 같은 값인지 비교할 때만 쓴다."""
+        return frozenset(
+            value
+            for secret in (self.service_read_token, self.service_read_token_next)
+            if secret is not None and (value := secret.get_secret_value().strip())
+        )
 
     def credential_cipher(self) -> SecretCipher | None:
         """DB에 저장하는 provider 키의 암호화기(``kortravelcommon.secrets``).

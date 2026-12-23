@@ -156,7 +156,7 @@ def install_ops_live(
     if key and key in {
         admin_token,
         settings.require_metrics_token(),
-        settings.require_service_read_token(),
+        *settings.service_read_tokens(),
     }:
         raise ValueError("KT_OPS_LIVE_TICKET_SECRET must differ from Weather API tokens")
     origins = settings.ops_live_allowed_origins if key else ()

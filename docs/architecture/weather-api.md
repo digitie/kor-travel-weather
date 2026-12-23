@@ -506,7 +506,8 @@ PinVi 서버가 상세 화면(예보 팝업·"+N" 펼침·지난 날의 아침/�
 
 **인증.** `x-kor-travel-weather-service-token: <KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN>`. 없거나 다르면 401,
 production에서 token이 설정되지 않았으면 404. admin token은 401이다. server-to-server 전용이다
-(브라우저에 token을 주지 않는다).
+(브라우저에 token을 주지 않는다). 키를 바꾸는 동안은 `KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN_NEXT`도 받는다
+([순서](../runbooks/detail-state-valkey.md#읽기-token-바꾸기)). 같은 헤더가 둘 이상이면 값이 맞아도 401이다.
 
 **응답 모양.** Map `/v1/service/weather/*`(Map ADR-114 W7) 묶음과 같고 Map 전용 `feature_id`만 없다.
 PinVi Map 묶음 parser(`weather_map_state.py`)에서 바꿀 것은 셋이다: `MapWeatherLocation.feature_id`,

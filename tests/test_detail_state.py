@@ -166,16 +166,27 @@ def test_database_daily_fills_every_slot_and_skips_locations_without_rows():
     assert slots[0].sample_count == 0
 
 
-def test_service_read_token_rules():
-    assert WeatherSettings(environment="development").require_service_read_token() is None
-    with pytest.raises(RuntimeError):
-        WeatherSettings(environment="production", service_read_token="short",
-                        admin_token="a" * 32).require_service_read_token()
-    with pytest.raises(RuntimeError):
-        WeatherSettings(environment="production", service_read_token="a" * 32,
-                        admin_token="a" * 32).require_service_read_token()
-    assert WeatherSettings(environment="production", service_read_token="r" * 32,
-                           admin_token="a" * 32).require_service_read_token() == "r" * 32
+def test_service_read_key_rules():
+    def key(environment="production", **values):
+        return WeatherSettings(environment=environment, **values).service_read_key()
+
+    assert key("development").configured is False
+    good, other = "r1" * 16, "n2" * 16
+    for current, following in (("tiny1", None), (good, "tiny1"), ("changeme" * 4, None)):
+        with pytest.raises(RuntimeError, match="SERVICE_READ_TOKEN") as error:
+            key(service_read_token=current, service_read_token_next=following)
+        assert current not in str(error.value)
+    # 지금 키와 다음 키 모두 admin·metrics token과 달라야 한다.
+    for values in (
+        {"service_read_token": good, "admin_token": good},
+        {"service_read_token": good, "service_read_token_next": other, "metrics_token": other},
+    ):
+        with pytest.raises(RuntimeError, match="다른 값"):
+            key(**values)
+    both = key(service_read_token=good, service_read_token_next=other, admin_token="a" * 32)
+    assert len(both.sha256) == 2
+    # 교체를 끝내고 다음 키를 비우지 않아도 뜬다.
+    assert len(key(service_read_token=good, service_read_token_next=good).sha256) == 1
 
 
 def test_database_path_uses_the_same_provider_scope_as_the_export_selection():

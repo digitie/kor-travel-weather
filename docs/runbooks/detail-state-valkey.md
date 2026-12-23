@@ -142,6 +142,19 @@ PINVI_KOR_TRAVEL_WEATHER_BASE_URL=http://192.168.1.13:12201
    `valkey: "ok"`, 데이터셋마다 `loaded: true`·`lagging: false`.
 6. PinVi env를 넣고 PinVi 상세 경로를 켠다(PinVi 작업). PinVi가 켜지기 전에는 이 표면을 부르는 곳이 없다.
 
+### 읽기 token 바꾸기
+
+API가 지금 키와 다음 키를 함께 받으므로 PinVi와 동시에 배포하지 않아도 된다.
+
+1. 새 값을 `KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN_NEXT`에 넣고 API를 다시 만든다. 값은 3절과 같은 방법으로 만든다.
+2. PinVi의 `PINVI_KOR_TRAVEL_WEATHER_SERVICE_TOKEN`을 새 값으로 바꾼다.
+3. 옛 키가 더 쓰이지 않는지 본다. 하루 동안 바뀌지 않아야 한다.
+   `max_over_time(weather_service_token_last_used_timestamp_seconds{key="service-read",slot="current"}[1d])`
+4. `KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN`을 새 값으로 바꾸고 `_NEXT`를 비운 뒤 API를 다시 만든다.
+
+production은 32자보다 짧거나 예시 값이거나 admin·metrics token과 같은 값이면 뜨지 않는다. 배포 전에 새 이미지에서
+`python -m kortravelcommon.service_tokens KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN`으로 값을 보이지 않고 확인한다.
+
 ## 6. 되돌리기
 
 순서가 중요하다 — **읽기 token은 PinVi가 그 경로를 끈 뒤에만 지운다.**
