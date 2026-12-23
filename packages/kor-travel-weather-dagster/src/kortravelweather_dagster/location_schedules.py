@@ -17,6 +17,8 @@ from kortravelweather.repository import SCHEDULE_SETTINGS_TABLE
 from kortravelweather.settings import WeatherSettings
 
 LOCATION_NAME = "kortravelweather_dagster.definitions"
+#: DB 접속 목록에서 실행(``dagster-run:…``)·API(``weather-api``)와 구분하는 이름.
+CODE_SERVER_NAME = "weather-code-server"
 CATALOG = collection_catalog(WeatherSettings())
 
 

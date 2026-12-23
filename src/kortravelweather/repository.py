@@ -1875,6 +1875,7 @@ class WeatherRepository:
         self, database_url: str, *, export_status_enabled: bool = False,
         application_name: str | None = None,
         ops_sync_events: bool = False,
+        pool: tuple[int, int] = (5, 7),
     ) -> None:
         self.orchestrator_run_id: str | None = None
         self._ops_sync_events = ops_sync_events
@@ -1891,8 +1892,8 @@ class WeatherRepository:
         self.engine: Engine = create_engine(
             normalized_url,
             future=True,
-            pool_size=10,
-            max_overflow=10,
+            pool_size=pool[0],
+            max_overflow=pool[1],
             pool_timeout=15,
             poolclass=ReadDeadlineQueuePool,
             pool_pre_ping=True,
@@ -7085,5 +7086,6 @@ class WeatherRepository:
 def repository_from_settings(settings: WeatherSettings | None = None) -> WeatherRepository:
     runtime = settings or get_settings()
     return WeatherRepository(
-        runtime.database_url, export_status_enabled=runtime.service_exports_enabled
+        runtime.database_url, export_status_enabled=runtime.service_exports_enabled,
+        application_name="weather-api", pool=runtime.api_db_pool,
     )

@@ -93,6 +93,7 @@ from .kma_weather import (
     targets_from_settings,
 )
 from .location_schedules import (
+    CODE_SERVER_NAME,
     LOCATION_NAME,
     SCHEDULE_SETTINGS,
     console_engine,
@@ -1086,7 +1087,10 @@ def _weather_schedule(**kwargs):
 
     def repository_factory(_context):
         settings = WeatherSettings()
-        return WeatherRepository(settings.database_url, export_status_enabled=True)
+        return WeatherRepository(
+            settings.database_url, export_status_enabled=True,
+            application_name=CODE_SERVER_NAME, pool=settings.run_db_pool,
+        )
 
     return saved_schedule(
         partial(

@@ -25,6 +25,9 @@ x-dagster-environment: &dagster-environment
   KOR_TRAVEL_WEATHER_ADDRESS_REFRESH_TIMEOUT_SECONDS: ${KOR_TRAVEL_WEATHER_ADDRESS_REFRESH_TIMEOUT_SECONDS:-5}
   KOR_TRAVEL_WEATHER_KMA_ALERT_STATION_ID: ${KOR_TRAVEL_WEATHER_KMA_ALERT_STATION_ID:-108}
   KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS: ${KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS:-["python-kma-api","python-airkorea-api","open_meteo","weatherapi","openweathermap","tomorrow_io","weatherbit","weatherstack","accuweather"]}
+  # 프로세스마다 여는 DB 접속 수(늘 두는 수+몰릴 때 더 여는 수). 앞은 API, 뒤는 수집 실행이다.
+  KOR_TRAVEL_WEATHER_API_DB_POOL: ${KOR_TRAVEL_WEATHER_API_DB_POOL:-5+7}
+  KOR_TRAVEL_WEATHER_RUN_DB_POOL: ${KOR_TRAVEL_WEATHER_RUN_DB_POOL:-2+2}
   # 15s/1 retry (2 attempts total) was too thin for data.go.kr's gateway,
   # which has a documented SERVICETIMEOUT_ERROR mode -- KMA and AirKorea
   # both saw runs fail outright on a single slow response. 20s/3 retries
@@ -235,6 +238,9 @@ services:
       <<: *dagster-environment
       KOR_TRAVEL_WEATHER_METRICS_PORT: ${KOR_TRAVEL_WEATHER_METRICS_PORT:-14103}
       PROMETHEUS_MULTIPROC_DIR: /var/run/kor-travel-weather-metrics
+      # 프로세스마다 여는 DB 접속 수(늘 두는 수+몰릴 때 더 여는 수). 앞은 API, 뒤는 수집 실행이다.
+      KOR_TRAVEL_WEATHER_API_DB_POOL: ${KOR_TRAVEL_WEATHER_API_DB_POOL:-5+7}
+      KOR_TRAVEL_WEATHER_RUN_DB_POOL: ${KOR_TRAVEL_WEATHER_RUN_DB_POOL:-2+2}
       # 15s/1 retry (2 attempts total) was too thin for data.go.kr's gateway,
       # which has a documented SERVICETIMEOUT_ERROR mode -- KMA and AirKorea
       # both saw runs fail outright on a single slow response. 20s/3 retries

@@ -22,6 +22,8 @@ from kortravelweather.providers import create_configured_provider
 from kortravelweather.repository import WeatherRepository
 from kortravelweather.settings import WeatherSettings
 
+from .location_schedules import CODE_SERVER_NAME
+
 if TYPE_CHECKING:
     from collections.abc import Generator
 
@@ -128,7 +130,8 @@ class WeatherRepositoryResource(ConfigurableResource):
         run_id = run_id_var.get()
         repository = WeatherRepository(
             settings.database_url, export_status_enabled=settings.service_exports_enabled,
-            application_name=f"dagster-run:{run_id[:8]}" if run_id else None,
+            application_name=f"dagster-run:{run_id[:8]}" if run_id else CODE_SERVER_NAME,
+            pool=settings.run_db_pool,
             ops_sync_events=settings.ops_bridge_enabled,
         )
         repository.orchestrator_run_id = run_id

@@ -80,7 +80,7 @@ PREWARM_STATEMENT_SECONDS = 5.0
 #: 문장을 끊고(다시 걸기 여유 50ms·왕복), 끊긴 뒤 rollback·연결 반환·thread 복귀가 더 든다.
 #: odroid 2026-11-26 배포 직후 이 몫으로 전체가 30113ms였다(113ms 초과). 그 4배 남짓이다.
 PREWARM_FINISH_MARGIN_SECONDS = 0.5
-#: pool에 미리 열어 두는 연결 수(pool_size 10 안).
+#: pool에 미리 열어 두는 연결 수(``api_db_pool``의 늘 두는 수 안).
 PREWARM_CONNECTIONS = 3
 #: 관리 지도 ``MARKER_BATCH_SIZE``(weather-marker-queue.ts)와 같다. 앞쪽 2묶음(120곳)을 데운다.
 MARKER_BATCH_SIZE = 60

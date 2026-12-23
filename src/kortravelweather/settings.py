@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -221,6 +222,15 @@ class WeatherSettings(BaseSettings):
     database_url: str = Field(
         default="postgresql+psycopg://weather@127.0.0.1:14100/weather",
         validation_alias="KOR_TRAVEL_WEATHER_DATABASE_URL",
+    )
+    #: 프로세스 하나가 여는 DB 접속 수. ``늘 두는 수+몰릴 때 더 여는 수``로 적는다(``5+7``은 최대
+    #: 12). API는 요청을 함께 처리하고, 수집 실행은 한 번에 한두 개만 쓴다. 실행은 여러 개가 함께
+    #: 돌므로 작게 둔다. 운영 콘솔·실시간 구독의 접속은 따로 센다.
+    api_db_pool: Annotated[tuple[int, int], NoDecode] = Field(
+        default=(5, 7), validation_alias="KOR_TRAVEL_WEATHER_API_DB_POOL"
+    )
+    run_db_pool: Annotated[tuple[int, int], NoDecode] = Field(
+        default=(2, 2), validation_alias="KOR_TRAVEL_WEATHER_RUN_DB_POOL"
     )
     git_commit: str | None = Field(default=None, validation_alias="KOR_TRAVEL_WEATHER_GIT_COMMIT")
     admin_token: SecretStr | None = Field(
@@ -618,6 +628,16 @@ class WeatherSettings(BaseSettings):
         default="http://127.0.0.1:14101",
         validation_alias="KOR_TRAVEL_WEATHER_API_BASE_URL",
     )
+
+    @field_validator("api_db_pool", "run_db_pool", mode="before")
+    @classmethod
+    def _parse_db_pool(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        found = re.fullmatch(r"([1-9]\d?)\+(\d{1,2})", value.strip())
+        if found is None:
+            raise ValueError("DB 접속 수는 '늘 두는 수+더 여는 수' 형식이어야 합니다(예: 5+7).")
+        return int(found[1]), int(found[2])
 
     @field_validator("database_url")
     @classmethod

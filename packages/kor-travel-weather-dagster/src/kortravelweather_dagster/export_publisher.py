@@ -62,6 +62,7 @@ from kortravelweather.export_collector import (
 )
 from kortravelweather.repository import WeatherRepository
 from kortravelweather.settings import WeatherSettings
+from kortravelweather_dagster.location_schedules import CODE_SERVER_NAME
 
 _TICK_SLOT = threading.BoundedSemaphore(1)
 _LEASE_KEY = "kortravelweather:export-publisher:v1"
@@ -143,6 +144,8 @@ def _repository(context, settings):
     return WeatherRepository(
         resource.database_url or settings.database_url,
         export_status_enabled=settings.service_exports_enabled,
+        application_name=CODE_SERVER_NAME,
+        pool=settings.run_db_pool,
     )
 
 
