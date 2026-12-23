@@ -143,9 +143,19 @@ $Q status
 
 그 밖에
 
-- 표 `weather_export_prebuilt_builds`·`weather_export_prebuilt_pages`는 DB에 남았지만 모델에는 없다. 지우는
-  migration(`W-EXPORT-PREBUILT-DROP-20261223`)이 들어가기 전에 `alembic revision --autogenerate`를 쓰면 두 표의
-  삭제가 섞인다. 그 줄은 빼고 커밋한다.
+- 표 `weather_export_prebuilt_builds`·`weather_export_prebuilt_pages`는 이 배포 뒤에도 DB에 남는다. 다음 배포의 migration
+  `0065_export_prebuilt_drop`이 지운다(§2.0.1).
+
+### 2.0.1 export 사전 구성 표를 지우는 배포(`0065_export_prebuilt_drop`)
+
+- §2.0의 배포가 끝난 뒤에만 한다. 그 전 이미지는 두 표를 읽으므로 먼저 지우면 실패한다.
+- migration은 5초 안에 잠금을 얻지 못하면 아무것도 바꾸지 않고 실패한다. 다시 실행하면 된다.
+- 되돌리기
+  - §2.0의 이미지는 두 표를 쓰지 않으므로 표가 없어도 동작한다. 다만 그 이미지의 `alembic upgrade head`는 `0065`를
+    몰라 실패한다. migration 단계를 빼고 API·code server만 재생성하거나, 아래처럼 먼저 내린다.
+  - 내리기는 `0065`가 든 **새 이미지로** `alembic downgrade 0064_ops_operator_resolve`를 실행한다. 같은 모양의 빈 표가
+    생긴다. §2.0보다 앞 이미지로 되돌릴 때는 꼭 먼저 한다.
+  - 지운 행은 돌아오지 않는다. 다시 만들 수 있는 응답 사본이다.
 
 ### 2.1 다른 배포 도구와 절대 함께 돌리지 않는다
 

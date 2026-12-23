@@ -10446,6 +10446,18 @@
             ],
             "title": "Load1"
           },
+          "cpu_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpu Count"
+          },
           "mem_used_bytes": {
             "anyOf": [
               {

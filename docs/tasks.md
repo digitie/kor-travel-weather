@@ -1,10 +1,8 @@
 ## 2026-12-23 — export 사전 구성 제거와 일정 조정 후속
 
-- [ ] `W-EXPORT-PREBUILT-DROP-20261223` — 쓰지 않는 표 `weather_export_prebuilt_builds`·`weather_export_prebuilt_pages`와
-  함수 `weather_export_prebuilt_pages_reject_update`를 지우는 migration. 사전 구성을 읽고 쓰지 않는 버전이
-  운영에서 안정된 뒤에 한다. 먼저 지우면 이전 이미지로 되돌릴 때 표가 없어 실패한다. 행은 참조하는 snapshot이
-  정리되면 함께 지워진다(`ON DELETE CASCADE`). 되돌리기는 migration `0044`와 같은 빈 표를 다시 만드는 것이다.
-  `W-EXPORT-RETIRE-20261223`에서 export 표를 정리하게 되면 거기에 합친다.
+- [x] `W-EXPORT-PREBUILT-DROP-20261223` — 쓰지 않는 표 `weather_export_prebuilt_builds`·`weather_export_prebuilt_pages`와
+  함수 `weather_export_prebuilt_pages_reject_update`를 지우는 migration `0065_export_prebuilt_drop`. 배포 순서와 되돌리기는
+  `docs/runbooks/odroid-deploy-drain.md` §2.0.1에 있다. 운영 적용은 NOT_RUN(배포 전).
 - [ ] `W-NOWCAST-DELAY-20261223` — 초단기실황의 제공 지연값 확인. `python-kma-api`는 `HH:40`부터 `HH:00` 자료가
   나온다고 보고(`ULTRA_SRT_NCST_DELAY`), common #321이 인용한 제공처 가이드는 10분 뒤로 적는다. 가이드가 맞으면
   `:20` 수집이 한 시간 새로운 자료를 받는다.
