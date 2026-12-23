@@ -1402,3 +1402,59 @@ def test_0064_operator_resolution_upgrades_and_downgrades(monkeypatch) -> None:
     finally:
         repo.engine.dispose()
         get_settings.cache_clear()
+
+
+def test_0065_drops_prebuilt_tables_and_restores_the_same_empty_ones(monkeypatch) -> None:
+    """쓰지 않는 사전 구성 표를 지우고, 내리면 0044와 같은 모양의 빈 표로 돌아간다."""
+    monkeypatch.setenv("KOR_TRAVEL_WEATHER_DATABASE_URL", TEST_DATABASE_URL)
+    get_settings.cache_clear()
+    repo = WeatherRepository(TEST_DATABASE_URL)
+    tables = ("weather_export_prebuilt_builds", "weather_export_prebuilt_pages")
+
+    def shape() -> list[tuple[Any, ...]]:
+        """열, 제약, 색인, trigger, 함수의 정의 전체."""
+        with repo.engine.connect() as connection:
+            return [tuple(row) for row in connection.execute(text("""
+                SELECT 'column', c.relname, a.attname, format_type(a.atttypid, a.atttypmod)
+                       || CASE WHEN a.attnotnull THEN ' NOT NULL' ELSE '' END
+                FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+                WHERE c.relname = ANY(:tables) AND a.attnum > 0 AND NOT a.attisdropped
+                UNION ALL
+                SELECT 'constraint', c.relname, o.conname, pg_get_constraintdef(o.oid)
+                FROM pg_constraint o JOIN pg_class c ON c.oid = o.conrelid
+                WHERE c.relname = ANY(:tables)
+                UNION ALL
+                SELECT 'index', tablename, indexname, indexdef FROM pg_indexes
+                WHERE tablename = ANY(:tables)
+                UNION ALL
+                SELECT 'trigger', c.relname, t.tgname, pg_get_triggerdef(t.oid)
+                FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+                WHERE c.relname = ANY(:tables) AND NOT t.tgisinternal
+                UNION ALL
+                SELECT 'function', '', proname, pg_get_functiondef(oid) FROM pg_proc
+                WHERE proname = 'weather_export_prebuilt_pages_reject_update'
+                ORDER BY 1, 2, 3
+            """), {"tables": list(tables)})]
+
+    try:
+        with repo.engine.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
+            connection.exec_driver_sql("DROP SCHEMA public CASCADE")
+            connection.exec_driver_sql("CREATE SCHEMA public")
+        config = Config("alembic.ini")
+        command.upgrade(config, "0064_ops_operator_resolve")
+        before = shape()
+        assert {row[0] for row in before} == {
+            "column", "constraint", "index", "trigger", "function",
+        }
+        command.upgrade(config, "0065_export_prebuilt_drop")
+        assert shape() == []
+        with repo.engine.connect() as connection:
+            assert connection.scalar(text("SELECT to_regclass('weather_export_snapshots')"))
+        command.downgrade(config, "0064_ops_operator_resolve")
+        assert shape() == before
+        command.upgrade(config, "head")
+        assert shape() == []
+    finally:
+        repo.engine.dispose()
+        get_settings.cache_clear()
