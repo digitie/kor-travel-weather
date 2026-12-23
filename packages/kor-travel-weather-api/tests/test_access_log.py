@@ -1,0 +1,109 @@
+"""접근 로그에 위치, 검색어, 키 값이 남지 않는지 본다."""
+
+import logging
+import os
+import socket
+import subprocess
+import sys
+import time
+
+import httpx
+import pytest
+from kortravelcommon.web.access_log import REDACTED_LOGGERS, SecretQueryLogFilter
+from kortravelweather_api.access_log import REDACTOR
+from kortravelweather_api.app import create_app
+from websockets.exceptions import WebSocketException
+from websockets.sync.client import connect
+
+SECRET = "zQ4vN8pLw2RtY6uK0sHd3FgJ7mXc5BaE"
+PLACE = ("37.566535", "126.977969")
+
+
+@pytest.mark.parametrize("name", [
+    "lat", "lon", "lng", "latitude", "longitude", "x", "y", "bbox", "q", "query", "search",
+    "key", "token", "api_key", "apikey", "serviceKey", "service_token", "access_token",
+    "LAT", "Longitude", "KEY", "Token", "l%61t", "%6Con", "to%6Ben", "%6B%65%79",
+])
+@pytest.mark.parametrize("separator", ["&", ";"])
+def test_private_values_are_masked(name, separator):
+    text = f"/v1/weather/nearby?limit=5{separator}{name}={SECRET}{separator}kind=grid"
+    masked = REDACTOR.redact_text(text)
+    assert SECRET not in masked
+    assert masked.startswith(f"/v1/weather/nearby?limit=5{separator}{name}=")
+
+
+@pytest.mark.parametrize("text", [
+    "/v1/weather/nearby?radius_km=5&limit=3",
+    "/v1/weather/markers?view=compact&provider=python-kma-api&location_id=kma-grid-60-127",
+    "/v1/service/weather/resolve?radius_m=3000",
+    "/readyz",
+])
+def test_values_used_for_diagnosis_stay(text):
+    assert REDACTOR.redact_text(text) == text
+
+
+def test_the_app_installs_one_filter_per_logger(repository):
+    for _ in range(2):
+        create_app(repository=repository)
+    for name in REDACTED_LOGGERS:
+        filters = logging.getLogger(name).filters
+        assert sum(isinstance(item, SecretQueryLogFilter) for item in filters) == 1, name
+
+
+def _free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def test_the_shipped_server_writes_no_private_value(tmp_path, weather_test_database_url):
+    """운영과 같은 ``uvicorn kortravelweather_api.app:app``을 띄워 출력 전체를 본다."""
+    port, output = _free_port(), tmp_path / "uvicorn.log"
+    environment = os.environ | {
+        "KOR_TRAVEL_WEATHER_ENV": "development",
+        "KOR_TRAVEL_WEATHER_DATABASE_URL": weather_test_database_url,
+        "PYTHONUNBUFFERED": "1",
+    }
+    lat, lon = PLACE
+    with output.open("wb") as stream:
+        process = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "kortravelweather_api.app:app",
+             "--host", "127.0.0.1", "--port", str(port), "--ws", "websockets"],
+            stdout=stream, stderr=subprocess.STDOUT, env=environment,
+        )
+        try:
+            with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=30) as client:
+                deadline = time.monotonic() + 60
+                while True:
+                    try:
+                        client.get("/healthz")
+                        break
+                    except httpx.TransportError:
+                        assert process.poll() is None and time.monotonic() < deadline
+                        time.sleep(0.2)
+                found = client.get(f"/v1/weather/nearby?lat={lat}&lon={lon}&key={SECRET}&limit=3")
+                assert found.status_code == 200
+                for query in (
+                    f"LAT={lat}&LON={lon}&TOKEN={SECRET}",
+                    f"l%61t={lat}&%6Con={lon}&to%6Ben={SECRET}",
+                    f"lat={lat};lon={lon};token={SECRET}",
+                    f"bbox={lon},{lat},127.1,37.6&serviceKey={SECRET}&x={lon}&y={lat}&q={SECRET}",
+                ):
+                    client.get(f"/v1/weather/nearby?{query}")
+                client.get(f"/v1/weather/locations?search={SECRET}")
+            with pytest.raises((WebSocketException, OSError)), connect(
+                f"ws://127.0.0.1:{port}/v1/ops/none?token={SECRET}&lat={lat}", open_timeout=10
+            ):
+                pass
+        finally:
+            process.terminate()
+            try:
+                process.wait(20)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(10)
+    text = output.read_text(encoding="utf-8")
+    assert "/v1/weather/nearby?lat=[REDACTED]&lon=[REDACTED]&key=[REDACTED]&limit=3 " in text
+    assert text.count("/v1/weather/nearby?") == 5 and "/v1/ops/none?" in text
+    for value in (SECRET, *PLACE, "127.1,37.6"):
+        assert value not in text

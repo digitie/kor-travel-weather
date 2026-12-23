@@ -158,7 +158,7 @@ Provider API key override는 시스템 › 설정(`/settings`)에서 관리한�
 ## 수집 일정 화면
 
 `/admin/ops/collections`는 공용 화면이다. 일정마다 언제·왜 그 간격인지, 최근 실행의 시간과 부하, 하루 호출
-한도를 보인다. 관리자만 보고 바꾼다. 바꿀 수 있는 일정과 규칙은
+한도를 보인다. 로그인하면 볼 수 있고, `admin` 역할만 바꾼다. 바꿀 수 있는 일정과 규칙은
 [dagster-boundary.md](dagster-boundary.md) "화면에서 바꾸는 수집 일정"에 있다. Dagster 연결이 꺼져 있으면 메뉴에 나오지 않는다.
 
 ## 운영 콘솔의 호출과 로그 조회

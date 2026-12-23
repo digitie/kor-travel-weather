@@ -198,7 +198,7 @@ code-server의 Dagster는 공용 webserver·daemon보다 높으면 안 된다. �
 | `KOR_TRAVEL_WEATHER_RUN_DB_POOL` | 수집 실행과 code server | `2+2` |
 
 - 형식이 틀리면 프로세스가 뜨지 않는다. 운영 콘솔과 실시간 구독의 접속은 따로 센다.
-- 되돌릴 때는 두 값을 이전 값 `10+10`으로 두고 API와 code server를 다시 띄운다. 이미지는 그대로 쓴다.
+- 되돌리는 값과 순서는 [odroid-deploy-drain.md](odroid-deploy-drain.md) §2.0.2에 있다.
 - `pg_stat_activity.application_name`으로 구분한다. API는 `weather-api`, 수집 실행은 `dagster-run:<실행 번호 앞 8자>`,
   일정 평가와 센서는 `weather-code-server`다.
 - 접속을 기다리다 15초가 지나면 `QueuePool limit … reached` 오류가 난다. 공개 조회는 오류 로그 없이

@@ -58,6 +58,7 @@ from kortravelweather.settings import METRICS_TOKEN_MIN_LENGTH, WeatherSettings,
 from kortravelweather.sync_catalog import SCHEDULED_DATASETS
 
 from . import __version__
+from .access_log import install_log_redaction
 from .auth import SERVICE_READ_TOKEN_HEADER, SERVICE_READ_USAGE
 from .ops_actions import ACTION_SPECS
 from .ops_bridge import ops_bridge_lifespan
@@ -202,6 +203,7 @@ def create_app(
     settings: WeatherSettings | None = None,
     repository: WeatherRepository | None = None,
 ) -> FastAPI:
+    install_log_redaction()
     runtime_settings = settings or get_settings()
     if runtime_settings.is_production:
         # Do this during app construction so a misconfigured deployment never

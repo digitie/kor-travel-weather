@@ -161,11 +161,22 @@ $Q status
 
 배포 전
 
-- 호스트 compose의 code server 명령을 `dagster code-server start`로 바꾼다. 이 저장소 `compose.yaml`과 같게 heartbeat의
-  probe도 `kortravelcommon.dagster_heartbeat:code_server_probe`로 바꾼다. `dagster api grpc`로 두면 수집은
+- 호스트 compose의 code server는 이 저장소 `compose.yaml`과 같아야 한다. 명령은 `dagster code-server start`, heartbeat의
+  probe는 `kortravelcommon.dagster_heartbeat:code_server_probe`다. `dagster api grpc`로 두면 수집은
   돌지만 화면에서 바꾼 일정이 반영되지 않는다.
 - 호스트 compose의 API에 `KOR_TRAVEL_WEATHER_API_DB_POOL`, code server에 `KOR_TRAVEL_WEATHER_RUN_DB_POOL`을 이 저장소
   `compose.yaml`과 같게 넣는다. 매핑이 없으면 기본값으로 돌고, `.env`만 고쳐서는 되돌릴 수 없다.
+- 호스트 compose의 API에 `KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN_NEXT`를 이 저장소 `compose.yaml`과 같게 넣는다. 비워 두면
+  지금 키 하나만 받는다. 매핑이 없으면 다음 키를 넣어도 API가 읽지 못한다.
+- 상세 읽기 키가 규칙에 맞는지 새 이미지로 먼저 본다. API에 넣을 환경 변수를 그대로 준 일회용 컨테이너에서 아래를
+  실행한다. 이름과 판정만 나오고 값과 길이는 나오지 않는다. "쓸 수 있음"이고 종료 코드가 0이어야 한다.
+  "쓸 수 없음"이면 배포하지 않고 [detail-state-valkey.md](detail-state-valkey.md)의 키 바꾸기 순서로 키를 먼저 바꾼다. 다음 키를 넣었으면
+  그 이름도 함께 준다.
+
+  ```bash
+  python -m kortravelcommon.service_tokens KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN
+  ```
+
 - 표를 만드는 역할과 API·수집이 쓰는 역할이 다르면 새 표의 권한을 준다.
 - 배포하는 동안 외부 API 키를 바꾸지 않는다. 바꾸면 옛 표에만 남는다.
 - 저장한 키가 새 상한(1,024자)을 넘지 않는지 개수로만 확인한다. 암호문이 1,464자를 넘는 행이 없으면 된다
@@ -181,8 +192,8 @@ $Q status
 - 첫날에는 `kma_ultra_short_nowcast_job`의 실행 결과에서 `nowcast_empty_responses`와 `nowcast_fallbacks`를 본다.
   둘 다 대개 0이어야 한다. `nowcast_fallbacks`가 여러 회차에서 격자 대부분이면 15분이 이른 것이므로 라이브러리의
   지연값을 다시 정한다. 한 시각의 관측이 다음 회차 값과 다른지도 함께 본다.
-- 배포한 시각의 앞뒤로 관측 시각이 하나 비는 곳이 있을 수 있다. 이 배포부터 `:20`이 한 시간 전이 아니라 그 시각의
-  자료를 받기 때문이며, 새 자료가 없어진 것이 아니다.
+- 배포한 뒤 첫 실행은 `nowcast_backfilled`가 격자 수만큼 나올 수 있다. 이 배포부터 `:20`이 한 시간 전이 아니라 그
+  시각의 자료를 받으므로 그 사이 한 시간을 채우는 것이다. 그 뒤에는 `nowcast_fallbacks`가 있던 회차 다음에만 나온다.
 - `pg_stat_activity`에 `weather-api`와 `dagster-run:…` 이름이 보인다.
 - 접속을 기다린 시간: 배포한 직후, 한 시간 뒤, 하루 뒤에 API 로그의 `slow_request`에서 `pool_ms`를 본다. 배포 전 같은
   길이의 기록과 견주어 1,000을 넘는 요청이 늘지 않아야 한다. 공개 조회가 접속을 얻지 못하면 `POOL_BUSY` 503으로

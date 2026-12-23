@@ -7,32 +7,28 @@
   `python-kma-api`가 `HH:40`부터로 보아 `:20` 수집이 한 시간 전 자료를 받았다. 소유자가 15분 뒤로 정했고
   (2026-12-23) 라이브러리(python-kma-api #38)와 이 저장소의 고정 커밋을 바꿨다. 늦게 올라올 때의 처리는
   [dagster-boundary.md](architecture/dagster-boundary.md) "신선도"에 있다.
-  - 근거: 2026-12-23 16시 자료를 격자 5곳에서 16:12, 16:18, 16:33에 물었다(소유자 승인, 15건). 16:12에 이미 모두
-    나왔고 세 번의 값이 같았다. 한 시각만 본 결과다.
+  - 근거: 2026-12-23 16시 자료가 16:12에 이미 모두 나와 있었고, 뒤에 다시 물어도 값이 같았다. 한 시각만 본 결과다.
   - 남은 확인: 배포 첫날 빈 응답과 물러난 횟수, 받은 값이 나중에 바뀌는지
     ([절차](runbooks/odroid-deploy-drain.md) §2.0.2).
 - [ ] `W-PROVIDER-KEY-OLD-TABLE-DROP-20261223` — `0066`이 남겨 둔 옛 외부 API 키 표를 지우는 migration. `0066`을
   배포하고 새 표로 수집이 도는 것을 확인한 다음 배포에 넣는다.
 - [ ] `W-OWM-FORECAST-SLOT-20261223` — 옮긴 시각을 배포한 뒤 하루치 run으로 `openweathermap_forecast`가 단기예보
   전에 끝나는지, `weatherapi_forecast`의 대기와 01:45 보존 정리가 늘지 않았는지 본다.
+- [ ] `W-ADMIN-ACTOR-20261223` — 여러 계정 로그인을 켤 때 수집 간격 변경과 운영 동작의 기록에 로그인한 아이디를 남긴다.
+  동작 기록은 만든 사람만 다시 확인할 수 있으므로 계정을 나누는 변경과 함께 넣는다.
+- [ ] `W-RELAY-PATH-20261223` — 중계 경로 정리.
+- [ ] `W-CONTAINER-LOG-LIMIT-20261223` — 컨테이너 로그 파일의 크기 제한을 compose에 적는다.
 
 ## 2026-12-23 — [향후] 쓰는 곳이 없어진 service export 퇴역 검토
 
 - [ ] `W-EXPORT-RETIRE-20261223` — `/v1/service/exports/*`를 부르는 곳이 남았는지 확인하고, 없으면 퇴역할지
   정한다(소유자 결정). 이 항목은 기록만이며 코드는 바꾸지 않았다.
   - 근거(2026-12-23): Map의 날씨 수집은 kor-travel-map #1706으로 끝났다. Map·PinVi·transport·forest·concierge·
-    geo·Manager·common의 main에서 호출하는 코드를 찾지 못했다(PinVi에는 계약 사본만 있다). 운영 API 로그의
-    마지막 호출은 2026-12-21 21:40 UTC다.
+    geo·Manager·common의 main에서 호출하는 코드를 찾지 못했다(PinVi에는 계약 사본만 있다).
   - 남는 것: export reader 코드는 Dagster의 상세 상태 writer(ADR-107)가 함께 쓰므로 API 경로와 나눠 본다.
     API의 페이지·선택 캐시가 export 전용인지 확인한다. 사전 구성은 2026-12-23에 먼저 없앴다.
   - 먼저 볼 이유: export를 다시 부르면 API가 몇 초씩 멈추는 현상이 되살아날 수 있다
     ([observability.md](architecture/observability.md)).
-  - 효과: export를 받은 API 프로세스는 메모리가 약 130MB에서 460MB로 늘었다(2026-12-21 운영 기록).
-
-## 2026-12-23 — [향후] API 접근 로그 정리
-
-- [ ] `W-API-ACCESS-LOG-20261223` — API 접근 로그에 요청 쿼리를 남기지 않게 하고, API 컨테이너 로그에
-  크기 제한을 둔다. 이 항목은 기록만이다.
 
 ## 2026-12-18 — [향후] 컨테이너 베이스 이미지를 common T-510 권장안으로 통일
 
