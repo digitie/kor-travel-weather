@@ -21,6 +21,8 @@ function request(path: string, cookie = "", body?: object) {
   });
 }
 
+const cookieOf = (response: Response) => response.headers.get("set-cookie")!.split(";")[0];
+
 afterEach(() => vi.unstubAllEnvs());
 
 it("관리자 세션과 Origin을 검증하고 교체 뒤 초기 해시로 돌아가지 않는다", async () => {
@@ -42,7 +44,8 @@ it("관리자 세션과 Origin을 검증하고 교체 뒤 초기 해시로 돌�
   try {
     const session = await signIn(current);
     expect(session.status).toBe(200);
-    const cookie = session.headers.get("set-cookie")!.split(";")[0];
+    let cookie = cookieOf(session);
+    const otherDevice = cookieOf(await signIn(current));
     const read = () => GET(request("password", cookie));
     const off = await read();
     expect(off.status).toBe(200);
@@ -73,7 +76,13 @@ it("관리자 세션과 Origin을 검증하고 교체 뒤 초기 해시로 돌�
     cross.headers.set("origin", "https://other.test");
     expect((await POST(cross)).status).toBe(403);
     expect(await (await read()).json()).toEqual({ version: 0 });
-    expect(await (await POST(change())).json()).toEqual({ version: 1 });
+    const changed = await POST(change());
+    expect(await changed.json()).toEqual({ version: 1 });
+    // 바꾼 기기에는 새 세션을 주고, 먼저 발급한 세션은 모두 끝낸다.
+    expect((await read()).status).toBe(401);
+    expect((await GET(request("password", otherDevice))).status).toBe(401);
+    cookie = cookieOf(changed);
+    expect(await (await read()).json()).toEqual({ version: 1 });
     expect((await POST(change())).status).toBe(409);
     expect((await signIn(current)).status).toBe(401);
     vi.stubEnv("WEATHER_UI_PASSWORD_HASH", undefined);

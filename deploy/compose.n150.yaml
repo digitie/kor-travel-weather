@@ -16,7 +16,7 @@ services:
     environment:
       # HAProxy must strip any client-supplied X-Forwarded-For and append the
       # connection address before this trusted-proxy mode is enabled.
-      WEATHER_UI_TRUST_PROXY: "true"
+      WEATHER_UI_TRUSTED_PROXY_HOPS: "1"
       WEATHER_UI_PUBLIC_ORIGIN: "https://weather.digitie.mywire.org"
     ports: !override
       - "192.168.1.14:14105:14105"

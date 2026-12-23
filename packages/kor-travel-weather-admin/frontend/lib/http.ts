@@ -1,7 +1,7 @@
 /**
  * Turning a failed response into a sentence an operator can act on.
  *
- * Not every failure carries a JSON body. The auth middleware answers a
+ * Not every failure carries a JSON body. The auth proxy answers a
  * cross-origin POST with a plain-text 403, an unhandled backend exception
  * yields Starlette's text/plain "Internal Server Error", and a gateway timeout
  * returns HTML. Calling `response.json()` before checking the status turns all

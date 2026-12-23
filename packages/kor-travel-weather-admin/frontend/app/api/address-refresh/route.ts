@@ -3,7 +3,7 @@ import { ADMIN_ROLES_HEADER, hasRole, sessionRolesHeader } from "@/lib/admin-rol
 import { isAllowedOrigin } from "@/lib/origin";
 import { DAGSTER_LOCATION_NAME, DAGSTER_REPOSITORY_NAME,
   ADDRESS_REFRESH_PREVIOUS_QUERY, ADDRESS_REFRESH_ACTIVE_QUERY, ADDRESS_REFRESH_LAUNCH_MUTATION } from "@/lib/dagster-scope";
-import { adminUsername, checkDurableSession, durableSessionCacheAllowed, SESSION_COOKIE, sessionSecret, verifySessionValue } from "@/lib/session";
+import { sessionHttpStatus } from "@/lib/route-session";
 
 const headers = { "cache-control": "no-store, private" };
 const reply = (detail: string, status: number) => NextResponse.json({ detail }, { status, headers });
@@ -25,17 +25,8 @@ async function bounded(stream: ReadableStream<Uint8Array> | null, limit: number)
     }
   } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
 }
-async function authenticated(request: NextRequest) {
-  const username = adminUsername();
-  const value = request.cookies.get(SESSION_COOKIE)?.value;
-  if (!username || !value) return false;
-  try {
-    const secret = sessionSecret(username, process.env.WEATHER_UI_PASSWORD ?? "");
-    // 실행 예약(POST)은 캐시된 active 판정을 쓰지 않는다(lib/session.ts durableSessionCacheAllowed).
-    return await verifySessionValue(value, secret, request, username) === username
-      && await checkDurableSession(value, process.env, { fresh: !durableSessionCacheAllowed(request.method) }) === "active";
-  } catch { return false; }
-}
+// 실행 예약(POST)은 캐시된 active 판정을 쓰지 않는다(`verifyRequest`).
+const authenticated = async (request: NextRequest) => (await sessionHttpStatus(request)) === 200;
 async function graphql(query: string, variables: Record<string, unknown>) {
   const base = (process.env.DAGSTER_UI_INTERNAL_URL ?? "http://127.0.0.1:14102");
   const response = await fetch(base.replace(/\/$/, "") + "/graphql", {

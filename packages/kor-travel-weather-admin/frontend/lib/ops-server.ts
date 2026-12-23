@@ -3,10 +3,8 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { ADMIN_ROLES_HEADER, sessionRolesHeader } from "@/lib/admin-roles";
 import { isAllowedOrigin } from "@/lib/origin";
-import {
-  adminUsername, checkDurableSession, durableSessionCacheAllowed, SESSION_COOKIE,
-  sessionSecret, verifySessionValue,
-} from "@/lib/session";
+import { sessionHttpStatus } from "@/lib/route-session";
+import { sessionSecret } from "@/lib/session";
 
 const PRIVATE = { "cache-control": "no-store, private" };
 const MAX_BODY = 4096;
@@ -32,25 +30,6 @@ function allowed(method: string, path: string[]) {
 
 function problem(status: number, code: string) {
   return NextResponse.json({ status, code }, { status, headers: PRIVATE });
-}
-
-async function opsSession(request: NextRequest, forceFresh: boolean) {
-  const username = adminUsername();
-  const cookie = request.cookies.get(SESSION_COOKIE)?.value;
-  if (!username || !cookie) return { status: 401 } as const;
-  try {
-    const secret = sessionSecret(username, process.env.WEATHER_UI_PASSWORD ?? "");
-    if (await verifySessionValue(cookie, secret, request, username) !== username) {
-      return { status: 401 } as const;
-    }
-    const state = await checkDurableSession(cookie, process.env, {
-      fresh: forceFresh || !durableSessionCacheAllowed(request.method),
-    });
-    if (state === "active") return { status: 200, secret } as const;
-    return { status: state === "unavailable" ? 503 : 401 } as const;
-  } catch {
-    return { status: 503 } as const;
-  }
 }
 
 const adminToken = () => (process.env.WEATHER_ADMIN_TOKEN ?? process.env.KOR_TRAVEL_WEATHER_ADMIN_TOKEN ?? "").trim();
@@ -80,14 +59,14 @@ export function opsLiveUrl() {
   return liveConfig()?.url ?? null;
 }
 
-async function ticket(request: NextRequest, sessionSecret: string) {
+async function ticket(request: NextRequest) {
   const origin = httpOrigin(request.headers.get("origin") ?? undefined);
   const origins = (process.env.KT_OPS_LIVE_ALLOWED_ORIGINS ?? "").split(",").map((value) => httpOrigin(value.trim()));
   if (request.headers.get("sec-fetch-site") !== "same-origin" || !origin || !origins.includes(origin)) {
     return problem(403, "ORIGIN_DENIED");
   }
   const config = liveConfig();
-  if (!config || config.key === sessionSecret || config.key === process.env.WEATHER_UI_SESSION_SECRET) {
+  if (!config || config.key === sessionSecret()) {
     return problem(503, "LIVE_UNAVAILABLE");
   }
   const signed = await issueOpsTicket({
@@ -134,9 +113,9 @@ export async function handleOps(request: NextRequest, path: string[]) {
   }
   if (path[0] === "resources" && request.nextUrl.search) return problem(400, "INVALID_QUERY");
   // 탭 복귀 시 권한 확인은 폐기 전의 GET 세션 캐시를 재사용하면 안 된다.
-  const session = await opsSession(request, actionRead || path[0] === "capabilities");
-  if (session.status !== 200) return problem(session.status, "SESSION_REQUIRED");
-  if (ticketRequest) return ticket(request, session.secret);
+  const session = await sessionHttpStatus(request, mutation || actionRead || path[0] === "capabilities");
+  if (session !== 200) return problem(session, "SESSION_REQUIRED");
+  if (ticketRequest) return ticket(request);
 
   const token = adminToken();
   if (!token) return problem(503, "UPSTREAM_UNAVAILABLE");

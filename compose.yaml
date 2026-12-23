@@ -523,7 +523,9 @@ services:
       # 세션 폐기 확인의 active 판정을 프로세스 메모리에 재사용하는 초(0이면 끔, GET/HEAD만).
       # 다른 replica에서 한 로그아웃은 읽기에 최대 이 시간만큼 늦게 반영된다. write는 매번 확인한다.
       WEATHER_UI_SESSION_CHECK_CACHE_SECONDS: ${WEATHER_UI_SESSION_CHECK_CACHE_SECONDS:-10}
-      # Enable only when the front proxy strips and rewrites forwarding headers.
+      # 화면 앞에서 X-Forwarded-For를 덧붙이는 프록시 수. 프록시로만 접속할 수 있을 때 0보다 크게 둔다.
+      # 비우면 옛 이름을 읽는다(true는 1).
+      WEATHER_UI_TRUSTED_PROXY_HOPS: ${WEATHER_UI_TRUSTED_PROXY_HOPS:-}
       WEATHER_UI_TRUST_PROXY: ${WEATHER_UI_TRUST_PROXY:-false}
       # CSRF accepts browser Origins only from this explicit public allowlist.
       # The default compose surface is loopback; production n150 deployments
@@ -533,7 +535,7 @@ services:
       - "127.0.0.1:14105:14105"
     healthcheck:
       # 자격증명 없이 /login만 GET한다(세션 cookie가 없으면 API를 부르지 않는다). 첫 점검이
-      # Next route 모듈과 middleware를 올려 두어 첫 사용자 요청의 적재 비용을 줄인다.
+      # Next route 모듈과 proxy를 올려 두어 첫 사용자 요청의 적재 비용을 줄인다.
       # redirect를 따라가지 않고 2xx만 정상으로 본다. 점검마다 Node를 띄우지 않게 runner 이미지의 curl을
       # 셸 없이 부른다(H1).
       test: ["CMD", "curl", "-q", "--silent", "--fail", "--location", "--max-redirs", "0", "--max-time", "4", "--max-filesize", "1048576", "--noproxy", "*", "--output", "/dev/null", "http://127.0.0.1:14105/login"]

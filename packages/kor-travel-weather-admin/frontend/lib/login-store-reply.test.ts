@@ -1,44 +1,52 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { checkDurableLoginRateLimit, clearDurableLoginFailures, recordDurableLoginFailure } from "./session";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { sharedLoginFailures } from "./admin-auth";
 
-const env = { NODE_ENV: "production", WEATHER_API_INTERNAL_URL: "http://weather-api.example.test", WEATHER_ADMIN_TOKEN: "test-only-token" };
 const bucket = "a".repeat(64);
-afterEach(() => vi.unstubAllGlobals());
+const allowed = { allowed: true };
+beforeEach(() => {
+  vi.stubEnv("WEATHER_API_INTERNAL_URL", "http://weather-api.example.test");
+  vi.stubEnv("WEATHER_ADMIN_TOKEN", "test-only-token");
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+});
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
-describe.each([checkDurableLoginRateLimit, recordDurableLoginFailure])("login rate limit reply", (lookup) => {
+/** 답을 믿을 수 없으면 `false`. */
+const settle = (reply: Promise<unknown>) => reply.catch(() => false);
+
+describe.each([sharedLoginFailures.check, sharedLoginFailures.recordFailure])("login rate limit reply", (lookup) => {
   it.each([
-    [{ allowed: true, retry_after: null }, { available: true, retryAfter: null }],
-    [{ allowed: false, retry_after: 10 }, { available: true, retryAfter: 10 }],
-    [{}, { available: false }],
-    [[], { available: false }],
-    [null, { available: false }],
-    [{ allowed: true }, { available: false }],
-    [{ retry_after: null }, { available: false }],
-    [{ allowed: "true", retry_after: null }, { available: false }],
-    [{ allowed: true, retry_after: 10 }, { available: false }],
-    [{ allowed: false, retry_after: null }, { available: false }],
-    [{ allowed: false, retry_after: "10" }, { available: false }],
-    [{ allowed: false, retry_after: 0 }, { available: false }],
-    [{ allowed: false, retry_after: -1 }, { available: false }],
-    [{ allowed: false, retry_after: 1.5 }, { available: false }],
-    [{ allowed: false, retry_after: 86401 }, { available: false }],
+    [{ allowed: true, retry_after: null }, allowed],
+    [{ allowed: false, retry_after: 10 }, { allowed: false, retryAfterSeconds: 10 }],
+    [{}, false],
+    [[], false],
+    [null, false],
+    [{ allowed: true }, false],
+    [{ retry_after: null }, false],
+    [{ allowed: "true", retry_after: null }, false],
+    [{ allowed: true, retry_after: 10 }, false],
+    [{ allowed: false, retry_after: null }, false],
+    [{ allowed: false, retry_after: "10" }, false],
+    [{ allowed: false, retry_after: 0 }, false],
+    [{ allowed: false, retry_after: -1 }, false],
+    [{ allowed: false, retry_after: 1.5 }, false],
+    [{ allowed: false, retry_after: 86401 }, false],
   ])("validates the decision and delay together for %j", async (payload, expected) => {
     const fetcher = vi.fn().mockResolvedValue(Response.json(payload)); vi.stubGlobal("fetch", fetcher);
-    await expect(lookup(bucket, env)).resolves.toEqual(expected);
+    await expect(settle(lookup(bucket))).resolves.toEqual(expected);
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 });
 
 describe("durable login success acknowledgement", () => {
   it.each([
-    [{ cleared: true }, { available: true, retryAfter: null }],
-    [{ cleared: false }, { available: false }],
-    [{ cleared: "true" }, { available: false }],
-    [{}, { available: false }],
-    [[], { available: false }],
-    [null, { available: false }],
+    [{ cleared: true }, undefined],
+    [{ cleared: false }, false],
+    [{ cleared: "true" }, false],
+    [{}, false],
+    [[], false],
+    [null, false],
   ])("requires cleared=true for %j", async (payload, expected) => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(payload)));
-    await expect(clearDurableLoginFailures(bucket, env)).resolves.toEqual(expected);
+    await expect(settle(sharedLoginFailures.clear(bucket))).resolves.toEqual(expected);
   });
 });

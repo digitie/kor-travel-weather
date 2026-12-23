@@ -2,16 +2,11 @@ import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DAGSTER_LOCATION_NAME } from "@/lib/dagster-scope";
 
-const auth = vi.hoisted(() => ({ allowed: true, fresh: [] as (boolean | undefined)[] }));
-vi.mock("@/lib/session", async (importOriginal) => ({
-  adminUsername: () => "admin", SESSION_COOKIE: "weather_session",
-  sessionSecret: () => "s".repeat(32),
-  verifySessionValue: async () => auth.allowed ? "admin" : null,
-  durableSessionCacheAllowed: (await importOriginal<typeof import("@/lib/session")>())
-    .durableSessionCacheAllowed,
-  checkDurableSession: async (_session: string, _env: unknown, options?: { fresh?: boolean }) => {
-    auth.fresh.push(options?.fresh);
-    return "active";
+const auth = vi.hoisted(() => ({ allowed: true, methods: [] as string[] }));
+vi.mock("@/lib/route-session", () => ({
+  sessionHttpStatus: async (request: Request) => {
+    auth.methods.push(request.method);
+    return auth.allowed ? 200 : 401;
   },
 }));
 import { GET, POST } from "./route";
@@ -26,20 +21,21 @@ function request(body: object = { requestId }, origin = "http://address.test") {
 }
 beforeEach(() => {
   auth.allowed = true;
-  auth.fresh = [];
+  auth.methods = [];
   vi.stubEnv("WEATHER_UI_PUBLIC_ORIGIN", "http://address.test");
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 describe("주소 수동 갱신 BFF", () => {
-  it("실행 예약 POST는 캐시된 세션 판정을 쓰지 않고 상태 GET만 캐시를 허용한다", async () => {
+  // 캐시를 쓸지는 공용 `verifyRequest`가 method로 정한다(`lib/durable-session.test.ts`).
+  it("예약과 상태 조회 모두 요청 그대로 세션을 확인한다", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("offline")));
     await POST(request());
     vi.stubEnv("WEATHER_ADMIN_TOKEN", "t".repeat(16));
     await GET(new NextRequest("http://address.test/api/address-refresh", {
       headers: { cookie: "weather_session=session" },
     }));
-    expect(auth.fresh).toEqual([true, false]);
+    expect(auth.methods).toEqual(["POST", "GET"]);
   });
   it("미인증·교차 Origin·임의 job 설정은 upstream 호출 전에 차단한다", async () => {
     const upstream = vi.fn(); vi.stubGlobal("fetch", upstream);

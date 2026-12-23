@@ -1,8 +1,8 @@
 import { NextRequest } from "next/server";
 
 import { ADMIN_ROLES_HEADER, sessionRolesHeader } from "@/lib/admin-roles";
+import { adminUsername } from "@/lib/password-rotation";
 import { rejectWithoutSession } from "@/lib/route-session";
-import { adminUsername } from "@/lib/session";
 
 const apiBase = () => process.env.WEATHER_API_INTERNAL_URL ?? "http://127.0.0.1:14101";
 const MAX_PROXY_BODY_BYTES = 1_048_576;
@@ -114,7 +114,7 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
     "x-admin-token",
     process.env.WEATHER_ADMIN_TOKEN ?? process.env.KOR_TRAVEL_WEATHER_ADMIN_TOKEN ?? "",
   );
-  // middleware가 검증한 세션의 사용자. 감사 기록의 actor로 쓰며 브라우저가 보낸 같은 header는
+  // 위에서 확인한 세션의 사용자. 감사 기록의 actor로 쓰며 브라우저가 보낸 같은 header는
   // 위 허용 목록에서 이미 버렸다.
   headers.set("x-weather-admin-actor", adminUsername());
   // 세션 역할. 백엔드가 조회 viewer·운영 operator·설정 admin으로 가른다.
