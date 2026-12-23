@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Youn-sok Choi (digitie)
+# kor-travel-weather의 공통 정책 검사.
+schema = "kor-travel-common.policy.v1"
+repo = "kor-travel-weather"
+
+[gate]
+workflow = ".github/workflows/ci.yml"
+
+[adoption]
+app = "packages/kor-travel-weather-admin/frontend"
+lock = [
+  ["npm", "packages/kor-travel-weather-admin/frontend/package-lock.json", "root"],
+  ["uv", "uv.lock", "root"],
+]
+palette = [
+  ["packages/kor-travel-weather-admin/frontend/app/globals.css", "both", "text-primary", "text-secondary", "surface-page"],
+]
+ux = ["packages/kor-travel-weather-admin/frontend"]
+
+[[python]]
+root = "."
+
+[[frontend]]
+package = "packages/kor-travel-weather-admin/frontend/package.json"
+lock = "packages/kor-travel-weather-admin/frontend/package-lock.json"
+node-dockerfiles = ["deploy/Dockerfile.web"]
+
+[migrations]
+config = "alembic-lint.toml"
+
+[fragments]
+config = "docs/fragments.toml"
+
+[ledger]
+config = "docs/task-ledger.toml"
+
+[vendored]
+manifest = "kor-travel-common.vendored.json"
+
+[redaction]
+scope = "docs"
+
+[alerts]
+config = "prometheus-rules-lint.toml"

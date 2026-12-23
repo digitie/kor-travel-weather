@@ -31,7 +31,7 @@ OpenAPI drift는 `scripts/export_openapi.py` 결과가 checked-in 문서와 동�
 frontend에서 다음 순서로 확인한다. CI도 같은 검사와 Chromium 설치를 수행한다.
 
 ```bash
-npx --yes npm@12.0.1 ci --ignore-scripts --no-audit --no-fund
+npx --yes npm@12.2.3 ci --ignore-scripts --no-audit --no-fund
 npm run check:dependencies
 npm run lint
 npm run doctor

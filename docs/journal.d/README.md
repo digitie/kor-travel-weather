@@ -1,7 +1,7 @@
 # PR별 작업 기록
 
 조각 도구는 형제 checkout의 common `tools/fragments.py`이고 규칙은 [docs/fragments.toml](../fragments.toml)에 있다.
-`../kor-travel-common`은 CI가 쓰는 `journal.yml`의 고정 커밋으로 맞춘다. 최신 인계 내용은 아래 명령으로 읽은 다음 [기존 기록](../journal.md)과 [최근 우선순위](../resume.md)를 확인한다.
+`../kor-travel-common`은 CI가 쓰는 `ci.yml` `policy` job의 고정 커밋으로 맞춘다. 최신 인계 내용은 아래 명령으로 읽은 다음 [기존 기록](../journal.md)과 [최근 우선순위](../resume.md)를 확인한다.
 
 ```sh
 python3 ../kor-travel-common/tools/fragments.py --root . print journal

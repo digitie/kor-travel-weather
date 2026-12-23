@@ -123,7 +123,7 @@ timeout10s/retries5/start_period30s는 유지한다. 높은 부하에서 이 상
 
 SERVING은 프로세스 응답성만 뜻한다. 정의 load·scheduler tick·worker/DB 준비와
 수집 성공을 보장하지 않는다. Compose의 `service_healthy` 시작 의존성도 이 의미로
-읽어야 한다. 배포 검증에서 별도로 정의 준비가 필요하면 지원 버전 1.13.24/1.13.25에
+읽어야 한다. 배포 검증에서 별도로 정의 준비가 필요하면 지원 버전 1.13.24·1.13.25·1.13.35에
 한해 `python -m kortravelcommon.grpc_health 14106 --check ready --repository __repository__`
 또는 실제 native workspace/정의 응답을 확인한다. live는 Dagster 버전 검사를 하지 않는다.
 

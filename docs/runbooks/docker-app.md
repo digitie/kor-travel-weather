@@ -102,6 +102,19 @@ immutable facts를 삭제하거나 부분 publish하지 않는다. MVP는 durabl
   `KOR_TRAVEL_WEATHER_RETENTION_DAYS`는 운영 7(2026-10-13 결정, `deploy/n150.md`)을 odroid root
   `.env`에도 명시한다.
 
+## Dagster 버전 순서
+
+code-server의 Dagster는 공용 webserver·daemon보다 높으면 안 된다. 배포 도구는 이 순서를 검사하지 않으므로 직접 확인한다.
+
+- 배포 전: 공용 webserver의 GraphQL에 `{ version }`을 물어 `uv.lock`의 Dagster 버전(지금 `1.13.35`) 이상인지 본다. 낮으면 배포하지 않고
+  공용 host를 먼저 올린다. 배포 서버에서 `odroid-deploy-drain.md`의 loopback 주소로 부른다.
+
+  ```bash
+  curl -fsS http://127.0.0.1:11002/graphql -H 'content-type: application/json' -d '{"query":"{ version }"}'
+  ```
+
+- 되돌릴 때: Weather를 먼저 이전 이미지로 돌리고 공용 host는 그 다음에 내린다.
+
 ## 운영 콘솔 실시간 채널 (PR③)
 
 - 원장 migration `0059_ops_console_ledger`와 telemetry(PR②)를 먼저 배포한다. 이 단계는

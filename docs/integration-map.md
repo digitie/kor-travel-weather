@@ -165,7 +165,7 @@ proposed, 미구현)의 범위에서 다룰 일이다). 두 ADR 번호는 2026-1
 | API | [packages/kor-travel-weather-api/src/kortravelweather_api/app.py](../packages/kor-travel-weather-api/src/kortravelweather_api/app.py) | 잘못된 입력의 응답과 공개 필드, 관리자 권한을 확인한다. |
 | 관리 화면 | [packages/kor-travel-weather-admin/frontend/app/layout.tsx](../packages/kor-travel-weather-admin/frontend/app/layout.tsx) | 세션 변경 후 이전 데이터가 남는지 확인한다. |
 | 수집 | [packages/kor-travel-weather-dagster/src/kortravelweather_dagster/definitions.py](../packages/kor-travel-weather-dagster/src/kortravelweather_dagster/definitions.py) | 예약 상태와 실행 주체가 둘 이상 생기지 않는지 확인한다. |
-| 검사 | [.github/workflows/common-adoption.yml](../.github/workflows/common-adoption.yml) | 공용 검사기의 고정 리비전과 이 저장소의 실제 검사 범위를 확인한다. |
+| 검사 | [kor-travel-common.policy.toml](../kor-travel-common.policy.toml) · [ci.yml](../.github/workflows/ci.yml) | `policy` job이 이 설정으로 공용 검사를 한 번에 돌린다. 필수 검사는 `gate` 하나다. |
 
 ## 공용 패키지를 갱신할 때
 
@@ -178,14 +178,14 @@ Common의 `docs/evidence/releases/frontend-artifact-update.md`에 따라 제작 
 | npm 잠금 | [packages/kor-travel-weather-admin/frontend/package-lock.json](../packages/kor-travel-weather-admin/frontend/package-lock.json) |
 | 산출물 기록 | [packages/kor-travel-weather-admin/frontend/common-artifacts.json](../packages/kor-travel-weather-admin/frontend/common-artifacts.json) |
 | Python 잠금과 제약 | [uv.lock](../uv.lock) |
-| 프런트 정책 호출과 `common-ref` | [ci.yml](../.github/workflows/ci.yml) · [common-frontend-policy.yml](../.github/workflows/common-frontend-policy.yml) |
+| 공용 검사기의 커밋(`policy`와 `gate`가 같은 값) | [ci.yml](../.github/workflows/ci.yml) |
 | 본문·보조문과 페이지 배경의 대비 | [packages/kor-travel-weather-admin/frontend/app/globals.css (both)](../packages/kor-travel-weather-admin/frontend/app/globals.css) |
 
-1. [채택 명세](../kor-travel-common.lock.json)의 종류·경로·범위를 [채택 검사](../.github/workflows/common-adoption.yml)의 `--lock` 순서와 대조한다. 정책 호출 SHA와 해당 `common-ref`를 맞추고 별도 체크아웃에 `tools/consumer_adoption.py`가 있는지 확인한다.
-2. Common #286 검사기는 `--palette`에 지정한 색상 두 쌍과 `--ux`의 변경분을 검사한다. Common `docs/standards/ux-guide.md` UX-G9에 따라 실제 화면에서 키보드 이동과 초점 표시도 확인한다.
-3. 운영 정보 가림은 [저장소 도구](../.github/workflows/common-adoption.yml)의 docs-check에서 `docs` 범위를 확인한다. Common #286은 문서 링크 전체와 변경 문서의 새 가림 대상을 따로 검사한다.
+1. [채택 명세](../kor-travel-common.lock.json)의 종류·경로·범위를 [정책 설정](../kor-travel-common.policy.toml)의 `[adoption]` `lock` 순서와 대조한다. push 전에는 저장소 루트에서 `python ../kor-travel-common/tools/policy.py`로 CI와 같은 검사를 돌린다.
+2. Common #286 검사기는 `palette`에 지정한 색상 두 쌍과 `ux`의 변경분을 검사한다. Common `docs/standards/ux-guide.md` UX-G9에 따라 실제 화면에서 키보드 이동과 초점 표시도 확인한다.
+3. 운영 정보 가림은 정책 설정의 `[redaction]`에서 `docs` 범위를 확인한다. Common #286은 문서 링크 전체와 변경 문서의 새 가림 대상을 따로 검사한다.
 4. 워크플로 버전 정책은 소비자 루트에서 Common의 `tools/check_versions.py`에 `. --manifest kor-travel-common.lock.json`을 넘겨 별도로 확인한다. 루트 경로를 생략하면 엄격 검사 범위가 달라진다.
-5. [OpenAPI 검사](../.github/workflows/ci.yml)와 [경보 규칙 검사](../.github/workflows/prometheus-rules.yml)의 [규칙 설정](../prometheus-rules-lint.toml)은 별도로 확인한다. 채택 명세만으로 API 응답이나 경보 규칙을 검증할 수 없다.
+5. [OpenAPI 검사](../.github/workflows/ci.yml)와 경보 규칙 검사(정책 설정의 `[alerts]`)의 [규칙 설정](../prometheus-rules-lint.toml)은 별도로 확인한다. 채택 명세만으로 API 응답이나 경보 규칙을 검증할 수 없다.
 
 ### 관리자 설정과 접근성
 

@@ -167,9 +167,9 @@ pg_restore --single-transaction --exit-on-error --no-owner --no-privileges \
 1. 앱의 `KOR_TRAVEL_WEATHER_DATABASE_URL`을 새 DB의 migration 소유 역할 DSN으로 설정하고
    `alembic upgrade head`를 실행한다. 0059 이전 백업이면 여기서 원장이 생긴다.
    0059 이후 백업이면 복원된 원장의 `ledger_id`를 기록한다. 소스 체크아웃에서는
-   uv **0.11.21**로 `uv run --locked alembic upgrade head`를 실행한다.
+   uv **0.14.0**로 `uv run --locked alembic upgrade head`를 실행한다.
 2. 같은 소유 역할과 DSN으로 `ktwctl ops-console-reset`을 실행한다. 소스 체크아웃에서는
-   uv **0.11.21**로 `uv run --locked ktwctl ops-console-reset`을 실행한다.
+   uv **0.14.0**로 `uv run --locked ktwctl ops-console-reset`을 실행한다.
    종료 코드가 0이며 JSON의 `ops_console_reset`이 `true`인지 확인한다.
 3. SQL로 새 `ledger_id`가 한 행에 있고 기존 값이 있었다면 달라졌는지 확인한다.
    `public_can_emit`은 `false`여야 한다.
