@@ -171,6 +171,12 @@ dataset = 760 요청)·`openweathermap`(350 × 2 = 700 요청, 요청 간격 1.2
 sweep한다. 태그는 정의 시점 값이라 런타임 credential로 분류할 수 없으므로, 켜기 **전에** slow 집합에
 넣어 배포한다([runbook](../runbooks/dagster-recovery.md) 3단계).
 
+같은 provider의 forecast는 current보다 90분 뒤에 시작한다. `openweathermap`만 30분 뒤인
+`57 0,3,6,9,12,15,18,21 * * *`이다(소유자 승인 2026-12-23, common #321). 90분이면 01:57·04:57…에
+시작해 여덟 회차 모두 18분 뒤의 단기예보(02:15·05:15…)와 겹쳤다. forecast sweep은 중앙값 16분·최대
+49분, current sweep은 최대 16분이라 보통은 둘 다 다음 일이 시작하기 전에 끝난다. 최대로 길어지면 01:37의
+`weatherapi` forecast가 slow 상한 1 때문에 약 9분 기다리고, 01:45 보존 정리와 1분쯤 겹친다. 하루 8회는 그대로다.
+
 ## 매시 station lock job의 시간 분리
 
 초단기예보·초단기실황·AirKorea는 같은 측정소 anchor에 fact를 쓰므로 같은
@@ -283,7 +289,7 @@ code server가 잠깐 닿지 않는 경우와는 다르다 — 그때는 Dagster
 - **정규 schedule이 멈춰 있으면 보충하지 않는다**(이 location의 저장된 schedule 상태, 행이 없으면
   code 기본값 RUNNING). 운영자가 정규 schedule만 끄고 보충을 남겨 두어도 끈 수집을 대신 돌리지
   않는다. 상태 읽기 실패는 tick 실패로 올린다. 배포 pause는 둘 다 멈췄다가 함께 되돌린다.
-- 매시·더 잦은 schedule(초단기예보·초단기실황·특보·AirKorea·export 정리·사전 구성·특보 이벤트·
+- 매시·더 잦은 schedule(초단기예보·초단기실황·특보·AirKorea·export 정리·특보 이벤트·
   단기 보존 정리)은 넣지 않았다. 다음 tick이 한 시간 안에 오고, 지난 시각 실황·측정값은 늦게
   돌려도 최신 발표분만 받으므로 되찾지 못한다. 외부 provider sweep(3시간)은 provider마다 하루
   8회 예약을 유지하는 결정(`test_external_schedules_keep_volume_and_three_hour_freshness_across_month_boundary`)이
@@ -413,7 +419,7 @@ in-process executor("Executing steps in process")로 돌았다 — `STEP_WORKER_
 시간당 9.2개, 실제 작업 p50 9초·최대 28초)다. 한 시간짜리 run 안에서 5분마다 도는 구조로 바꾸면 기동이
 시간당 약 8번 줄지만(위 개선 뒤 CPU 약 120초/시간, core 하나의 3% 남짓), 그 run이 weather location 상한(4)의 예약
 슬롯과 전역 상한(5)의 한 자리를 늘 쥐고 run worker 하나(RSS 150~200MB, 운영 host는 swap 사용 중)가
-상주한다. 같은 슬롯을 쓰는 `kma_weather_alerts_job`·`weather_export_prebuild_job`은 batch 뒤로 밀린다.
+상주한다. 같은 슬롯을 쓰는 `kma_weather_alerts_job`은 batch 뒤로 밀린다.
 같은 날 code server CPU의 대부분은 run 기동이 아니라 metrics scrape 적체(core 약 1.5개)였으므로,
 적체를 없앤 뒤 다시 재고 Manager 상한(weather location·전역 각 +1)과 함께 결정한다. 상세 상태·사전
 구성 job을 합치는 안은 실행 시간(상세 현황 p50 7분)이 간격(15분)에 가까워 coalescing으로 tick을 잃거나
@@ -451,19 +457,15 @@ Manager 쪽 PR 머지 전에는 링크가 비어 있을 수 있다).
 
 | 값 | 기준 | weather job |
 | --- | --- | --- |
-| 10 | 현황(관측·상태)을 1시간 미만 주기로 갱신하는 정기 수집·상태 적재 | `kma_regional_alert_events_job`(5분). 소유자 예외: `weather_export_prebuild_job`(아래) |
+| 10 | 현황(관측·상태)을 1시간 미만 주기로 갱신하는 정기 수집·상태 적재 | `kma_regional_alert_events_job`(5분), `weather_detail_state_current_job`(:26·:41) |
 | 5 | 시간 단위로 바뀌는 값(예보·가격·관측 등)을 하루 미만 주기로 갱신하는 정기 수집(1시간 미만 주기여도 현황이 아니면 5) | 매시: `kma_ultra_short_forecast_job`·`kma_weather_alerts_job`·`kma_ultra_short_nowcast_job`·`airkorea_weather_job` / 3시간: `kma_short_forecast_job`, schedule 있는 외부 provider 6개(`{open_meteo,openweathermap,weatherapi}_{current,forecast}_weather_job`) / 12시간: 지역 원천 4개(`krforest_mountain_job`·`khoa_beach_index_job`·`krex_restarea_job`·`krforest_dust_job`) |
 | 0 | 그 밖 전부: 기준 자료(주기와 무관), 하루 이상 주기, backfill·재적재, 정리·유지보수·검증·export, 수동·관리자 일괄 실행 | `kma_mid_forecast_job`(매일 18:30, 2026-11-27부터 하루 1회 발표), `weather_retention_job`(매일), `weather_export_maintenance_job`(매시지만 export 정리), schedule 없는 외부 provider 6개(관리자 수동 실행 전용), `address_refresh_job`(6개월) |
 
-- 분류는 자료의 성격 + 주기다. 1시간 미만 주기 job은 특보 발표 관측(현황, 10)
-  하나뿐이고 1시간 미만 주기의 예보 job은 없다. weather에는 기준 자료(목록·지점 catalog)만 받는 job이 없다 — AirKorea는
+- 분류는 자료의 성격 + 주기다. 1시간 미만 주기 job은 특보 발표 관측과 상세 상태
+  적재(현황, 10) 둘이고 1시간 미만 주기의 예보 job은 없다. weather에는 기준 자료(목록·지점 catalog)만 받는 job이 없다 — AirKorea는
   측정소 catalog도 갱신하지만 일의 본체는 매시 관측이라 5다. 기준 자료 job이 생기면 주기와 무관하게 0이다.
-- 소유자 예외(2026-11-26): `weather_export_prebuild_job`(:23·:38)은 규칙대로면 export라 0이지만 10이다.
-  build가 Map 첫 페이지(:25:30·:40:30 무렵) 전에 끝나야 쓸모가 있어 cron을 앞당기지 않고 queue 대기만
-  줄인다(W-EXPORT-PREBUILT-TIMING 선택지 a). run은 1분 안팎·시간당 2개라 같은 10의 대기는 거의 늘지
-  않는다. 근거 수치와 한계(weather code location 상한 3·instance 상한 5가 찬 동안은 값과 무관하게
-  기다린다)는 [`export-prebuilt-pages.md`](export-prebuilt-pages.md) "실행 시각과 승격 사이의 창"에
-  있다. 시험은 `OWNER_EXCEPTIONS`로 이 예외만 허용한다. Manager 정본 문서에도 예외로 적어야 한다.
+- 소유자 예외는 지금 없다. 하나뿐이던 export 사전 구성은 2026-12-23에 없앴다. 시험의 `OWNER_EXCEPTIONS`가
+  목록이고, 새 예외는 Manager 정본 문서에도 적어야 한다.
 - 정본은 `definitions.py`의 `JOB_PRIORITIES` 한 표다. `_job_tags`가 job tags에 값을 실으므로(export
   정리 job은 `export_maintenance.py`가 같은 값을 job 정의에 직접 단다 — 순환 import)
   schedule·sensor·Launchpad·관리자 콘솔 launch·재실행(native retry, common infra retry)이 만드는

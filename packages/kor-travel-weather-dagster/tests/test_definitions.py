@@ -322,15 +322,44 @@ def test_split_forecast_starts_after_its_current_inside_the_cycle() -> None:
     from kortravelweather_dagster.definitions import (
         EXTERNAL_COLLECTIONS,
         SPLIT_FORECAST_PHASE_OFFSET_MINUTES,
+        SPLIT_FORECAST_PHASE_OFFSET_OVERRIDES,
     )
 
     phases = {c.slug: c.phase_minutes for c in EXTERNAL_COLLECTIONS}
     for c in EXTERNAL_COLLECTIONS:
         if c.part == "forecast":
             current = phases[c.slug.removesuffix("_forecast") + "_current"]
-            assert c.phase_minutes - current == SPLIT_FORECAST_PHASE_OFFSET_MINUTES >= 60
+            offset = SPLIT_FORECAST_PHASE_OFFSET_OVERRIDES.get(
+                c.provider_key, SPLIT_FORECAST_PHASE_OFFSET_MINUTES
+            )
+            # 같은 provider current sweep(openweathermap 최대 16분)이 끝난 뒤에 시작한다.
+            assert c.phase_minutes - current == offset >= 30, c
         assert 0 <= c.phase_minutes < 180, c
     assert len(set(phases.values())) == len(phases)
+
+
+def test_openweathermap_forecast_starts_well_before_the_short_forecast() -> None:
+    # 소유자 승인(2026-12-23, common #321). 예전 01:57·04:57…은 여덟 회차 모두 18분 뒤에
+    # 단기예보가 시작했다. sweep 최대 49분이 단기예보 전에 끝나도록 1시간 넘게 띄운다.
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from dagster._utils.schedules import schedule_execution_time_iterator
+
+    schedule = _schedule("three_hourly_openweathermap_forecast_weather")
+    assert schedule.cron_schedule == "57 0,3,6,9,12,15,18,21 * * *"
+    assert schedule.execution_timezone == "Asia/Seoul"
+    short = _schedule("kma_short_forecast_publish_hours")
+    start = datetime(2026, 12, 24, tzinfo=ZoneInfo("Asia/Seoul")).timestamp()
+    ticks = schedule_execution_time_iterator(
+        start, schedule.cron_schedule, execution_timezone="Asia/Seoul"
+    )
+    for _ in range(8):
+        tick = next(ticks)
+        following = next(schedule_execution_time_iterator(
+            tick.timestamp(), short.cron_schedule, execution_timezone="Asia/Seoul"
+        ))
+        assert (following - tick).total_seconds() == 78 * 60, tick
 
 
 def test_kma_short_forecast_runtime_covers_its_publish_interval() -> None:

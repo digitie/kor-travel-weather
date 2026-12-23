@@ -44,7 +44,6 @@ from kortravelweather.export_snapshots import (
 )
 from kortravelweather.export_source_registry import select_export_sources
 from kortravelweather.export_status_reader import ExportStatusPending, read_status
-from kortravelweather.metrics import observe_export_prebuilt
 from kortravelweather.models import kst_now
 from kortravelweather.read_performance import (
     MeasuredArtifacts,
@@ -443,7 +442,6 @@ class _ExportReader(PageReader, Protocol):
     if_none_match: str
     revalidate_first_page: bool
     selection_min_remaining: float | None
-    prebuilt: bool
     artifacts: object
 
     def begin_page_reuse(self) -> None: ...
@@ -519,9 +517,6 @@ async def _frozen_response(
         reader.if_none_match = request.headers.get("if-none-match", "")
         reader.revalidate_first_page = resource == "forecasts" and cursor is None
         reader.selection_min_remaining = None if cursor is None else _CURSOR_SELECTION_MIN_REMAINING
-        # Map 표준 프로필(current)은 publisher 뒤 job이 미리 만든 페이지 본문을 검산해 쓴다(A3).
-        # 준비가 안 됐거나 입력이 바뀌었으면 reader가 기존 freeze 경로로 간다.
-        reader.prebuilt = resource == "current" and settings.service_export_prebuild_enabled
         read: PageRead = partial(
             reader.page,
             *([] if resource in {"forecasts", "daily-summaries"} else [resource]),
@@ -585,20 +580,6 @@ async def _frozen_response(
             # 완료 페이지 재사용(x-export-read=reused)이면 이 요청은 판정을 하지 않았다(none).
             # 일별 요약은 frozen 없이 computed·reused다(첫 페이지 freeze와 meta가 같은 RR이다).
             headers["x-export-status-proof"] = getattr(reader, "page_status_proof", "none")
-        if resource == "current":
-            # 첫 페이지 사전 구성 판정(hit·none·changed·selection 등, cursor는 "-")과
-            # 이 요청이 쓴 사전 구성 본문 수. 완료 페이지 재사용(reused)이면 둘 다 판정 없음이다.
-            outcome = getattr(reader, "prebuilt_outcome", "-")
-            served = getattr(reader, "prebuilt_pages", 0)
-            headers["x-export-prebuilt"] = outcome
-            headers["x-export-prebuilt-pages"] = str(served)
-            # header는 요청자만 본다. 적중률을 운영에서 보도록 같은 값을 지표·로그에도 남긴다.
-            observe_export_prebuilt(outcome, "cursor" if cursor else "first", served)
-            if outcome != "-":
-                logger.info(
-                    "weather_export_prebuilt_decision outcome=%s pages=%d status_proof=%s",
-                    outcome, served, headers["x-export-status-proof"],
-                )
     except ExportRequestCancelled as exc:
         # 응답을 받을 요청자가 없다. 경합 503 통계·statement_timeout 로그와 섞지 않는다.
         cause = exc.__cause__

@@ -211,7 +211,6 @@ def _read_page(
         reader.if_none_match = ""
         reader.revalidate_first_page = resource == "forecasts" and cursor is None
         reader.selection_min_remaining = None if cursor is None else 30.0
-        reader.prebuilt = resource == "current" and settings.service_export_prebuild_enabled
         trace = ReadTrace(resource, "cursor" if cursor else "first")
         started = time.monotonic()
         try:

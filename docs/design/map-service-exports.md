@@ -329,7 +329,7 @@ header를 반환한다. source failure나 stale threshold 경과는 health valid
 > artifact 본문을 읽기 전에 비교한다. 맞으면 본문 읽기·검증·직렬화를 건너뛰고 304를 낸다(응답
 > header `x-export-artifact-read-calls: 0`). 첫 페이지의 상태 판정은 원래 freeze RR에서 한 판정을
 > 그대로 쓰므로 판정 수명은 바뀌지 않는다. freeze 자체는 남는다 — digest를 알려면 manifest를
-> 만들어야 하고, 그 비용을 없애는 것은 A3(표준 페이지 사전 구성)의 몫이다. cursor 페이지는 공용
+> 만들어야 한다. cursor 페이지는 공용
 > 상태 판정의 남은 수명(20초 이상)을 본문 읽기 뒤에 쓰도록 예전 순서(본문 → 판정 → 비교)를
 > 유지한다. 이 304는 페이지 캐시에 넣지 않는다(본문이 없다). 그래서 current 리더는 비교 시점에
 > 같은 키 대기자(export 슬롯 대기 포함)가 있으면 304로 끝내지 않고 본문을 만들어 캐시에 남기고,
@@ -478,10 +478,8 @@ pointer를 직접 읽어 성공 head를 덮지 않으며 zero-new-row 재관측�
 일반 forecast·alert가 최신 대표를 차지하지 않게 필터한다. 동일 target revision은 기존 compare-and-set
 우선순위를 그대로 쓰며 value_id+known_at 복합 PK로 필요한 fact만 읽는다.
 
-Map 표준 프로필(`limit=2000`, provider 필터 없음)은 publisher 뒤 별도 job이 manifest와 모든 페이지
-본문을 DB에 미리 만든다(호출 검토 A3). 요청은 입력 proof·handle 수명·상태만 검산하고 envelope를
-결합하며, 미준비·proof 불일치면 위 freeze 경로 그대로다. 응답 본문·ETag 의미는 같다. 계약·수명·
-측정은 `docs/architecture/export-prebuilt-pages.md`.
+Map 표준 프로필 페이지를 DB에 미리 만들던 job(호출 검토 A3)은 2026-12-23에 없앴다. 응답 본문·ETag는
+있을 때와 같다. 기록은 `docs/archive/export-prebuilt-pages.md`.
 
 ### W3 `GET /forecasts?style=ultra_short|short|mid|external&provider=&since=`
 

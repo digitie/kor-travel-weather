@@ -8,7 +8,7 @@ weather location 상한(3)을 batch run(2시간 ``kma_short_forecast_job``·매�
 그래서 아래 예약 job을 뺀 weather job 전부에 ``kortravelweather/capacity=batch``를 단다. 공용
 instance의 tag 상한(Manager registry ``hosts.odroid.dagster_tag_concurrency_limits``)이 batch를
 location 상한보다 하나 작게 묶어(odroid: location 4·batch 3), weather 슬롯 하나는 늘 예약 job 몫으로
-비어 있다. 5분 특보와 export 사전 구성은 ``dagster/priority`` 10이라 공용 큐 맨 앞에 선다.
+비어 있다. 5분 특보는 ``dagster/priority`` 10이라 공용 큐 맨 앞에 선다.
 남는 위험: transport 3 + weather batch가 전역 상한(5)을 채우면 예약 job도 전역 슬롯을 기다린다
 — 그때는 priority에 기댄다.
 
@@ -31,7 +31,6 @@ CAPACITY_TAG = "kortravelweather/capacity"
 RESERVED_JOBS = frozenset({
     "kma_regional_alert_events_job",
     "kma_weather_alerts_job",
-    "weather_export_prebuild_job",
 })
 
 

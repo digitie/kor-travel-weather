@@ -116,8 +116,7 @@ def test_every_schedule_is_either_a_collection_or_known_not_to_be_one() -> None:
         definitions.regional_alert_events_schedule.name,
     }
     not_collections = {
-        # sync run을 남기지 않는 job: export 사전 구성·정리, 상세 상태 Valkey 적재, 보존 정리.
-        definitions.weather_export_prebuild_schedule.name,
+        # sync run을 남기지 않는 job: export 정리, 상세 상태 Valkey 적재, 보존 정리.
         definitions.weather_export_maintenance_schedule.name,
         *(schedule.name for schedule in definitions.DETAIL_STATE_SCHEDULES),
         definitions.daily_weather_retention_schedule.name,

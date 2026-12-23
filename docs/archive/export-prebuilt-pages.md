@@ -1,6 +1,10 @@
 # Map 표준 프로필 export 페이지 사전 구성 (호출 검토 A3)
 
-상태: 구현(W2 current). 근거는 `docs/reports/2026-11-24-map-call-performance-review.md` §2.5 A3·§4.3·§7-5와
+상태: 폐기(2026-12-23 소유자 결정). Map이 날씨를 수집하지 않게 되어(kor-travel-map #1706) 이 페이지를 읽는
+곳이 없다. job·일정·설정·읽기 갈래·지표를 지웠다. 표 두 개의 처리는 `docs/tasks.md`의 `W-EXPORT-PREBUILT-DROP-20261223`을 본다. 아래는
+쓰던 때의 기록이다.
+
+근거는 `docs/reports/2026-11-24-map-call-performance-review.md` §2.5 A3·§4.3·§7-5와
 설계 `docs/design/weather-performance-use-cases-20261109.md` §P0-A·§6이다. W5는 아래 "하지 않은 것"의
 이유로 후속이다.
 
@@ -209,7 +213,7 @@ builder 한 번(freeze + 14페이지 조립 + 저장, 5.7MB)은 7.9초, 입력�
     같은 적중을 sensor·추가 run 없이 낸다. 37%를 넘으려면 (b) 또는 (d)가 필요하다.
   - **결정과 적용(2026-11-26)**: 소유자가 (a)를 골랐다 — cron `23,38`은 그대로 두고
     `weather_export_prebuild_job`의 `dagster/priority`를 0에서 10(공용 상한)으로 올렸다(공통 규칙의
-    예외, [`dagster-boundary.md`](dagster-boundary.md) "공용 queue 우선순위").
+    예외, [`dagster-boundary.md`](../architecture/dagster-boundary.md) "공용 queue 우선순위").
     아래는 바꾸기 전에 잰 queue 대기 원인이다(odroid 공용 Dagster 1.13.24, 11-25 12:00 ~ 11-26
     08:00 KST, run 1,157개·사전 구성 run 34개, GraphQL·daemon 로그·instance 설정 읽기 전용).
     - 운영 instance는 이 저장소 `deploy/dagster.yaml`이 아니라 Manager가 관리하는 공용 설정이다:
