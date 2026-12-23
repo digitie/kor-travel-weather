@@ -1,0 +1,36 @@
+"""외부에 나눠 줄 공개 API 키를 어디에 넣어도 관리·운영·서버 전용 경로에 들어갈 수 없다."""
+
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+from kortravelcommon.public_api_keys import generate_public_api_key
+from kortravelcommon.testing.api_callers import assert_external_key_stays_outside
+from kortravelweather_api.app import create_app
+
+from kortravelweather.settings import WeatherSettings
+
+#: 로그인 없이 여는 경로. 새 경로를 더하면 아래 시험이 내부 경로로 보고 막혔는지 확인한다.
+PUBLIC = ("/v1/weather/", "/health", "/ready", "/version", "/docs", "/redoc", "/openapi.json")
+
+
+def test_public_api_key_never_opens_an_internal_route(repository) -> None:
+    settings = WeatherSettings(
+        environment="development",
+        database_url=repository.engine.url.render_as_string(hide_password=False),
+        admin_token="admin-0123456789-abcdefghij-token",
+        service_read_token="reader-0123456789-abcdefghij-token",
+        metrics_token="metrics-0123456789-abcdefghij-token",
+        ops_bridge_enabled=True,
+    )
+    app = create_app(settings, repository)
+    calls = assert_external_key_stays_outside(
+        TestClient(app, raise_server_exceptions=False), app, generate_public_api_key(),
+        public=lambda _method, path: path.startswith(PUBLIC),
+        carriers=[
+            "X-Admin-Token", "X-Kor-Travel-Weather-Service-Token", "X-Metrics-Token",
+            "X-Weather-Admin-Actor", "X-Kor-Travel-Weather-Roles", "X-Api-Key",
+        ],
+        queries=["key", "ticket"],
+        checks_inside=lambda _method, path: path == "/metrics",
+    )
+    assert calls > 100

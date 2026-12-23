@@ -143,7 +143,7 @@ provider client는 모두 외부 라이브러리를 git SHA로 고정해 쓴다(
   측정소와 모든 연결 provider의 current/forecast/특보 bundle
 - `/v1/admin/*`: 위치와 수집 이력 관리 (admin token 보호)
 - `/v1/admin/providers`: credential configured 여부와 dataset catalog (secret 비노출)
-- `/v1/admin/provider-credentials`: provider API key 암호화 저장·교체·삭제
+- `/v1/admin/settings`: provider API key 암호화 저장·교체·삭제와 설정 여부(값 비노출)
 - `/health`, `/version`: 의존성 없는 liveness와 버전 확인
 - `/ready`: API 시작 warmup 상태(진행 중 503, 완료·생략·비활성 200;
   [`docs/architecture/weather-api-prewarm.md`](docs/architecture/weather-api-prewarm.md))

@@ -17,7 +17,7 @@ from kortravelcommon.auth import constant_time_equal
 from kortravelcommon.health import liveness, readiness_status_code
 from kortravelcommon.ops.context import bind_call_context
 from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
-from kortravelcommon.provider_keys import ProviderKeyError
+from kortravelcommon.provider_keys import ProviderKeyError, provider_keys_exposition
 from kortravelcommon.secrets import SECRET_KEY_MISSING, SecretKeyMissing
 from kortravelcommon.sync_freshness import scheduled_datasets
 from kortravelcommon.sync_freshness_metrics import collect_scrape_group
@@ -554,6 +554,23 @@ def create_app(
                 logger.warning("sync state gauge refresh failed", exc_info=True)
 
             forward_sample += await collect_scrape_group(read_sync, on_error=sync_error) or b""
+
+        provider_keys = getattr(api.state, "provider_keys", None)
+
+        async def read_provider_keys() -> bytes:
+            # 저장한 외부 API 키를 지금 풀 수 있는지. DB를 읽지 못한 것도 표본의 값으로 나온다.
+            await run_in_threadpool(provider_keys.refresh)
+            return provider_keys_exposition("ktw", provider_keys)
+
+        def provider_keys_error() -> None:
+            observe_metric_error("provider_keys")
+            logger.warning("provider key gauge refresh failed", exc_info=True)
+
+        if provider_keys is not None:
+            forward_sample += (
+                await collect_scrape_group(read_provider_keys, on_error=provider_keys_error)
+                or b""
+            )
         try:
             # mmap 병합/정리가 느려져도 생존·일반 API의 이벤트 루프를 막지 않는다.
             payload = (

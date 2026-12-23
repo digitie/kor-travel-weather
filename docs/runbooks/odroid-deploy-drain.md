@@ -166,10 +166,15 @@ $Q status
   돌지만 화면에서 바꾼 일정이 반영되지 않는다.
 - 표를 만드는 역할과 API·수집이 쓰는 역할이 다르면 새 표의 권한을 준다.
 - 배포하는 동안 외부 API 키를 바꾸지 않는다. 바꾸면 옛 표에만 남는다.
+- 저장한 키가 새 상한(1,024자)을 넘지 않는지 개수로만 확인한다. 암호문이 1,464자를 넘는 행이 없으면 된다
+  (`count(*) FILTER (WHERE length(ciphertext) > 1464)`). 값과 길이는 적지 않는다.
+- migration을 적용한 뒤 API와 code server를 바꾸기 전에 새 이미지로 `ktwctl provider-keys status`를 실행한다. 저장한
+  키는 모두 `available source=db`여야 한다. `unreadable`이 있으면 멈추고 되돌린다.
+- 경보 규칙 사본을 쓰는 Prometheus에는 `KorTravelWeatherProviderKeyUnreadable`이 든 새 `alerts.yml`을 함께 올린다.
 
 배포 뒤 확인
 
-- `ktwctl provider-keys`가 모든 키를 읽을 수 있다고 답하고, 외부 제공처 수집이 하나 이상 성공한다.
+- `ktw_secret_unreadable`이 모두 0이고, 외부 제공처 수집이 하나 이상 성공한다.
 - 운영 콘솔의 "수집 일정"에 일정이 모두 보이고 "반영됨"이다. 처음에는 바꾼 값이 없으므로 모두 기본값이다.
 - 첫날에는 `kma_ultra_short_nowcast_job`의 실행 결과에서 `nowcast_empty_responses`와 `nowcast_fallbacks`를 본다.
   둘 다 대개 0이어야 한다. `nowcast_fallbacks`가 여러 회차에서 격자 대부분이면 15분이 이른 것이므로 라이브러리의
