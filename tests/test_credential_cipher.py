@@ -25,9 +25,18 @@ TEST_DATABASE_URL = os.environ.get(
 )
 
 
+def _legacy_fernet(key: str) -> Fernet:
+    """옛 코드의 ``Fernet(value)``.
+
+    cryptography 50까지는 key를 느슨하게 풀어 32바이트만 맞으면 받았다.
+    51부터는 url-safe 형식이 아니면 거절하므로, 같은 느슨한 해석으로 푼 32바이트를 넘긴다.
+    """
+    return Fernet(base64.urlsafe_b64encode(base64.urlsafe_b64decode(key.encode("ascii"))))
+
+
 def _legacy_encrypt(key: str, value: str) -> str:
     """이관 전 ``repository._credential_fernet`` + ``_upsert_credential``가 만들던 token."""
-    return Fernet(key.encode("ascii")).encrypt(value.encode("utf-8")).decode("ascii")
+    return _legacy_fernet(key).encrypt(value.encode("utf-8")).decode("ascii")
 
 
 def _openssl_style_key() -> str:
@@ -81,7 +90,7 @@ def test_legacy_tokens_decrypt_with_secret_cipher(key_factory) -> None:
     assert cipher is not None and cipher.key_count == 1
     assert cipher.decrypt(token) == "기존-provider-키-0001"
     # 반대 방향(새 값 → 옛 코드)도 같은 Fernet token이다(배포 되돌림 안전).
-    assert Fernet(key.encode("ascii")).decrypt(cipher.encrypt("새-값-0002").encode()) == (
+    assert _legacy_fernet(key).decrypt(cipher.encrypt("새-값-0002").encode()) == (
         "새-값-0002".encode()
     )
 

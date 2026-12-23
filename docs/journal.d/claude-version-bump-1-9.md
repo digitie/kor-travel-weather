@@ -7,4 +7,6 @@
 - 짧은 정책 검사 workflow 여섯 개와 job 두 개를 `policy` 하나로 합쳤다. 설정은 `kor-travel-common.policy.toml`이다.
 - 화면 job을 돌릴지는 `changes` job이 `scripts/ci_scope.py`로 정한다. `gate`가 모든 job의 결과를 모은다. push로 도는 CI는
   main만 둔다.
+- cryptography 51의 `Fernet`은 표준 base64 키를 거절한다. 제품은 `SecretCipher`가 키를 url-safe로 바꿔 넘기므로 그대로 읽는다.
+  옛 코드를 흉내 내는 시험 도우미만 고쳤다.
 - 다음: odroid 공용 Dagster가 1.13.35가 된 뒤 병합한다. 필수 검사에 `gate`를 넣는 일은 유지자가 한다.
