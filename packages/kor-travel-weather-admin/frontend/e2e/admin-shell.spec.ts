@@ -385,7 +385,7 @@ test("설정 화면은 공용 설정 구역과 브랜드 rail·계정 표시를 
   const form = page.locator('[data-slot="secret-settings-form"]');
   await expect(form.locator('[data-slot="secret-status-badge"]').first()).toContainText("1234");
   await form.getByLabel("카카오 로컬 REST API").fill("  kakao-key-0123456789  ");
-  await form.getByRole("button", { name: "저장" }).click();
+  await form.getByRole("button", { name: "저장", exact: true }).click();
   await expect(form.getByText("저장했습니다.")).toBeVisible();
   expect(patches).toEqual([{ provider_keys: { kakao: "kakao-key-0123456789" } }]);
   await expect(form.getByLabel("카카오 로컬 REST API")).toHaveValue("");
