@@ -3,20 +3,16 @@
 - [x] `W-EXPORT-PREBUILT-DROP-20261223` — 쓰지 않는 표 `weather_export_prebuilt_builds`·`weather_export_prebuilt_pages`와
   함수 `weather_export_prebuilt_pages_reject_update`를 지우는 migration `0065_export_prebuilt_drop`. 배포 순서와 되돌리기는
   `docs/runbooks/odroid-deploy-drain.md` §2.0.1에 있다. 운영 적용은 NOT_RUN(배포 전).
-- [ ] `W-NOWCAST-DELAY-20261223` — 초단기실황의 제공 지연값 확인. `python-kma-api`는 `HH:40`부터 `HH:00` 자료가
-  나온다고 보고(`ULTRA_SRT_NCST_DELAY`), common #321이 인용한 제공처 가이드는 10분 뒤로 적는다. 가이드가 맞으면
-  `:20` 수집이 한 시간 새로운 자료를 받는다.
-  - 운영 기록으로는 확인할 수 없다. 라이브러리가 `:40` 전에는 늘 한 시간 전 자료를 요청해, 이른 요청의 응답이
-    남아 있지 않다.
-  - 2026-12-23 16시 자료를 격자 5곳(서울·강릉·광주·부산·제주)에서 16:12, 16:18, 16:33에 물었다(소유자 승인, 15건).
-    16:12에 이미 다섯 곳 모두 나왔고 세 번의 값이 같았다. 17:20 수집이 저장한
-    16시 값도 네 곳에서 같았다(강릉은 그 회차의 순회 대상이 아니라 견줄 값이 없다). 한 시각만 본 결과이며 16:12보다
-    이른 때는 보지 않았다.
-  - 남은 확인 둘: `HH:20`에 `HH:00` 자료가 전국 격자에서 나오는지, 그때 받은 값이 나중에 바뀌는지. 바뀌면 같은
-    시각의 값이 두 개가 되므로 저장 규칙도 함께 정한다.
-  - 고치는 곳은 `python-kma-api`다. 이 저장소에서 발표 시각을 따로 계산하지 않는다. 고친 뒤 고정 커밋과
-    `test_nowcast_tick_fetches_the_published_base_the_top_of_hour_did`,
-    [dagster-boundary.md](architecture/dagster-boundary.md) "신선도"를 함께 바꾼다.
+- [ ] `W-NOWCAST-DELAY-20261223` — 초단기실황을 그 시각에 받는다. 기상청은 정시 약 10분 뒤에 올리는데
+  `python-kma-api`가 `HH:40`부터로 보아 `:20` 수집이 한 시간 전 자료를 받았다. 소유자가 15분 뒤로 정했고
+  (2026-12-23) 라이브러리(python-kma-api #38)와 이 저장소의 고정 커밋을 바꿨다. 늦게 올라올 때의 처리는
+  [dagster-boundary.md](architecture/dagster-boundary.md) "신선도"에 있다.
+  - 근거: 2026-12-23 16시 자료를 격자 5곳에서 16:12, 16:18, 16:33에 물었다(소유자 승인, 15건). 16:12에 이미 모두
+    나왔고 세 번의 값이 같았다. 한 시각만 본 결과다.
+  - 남은 확인: 배포 첫날 빈 응답과 물러난 횟수, 받은 값이 나중에 바뀌는지
+    ([절차](runbooks/odroid-deploy-drain.md) §2.0.2).
+- [ ] `W-PROVIDER-KEY-OLD-TABLE-DROP-20261223` — `0066`이 남겨 둔 옛 외부 API 키 표를 지우는 migration. `0066`을
+  배포하고 새 표로 수집이 도는 것을 확인한 다음 배포에 넣는다.
 - [ ] `W-OWM-FORECAST-SLOT-20261223` — 옮긴 시각을 배포한 뒤 하루치 run으로 `openweathermap_forecast`가 단기예보
   전에 끝나는지, `weatherapi_forecast`의 대기와 01:45 보존 정리가 늘지 않았는지 본다.
 

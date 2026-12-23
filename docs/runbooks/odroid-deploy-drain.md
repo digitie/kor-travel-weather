@@ -157,6 +157,33 @@ $Q status
     생긴다. §2.0보다 앞 이미지로 되돌릴 때는 꼭 먼저 한다.
   - 지운 행은 돌아오지 않는다. 다시 만들 수 있는 응답 사본이다.
 
+### 2.0.2 공용 1.12.0 배포(`0066_provider_keys`, `0067_collection_console`)
+
+배포 전
+
+- 호스트 compose의 code server 명령을 `dagster code-server start`로 바꾼다. 이 저장소 `compose.yaml`과 같게 heartbeat의
+  probe도 `kortravelcommon.dagster_heartbeat:code_server_probe`로 바꾼다. `dagster api grpc`로 두면 수집은
+  돌지만 화면에서 바꾼 일정이 반영되지 않는다.
+- 표를 만드는 역할과 API·수집이 쓰는 역할이 다르면 새 표의 권한을 준다.
+- 배포하는 동안 외부 API 키를 바꾸지 않는다. 바꾸면 옛 표에만 남는다.
+
+배포 뒤 확인
+
+- `ktwctl provider-keys`가 모든 키를 읽을 수 있다고 답하고, 외부 제공처 수집이 하나 이상 성공한다.
+- 운영 콘솔의 "수집 일정"에 일정이 모두 보이고 "반영됨"이다. 처음에는 바꾼 값이 없으므로 모두 기본값이다.
+- 첫날에는 `kma_ultra_short_nowcast_job`의 실행 결과에서 `nowcast_empty_responses`와 `nowcast_fallbacks`를 본다.
+  둘 다 대개 0이어야 한다. `nowcast_fallbacks`가 여러 회차에서 격자 대부분이면 15분이 이른 것이므로 라이브러리의
+  지연값을 다시 정한다. 한 시각의 관측이 다음 회차 값과 다른지도 함께 본다.
+- 배포한 시각의 앞뒤로 관측 시각이 하나 비는 곳이 있을 수 있다. 이 배포부터 `:20`이 한 시간 전이 아니라 그 시각의
+  자료를 받기 때문이며, 새 자료가 없어진 것이 아니다.
+- `pg_stat_activity`에 `weather-api`와 `dagster-run:…` 이름이 보이고 `QueuePool limit` 오류가 없다.
+
+되돌리기
+
+- 접속 수만 되돌릴 때는 설정만 바꾼다([docker-app.md](docker-app.md) "프로세스별 DB 접속 수").
+- 이미지를 되돌릴 때는 **새 이미지로** 먼저 `alembic downgrade 0065_export_prebuilt_drop`을 한다. `0067`을 내리면 바꾼
+  일정과 측정 기록이 지워지고 기본 일정으로 돈다. `0066`을 내리면 옛 키 표를 다시 쓴다.
+
 ### 2.1 다른 배포 도구와 절대 함께 돌리지 않는다
 
 Codex의 `apply-when-ready.sh`·`rollout.py`(와 `codex-*` systemd unit)는 **자체 pause→drain→restore**를 한다. 이 2단계 절차와

@@ -155,6 +155,12 @@ Provider API key override는 시스템 › 설정(`/settings`)에서 관리한�
 `(value_id, known_at)` PK LATERAL 조회와 날짜 범위로 전체 fact를 읽는다.
 큰 fact JOIN이 특보 ranking 앞에 배치되는 계획을 피하며 원본 payload는 보존한다.
 
+## 수집 일정 화면
+
+`/admin/ops/collections`는 공용 화면이다. 일정마다 언제·왜 그 간격인지, 최근 실행의 시간과 부하, 하루 호출
+한도를 보인다. 관리자만 보고 바꾼다. 바꿀 수 있는 일정과 규칙은
+[dagster-boundary.md](dagster-boundary.md) "화면에서 바꾸는 수집 일정"에 있다. Dagster 연결이 꺼져 있으면 메뉴에 나오지 않는다.
+
 ## 운영 콘솔의 호출과 로그 조회
 
 실패 알림은 기본 50개씩 표시하며 상태·취소 포함 여부·쪽 크기를 바꾸면 첫 쪽으로 돌아간다.

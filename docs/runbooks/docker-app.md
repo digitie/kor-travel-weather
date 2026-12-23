@@ -50,7 +50,7 @@
    http://127.0.0.1:14101/metrics`와 `curl http://127.0.0.1:14104/-/ready`로 scrape를
    확인하고 public gateway에는 14104를 연결하지 않는다.
 
-현재 migration head는 `0065_export_prebuilt_drop`이다. 장시간 KMA 실행은 그룹마다
+현재 migration head는 `0067_collection_console`이다. 장시간 KMA 실행은 그룹마다
 heartbeat를 갱신하므로, 180분 동안 heartbeat가 없는 running row만 자동으로 failed
 회수된다.
 
@@ -187,3 +187,19 @@ code-server의 Dagster는 공용 webserver·daemon보다 높으면 안 된다. �
 - 되돌리기는 이전 이미지로 재생성한 뒤 `alembic downgrade 0063_admin_settings`다. 0061 감사 보호
   함수를 먼저 되돌리고 늘어난 열·제약·색인을 지운다. 운영자가 확정한 행이 있으면 좁힌 `resolved_by`
   제약은 `NOT VALID`로 걸린다.
+
+## 프로세스별 DB 접속 수
+
+프로세스 하나가 여는 접속 수를 API와 수집이 따로 정한다. 값은 `늘 두는 수+몰릴 때 더 여는 수`다.
+
+| 설정 | 쓰는 곳 | 기본값 |
+|---|---|---|
+| `KOR_TRAVEL_WEATHER_API_DB_POOL` | API | `5+7` |
+| `KOR_TRAVEL_WEATHER_RUN_DB_POOL` | 수집 실행과 code server | `2+2` |
+
+- 형식이 틀리면 프로세스가 뜨지 않는다. 운영 콘솔과 실시간 구독의 접속은 따로 센다.
+- 되돌릴 때는 두 값을 이전 값 `10+10`으로 두고 API와 code server를 다시 띄운다. 이미지는 그대로 쓴다.
+- `pg_stat_activity.application_name`으로 구분한다. API는 `weather-api`, 수집 실행은 `dagster-run:<실행 번호 앞 8자>`,
+  일정 평가와 센서는 `weather-code-server`다.
+- 접속을 기다리다 15초가 지나면 `QueuePool limit … reached` 오류가 난다. API의 느린 요청 기록에서는 연결 대기
+  시간(`pool_admission`)으로 먼저 보인다.
