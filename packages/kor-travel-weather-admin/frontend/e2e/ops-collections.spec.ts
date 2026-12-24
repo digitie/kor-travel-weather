@@ -30,6 +30,15 @@ const locked: OpsCollection = {
   edit: { editable: [], locked_reason: "소유자가 정한 주기", min_interval_seconds: null, max_interval_seconds: null },
   allowed_actions: [permission("schedule.set_cron", "SCHEDULE_LOCKED")],
 };
+// 일정이 아니라 감지기가 위치마다 때를 보고 띄우는 수집. 보기만 한다.
+const perTarget = { cron: "", text: "대상마다 다름", notes: ["183일마다"] };
+const addresses: OpsCollection = {
+  ...open, schedule: "address_refresh", label: "위치 주소 갱신", kind: "place", kind_label: "장소", provides: "위치의 주소",
+  current: perTarget, default: perTarget, recommended: { ...perTarget, reason: "대상마다 앱에서 정합니다.", decided_by_owner: false },
+  revision: 0, next_run_at: null, crowded_runs: null, recent_together: null, allowed_actions: [],
+  edit: { editable: [], locked_reason: "대상마다 앱에서 정하는 간격", min_interval_seconds: null, max_interval_seconds: null },
+  targets: { count: 120, due: 0, min_interval_seconds: 183 * 86_400, max_interval_seconds: 183 * 86_400, next_check_at: at(3 * 1440) },
+};
 const row: OpsTimelineRow = {
   app: "날씨", own: true, schedule: SCHEDULE, label: open.label, seasonal: false, cadence: null,
   typical_seconds: 95, long_seconds: 140, next_run_at: at(40), runs: [{ start: at(-140), may_skip: false }],
@@ -91,7 +100,7 @@ async function install(page: Page, { actions, saved, checked }: { actions: strin
     }
     const found: Record<string, unknown> = {
       capabilities: { capabilities: ["dagster", "logs"], topics: [], actions },
-      collections: { items: [state.item, locked] }, "collections/timeline": timeline, "collections/live": live,
+      collections: { items: [state.item, locked, addresses] }, "collections/timeline": timeline, "collections/live": live,
       ["collections/" + SCHEDULE]: { ...detail, collection: state.item },
       ["collections/" + SCHEDULE + "/preview"]: preview(new URL(request.url()).searchParams.get("cron") ?? ""),
     };
@@ -122,7 +131,9 @@ async function edit(page: Page) {
   const dialog = page.getByRole("dialog", { name: open.label + " 주기 바꾸기" });
   await expect(dialog).toBeVisible();
   await dialog.getByLabel("간격", { exact: true }).selectOption({ label: "6시간마다" });
-  await expect(dialog.getByRole("table", { name: "바꾸기 전과 뒤" })).toContainText(every6.text);
+  // 640px보다 좁으면 표 대신 목록으로 보인다.
+  const compared = page.viewportSize()!.width < 640 ? "list" : "table";
+  await expect(dialog.getByRole(compared, { name: "바꾸기 전과 뒤" })).toContainText(every6.text);
   await dialog.getByLabel("바꾸는 이유").fill("호출을 줄입니다");
   return dialog;
 }
@@ -132,12 +143,13 @@ for (const width of [390, 1440]) test("수집 간격을 바꾸고 목록을 다�
   const state = await install(page, { actions: ["schedule.set_cron", "schedule.clear_cron"], saved: accepted(true) });
   await login(page, "/admin/ops/collections");
   await expect(page.getByRole("heading", { name: "수집 일정", level: 1 })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "수집 2개" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "수집 3개" })).toBeVisible();
   // 좁은 화면은 카드, 넓은 화면은 표 하나만 보인다.
   await expect(page.getByRole("list", { name: "수집", exact: true })).toHaveCount(width < 1024 ? 1 : 0);
   await expect(page.getByRole("table", { name: "수집", exact: true })).toHaveCount(width < 1024 ? 0 : 1);
   await expect(page.getByText("소유자가 정한 주기").filter({ visible: true })).toHaveCount(1);
-  await expect(page.getByRole("button", { name: locked.label + " 주기 바꾸기" })).toHaveCount(0);
+  for (const { label } of [locked, addresses]) await expect(page.getByRole("button", { name: label + " 주기 바꾸기" })).toHaveCount(0);
+  await expect(page.getByText("확인하는 때는 대상마다 다름, 대상 120개").filter({ visible: true })).toHaveCount(1);
   await fits(page);
 
   const dialog = await edit(page);
