@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 "use client";
 
-import { AdminPasswordSection, SettingsWorkspace, AuthEventSection, SettingsBoundary, SecretSettingsForm, providerKeyField } from "@kor-travel/ui/settings";
-import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { formatDateTime } from "@kor-travel/ui/admin-format";
+import { AdminPasswordSection, SettingsWorkspace, AuthEventSection, SettingsBoundary, SettingsSection, SecretSettingsForm, providerKeyField } from "@kor-travel/ui/settings";
+import { AdminAccountsSection, type AdminRoleOption } from "@kor-travel/ui/settings-accounts";
+import { useIsFetching, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { RotateCcwIcon } from "lucide-react";
 
 import { AdminShell } from "@/components/admin-shell";
@@ -10,30 +12,32 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { useSettingsSession } from "@/components/settings-session";
 import {
+  auditActionLabel,
   PROVIDER_KEYS_ANCHOR,
   providerKeyErrorMessage,
   providerKeyReadOnlyReason,
   toAuthEventRows,
 } from "@/lib/admin-settings";
-import { getAdminSettings, getAuthEvents, updateAdminSettings, type AdminSettings, type AuthEventRecord } from "@/lib/api";
+import { getAdminSettings, getAuditEvents, getAuthEvents, updateAdminSettings, type AdminSettings, type AuditEventRecord, type AuthEventRecord } from "@/lib/api";
 
-/** 관리자 "설정": provider 키 상태·쓰기와 로그인 기록. 공용 설정 구역(`@kor-travel/ui/settings`)을 쓴다. */
+// 백엔드가 나눈 권한(`roles.py`, `ops_access.py`)을 그대로 적는다. id는 서버의 계정 권한과 같아야 한다.
+const ACCOUNT_ROLES: readonly AdminRoleOption[] = [
+  { id: "admin", label: "관리자", description: "모든 화면. 계정, 설정, 키, 수집 간격 변경과 실행 강제 종료" },
+  { id: "operator", label: "운영자", description: "조회, 위치 추가와 수정, 수집과 작업 실행" },
+];
+
+/** 관리자 "설정": 계정, provider 키 상태·쓰기와 로그인·작업 기록. 공용 설정 구역(`@kor-travel/ui/settings`)을 쓴다. */
 export function AdminSettingsView({ view }: { view?: "audit" | "credentials" } = {}) {
   const client = useQueryClient();
   const access = useSettingsSession();
   const { sessionKey, isAdmin } = access;
-  const settingsKey = ["weather-admin", "settings", sessionKey] as const;
+  const pageKey = ["weather-admin", "settings", sessionKey] as const;
+  const settingsKey = [...pageKey, "provider-keys"] as const;
+  const fetching = useIsFetching({ queryKey: pageKey }) > 0;
   const settings = useQuery({
     queryKey: settingsKey,
     enabled: sessionKey !== null && view !== "audit",
     queryFn: async () => (await getAdminSettings()).data,
-    retry: false,
-    gcTime: 0,
-  });
-  const authEvents = useQuery({
-    queryKey: ["weather-admin", "auth-events", sessionKey],
-    queryFn: async () => ({ sessionKey, rows: (await getAuthEvents(50)).data }),
-    enabled: view !== "credentials" && isAdmin,
     retry: false,
     gcTime: 0,
   });
@@ -46,17 +50,15 @@ export function AdminSettingsView({ view }: { view?: "audit" | "credentials" } =
   return (
     <AdminShell
       title={view === "audit" ? "로그인·관리자 감사" : view === "credentials" ? "비밀번호·키" : "설정"}
-      description={view === "audit" ? "관리 화면 로그인·로그아웃 기록" : "제공기관 API 키와 관리자 계정 설정"}
+      description={view === "audit" ? "관리 화면 로그인과 관리자가 바꾼 기록" : "제공기관 API 키와 관리자 계정 설정"}
       actions={
         <Button
           type="button"
           variant="outline"
           disabled={!sessionKey}
-          loading={view === "audit" ? authEvents.isFetching : settings.isFetching}
+          loading={fetching}
           onClick={() => {
-            if (!access.isCurrent()) return;
-            if (view !== "audit") void settings.refetch();
-            if (view !== "credentials" && isAdmin) void authEvents.refetch();
+            if (access.isCurrent()) void client.refetchQueries({ queryKey: pageKey, type: "active" });
           }}
         >
           <RotateCcwIcon data-icon="inline-start" />
@@ -64,23 +66,52 @@ export function AdminSettingsView({ view }: { view?: "audit" | "credentials" } =
         </Button>
       }
     >
-      <SettingsBoundary sessionKey={sessionKey} state={access.state}
-        errorFallback={<Button variant="outline" onClick={() => void access.retry()}>권한 확인 다시 시도</Button>}>
-        <SettingsWorkspace sections={{
-          providers: view !== "audit" && (
-            <ProviderFields access={access} settings={settings} save={save} />
-          ),
-          credentials: view !== "audit" && isAdmin && (
-            <div onSubmitCapture={access.guardPasswordSubmit}>
-              <AdminPasswordSection sessionKey={sessionKey} />
-            </div>
-          ),
-          audit: view !== "credentials" && (isAdmin
-            ? <LoginHistory sessionKey={sessionKey} query={authEvents} />
-            : view === "audit" ? <p role="status">로그인 기록은 관리자만 볼 수 있습니다.</p> : null),
-        }} />
-      </SettingsBoundary>
+      <div className="grid min-w-0 gap-4">
+        {/* 창에 돌아와도 열린 임시 비밀번호 창이 남도록 세션 경계 밖에 둔다. */}
+        {view === "credentials" ? <AdminAccountsSection session={access} roles={ACCOUNT_ROLES} /> : null}
+        <SettingsBoundary sessionKey={sessionKey} state={access.state}
+          errorFallback={<Button variant="outline" onClick={() => void access.retry()}>권한 확인 다시 시도</Button>}>
+          <SettingsWorkspace sections={{
+            providers: view !== "audit" && (
+              <ProviderFields access={access} settings={settings} save={save} />
+            ),
+            // "비밀번호·키"에서 관리자의 비밀번호는 위의 계정 구역에 있다.
+            credentials: view !== "audit" && (view === undefined || !isAdmin) && (
+              <div onSubmitCapture={access.guardPasswordSubmit}>
+                <AdminPasswordSection sessionKey={sessionKey} title="내 비밀번호" />
+              </div>
+            ),
+            audit: view !== "credentials" && (isAdmin
+              ? <AdminRecords sessionKey={sessionKey} pageKey={pageKey} />
+              : view === "audit" && <p role="status">로그인과 작업 기록은 관리자만 볼 수 있습니다.</p>),
+          }} />
+        </SettingsBoundary>
+      </div>
     </AdminShell>
+  );
+}
+
+/** 관리자만 보는 로그인 기록과 작업 기록. */
+function AdminRecords({ sessionKey, pageKey }: { sessionKey: string | null; pageKey: readonly (string | null)[] }) {
+  const authEvents = useQuery({
+    queryKey: [...pageKey, "auth-events"],
+    queryFn: async () => ({ sessionKey, rows: (await getAuthEvents(50)).data }),
+    enabled: sessionKey !== null,
+    retry: false,
+    gcTime: 0,
+  });
+  const auditEvents = useQuery({
+    queryKey: [...pageKey, "audit-events"],
+    queryFn: async () => (await getAuditEvents(50)).data,
+    enabled: sessionKey !== null,
+    retry: false,
+    gcTime: 0,
+  });
+  return (
+    <>
+      <LoginHistory sessionKey={sessionKey} query={authEvents} />
+      <ActionHistory sessionKey={sessionKey} query={auditEvents} />
+    </>
   );
 }
 
@@ -96,6 +127,29 @@ function LoginHistory({ sessionKey, query }: {
         title="로그인 기록" description="관리 화면 로그인·로그아웃 최근 50건(최신순, KST)"
         rows={toAuthEventRows(query.data?.rows)}
         loading={query.isFetching} error={query.isError} onRetry={retry} />
+    </SettingsBoundary>
+  );
+}
+
+function ActionHistory({ sessionKey, query }: { sessionKey: string | null; query: UseQueryResult<AuditEventRecord[]> }) {
+  const rows = query.data;
+  return (
+    <SettingsBoundary sessionKey={sessionKey} state={rows ? "ready" : query.isError ? "error" : "loading"}
+      errorMessage="작업 기록을 불러오지 못했습니다." onRetry={() => void query.refetch()}>
+      <SettingsSection title="작업 기록" description="위치와 제공기관 키를 바꾼 최근 50건(최신순, KST)">
+        {rows?.length ? (
+          <ul aria-label="작업 기록" className="grid gap-3 text-sm sm:gap-2">
+            {rows.map((row) => (
+              <li key={row.id} className="flex flex-wrap gap-x-3 sm:grid sm:grid-cols-[12rem_10rem_9rem_1fr]">
+                <span className="w-full text-kt-text-secondary tabular-nums sm:w-auto">{formatDateTime(row.at)}</span>
+                <span className="font-medium wrap-anywhere">{row.actor}</span>
+                <span>{auditActionLabel(row.action)}</span>
+                <span className="wrap-anywhere">{row.target}</span>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="text-sm text-kt-text-secondary">남은 기록이 없습니다.</p>}
+      </SettingsSection>
     </SettingsBoundary>
   );
 }

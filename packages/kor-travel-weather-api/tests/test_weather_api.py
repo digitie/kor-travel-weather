@@ -732,7 +732,8 @@ def test_admin_session_revocation_is_durable_and_token_free() -> None:
     assert other.json() == {"revoked": False}
 
 
-def test_admin_login_rate_limit_bucket_is_shared_and_resettable() -> None:
+@pytest.mark.parametrize(("scope", "limit"), [("", 5), ("/network", 20)])
+def test_admin_login_rate_limit_bucket_is_shared_and_resettable(scope, limit) -> None:
     settings = WeatherSettings(
         _env_file=None,
         environment="development",
@@ -744,20 +745,20 @@ def test_admin_login_rate_limit_bucket_is_shared_and_resettable() -> None:
     bucket = "a" * 64
     payload = {"bucket_hash": bucket}
     assert client.post("/v1/admin/login-rate-limit/success", json=payload).status_code == 200
-    for _ in range(4):
-        response = client.post("/v1/admin/login-rate-limit/failure", json=payload)
+    for _ in range(limit - 1):
+        response = client.post(f"/v1/admin/login-rate-limit{scope}/failure", json=payload)
         assert response.status_code == 200
         assert response.json()["allowed"] is True
-    fifth = client.post("/v1/admin/login-rate-limit/failure", json=payload)
-    assert fifth.status_code == 200
-    assert fifth.json()["allowed"] is False
-    blocked = client.post("/v1/admin/login-rate-limit/check", json=payload)
+    last = client.post(f"/v1/admin/login-rate-limit{scope}/failure", json=payload)
+    assert last.status_code == 200
+    assert last.json()["allowed"] is False
+    blocked = client.post(f"/v1/admin/login-rate-limit{scope}/check", json=payload)
     assert blocked.status_code == 200
     assert blocked.json()["allowed"] is False
     assert client.post(
         "/v1/admin/login-rate-limit/success", json=payload
     ).json() == {"cleared": True}
-    allowed = client.post("/v1/admin/login-rate-limit/check", json=payload)
+    allowed = client.post(f"/v1/admin/login-rate-limit{scope}/check", json=payload)
     assert allowed.status_code == 200
     assert allowed.json() == {"allowed": True, "retry_after": None}
 

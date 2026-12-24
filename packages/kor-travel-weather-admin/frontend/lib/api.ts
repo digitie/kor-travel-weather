@@ -720,6 +720,15 @@ export type AuthEventRecord = {
   client?: string | null;
 };
 
+/** 관리자가 바꾼 일 한 건. */
+export type AuditEventRecord = {
+  id: number;
+  at: string;
+  actor: string;
+  action: string;
+  target?: string | null;
+};
+
 /** 공용 AdminIdentity footer용 현재 actor와 실효 역할(낮은 순). */
 export type AdminIdentity = {
   actor: string;
@@ -744,6 +753,10 @@ export function updateAdminSettings(patch: AdminSettingsPatch): Promise<ApiEnvel
 export function getAuthEvents(limit = 50, offset = 0): Promise<ApiEnvelope<AuthEventRecord[]>> {
   const query = new URLSearchParams({ limit: String(limit), offset: String(offset) });
   return request<AuthEventRecord[]>(`/v1/admin/auth-events?${query}`);
+}
+
+export function getAuditEvents(limit = 50): Promise<ApiEnvelope<AuditEventRecord[]>> {
+  return request<AuditEventRecord[]>(`/v1/admin/audit-events?limit=${limit}`);
 }
 
 export function getHealth(): Promise<{ status: string; service: string; version: string | null }> {

@@ -61,10 +61,11 @@ admin에도 DELETE는 없다. 운영 설정에서 token이 없으면 app startup
 
 #### 관리자 역할
 
-역할은 `viewer`(조회) ⊂ `operator`(수집 실행·운영 조작) ⊂ `admin`(설정·키·파괴적 작업)이다.
-관리 웹 서버가 `KOR_TRAVEL_WEATHER_ADMIN_SESSION_ROLES`(쉼표 구분, 기본 `admin`)를 읽어
-`x-kor-travel-weather-roles` header로 넘기고, API는 admin token과 함께 온 이 header만 믿는다.
-production에서 header가 없거나 형식이 틀리면 403이다. 개발 환경에서 header가 없으면 `admin`이다.
+역할은 `viewer`(조회) ⊂ `operator`(수집 실행·운영 조작) ⊂ `admin`(계정·설정·키·파괴적 작업)이다.
+관리 웹 서버가 로그인한 계정의 권한을 `x-kor-travel-weather-roles`로, 이름을 `x-weather-admin-actor`로 넘기고,
+API는 admin token과 함께 온 이 header만 믿는다. 이름은 작업 기록, 요청 기록, 로그, Dagster run tag에 남는다.
+이름의 형식이 틀리면 403이다. 이름이 없으면 서버가 직접 부른 것으로 보고 `admin-token`(운영 동작은 `weather-admin`)으로 남긴다.
+production에서 역할 header가 없거나 형식이 틀리면 403이다. 개발 환경에서 header가 없으면 `admin`이다.
 역할 해석·계층은 공용 `kortravelcommon.admin_roles`(`parse_roles_header`·`expand_roles`·`has_role`)를 쓰고
 Weather는 기존 header·env 이름, 128자 상한, 개발 환경 fallback만 더한다.
 운영자가 `curl`로 관리 API를 부를 때도 production에서는 이 header가 필요하다.
@@ -73,14 +74,14 @@ Weather는 기존 header·env 이름, 128자 상한, 개발 환경 fallback만 �
 | --- | --- |
 | `GET /v1/admin/locations·providers·sync-runs·address-refresh·settings·me` | viewer |
 | `POST /v1/admin/locations`, `PATCH /v1/admin/locations/{id}` | operator |
-| `PATCH /v1/admin/settings`, `GET /v1/admin/auth-events` | admin |
+| `PATCH /v1/admin/settings`, `GET /v1/admin/auth-events·audit-events` | admin |
 | `POST /v1/admin/auth-events`, `session-revocations/*`, `login-rate-limit/*` | token만(로그인 경계, 브라우저 proxy는 차단) |
 | `/v1/ops/*` 읽기·로그 | viewer |
 | `/v1/ops/actions` 등급 0~2(실행·일정·센서·취소·실패 음소거) | operator |
-| `/v1/ops/actions` 등급 3(`run.force_terminate`) | admin |
+| `/v1/ops/actions` 등급 3(`run.force_terminate`), 수집 간격 변경 | admin |
 
 ops `capabilities.actions`는 역할로 좁힌 동작만 보여 준다. 주소 수동 갱신 실행은 관리 웹이 Dagster로
-바로 보내므로 관리 웹 route가 operator를 확인한다. `GET /v1/admin/me`는 `{actor, roles}`(낮은 순으로
+바로 보내므로 관리 웹 route가 계정을 확인하고 이름을 run tag `kortravel/actor`에 남긴다. `GET /v1/admin/me`는 `{actor, roles}`(낮은 순으로
 펼친 역할)를 돌려줘 공용 AdminIdentity footer가 쓴다.
 
 #### 설정 화면 (provider 키·로그인 기록)

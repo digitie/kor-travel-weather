@@ -24,7 +24,7 @@ from kortravelweather.repository import (
     WeatherRepository,
 )
 
-from ..auth import require_admin
+from ..auth import admin_actor, require_admin
 from ..public_response import (
     NotModified,
     PublicRequest,
@@ -1345,6 +1345,19 @@ async def check_admin_session(
     return {"revoked": revoked}
 
 
+def _login_failure_limit(request: Request) -> int:
+    """10분에 허용하는 실패 수. 계정을 가리지 않고 주소 전체를 세는 ``network``만 크다.
+
+    공용 로그인 제한의 값과 같다. 5로 두면 한 계정의 실패가 같은 주소의 다른 계정까지 막는다.
+    """
+    return 20 if "/login-rate-limit/network/" in request.url.path else 5
+
+
+@admin_router.post(
+    "/login-rate-limit/network/check",
+    include_in_schema=False,
+    dependencies=[Depends(require_admin)],
+)
 @admin_router.post(
     "/login-rate-limit/check",
     include_in_schema=False,
@@ -1352,12 +1365,13 @@ async def check_admin_session(
 )
 async def check_admin_login_rate_limit(
     body: AdminLoginRateLimitAction,
+    limit: Annotated[int, Depends(_login_failure_limit)],
     repo: Annotated[WeatherRepository, Depends(repository)],
 ) -> dict[str, bool | int | None]:
     """Check the shared web login-failure bucket without exposing its key."""
     try:
         retry_after = await run_in_threadpool(
-            repo.check_admin_login_rate_limit, body.bucket_hash
+            repo.check_admin_login_rate_limit, body.bucket_hash, max_attempts=limit
         )
     except ValueError as exc:
         raise HTTPException(
@@ -1367,18 +1381,24 @@ async def check_admin_login_rate_limit(
 
 
 @admin_router.post(
+    "/login-rate-limit/network/failure",
+    include_in_schema=False,
+    dependencies=[Depends(require_admin)],
+)
+@admin_router.post(
     "/login-rate-limit/failure",
     include_in_schema=False,
     dependencies=[Depends(require_admin)],
 )
 async def record_admin_login_failure(
     body: AdminLoginRateLimitAction,
+    limit: Annotated[int, Depends(_login_failure_limit)],
     repo: Annotated[WeatherRepository, Depends(repository)],
 ) -> dict[str, bool | int | None]:
     """Atomically record one failed web login attempt."""
     try:
         retry_after = await run_in_threadpool(
-            repo.record_admin_login_failure, body.bucket_hash
+            repo.record_admin_login_failure, body.bucket_hash, max_attempts=limit
         )
     except ValueError as exc:
         raise HTTPException(
@@ -1426,7 +1446,7 @@ async def create_location(
             detail="location 값이 API 계약에 맞지 않습니다.",
         ) from exc
     try:
-        await run_in_threadpool(repo.create_location, location)
+        await run_in_threadpool(repo.create_location, location, actor=admin_actor(request))
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return envelope(request, started, location_out(location, public=False).model_dump(mode="json"))
@@ -1446,7 +1466,9 @@ async def patch_location(
     started = perf_counter()
     changes = body.model_dump(exclude_unset=True)
     try:
-        updated = await run_in_threadpool(repo.patch_location, location_id, changes)
+        updated = await run_in_threadpool(
+            repo.patch_location, location_id, changes, actor=admin_actor(request)
+        )
     except KeyError:
         raise HTTPException(status_code=404, detail="location을 찾을 수 없습니다.") from None
     except ValidationError as exc:

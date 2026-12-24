@@ -154,6 +154,17 @@ def prepare_export_chunk(
     )
 
 
+def artifact_root_present(root: Path) -> bool:
+    """산출물 폴더가 있는지. 권한 오류는 "없음"이 아니므로 그대로 올린다.
+
+    3.14의 ``Path.is_dir()``은 권한 오류를 False로 바꾼다.
+    """
+    try:
+        return stat.S_ISDIR(root.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
 class ExportArtifactStore:
     def __init__(self, root: Path, *, reader_guard_seconds: float = READER_GUARD_SECONDS) -> None:
         if not root.is_absolute():

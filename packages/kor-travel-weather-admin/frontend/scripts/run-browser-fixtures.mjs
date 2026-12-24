@@ -6,6 +6,8 @@ import { once } from "node:events";
 import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { hashAdminPassword } from "@kor-travel/ui/admin-password";
+import { initializePasswordStore } from "@kor-travel/ui/admin-password-rotation";
 import { waitForFixtureServer } from "./wait-for-fixture-server.mjs";
 
 const tileFixture = process.argv.includes("--tile-fixture");
@@ -59,6 +61,11 @@ const env = {
   E2E_TRUST_PROXY: "1",
 };
 env.E2E_UI_PASSWORD = env.WEATHER_UI_PASSWORD;
+// 운영과 같이 계정을 여럿 두는 비밀번호 저장소를 쓴다. 띄울 때마다 새로 만든다.
+const accounts = mkdtempSync(join(tmpdir(), "weather-accounts-"));
+env.WEATHER_UI_PASSWORD_DB = join(accounts, "password.sqlite");
+env.WEATHER_UI_PASSWORD_HASH = await hashAdminPassword(env.WEATHER_UI_PASSWORD);
+initializePasswordStore(env.WEATHER_UI_PASSWORD_DB, env.WEATHER_UI_USER);
 if (tileFixture) { env.NEXT_PUBLIC_VWORLD_API_KEY = "layout-tile-fixture-only"; env.E2E_TILE_FIXTURE = "1"; }
 function start(args, options = {}) {
   const child = spawn(process.execPath, args, {
@@ -72,7 +79,7 @@ function start(args, options = {}) {
 }
 // 저장소 밖에서 띄운다. 안에서 띄우면 빠진 모듈을 위쪽 node_modules에서 찾아 시험이 통과한다.
 const standalone = mkdtempSync(join(tmpdir(), "weather-web-"));
-process.on("exit", () => rmSync(standalone, { recursive: true, force: true }));
+process.on("exit", () => { for (const path of [standalone, accounts]) rmSync(path, { recursive: true, force: true }); });
 function cleanup() {
   for (const child of children) child.kill("SIGTERM");
   backend.closeAllConnections();
@@ -99,7 +106,7 @@ try {
   const runner = start([
     "node_modules/@playwright/test/cli.js",
     "test",
-    ...(tileFixture ? ["map-tile-recovery.spec.ts"] : process.argv.length > 2 ? process.argv.slice(2) : ["admin-shell.spec.ts", "admin-shell-ui.spec.ts", "common-unification.spec.ts", "shared-map-ui.spec.ts", "compact-map-ui.spec.ts", "map-workspace-ui.spec.ts", "map-call-budget.spec.ts", "ops-console.spec.ts", "ops-collections.spec.ts"]),
+    ...(tileFixture ? ["map-tile-recovery.spec.ts"] : process.argv.length > 2 ? process.argv.slice(2) : ["accounts.spec.ts", "admin-shell.spec.ts", "admin-shell-ui.spec.ts", "common-unification.spec.ts", "shared-map-ui.spec.ts", "compact-map-ui.spec.ts", "map-workspace-ui.spec.ts", "map-call-budget.spec.ts", "ops-console.spec.ts", "ops-collections.spec.ts"]),
     "--workers=1",
   ]);
   const [code] = await once(runner, "exit");

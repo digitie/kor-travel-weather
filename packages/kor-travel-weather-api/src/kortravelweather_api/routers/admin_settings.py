@@ -4,7 +4,7 @@
 ``status.error``에 까닭을 싣고, 500을 내거나 환경 설정의 값으로 대신하지 않는다.
 
 모든 경로는 ``require_admin``(admin token, 설정돼 있으면 fail-closed) 뒤에 있고, 역할은
-설정 읽기·``/me``가 viewer, 키 쓰기·로그인 기록 읽기가 admin이다. 로그인 기록 쓰기는 관리 웹
+설정 읽기·``/me``가 viewer, 키 쓰기·로그인과 작업 기록 읽기가 admin이다. 로그인 기록 쓰기는 관리 웹
 서버의 인증 경계(세션 전)가 쓰므로 token만 요구한다. 비밀값은
 응답·감사 기록 어디에도 원문으로 남지 않는다.
 """
@@ -55,6 +55,18 @@ class AuthEventRecord(BaseModel):
     client: str | None = None
 
 
+class AuditEventRecord(BaseModel):
+    """관리자가 바꾼 일 한 건. 값은 싣지 않는다."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: int
+    at: datetime
+    actor: str
+    action: str
+    target: str | None = None
+
+
 class AuthEventCreate(BaseModel):
     """관리 웹 서버가 남기는 로그인·로그아웃 한 건. 비밀번호·세션 값은 받지 않는다."""
 
@@ -88,6 +100,7 @@ AdminIdentityResponse = Envelope[AdminIdentity]
 AdminSettingsResponse = Envelope[ProviderKeySettings]
 AuthEventListResponse = Envelope[list[AuthEventRecord]]
 AuthEventResponse = Envelope[AuthEventRecord]
+AuditEventListResponse = Envelope[list[AuditEventRecord]]
 
 
 async def _repository(request: Request) -> WeatherRepository:
@@ -148,6 +161,33 @@ async def list_auth_events(
         request,
         started,
         [_auth_event_out(row) for row in rows],
+        limit=limit,
+        offset=offset,
+        total=total,
+        returned=len(rows),
+    )
+
+
+@settings_router.get(
+    "/audit-events",
+    response_model=AuditEventListResponse,
+    dependencies=[Depends(require_admin_role)],
+)
+async def list_audit_events(
+    request: Request,
+    repo: Annotated[WeatherRepository, Depends(_repository)],
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0, le=100_000),
+) -> dict[str, Any]:
+    """위치와 외부 API 키를 바꾼 기록을 최신순으로 돌려준다."""
+    started = perf_counter()
+    rows, total = await run_in_threadpool(
+        lambda: repo.list_admin_audit_events(limit=limit, offset=offset)
+    )
+    return envelope(
+        request,
+        started,
+        [AuditEventRecord(**row).model_dump(mode="json") for row in rows],
         limit=limit,
         offset=offset,
         total=total,

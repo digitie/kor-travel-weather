@@ -104,12 +104,12 @@ const parcelFeature = {
 };
 const riRequest = (lon: number) => new NextRequest(`http://weather.test/api/region-boundary?lat=37&lon=${lon}&level=li`);
 
-it("Geo 없이 viewer 인증으로 좌표를 보내고 같은 표시 형식으로 캐시한다", async () => {
+it("Geo 없이 계정의 이름과 권한으로 좌표를 보내고 같은 표시 형식으로 캐시한다", async () => {
   vi.stubEnv("WEATHER_GEO_INTERNAL_URL", undefined);
   vi.stubEnv("WEATHER_GEO_API_KEY", undefined);
   vi.stubEnv("WEATHER_API_INTERNAL_URL", "http://api.test");
   vi.stubEnv("WEATHER_ADMIN_TOKEN", "test-only");
-  vi.stubEnv("KOR_TRAVEL_WEATHER_ADMIN_SESSION_ROLES", "viewer");
+  vi.stubEnv("WEATHER_UI_USER", "kim");
   const upstream = vi.fn().mockResolvedValueOnce(response(parcelFeature));
   vi.stubGlobal("fetch", upstream);
   const result = await GET(riRequest(127));
@@ -122,12 +122,10 @@ it("Geo 없이 viewer 인증으로 좌표를 보내고 같은 표시 형식으�
   } });
   expect(upstream.mock.calls[0][0].toString()).toBe("http://api.test/v1/admin/region-boundary?level=ri&lat=37&lon=127");
   expect(upstream.mock.calls[0][1]).toMatchObject({
-    headers: { "x-admin-token": "test-only", "x-kor-travel-weather-roles": "viewer" },
+    headers: { "x-admin-token": "test-only", "x-weather-admin-actor": "kim", "x-kor-travel-weather-roles": "admin,operator" },
     cache: "no-store", redirect: "error", signal: expect.any(AbortSignal),
   });
   expect((await GET(riRequest(127))).status).toBe(200);
-  vi.stubEnv("KOR_TRAVEL_WEATHER_ADMIN_SESSION_ROLES", "unknown");
-  expect((await GET(riRequest(127))).status).toBe(403);
   expect(upstream).toHaveBeenCalledTimes(1);
 });
 

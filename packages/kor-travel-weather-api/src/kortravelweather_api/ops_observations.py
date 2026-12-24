@@ -13,6 +13,7 @@ from kortravelcommon.ops.models import LogLevel, OpsEnvelope, OpsTimelineData
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from .ops_access import OWN_RECORD, record_viewer
 from .ops_live import OpsHttpError, require_ops_admin
 from .ops_log_console import ConsoleLogs, read_console_logs, read_timeline
 from .ops_query import CALL_TARGET, REQUEST_ROUTE, ReadQuery, iso, rows, safe_call_url
@@ -30,8 +31,9 @@ status,result_code,duration_ms,bytes_in,attempt,error_class,started_at,ended_at
 
 # All names in these statements are server constants. User filters are binds.
 LOG_QUERIES = {
-    "system": """
-    SELECT at, log_id AS ref, level, logger, event, message, request_id,run_id,actor,detail
+    "system": f"""
+    SELECT at, log_id AS ref, level, logger, event, message, request_id,run_id,
+           CASE WHEN {OWN_RECORD} THEN actor END AS actor,detail
     FROM ops_console.ops_log
     WHERE (CAST(:q AS text) IS NULL OR strpos(lower(message),lower(:q)) > 0)
       AND (CAST(:levels AS text[]) IS NULL OR level=ANY(CAST(:levels AS text[])))
@@ -42,11 +44,12 @@ LOG_QUERIES = {
     FROM ops_console.ops_request_log
     WHERE (CAST(:q AS text) IS NULL OR strpos(lower({REQUEST_ROUTE}),lower(:q)) > 0)
     """,
-    "audit": """
+    "audit": f"""
     SELECT created_at AS at,action_id::text AS ref,request_id,actor,action,target_kind,target_id,
            result,reason_code,reason
     FROM ops_console.ops_action
-    WHERE (CAST(:q AS text) IS NULL OR strpos(lower(action),lower(:q)) > 0)
+    WHERE {OWN_RECORD}
+      AND (CAST(:q AS text) IS NULL OR strpos(lower(action),lower(:q)) > 0)
     """,
     "run": """
     SELECT created_at AS at,seq::text AS ref,key AS run_id,kind,data AS detail
@@ -91,13 +94,14 @@ async def _page_rows(
     *,
     size: int,
     cursor: str | None,
+    viewer: str | None = None,
 ) -> list[dict[str, Any]]:
     key = query.decode(kind, filters, cursor)
     # 기존 두 필드 커서는 계속 받되 새 커서는 원장과 페이지 크기도 고정한다.
     if key and len(key) > 2 and key[2:] != [size, query.meta.ledger_id]:
         raise OpsHttpError(422, "CURSOR_TAMPERED", "Invalid cursor")
     page, more = await read_log_rows(
-        conn, f"SELECT * FROM ({sql}) page_rows WHERE TRUE", filters,
+        conn, f"SELECT * FROM ({sql}) page_rows WHERE TRUE", {**filters, "viewer": viewer},
         at_column="at", key_column="ref", page_size=size,
         after=(datetime.fromisoformat(key[0]), key[1]) if key else None,
     )
@@ -270,6 +274,7 @@ def install_observations(
     )
     async def logs(
         request: Request,
+        principal: Annotated[Principal, Depends(require_ops_admin)],
         source: Literal["all", "system", "run", "audit", "request"] = "system",
         minutes: Annotated[
             int | None,
@@ -284,6 +289,7 @@ def install_observations(
         """기간을 지정하면 네 원천을 같은 시간 범위와 기준 시각으로 조회한다.
 
         all은 기간 조회 전용이다. 기간 조회는 run_id 대신 q로 실행 ID를 검색한다.
+        동작 기록과 이름은 관리자가 아니면 자기 것만 보인다.
         수준이 없는 실행·감사·요청은 INFO로 분류한다. 집계는 제공하지 않는다.
         검색은 한 번에 최대 1,000건의 표시 가능한 문자열을 검사한다. 검색 한도에
         도달하면 빈 페이지라도 LOG_SEARCH_LIMIT과 다음 커서로 이어서 조회할 수 있다.
@@ -311,6 +317,7 @@ def install_observations(
                     page_size=page_size,
                     cursor=cursor,
                     redaction=redaction,
+                    viewer=record_viewer(principal),
                 )
             return query.response(result)
         if source == "all" or (min_level and source != "system") or (run_id and source != "run"):
@@ -324,6 +331,7 @@ def install_observations(
                 {"q": q, "levels": levels, "run_id": run_id},
                 size=page_size,
                 cursor=cursor,
+                viewer=record_viewer(principal),
             )
         return query.response(
             {
@@ -340,7 +348,11 @@ def install_observations(
         dependencies=[Depends(_require_logs)],
         response_model=OpsEnvelope[OpsTimelineData],
     )
-    async def timeline(request: Request, request_id: str) -> dict[str, Any]:
+    async def timeline(
+        request: Request,
+        request_id: str,
+        principal: Annotated[Principal, Depends(require_ops_admin)],
+    ) -> dict[str, Any]:
         """저장된 요청 표본과 관련 이벤트를 종류별 최신 100건까지 시간순으로 돌려준다.
 
         실제 생략이 있으면 meta.sources에 해당 종류와 TIMELINE_TRUNCATED를 추가한다.
@@ -354,5 +366,7 @@ def install_observations(
             raise OpsHttpError(422, "INVALID_REQUEST_ID", "Invalid request ID")
         query = query_for(request)
         async with query.snapshot(engine) as conn:
-            timeline_data = await read_timeline(query, conn, request_id, app_name, redaction)
+            timeline_data = await read_timeline(
+                query, conn, request_id, app_name, redaction, record_viewer(principal)
+            )
         return query.response(timeline_data)

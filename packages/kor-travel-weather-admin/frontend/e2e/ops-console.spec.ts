@@ -449,7 +449,7 @@ test("live ticket, reconnect resume, and changed ledger reset", async ({ page })
   await expect.poll(() => tickets.length).toBe(1);
   const claim = JSON.parse(Buffer.from(tickets[0].split(".")[1], "base64url").toString("utf8"));
   expect(claim).toMatchObject({
-    aud: "weather-ops-live", origin: new URL(page.url()).origin, sub: "weather-admin", scopes: ["ops:read", "ops:logs"],
+    aud: "weather-ops-live", origin: new URL(page.url()).origin, sub: expect.stringMatching(/^[0-9a-f]{32}$/), scopes: ["ops:read", "ops:logs", "ops:audit"],
   });
   expect(claim.exp - claim.iat).toBe(30);
   sockets[0].send(JSON.stringify(logEvent(subs[0].sub_id, "11", "live weather log")));

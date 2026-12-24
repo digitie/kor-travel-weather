@@ -39,6 +39,7 @@ describe("관리 세션", () => {
     const cookie = await adminSession().issue("admin", browser);
     expect(await status(cookie)).toBe("valid");
     expect(await status(cookie, new Headers({ "user-agent": "other-browser" }))).toBe("invalid");
+    // 없는 계정의 세션은 끝난다.
     vi.stubEnv("WEATHER_UI_USER", "rotated-user");
     expect(await status(cookie)).toBe("invalid");
     vi.stubEnv("WEATHER_UI_USER", "admin");
@@ -74,6 +75,7 @@ describe("로그인 비밀번호", () => {
     await expect(verifyAdminLoginPassword("시험 입력")).rejects.toThrow("비밀번호 설정");
     vi.stubEnv("WEATHER_UI_PASSWORD", "시험 입력");
     await expect(verifyAdminLoginPassword("시험 입력")).resolves.toBe(true);
+    await expect(verifyAdminLoginPassword("시험 입력", null)).resolves.toBe(false);
     await expect(verifyAdminLoginPassword("다른 입력")).resolves.toBe(false);
     vi.stubEnv("WEATHER_UI_PASSWORD_HASH", await hashed("다른 입력"));
     await expect(verifyAdminLoginPassword("시험 입력")).resolves.toBe(false);

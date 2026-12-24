@@ -363,34 +363,50 @@ def _slow_detail_reads(
     return calls
 
 
-async def _markers_use_their_whole_share(self):
-    """마커 단계가 마커 몫을 끝까지 쓴 상황. 상세 단계는 마커 몫이 끝난 뒤 시작한다."""
-    await asyncio.sleep(max(0.0, self._marker_deadline() - monotonic()))
-    return "skipped"
-
-
 def test_cold_location_detail_stays_within_the_budget(
     repository, weather_test_database_url, monkeypatch, caplog,
 ):
     """odroid 2026-11-26 재현: 차가운 상세 읽기가 남은 몫을 넘겨 예산 마감에 잘렸다.
 
-    운영은 마커가 23.0초에 끝나 상세 단계가 7.0초를 받았고, 세 읽기를 한 번에 하다 마지막 사실
-    수화 문장이 마감에 잘려(57014) 전체가 30113ms였다. 예산·상한을 1/5(6초·1초)로 줄이고 마커가
-    몫을 다 쓰게 한 뒤 하위 읽기에 0.3/0.9/0.9초를 들게 하면, 예전 방식은 1초 남은 상세 단계를
-    통째로 시작해 예산 마감(6초)에 잘리고 전체가 6초를 넘는다. 지금은 하위 읽기마다 남은 예산을
-    보고, 문장 상한 하나만큼 남지 않은 예보 읽기를 시작하지 않아 예산 안에 끝난다.
+    운영은 세 읽기를 한 번에 하다 마지막 사실 수화 문장이 마감에 잘려(57014) 전체가 30113ms였다.
+    지금은 하위 읽기마다 남은 예산을 보고, 문장 상한 하나만큼 남지 않은 예보 읽기를 시작하지
+    않는다. 예산과 상한은 운영 값 그대로다. 예열의 시계를 시험이 움직여 시험 기계가 느려도 판정이
+    같다. 실제 시간에 잘리는 것은 아래 두 시험이 본다.
     """
     _seed(repository, 2)
-    monkeypatch.setattr(prewarm, "PREWARM_BUDGET_SECONDS", 6.0)
-    monkeypatch.setattr(prewarm, "PREWARM_STATEMENT_SECONDS", 1.0)
-    monkeypatch.setattr(ApiPrewarm, "_markers", _markers_use_their_whole_share)
-    calls = _slow_detail_reads(repository, {"location": 0.3, "latest": 0.9, "forecast": 0.9})
+    clock: list[float] = []
+    warmups: list[ApiPrewarm] = []
+    monkeypatch.setattr(prewarm, "monotonic", lambda: clock[0] if clock else monotonic())
+
+    async def markers_use_their_whole_share(self):
+        """마커 단계가 마커 몫을 끝까지 쓴 상황. 상세 단계는 마커 몫이 끝난 뒤 시작한다."""
+        warmups.append(self)
+        clock.append(self._marker_deadline())
+        return "skipped"
+
+    monkeypatch.setattr(ApiPrewarm, "_markers", markers_use_their_whole_share)
+    calls: list[str] = []
+
+    def cold(name: str, original, seconds: float):
+        def read(*args, **kwargs):
+            calls.append(name)
+            result = original(*args, **kwargs)
+            clock[0] += seconds
+            return result
+        return read
+
+    for name, method, seconds in (
+        ("location", "get_location", 0.3), ("latest", "latest_values", 4.5),
+        ("forecast", "timeline", 4.5),
+    ):
+        setattr(repository, method, cold(name, getattr(repository, method), seconds))
     app = create_app(_settings(weather_test_database_url), repository)
     caplog.set_level(logging.WARNING, logger="kortravelweather_api.prewarm")
     with TestClient(app) as client:
         body = _wait_ready(client)
-    assert body["elapsed_ms"] < 6000
     assert body["warm"] == "done"
+    # 두 읽기를 마친 때가 마감 전이다. 예보까지 읽으면 마감을 넘긴다.
+    assert 0 < warmups[0]._read_deadline - clock[0] < 4.5
     detail = next(step for step in body["steps"] if step["name"] == "location_detail")
     # 위치·최신값을 마치고, 남은 몫이 문장 상한보다 적어 예보는 시작하지 않았다. 부분 진행은
     # warmed/planned로 보이고 잘린 문장이 없으므로 실패 로그도 없다.

@@ -50,7 +50,7 @@ def _ticket(
     *,
     origin: str = ORIGIN,
     audience: str = "weather-ops-live",
-    scopes: tuple[str, ...] = ("ops:read", "ops:logs"),
+    scopes: tuple[str, ...] = ("ops:read", "ops:logs", "ops:audit"),
     timestamp: int | None = None,
 ) -> str:
     return issue_ticket(
@@ -180,12 +180,17 @@ def test_origin_ticket_binding_and_nonce_across_replicas(live_settings, reposito
                 with pytest.raises(WebSocketDisconnect) as closed:
                     ws.receive_json()
                 assert closed.value.code == code
-        with _connect(client, _ticket(scopes=("ops:read",))) as ws:
-            assert ws.receive_json()["topics_allowed"] == ["failure.signature"]
-            ws.send_json({"type": "subscribe", "id": "audit", "subs": [
-                {"topic": "action", "sub_id": "a", "since": "0"},
-            ]})
-            assert ws.receive_json()["code"] == "SCOPE_DENIED"
+        # 운영자의 ticket(기록 권한 없음)도 다른 계정의 동작이 담긴 이벤트를 받지 못한다.
+        for scopes, allowed in (
+            (("ops:read",), ["failure.signature"]),
+            (("ops:read", "ops:logs"), ["failure.signature", "log.tail"]),
+        ):
+            with _connect(client, _ticket(scopes=scopes)) as ws:
+                assert ws.receive_json()["topics_allowed"] == allowed
+                ws.send_json({"type": "subscribe", "id": "audit", "subs": [
+                    {"topic": "action", "sub_id": "a", "since": "0"},
+                ]})
+                assert ws.receive_json()["code"] == "SCOPE_DENIED"
         with _connect(client, ticket) as ws:
             assert ws.accepted_subprotocol == LIVE_SUBPROTOCOL
             assert ws.receive_json()["topics_allowed"] == [
@@ -321,7 +326,7 @@ def test_weather_capabilities_separate_read_live_and_actions(monkeypatch, live):
     )
     with TestClient(app) as client:
         for scope, screen, topics in (
-            ("ops:logs", "logs", ["failure.signature", "action", "log.tail"]),
+            ("ops:logs", "logs", ["failure.signature", "log.tail"]),
             ("ops:metrics", "resources", ["failure.signature"]),
         ):
             monkeypatch.setattr(ops_live, "ADMIN_OPS_SCOPES", frozenset({"ops:read", scope}))
@@ -333,3 +338,75 @@ def test_weather_capabilities_separate_read_live_and_actions(monkeypatch, live):
                 "topics": topics if live else [],
                 "actions": [],
             }
+
+
+def test_operator_reads_only_its_own_actions(live_settings, repository) -> None:
+    settings = live_settings.model_copy(update={"ops_telemetry_active": True})
+    names = {role: f"{role}-{uuid4().hex[:8]}" for role in ("operator", "admin")}
+    headers = {
+        role: {**AUTH, "x-weather-admin-actor": name, "x-kor-travel-weather-roles": role}
+        for role, name in names.items()
+    }
+    since = _cursor(repository)
+    with TestClient(create_app(settings, repository)) as client:
+
+        def act(role: str, body: dict[str, object]):
+            return client.post(
+                f"{OPS}/actions", json={"reason": "시험 동작", **body},
+                headers={**headers[role], "Idempotency-Key": str(uuid4())},
+            )
+
+        rids = {}
+        for role in names:
+            # 없는 장애를 확인 처리하면 막히지만 누가 했는지는 남는다.
+            done = act(role, {
+                "action": "failure.ack", "target": {"kind": "signature", "id": f"none-{role}"},
+            })
+            assert done.json()["code"] == "SIGNATURE_NOT_FOUND"
+            rids[role] = done.headers["x-request-id"]
+        refused = {}
+        for role, action, target, status in (
+            ("operator", "run.force_terminate", {"kind": "run", "id": str(uuid4())}, 403),
+            ("admin", "sensor.stop", {"kind": "sensor", "id": "빈 칸"}, 422),
+        ):
+            response = act(role, {"action": action, "target": target})
+            assert response.status_code == status
+            refused[role] = response.headers["x-request-id"]
+
+        def logs(viewer: str, **params: object) -> list[dict[str, object]]:
+            response = client.get(f"{OPS}/logs", headers=headers[viewer], params=params)
+            assert response.status_code == 200, response.text
+            return response.json()["data"]["items"]
+
+        everyone, own = set(names.values()), {names["operator"]}
+        for viewer, seen in (("operator", own), ("admin", everyone)):
+            for params in ({"minutes": 15}, {}):
+                actors = {row["actor"] for row in logs(viewer, source="audit", **params)}
+                assert actors & everyone == seen
+                assert viewer == "admin" or actors == own
+            overview = client.get(f"{OPS}/overview", headers=headers[viewer]).json()["data"]
+            assert {row["actor"] for row in overview["recent_actions"]} & everyone == seen
+            timeline = client.get(f"{OPS}/timeline/{rids['admin']}", headers=headers[viewer])
+            kinds = {row["kind"] for row in timeline.json()["data"]["items"]}
+            assert ("action" in kinds) == (viewer == "admin")
+
+        # 거절된 동작은 요청 기록에 계정 이름이 남고, 운영자에게는 남의 이름을 가린다.
+        deadline = time.monotonic() + 15
+        for role, rid in refused.items():
+            while not (found := logs("admin", source="request", minutes=15, q=rid)):
+                assert time.monotonic() < deadline, "요청 기록이 저장되지 않았다"
+                time.sleep(0.2)
+            assert [row["actor"] for row in found] == [names[role]]
+            [shown] = logs("operator", source="request", minutes=15, q=rid)
+            assert shown["actor"] == (names[role] if role == "operator" else None)
+
+        subs = base64.urlsafe_b64encode(json.dumps(
+            [{"sub_id": "a", "topic": "action", "since": since}]
+        ).encode()).decode().rstrip("=")
+        denied = client.get(
+            f"{OPS}/live/events", headers=headers["operator"], params={"subs": subs}
+        )
+        assert denied.json()["code"] == "SCOPE_DENIED"
+        assert not everyone & set(denied.text.split('"'))
+        events = client.get(f"{OPS}/live/events", headers=headers["admin"], params={"subs": subs})
+        assert {row["data"]["actor"] for row in events.json()["data"]["events"]} >= everyone

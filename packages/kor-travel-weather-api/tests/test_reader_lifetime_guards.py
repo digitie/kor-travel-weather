@@ -22,6 +22,7 @@ from kortravelweather.export_snapshots import FrozenCurrentExports
 
 def _writer_probe(root, commands, replies):
     store = ExportArtifactStore(Path(root))
+    replies.put("ready")
     while commands.get() != "stop":
         try:
             with store.guard(timeout_seconds=0.05):
@@ -44,6 +45,8 @@ def writer_probe(root):
         return replies.get(timeout=10)
 
     try:
+        # 새 프로세스가 모듈을 읽는 시간은 판정이 아니다. 바쁜 기계에서는 10초를 넘는다.
+        assert replies.get(timeout=120) == "ready"
         yield probe
     finally:
         if process.is_alive():

@@ -261,7 +261,7 @@ def _kma_grid_targets(
     *,
     station_fill: bool,
     rotation_slot: int = 0,
-) -> tuple[list[WeatherTarget], dict[str, dict[str, object]], set[str], "StationFill | None"]:
+) -> tuple[list[WeatherTarget], dict[str, dict[str, object]], set[str], StationFill | None]:
     """Build the validated target set every base-grid/mid-forecast KMA job shares.
 
     Admin-managed enabled locations opted into KMA (see

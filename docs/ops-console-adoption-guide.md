@@ -100,7 +100,7 @@ PinVi #873~#875.
 
 ## 6. 시험·CI 요령
 
-- 로컬은 Docker(WSL): Postgres 18 컨테이너 + `python:3.12` 컨테이너(`--network container:<pg>`), `pip install uv==0.14.0`,
+- 로컬은 Docker(WSL): Postgres 18 컨테이너 + `python:3.14` 컨테이너(`--network container:<pg>`), `pip install uv==0.14.0`,
   `UV_PROJECT_ENVIRONMENT=/venv uv sync --locked --extra dev --extra dagster`. 시험 DB는 `KOR_TRAVEL_WEATHER_TEST_DATABASE_URL`.
   (WSL에서 `docker network create`가 address pool 소진으로 실패할 수 있다 — netns 공유로 피한다.)
 - CI Python job은 `postgres:18` 서비스에서 `alembic upgrade head` 뒤 전체 pytest를 실행한다.

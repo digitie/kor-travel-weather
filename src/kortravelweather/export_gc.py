@@ -35,7 +35,11 @@ from typing import Any
 
 from sqlalchemy import String, column, literal_column, or_, select, text, tuple_, union, values
 
-from .export_artifacts import ExportArtifactError, ExportArtifactStore
+from .export_artifacts import (
+    ExportArtifactError,
+    ExportArtifactStore,
+    artifact_root_present,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -253,7 +257,7 @@ def collect_legacy_export_artifacts(
         "eligible_bytes": 0, "deleted": 0, "deleted_bytes": 0, "errors": 0,
         "complete": False, "pending": 0,
     }
-    if not store.root.is_dir():
+    if not artifact_root_present(store.root):
         if scan is not None:
             scan.close()
         report["complete"] = True

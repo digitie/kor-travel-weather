@@ -2,9 +2,11 @@ import { NextRequest } from "next/server";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { handleOps } from "@/lib/ops-server";
-import { sessionHttpStatus } from "@/lib/route-session";
+import { requestAdmin } from "@/lib/route-session";
 
-vi.mock("@/lib/route-session", () => ({ sessionHttpStatus: vi.fn() }));
+vi.mock("@/lib/route-session", async (original) => ({
+  ...await original<typeof import("@/lib/route-session")>(), requestAdmin: vi.fn(),
+}));
 
 const ORIGIN = "https://admin.example.test";
 const KEY = "test-only-ticket-signing-key-that-is-unique";
@@ -25,7 +27,7 @@ beforeEach(() => {
   vi.stubEnv("WEATHER_OPS_PUBLIC_API_ORIGIN", "https://weather-api.example.test");
   vi.stubEnv("KT_OPS_LIVE_ALLOWED_ORIGINS", ORIGIN);
   vi.stubEnv("KT_OPS_LIVE_TICKET_SECRET", KEY);
-  vi.mocked(sessionHttpStatus).mockResolvedValue(200);
+  vi.mocked(requestAdmin).mockResolvedValue({ ok: true, actor: "kim", roles: ["operator"] });
 });
 
 afterEach(() => {
@@ -41,10 +43,10 @@ test("only known same-origin admin operations can reach Weather", async () => {
   expect(rogue.status).toBe(404);
   const badOrigin = await handleOps(request("actions", { method: "POST", headers: { origin: "https://other.example.test" } }), ["actions"]);
   expect(badOrigin.status).toBe(403);
-  vi.mocked(sessionHttpStatus).mockResolvedValueOnce(401);
+  vi.mocked(requestAdmin).mockResolvedValueOnce({ ok: false, code: "AUTH_REQUIRED", status: 401 });
   expect((await handleOps(request("capabilities"), ["capabilities"])).status).toBe(401);
   // 탭 복귀 때는 GET 읽기 캐시를 재사용하지 않고 폐기 여부를 확인한다.
-  expect(sessionHttpStatus).toHaveBeenCalledWith(expect.anything(), true);
+  expect(requestAdmin).toHaveBeenCalledWith(expect.anything(), true);
   expect(upstream).not.toHaveBeenCalled();
 });
 
@@ -55,7 +57,7 @@ test("resources only forwards an authenticated GET to the fixed snapshot endpoin
   expect((await handleOps(request("resources", { method: "POST" }), path)).status).toBe(404);
   expect((await handleOps(request("resources/query"), [...path, "query"])).status).toBe(404);
   expect((await handleOps(request("resources?query=up"), path)).status).toBe(400);
-  vi.mocked(sessionHttpStatus).mockResolvedValueOnce(401);
+  vi.mocked(requestAdmin).mockResolvedValueOnce({ ok: false, code: "AUTH_REQUIRED", status: 401 });
   expect((await handleOps(request("resources"), path)).status).toBe(401);
   expect(upstream).not.toHaveBeenCalled();
 
@@ -83,11 +85,13 @@ test("admin token stays server-side, and only selected response headers are forw
   expect(url.href).toBe("http://weather-api.example.test/v1/ops/actions");
   expect(options.headers.get("x-admin-token")).toBe("server-token");
   expect(options.headers.get("idempotency-key")).toBe("chosen-key");
+  expect(options.headers.get("x-weather-admin-actor")).toBe("kim");
+  expect(options.headers.get("x-kor-travel-weather-roles")).toBe("operator");
   for (const name of ["authorization", "x-request-id", "origin", "cookie"]) {
     expect(options.headers.get(name)).toBeNull();
   }
   expect(options.redirect).toBe("error");
-  expect(sessionHttpStatus).toHaveBeenCalledWith(expect.anything(), true);
+  expect(requestAdmin).toHaveBeenCalledWith(expect.anything(), true);
   expect(response.headers.get("x-request-id")).toBe("api-id");
   expect(response.headers.get("idempotency-replayed")).toBe("true");
   expect(response.headers.get("set-cookie")).toBeNull();
@@ -102,10 +106,15 @@ test("ticket requires same-origin fetch metadata, fresh session and a distinct k
   expect(response.status).toBe(200);
   const { ticket } = await response.json();
   const claim = JSON.parse(Buffer.from(ticket.split(".")[1], "base64url").toString());
-  expect(claim).toMatchObject({ aud: "weather-ops-live", origin: ORIGIN, sub: "weather-admin" });
+  expect(claim).toMatchObject({ aud: "weather-ops-live", origin: ORIGIN, sub: expect.stringMatching(/^[0-9a-f]{32}$/) });
+  // 운영자의 ticket에는 다른 계정의 동작을 받는 권한이 없다.
   expect(claim.scopes).toEqual(["ops:read", "ops:logs"]);
+  vi.mocked(requestAdmin).mockResolvedValueOnce({ ok: true, actor: "lee", roles: ["admin", "operator"] });
+  const admin = await (await handleOps(request("live/ticket", { method: "POST" }), path)).json();
+  expect(JSON.parse(Buffer.from(admin.ticket.split(".")[1], "base64url").toString()).scopes)
+    .toEqual(["ops:read", "ops:logs", "ops:audit"]);
   expect(claim.exp - claim.iat).toBe(30);
-  expect(sessionHttpStatus).toHaveBeenCalledWith(expect.anything(), true);
+  expect(requestAdmin).toHaveBeenCalledWith(expect.anything(), true);
   vi.stubEnv("WEATHER_UI_SESSION_SECRET", KEY);
   expect((await handleOps(request("live/ticket", { method: "POST" }), path)).status).toBe(503);
 });
@@ -128,7 +137,7 @@ test("persisted result requery uses a fresh session and never sends a mutation",
   expect(response.status).toBe(200);
   expect(upstream.mock.calls[0][0].pathname).toBe("/v1/ops/actions/sample-id");
   expect(upstream.mock.calls[0][1]).toMatchObject({ method: "GET", body: undefined });
-  expect(sessionHttpStatus).toHaveBeenCalledWith(expect.anything(), true);
+  expect(requestAdmin).toHaveBeenCalledWith(expect.anything(), true);
 });
 
 test("collection screens reach only the read routes and keep the previewed cron", async () => {

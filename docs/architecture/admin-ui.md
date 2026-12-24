@@ -84,12 +84,13 @@ loopback Compose 프로필은 외부에 노출되지 않으므로 IP를 제공�
 신뢰된 IP가 없으면 login endpoint는 rate-limit 우회를 막기 위해 503으로 닫힌다.
 운영에서는 HAProxy 등 신뢰된 경계에서 클라이언트 IP를 덮어써 전달하고 이 옵션을 켠다.
 실패 bucket은 API의 PostgreSQL 공유 저장소에도 SHA-256으로
-기록하므로 web 재시작·다중 replica에서도 5회/10분 제한이 유지된다. 내부 API가
+기록하므로 web 재시작·다중 replica에서도 제한이 유지된다. 접속 주소와 아이디의 짝마다 10분에 5회, 주소 전체는 20회다.
+한 계정의 실패가 같은 주소의 다른 계정을 막지 않고, 자기 계정으로 로그인해 다른 계정의 실패를 지울 수도 없다. 내부 API가
 응답하지 않으면 production 로그인은 fail-closed(503)하며, gateway/WAF에도 보조
 rate-limit을 둘 수 있다.
 로그인·로그아웃·비밀번호 변경은 common `@kor-travel/ui/admin-auth`의 처리기를 쓰고 `lib/admin-auth.ts`가
 Weather 설정을 넘긴다. 비밀번호를 바꾸면 바꾼 기기에는 새 세션을 주고, 그 전에 발급한 다른 세션은 화면과
-API에서 모두 끝난다. 이 판정은 비밀번호 저장소(SQLite)를 읽으므로 화면 진입 검사는 Node에서 도는 `proxy.ts`가 한다.
+API에서 모두 끝난다. 계정과 권한은 [계정과 비밀번호](../admin-password-rotation.md#계정)에 있다. 이 판정은 비밀번호 저장소(SQLite)를 읽으므로 화면 진입 검사는 Node에서 도는 `proxy.ts`가 한다.
 production 상태 변경 요청은 `WEATHER_UI_PUBLIC_ORIGIN` 또는
 `WEATHER_UI_PUBLIC_ORIGINS`에 등록된 Origin만 허용한다. 이 값을 비워 두면
 CSRF 검사는 fail-closed로 동작하며, 요청자가 보낸 `X-Forwarded-Host`/`X-Forwarded-Proto`는
@@ -117,7 +118,10 @@ Provider API key override는 시스템 › 설정(`/settings`)에서 관리한�
   보인다. 관리 화면에서 저장한 키만 확인 후 삭제(`PATCH`의 `null`)해 환경 변수로 되돌린다.
   행 anchor `#provider-key-<키>`는 데이터셋 화면의 키 링크가 쓴다. 예전 화면의 fingerprint 앞자리와
   제공처 base URL은 표시하지 않는다(base URL은 데이터셋 화면에 있다).
+- 계정(`AdminAccountsSection`): `/settings/credentials`에서 관리자가 계정을 관리한다. 운영자에게는 자기 비밀번호만 보인다.
 - 로그인 기록(`AuthEventTable`): `GET /v1/admin/auth-events` 최근 50건. 관리자에게만 보인다.
+- 작업 기록: `GET /v1/admin/audit-events` 최근 50건. 위치와 제공처 키를 누가 바꿨는지 보인다. 관리자에게만 보인다.
+  수집 간격 변경과 작업 실행의 기록은 운영 콘솔에 있다.
 
 ## 관리자 rail·메뉴
 

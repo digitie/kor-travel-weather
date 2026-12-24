@@ -58,6 +58,7 @@ MATRIX = [
     ("patch", "/v1/admin/locations/roles-missing", {"enabled": False}, "operator"),
     ("patch", "/v1/admin/settings", {"provider_keys": {"weatherapi": None}}, "admin"),
     ("get", "/v1/admin/auth-events", None, "admin"),
+    ("get", "/v1/admin/audit-events", None, "admin"),
 ]
 ROLES = ("viewer", "operator", "admin")
 

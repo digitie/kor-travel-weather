@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
+
 import { issueOpsTicket } from "@kor-travel/ui/ops-ticket";
 import { NextRequest, NextResponse } from "next/server";
 
-import { ADMIN_ROLES_HEADER, sessionRolesHeader } from "@/lib/admin-roles";
 import { isAllowedOrigin } from "@/lib/origin";
-import { sessionHttpStatus } from "@/lib/route-session";
+import { adminHeaders, requestAdmin } from "@/lib/route-session";
 import { sessionSecret } from "@/lib/session";
 
 const PRIVATE = { "cache-control": "no-store, private" };
@@ -60,7 +61,10 @@ export function opsLiveUrl() {
   return liveConfig()?.url ?? null;
 }
 
-async function ticket(request: NextRequest) {
+/** 실시간 연결의 사용자. 계정마다 다르지만 이름은 드러내지 않는다. */
+const liveSubject = (actor: string) => createHash("sha256").update(`weather-ops-live:${actor}`).digest("hex").slice(0, 32);
+
+async function ticket(request: NextRequest, { actor, roles }: { actor: string; roles: readonly string[] }) {
   const origin = httpOrigin(request.headers.get("origin") ?? undefined);
   const origins = (process.env.KT_OPS_LIVE_ALLOWED_ORIGINS ?? "").split(",").map((value) => httpOrigin(value.trim()));
   if (request.headers.get("sec-fetch-site") !== "same-origin" || !origin || !origins.includes(origin)) {
@@ -71,8 +75,9 @@ async function ticket(request: NextRequest) {
     return problem(503, "LIVE_UNAVAILABLE");
   }
   const signed = await issueOpsTicket({
-    key: config.key, aud: `${config.app}-ops-live`, sub: "weather-admin",
-    scopes: ["ops:read", "ops:logs"], origin,
+    key: config.key, aud: `${config.app}-ops-live`, sub: liveSubject(actor),
+    // 다른 계정의 동작까지 담긴 이벤트는 관리자만 받는다(백엔드의 `ops_access.AUDIT_SCOPE`).
+    scopes: ["ops:read", "ops:logs", ...(roles.includes("admin") ? ["ops:audit"] : [])], origin,
   });
   return NextResponse.json({ ticket: signed }, { headers: PRIVATE });
 }
@@ -114,17 +119,17 @@ export async function handleOps(request: NextRequest, path: string[]) {
   }
   if (path[0] === "resources" && request.nextUrl.search) return problem(400, "INVALID_QUERY");
   // 탭 복귀 시 권한 확인은 폐기 전의 GET 세션 캐시를 재사용하면 안 된다.
-  const session = await sessionHttpStatus(request, mutation || actionRead || path[0] === "capabilities");
-  if (session !== 200) return problem(session, "SESSION_REQUIRED");
-  if (ticketRequest) return ticket(request);
+  const admin = await requestAdmin(request, mutation || actionRead || path[0] === "capabilities");
+  if (!admin.ok) return problem(admin.status, admin.status === 403 ? admin.code : "SESSION_REQUIRED");
+  if (ticketRequest) return ticket(request, admin);
 
   const token = adminToken();
   if (!token) return problem(503, "UPSTREAM_UNAVAILABLE");
   const headers = new Headers({
     accept: "application/json, application/problem+json",
     "x-admin-token": token,
-    // 세션 역할에 따라 백엔드가 보이는 동작(capabilities.actions)과 실행 권한을 좁힌다.
-    [ADMIN_ROLES_HEADER]: sessionRolesHeader(),
+    // 계정의 권한에 따라 백엔드가 보이는 동작(capabilities.actions)과 실행을 좁히고 이름을 기록한다.
+    ...adminHeaders(admin),
   });
   let body: string | undefined;
   if (mutation) {

@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kortravelweather.settings import WeatherSettings
 
+from .ops_access import OWN_RECORD, record_viewer
 from .ops_actions import WeatherActions, install_actions, run_allowed
 from .ops_collections import WeatherCollections
 from .ops_dagster import LOCATION
@@ -259,13 +260,17 @@ def install_catalog(router: APIRouter, ops: WeatherOpsRest) -> None:
             freshness = await datasets(conn, ops.settings)
             recent = await rows(
                 conn,
-                """
+                f"""
                 SELECT CASE WHEN actor=:actor THEN action_id::text END AS action_id,
                        action,target_kind,target_id,result,actor,created_at
-                FROM ops_console.ops_action WHERE action=ANY(:actions)
+                FROM ops_console.ops_action
+                WHERE {OWN_RECORD} AND action=ANY(:actions)
                 ORDER BY created_at DESC,id DESC LIMIT 12
             """,
-                {"actor": access.actor, "actions": list(access.actions)},
+                {
+                    "actor": access.actor, "viewer": record_viewer(access),
+                    "actions": list(access.actions),
+                },
             ) if can_read_audit(access.scopes) and access.actions else []
         try:
             active, cursor = await ops.dagster.runs(filters={"statuses": list(ACTIVE)}, limit=200)

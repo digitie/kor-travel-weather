@@ -3,10 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DAGSTER_LOCATION_NAME } from "@/lib/dagster-scope";
 
 const auth = vi.hoisted(() => ({ allowed: true, methods: [] as string[] }));
-vi.mock("@/lib/route-session", () => ({
-  sessionHttpStatus: async (request: Request) => {
+vi.mock("@/lib/route-session", async (original) => ({
+  ...await original<typeof import("@/lib/route-session")>(),
+  requestAdmin: async (request: Request) => {
     auth.methods.push(request.method);
-    return auth.allowed ? 200 : 401;
+    return auth.allowed ? { ok: true, actor: "kim", roles: ["operator"] } : { ok: false, code: "AUTH_REQUIRED", status: 401 };
   },
 }));
 import { GET, POST } from "./route";
@@ -48,17 +49,16 @@ describe("주소 수동 갱신 BFF", () => {
     expect((await POST(request({ requestId: "invalid" }))).status).toBe(422);
     expect(upstream).not.toHaveBeenCalled();
   });
-  it("viewer 세션은 실행 예약 전에 403이고 상태 조회에는 역할 header를 붙인다", async () => {
-    vi.stubEnv("KOR_TRAVEL_WEATHER_ADMIN_SESSION_ROLES", "viewer");
+  it("상태 조회에 계정의 이름과 권한을 붙인다", async () => {
     vi.stubEnv("WEATHER_ADMIN_TOKEN", "t".repeat(16));
     const fetcher = vi.fn().mockResolvedValue(response({ configured: true }));
     vi.stubGlobal("fetch", fetcher);
-    expect((await POST(request())).status).toBe(403);
-    expect(fetcher).not.toHaveBeenCalled();
     await GET(new NextRequest("http://address.test/api/address-refresh", {
       headers: { cookie: "weather_session=session" },
     }));
-    expect(fetcher.mock.calls[0][1].headers["x-kor-travel-weather-roles"]).toBe("viewer");
+    expect(fetcher.mock.calls[0][1].headers).toMatchObject({
+      "x-weather-admin-actor": "kim", "x-kor-travel-weather-roles": "operator",
+    });
   });
   it("서버가 고정한 자기 location의 주소 job만 force=true로 예약한다", async () => {
     const fetcher = vi.fn().mockResolvedValueOnce(runs()).mockResolvedValueOnce(runs())
@@ -73,6 +73,7 @@ describe("주소 수동 갱신 BFF", () => {
       repositoryName: "__repository__", pipelineName: "address_refresh_job" });
     expect(params.runConfigData).toEqual({ ops: { refresh_addresses: { config: { force: true } } } });
     expect(params.executionMetadata.tags).toContainEqual({ key: "kortravel/address-request", value: requestId });
+    expect(params.executionMetadata.tags).toContainEqual({ key: "kortravel/actor", value: "kim" });
     expect(params.executionMetadata).not.toHaveProperty("runId");
     expect(result.headers.get("cache-control")).toBe("no-store, private");
   });

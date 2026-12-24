@@ -189,7 +189,6 @@ def test_patch_saves_keeps_and_clears_with_actor_in_audit() -> None:
     # null은 저장한 값을 지우고 환경 설정으로 돌아간다.
     cleared = _keys(client.patch(
         "/v1/admin/settings", json={"provider_keys": {"weatherapi": None}},
-        headers={"x-weather-admin-actor": "bad actor!"},
     ))
     assert cleared["weatherapi"]["source"] == "env"
     assert _audit_rows(repository) == [

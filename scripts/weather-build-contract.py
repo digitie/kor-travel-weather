@@ -190,7 +190,7 @@ import hashlib,importlib,importlib.util,json,os,pathlib,sys
 data=json.load(sys.stdin)
 sys.path[:0]=['/app/packages/kor-travel-weather-api/src',
               '/app/packages/kor-travel-weather-dagster/src']
-assert sys.version_info[:2]==(3,12)
+assert sys.version_info[:2]==(3,14)
 assert os.environ.get('KOR_TRAVEL_WEATHER_GIT_COMMIT')==data['revision']
 for name in ['psycopg','pyproj','cryptography.hazmat.bindings._rust']:
  importlib.import_module(name)
