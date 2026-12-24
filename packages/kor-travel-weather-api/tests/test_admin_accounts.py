@@ -82,6 +82,58 @@ def test_every_write_is_admin_only_or_listed(client) -> None:
     assert by_guard == {"operator": OPERATOR_WRITES, "server": SERVER_WRITES, "open": set()}
 
 
+JOB = {"kind": "job", "id": "kma_short_forecast_job"}
+CRON = {"expected_revision": 0, "expected_cron": "20 * * * *", "cron": "* * * * *"}
+
+
+@pytest.mark.parametrize(
+    ("body", "status", "code"),
+    [
+        # 작업 시작에 실행 설정, 강제 옵션, 태그를 끼워 넣지 못한다.
+        ({"params": {"force": True}}, 422, "INVALID_ACTION_PARAMETERS"),
+        ({"params": {"run_config": {"ops": {}}}}, 422, "INVALID_ACTION_PARAMETERS"),
+        ({"params": {"tags": {"dagster/priority": "9"}}}, 422, "INVALID_ACTION_PARAMETERS"),
+        ({"run_config": {"ops": {}}}, 422, None),
+        # 작업자 이름은 본문으로 받지 않는다.
+        ({"actor": "lee"}, 422, None),
+        ({"params": {"actor": "lee"}}, 422, "INVALID_ACTION_PARAMETERS"),
+        # 수집 간격과 강제 종료는 관리자만 바꾼다.
+        (
+            {"action": "schedule.set_cron", "target": {"kind": "schedule", "id": "x"},
+             "params": CRON},
+            403, "FORBIDDEN",
+        ),
+        (
+            {"action": "schedule.clear_cron", "target": {"kind": "schedule", "id": "x"}},
+            403, "FORBIDDEN",
+        ),
+        (
+            {"action": "run.force_terminate", "target": {"kind": "run", "id": str(uuid4())}},
+            403, "FORBIDDEN",
+        ),
+    ],
+)
+def test_operator_cannot_widen_an_action_through_the_body(client, body, status, code) -> None:
+    response = client.post(
+        "/v1/ops/actions",
+        json={"action": "job.launch", "target": JOB, "reason": "operator check", **body},
+        headers={**_as("kim", "operator"), "Idempotency-Key": str(uuid4())},
+    )
+    assert response.status_code == status, response.text
+    assert code is None or response.json()["code"] == code
+
+
+def test_location_body_cannot_name_the_actor(client) -> None:
+    location = {**LOCATION, "location_id": f"account-{uuid4().hex[:8]}"}
+    kim = _as("kim", "operator")
+    refused = client.post("/v1/admin/locations", json={**location, "actor": "lee"}, headers=kim)
+    assert refused.status_code == 422
+    assert client.post("/v1/admin/locations", json=location, headers=kim).status_code == 201
+    path = f"/v1/admin/locations/{location['location_id']}"
+    refused = client.patch(path, json={"enabled": False, "actor": "lee"}, headers=kim)
+    assert refused.status_code == 422
+
+
 def test_location_changes_name_each_account(client) -> None:
     location = {**LOCATION, "location_id": f"account-{uuid4().hex[:8]}"}
     path = f"/v1/admin/locations/{location['location_id']}"

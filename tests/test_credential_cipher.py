@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import os
+import re
 
 import pytest
 from cryptography.fernet import Fernet
@@ -26,8 +27,12 @@ def _legacy_fernet(key: str) -> Fernet:
 
     cryptography 50까지는 key를 느슨하게 풀어 32바이트만 맞으면 받았다.
     51부터는 url-safe 형식이 아니면 거절하므로, 같은 느슨한 해석으로 푼 32바이트를 넘긴다.
+    옛 해석은 알파벳이 아닌 글자를 버리고 첫 ``=``에서 끝난다. Python 3.14의 표준 함수는
+    ``=`` 뒤의 글자도 읽으므로 여기서 직접 자른다.
     """
-    return Fernet(base64.urlsafe_b64encode(base64.urlsafe_b64decode(key.encode("ascii"))))
+    kept = re.sub(r"[^A-Za-z0-9+/_-]", "", key.partition("=")[0])
+    assert len(kept) == 43
+    return Fernet(base64.urlsafe_b64encode(base64.urlsafe_b64decode(kept + "=")))
 
 
 def _legacy_encrypt(key: str, value: str) -> str:
