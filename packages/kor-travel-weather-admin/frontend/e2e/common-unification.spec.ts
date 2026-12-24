@@ -159,6 +159,26 @@ test("Zustand 실행 확장과 공통 원본 표는 해당 행 바로 아래 표
 });
 
 
+for (const [path, api, empty] of [
+  ["/sync-runs", "sync-runs", "아직 수집 실행이 없습니다."],
+  ["/locations", "admin/locations", "등록된 위치가 없습니다."],
+] as const) test("읽는 중이거나 읽지 못했으면 없다고 하지 않는다 " + path, async ({ page }) => {
+  test.skip(!process.env.E2E_UI_PASSWORD);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/weather/**", async (route) => {
+    if (!new URL(route.request().url()).pathname.endsWith(api)) return route.fulfill({ json: { data: [], meta: {} } });
+    await gate;
+    return route.fulfill({ status: 500, json: { detail: "시험용 실패" } });
+  });
+  await login(page, path);
+  await expect(page.locator('main [aria-busy="true"]').first()).toBeVisible();
+  await expect(page.getByText(empty)).toHaveCount(0);
+  release();
+  await expect(page.getByText("시험용 실패")).toBeVisible();
+  await expect(page.getByText(empty)).toHaveCount(0);
+});
+
 test("시간별 공통 표와 기온 그래프의 열 정렬·Pretendard 실제 로드", async ({ page }) => {
   test.skip(!process.env.E2E_UI_PASSWORD);
   await page.setViewportSize({ width: 375, height: 812 });

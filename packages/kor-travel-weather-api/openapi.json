@@ -9066,7 +9066,8 @@
                 "type": "null"
               }
             ],
-            "title": "Result"
+            "title": "Result",
+            "description": "처리 중이면 null. 처리할 시간이 지났는데 결과가 없으면 unknown"
           },
           "actor": {
             "type": "string",
@@ -12652,6 +12653,15 @@
             "type": "array",
             "title": "Recent Actions"
           },
+          "recent_actions_scope": {
+            "type": "string",
+            "enum": [
+              "all",
+              "own"
+            ],
+            "title": "Recent Actions Scope",
+            "description": "모두의 동작인지 자기 동작만인지"
+          },
           "active_runs": {
             "items": {
               "$ref": "#/components/schemas/OpsRunItem"
@@ -12675,6 +12685,7 @@
           "stalled_runs",
           "stale_datasets",
           "recent_actions",
+          "recent_actions_scope",
           "active_runs",
           "stalled_run_items"
         ],

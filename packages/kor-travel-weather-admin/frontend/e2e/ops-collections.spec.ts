@@ -82,7 +82,9 @@ const envelope = (data: unknown) => ({ data, meta: {
 type Answer = { status: number; body: unknown };
 
 /** 수집 화면이 읽는 주소를 모두 막는다. `saved`는 저장 요청의 답, `checked`는 결과를 다시 물을 때의 답이다. */
-async function install(page: Page, { actions, saved, checked }: { actions: string[]; saved?: Answer; checked?: Answer }) {
+async function install(page: Page, { actions, saved, checked, targets }: {
+  actions: string[]; saved?: Answer; checked?: Answer; targets?: Pick<NonNullable<OpsCollection["targets"]>, "count" | "due" | "none_reason">;
+}) {
   const state = { item: open, lists: 0, sent: [] as Request[], checks: [] as string[], unexpected: [] as string[] };
   await page.route("**/api/weather/v1/admin/me", (route) => route.fulfill({
     json: { data: { actor: "admin", roles: ["viewer", "operator", "admin"] }, meta: {} },
@@ -100,7 +102,7 @@ async function install(page: Page, { actions, saved, checked }: { actions: strin
     }
     const found: Record<string, unknown> = {
       capabilities: { capabilities: ["dagster", "logs"], topics: [], actions },
-      collections: { items: [state.item, locked, addresses] }, "collections/timeline": timeline, "collections/live": live,
+      collections: { items: [state.item, locked, { ...addresses, targets: { ...addresses.targets!, ...targets } }] }, "collections/timeline": timeline, "collections/live": live,
       ["collections/" + SCHEDULE]: { ...detail, collection: state.item },
       ["collections/" + SCHEDULE + "/preview"]: preview(new URL(request.url()).searchParams.get("cron") ?? ""),
     };
@@ -173,6 +175,13 @@ for (const width of [390, 1100, 1440]) test("수집 간격을 바꾸고 목록�
     params: { cron: every6.cron, expected_cron: every3.cron, expected_revision: 4 },
   });
   expect(state.unexpected).toEqual([]);
+});
+
+for (const reason of ["인증키를 넣지 않음", "자동 갱신을 꺼 둠", null]) test("주소 갱신의 대상이 없는 까닭을 보인다 " + (reason ?? "까닭 없음"), async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 910 });
+  await install(page, { actions: [], targets: { count: 0, due: 0, none_reason: reason } });
+  await login(page, "/admin/ops/collections");
+  await expect(page.getByRole("listitem").filter({ hasText: addresses.label })).toContainText(reason ?? "대상 없음");
 });
 
 test("결과를 모르면 같은 요청의 결과를 다시 묻고, 반영이 늦으면 저장만 됐다고 알린다", async ({ page }) => {

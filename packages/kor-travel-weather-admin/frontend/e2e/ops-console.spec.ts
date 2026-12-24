@@ -187,11 +187,12 @@ test("개요 집계 0과 신선도 조회 장애를 구분하고 처리 중인 �
   }));
   await page.route("**/api/ops/overview", (route) => route.fulfill({ json: envelope({
     stale_datasets: 0, open_signatures: 7, active_runs: [], running_runs: 0,
+    recent_actions_scope: "all",
     // 남의 동작은 서버가 번호를 비워 보낸다. 번호가 없는 줄이 둘이어도 모두 보인다.
     recent_actions: [
       { action_id: RUN, action: "ack", result: null, actor: "weather-admin", target_id: "weather-test", at: STAMP },
       { action_id: null, action: "ack", result: "accepted", actor: "second-operator", target_id: "weather-other", at: STAMP },
-      { action_id: null, action: "mute", result: "accepted", actor: "second-operator", target_id: "weather-other", at: STAMP },
+      { action_id: null, action: "failure.ack", result: "unknown", actor: "second-operator", target_id: "weather-other", at: STAMP },
     ],
   }) }));
   await page.route("**/api/ops/datasets", (route) => route.fulfill({ status: 503 }));
@@ -204,19 +205,22 @@ test("개요 집계 0과 신선도 조회 장애를 구분하고 처리 중인 �
   await expect(board).toContainText("부분 수집 여부 미확인");
   await expect(page.getByText("처리 중", { exact: true })).toBeVisible();
   await expect(page.getByRole("listitem").filter({ hasText: "weather-other · second-operator" })).toHaveCount(2);
+  await expect(page.getByRole("listitem").filter({ hasText: "결과 미확정" })).toHaveCount(1);
   await expect(board.getByRole("searchbox")).toHaveCount(0);
   await expect(page.getByText("미해결 원인", { exact: true })).toHaveCount(0);
   await expect(opsNavigation(page).locator('a[aria-current="page"]')).toHaveText("운영 개요");
   expect(denied).toEqual([]);
 });
 
-for (const [role, text] of [["admin", "최근 동작이 없습니다."], ["operator", "최근 내 동작이 없습니다."]] as const) {
-  test("동작이 없을 때 " + role + "에게 보이는 범위에 맞게 알린다", async ({ page }) => {
-    await page.route("**/api/weather/v1/admin/me", (route) => route.fulfill({ json: { data: { actor: "someone", roles: [role] }, meta: {} } }));
+for (const [scope, title, empty] of [
+  ["all", "최근 동작", "최근 동작이 없습니다."], ["own", "내 최근 동작", "최근 내 동작이 없습니다."],
+] as const) {
+  test("동작이 없을 때 서버가 알린 범위로 말한다 " + scope, async ({ page }) => {
     await page.route("**/api/ops/capabilities", (route) => route.fulfill({ json: envelope({ capabilities: ["overview"], topics: [], actions: [] }) }));
-    await page.route("**/api/ops/overview", (route) => route.fulfill({ json: envelope({ recent_actions: [] }) }));
+    await page.route("**/api/ops/overview", (route) => route.fulfill({ json: envelope({ recent_actions: [], recent_actions_scope: scope }) }));
     await login(page, "/admin/ops/overview");
-    await expect(page.getByText(text, { exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
+    await expect(page.getByText(empty, { exact: true })).toBeVisible();
   });
 }
 
@@ -1042,7 +1046,7 @@ async function checkCallWidth(page: Page, table: Locator) {
   })).toBeLessThanOrEqual(1);
 }
 
-/** 휴대폰에서는 호출 표의 단추와 링크가 모두 44px 이상이다. 폭이 아니라 손가락으로 쓰는 화면인지로 정해진다. */
+/** 터치 화면에서는 호출 표의 단추와 링크가 모두 44px 이상이다. 폭이 아니라 손가락으로 쓰는 화면인지로 정해진다. */
 async function checkCallTouchHeight(table: Locator) {
   await expect(table.getByRole("button", { name: /JSON 보기/ })).toBeVisible();
   const heights = await table.locator("tbody :is(a, button)").evaluateAll((items) =>
@@ -1060,11 +1064,10 @@ async function inspectCallJson(page: Page, table: Locator) {
   await expect(json).toHaveCount(0);
 }
 
-for (const width of [320, 390, 768, 1024, 1440]) {
+for (const [width, touch] of [[320, true], [390, true], [768, false], [1024, false], [1100, true], [1440, false]] as const) {
   test.describe(() => {
-  const phone = width < 768;
-  test.use({ hasTouch: phone, isMobile: phone });
-  test("API 호출 집계·표본·커서·상세 " + width, async ({ page }) => {
+  test.use({ hasTouch: touch, isMobile: touch });
+  test("API 호출 집계·표본·커서·상세 " + width + (touch ? " 터치" : ""), async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
     await callFixture(page);
     const inbound: URLSearchParams[] = [];
@@ -1109,14 +1112,14 @@ for (const width of [320, 390, 768, 1024, 1440]) {
     const calls = explorer.getByRole("table", { name: "아웃바운드 호출" });
     await expect(calls.getByRole("link", { name: NEW_LEDGER })).toHaveAttribute("href", "/admin/ops/dagster/runs/" + NEW_LEDGER);
     await checkCallWidth(page, calls);
-    if (phone) await checkCallTouchHeight(calls);
+    if (touch) await checkCallTouchHeight(calls);
     await inspectCallJson(page, calls);
     await calls.getByRole("button", { name: /호출 .* 상세/ }).click();
     await expect(page).toHaveURL(/\/admin\/ops\/calls\/weather-out-1$/);
     const detail = page.getByRole("table", { name: "아웃바운드 호출" });
     await expect(detail).toContainText(CALL.target);
     await checkCallWidth(page, detail);
-    if (phone) await checkCallTouchHeight(detail);
+    if (touch) await checkCallTouchHeight(detail);
     await inspectCallJson(page, detail);
   });
   });

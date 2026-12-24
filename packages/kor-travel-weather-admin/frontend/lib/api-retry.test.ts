@@ -128,10 +128,10 @@ describe("GET 재시도", () => {
     expect(fetcher).toHaveBeenCalledTimes(3);
   });
 
-  it("네트워크 오류가 계속되면 원래 오류로 끝난다", async () => {
+  it("네트워크 오류가 계속되면 연결하지 못했다고 알린다", async () => {
     const fetcher = vi.fn().mockRejectedValue(networkFailure());
     vi.stubGlobal("fetch", fetcher);
-    const failure = expect(getPublicLocations()).rejects.toThrow("Failed to fetch");
+    const failure = expect(getPublicLocations()).rejects.toThrow("날씨 서버에 연결하지 못했습니다.");
     await vi.runAllTimersAsync();
     await failure;
     expect(fetcher).toHaveBeenCalledTimes(3);
@@ -261,7 +261,7 @@ describe("비멱등 요청", () => {
     const timeout = fakeAttemptTimeouts();
     const fetcher = vi.fn().mockRejectedValue(networkFailure());
     vi.stubGlobal("fetch", fetcher);
-    await expect(call()).rejects.toThrow("Failed to fetch");
+    await expect(call()).rejects.toThrow("결과를 확인하지 못했습니다.");
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(fetcher.mock.calls[0]?.[1]?.signal ?? null).toBeNull();
     expect(timeout).not.toHaveBeenCalled();

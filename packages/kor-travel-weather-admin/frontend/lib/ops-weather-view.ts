@@ -36,6 +36,7 @@ export type WeatherOverview = {
   stale_datasets: number;
   active_runs: RunItem[];
   stalled_run_items: RunItem[];
+  recent_actions_scope: "all" | "own";
   recent_actions: Array<{
     action_id: string | null; actor: string; action: string;
     target_kind: string; target_id: string; at: string; result: OpsActionOutcome["result"] | null;

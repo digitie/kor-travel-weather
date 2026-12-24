@@ -8,7 +8,6 @@ import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { useState } from "react";
 
-import { topAdminRole, useWeatherAdminRoles } from "@/lib/admin-identity";
 import { opsHref, readOps } from "@/lib/ops-client";
 import { sourceAvailable, weatherDashboard } from "@/lib/ops-dashboard";
 import type {
@@ -33,16 +32,15 @@ function useSection<T>(path: string, enabled: boolean) {
 }
 
 const card = "min-w-0 rounded-xl border border-kt-border bg-kt-surface-card p-4 [overflow-wrap:anywhere]";
-const link = "text-kt-brand hover:underline focus-visible:outline-2 focus-visible:outline-kt-focus";
+const link = "text-kt-brand hover:underline focus-visible:outline-2 focus-visible:outline-kt-focus pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center";
 
 function WeatherActivity({ overview, enabled }: Omit<Props, "live">) {
   const { data, meta } = overview;
   const postgres = sourceAvailable(meta, "postgres");
   const dagster = sourceAvailable(meta, "dagster");
   const actions = data.recent_actions?.map((row, index) => ({ ...row, key: row.action_id ?? row.at + ":" + index }));
-  // 서버가 관리자에게는 모두의 동작을, 운영자에게는 자기 동작만 준다. 남의 동작은 번호가 비어 있다.
-  const { roles } = useWeatherAdminRoles();
-  const everyone = topAdminRole(roles.roles) === "admin";
+  // 누구의 동작까지 주는지는 서버가 정한다. 남의 동작은 번호가 비어 있다.
+  const everyone = data.recent_actions_scope === "all";
   return <div className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-2">
     {enabled.has("failures") && <section className={card}>
       <h2 className="font-semibold"><Link className={link} href={opsHref("failures")}>미해결 원인</Link></h2>
@@ -60,12 +58,13 @@ function WeatherActivity({ overview, enabled }: Omit<Props, "live">) {
         </Link></li>)}</ul>}
     </section>}
     <section className={card + " md:col-span-2"}>
-      <h2 className="font-semibold">최근 운영 동작</h2>
+      <h2 className="font-semibold">{everyone ? "최근 동작" : "내 최근 동작"}</h2>
       {!postgres || !actions ? <p>확인 불가</p> : actions.length === 0 ? <p>{everyone ? "최근 동작이 없습니다." : "최근 내 동작이 없습니다."}</p>
         : <ul className="grid gap-2">{actions.map((row) =>
           <li className="flex flex-wrap items-center gap-2 text-xs" key={row.key}>
             {row.result === null ? <span className="font-semibold">처리 중</span>
-              : <OpsStatusBadge domain="action_result" value={row.result} />}
+              : row.result === "unknown" ? <span className="font-semibold">결과 미확정</span>
+                : <OpsStatusBadge domain="action_result" value={row.result} />}
             {opsActionLabel(row.action)} · {redactText(row.target_id)} · {redactText(row.actor)} · {formatKst(row.at)} KST
           </li>)}</ul>}
     </section>

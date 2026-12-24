@@ -256,6 +256,12 @@ export class ApiError extends Error {
 function errorCode(data: object | null): string | null {
   return data && "code" in data && typeof data.code === "string" ? data.code : null;
 }
+
+/** 브라우저의 영어 전송 오류("Failed to fetch" 등)를 화면에 그대로 보이지 않는다. */
+function connectionError(error: unknown, message: string): unknown {
+  return error instanceof TypeError ? new Error(message, { cause: error }) : error;
+}
+
 type ApiBody<T> = { data: ApiPayload<T> | null; text: string };
 
 async function send<T>(
@@ -310,7 +316,13 @@ async function exchange<T>(
   options: RequestOptions = {},
 ): Promise<{ response: Response; body: ApiBody<T> }> {
   const method = (options.method ?? "GET").toUpperCase();
-  if (method !== "GET") return send<T>(path, options, options.signal);
+  if (method !== "GET") {
+    try {
+      return await send<T>(path, options, options.signal);
+    } catch (error) {
+      throw connectionError(error, "연결이 끊겨 결과를 확인하지 못했습니다. 반영됐는지 확인한 뒤 다시 시도하세요.");
+    }
+  }
   const callerSignal = options.signal ?? undefined;
   const retryTimeouts = timeoutRetryAllowed(path);
   for (let retry = 0; ; retry += 1) {
@@ -332,7 +344,7 @@ async function exchange<T>(
       // fetch의 전송 실패는 TypeError다. 그 밖의 예외는 코드 결함이므로 그대로 올린다.
       if (!timedOut && !(error instanceof TypeError)) throw error;
       if (retry >= GET_MAX_RETRIES || (timedOut && !retryTimeouts)) {
-        if (!timedOut) throw error;
+        if (!timedOut) throw connectionError(error, "날씨 서버에 연결하지 못했습니다. 잠시 후 다시 시도하세요.");
         throw new Error(
           `날씨 서버 응답이 ${GET_ATTEMPT_TIMEOUT_MS / 1000}초 안에 오지 않았습니다. 잠시 후 다시 시도하세요.`,
         );
