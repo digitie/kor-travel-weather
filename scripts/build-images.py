@@ -149,6 +149,15 @@ def git(repo: Path, *args: str) -> str:
     )
 
 
+def _present(path: Path) -> bool:
+    """있는지만 본다. 권한 오류를 "없음"으로 넘기지 않는다(3.14 ``exists()``는 False로 바꾼다)."""
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
 def verify_source(repo: Path, revision: str, tree: str) -> None:
     if any(
         os.environ.get(k)
@@ -168,7 +177,7 @@ def verify_source(repo: Path, revision: str, tree: str) -> None:
     if not common.is_absolute():
         common = repo / common
     if any(
-        (p / "objects/info/alternates").exists() or (p / "info/grafts").exists()
+        _present(p / "objects/info/alternates") or _present(p / "info/grafts")
         for p in (metadata, common.resolve())
     ):
         raise ContractError("외부 object/graft를 거부합니다")

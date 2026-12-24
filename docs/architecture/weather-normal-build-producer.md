@@ -6,7 +6,7 @@ source/receipt가 맞아도 운영 적용 승인은 아니다.
 
 ## 입력과 역할
 
-Python 3.12 이상, Git, native Docker daemon이 필요하다. 설치·기본 builder/context 변경은
+Python 3.14 이상, Git, native Docker daemon이 필요하다. 설치·기본 builder/context 변경은
 하지 않는다. architecture arm64/amd64는 실제 daemon과 같아야 하며 QEMU fallback은 없다.
 output docker만 지원한다.
 

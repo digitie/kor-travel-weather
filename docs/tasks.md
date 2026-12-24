@@ -1,3 +1,11 @@
+## 2026-12-24 — 여러 계정 로그인과 Python 3.14
+
+- [ ] `W-ADMIN-ACCOUNTS-20261224` — 관리 화면에서 계정을 만들고 권한(관리자, 운영자)을 나눈다. 운영자는 조회, 수집,
+  작업 실행을 하고 계정, 설정, 키, 삭제, 로그인 기록 조회는 관리자만 한다. 수집 간격 변경과 운영 동작의 기록에
+  로그인한 계정을 남긴다(`W-ADMIN-ACTOR-20261223` 포함).
+- [ ] `W-PYTHON-314-20261224` — 이미지, CI, 잠금 파일을 Python 3.14로 옮긴다(common T-519). 공용 Dagster 호스트는 3.12
+  그대로 두고 3.14 code server가 붙는지 확인한다. DB와 파일 형식은 바꾸지 않아 3.12 이미지로 되돌릴 수 있다.
+
 ## 2026-12-23 — export 사전 구성 제거와 일정 조정 후속
 
 - [x] `W-EXPORT-PREBUILT-DROP-20261223` — 쓰지 않는 표 `weather_export_prebuilt_builds`·`weather_export_prebuilt_pages`와

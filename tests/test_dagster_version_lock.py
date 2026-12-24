@@ -36,7 +36,7 @@ CORE_FAMILY = ("dagster", "dagster-webserver", "dagster-graphql", "dagster-pipes
 #: Libraries released alongside core under their own ``0.<minor+16>.<patch>``
 #: numbering (dagster 1.13.35 ships with dagster-postgres 0.29.35).
 LIBRARY_FAMILY = ("dagster-postgres",)
-PYTHON_MINOR = "3.12"
+PYTHON_MINOR = "3.14"
 
 
 def _normalize(name: str) -> str:

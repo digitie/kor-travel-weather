@@ -348,6 +348,11 @@ def redact_secrets(value: Any) -> Any:
     return value
 
 
+#: ISO 날짜 뒤의 24시. Python 3.14의 ``fromisoformat``은 다음 날 0시로 읽지만 여기서는
+#: 잘못된 값으로 본다.
+_ISO_HOUR_24 = re.compile(r"^.{8,10}\D24")
+
+
 def parse_datetime(value: Any, *, tz: tzinfo = UTC) -> datetime:
     """ISO-8601, epoch seconds, RFC 2822, provider local date를 aware UTC로 변환."""
     if isinstance(value, datetime):
@@ -360,6 +365,8 @@ def parse_datetime(value: Any, *, tz: tzinfo = UTC) -> datetime:
         raise ValueError("provider datetime이 비어 있습니다.")
     if text.isdigit() and len(text) >= 9:
         return datetime.fromtimestamp(float(text), tz=UTC)
+    if _ISO_HOUR_24.match(text):
+        raise ValueError(f"provider datetime 형식 오류: {text!r}")
     try:
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:

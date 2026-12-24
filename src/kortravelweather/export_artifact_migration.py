@@ -16,6 +16,7 @@ from .export_artifacts import (
     MAX_CHUNK_POINTS,
     ExportArtifactError,
     PreparedExportChunk,
+    artifact_root_present,
 )
 from .export_database_artifacts import DatabaseExportArtifactStore
 from .export_gc import DEFAULT_RETENTION, live_artifact_statement
@@ -119,7 +120,7 @@ def migrate_legacy_export_artifacts(
         if on_batch is not None:
             on_batch(dict(report))
         return True
-    if not root.is_dir():
+    if not artifact_root_present(root):
         report.update(complete=True, outcome="complete")
         return report
     with os.scandir(root) as entries:

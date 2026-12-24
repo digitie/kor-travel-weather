@@ -98,7 +98,7 @@ class WeatherRepositoryResource(ConfigurableResource):
     @contextmanager
     def yield_for_execution(
         self, context: InitResourceContext
-    ) -> Generator[WeatherRepositoryResource, None, None]:
+    ) -> Generator[WeatherRepositoryResource]:
         settings = self._settings()
         run = context.run
         if run is None:
