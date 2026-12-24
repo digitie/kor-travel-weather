@@ -196,7 +196,9 @@ it("실시간 표의 사용자는 계정마다 다르고 이름을 담지 않는
   expect(await ticket(cookieOf(await signIn("second", temporary)))).toBe(403);
   const next = await activate("second", temporary);
   const [one, two] = [await ticket(admin), await ticket(cookieOf(await signIn("second", next)))];
-  expect(one.scopes).toEqual(two.scopes);
+  // 다른 계정의 동작이 담긴 이벤트는 관리자만 받는다.
+  expect(one.scopes).toEqual(["ops:read", "ops:logs", "ops:audit"]);
+  expect(two.scopes).toEqual(["ops:read", "ops:logs"]);
   expect(one.sub).not.toBe(two.sub);
   for (const { sub } of [one, two]) expect(sub).toMatch(/^[0-9a-f]{32}$/);
 }, 30_000);
