@@ -386,17 +386,20 @@ def test_cold_location_detail_stays_within_the_budget(
 
     monkeypatch.setattr(ApiPrewarm, "_markers", markers_use_their_whole_share)
     calls: list[str] = []
-    for read, method, seconds in (
+
+    def cold(name: str, original, seconds: float):
+        def read(*args, **kwargs):
+            calls.append(name)
+            result = original(*args, **kwargs)
+            clock[0] += seconds
+            return result
+        return read
+
+    for name, method, seconds in (
         ("location", "get_location", 0.3), ("latest", "latest_values", 4.5),
         ("forecast", "timeline", 4.5),
     ):
-        def cold(*args, _read=read, _original=getattr(repository, method), _s=seconds, **kwargs):
-            calls.append(_read)
-            result = _original(*args, **kwargs)
-            clock[0] += _s
-            return result
-
-        setattr(repository, method, cold)
+        setattr(repository, method, cold(name, getattr(repository, method), seconds))
     app = create_app(_settings(weather_test_database_url), repository)
     caplog.set_level(logging.WARNING, logger="kortravelweather_api.prewarm")
     with TestClient(app) as client:
