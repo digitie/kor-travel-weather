@@ -36,9 +36,9 @@ function render(identity: AdminIdentity, data: AdminSettings = settings, source 
   client.setQueryData(["weather-ops", "capabilities"], { data: { capabilities: [], topics: [], actions: [] } });
   client.setQueryData(["weather-admin", "me"], identity);
   const sessionKey = JSON.stringify([source.actor, "ok", source.roles, 0]);
-  client.setQueryData(["weather-admin", "settings", sessionKey], data);
-  client.setQueryData(["weather-admin", "auth-events", sessionKey], { sessionKey, rows: events });
-  client.setQueryData(["weather-admin", "audit-events", sessionKey], actions);
+  client.setQueryData(["weather-admin", "settings", sessionKey, "provider-keys"], data);
+  client.setQueryData(["weather-admin", "settings", sessionKey, "auth-events"], { sessionKey, rows: events });
+  client.setQueryData(["weather-admin", "settings", sessionKey, "audit-events"], actions);
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
       <ConfirmDialogProvider><AdminSettingsView view={view} /></ConfirmDialogProvider>

@@ -77,7 +77,8 @@ try {
   const { version } = await (await get("/api/auth/password", cookieOf(waiting))).json();
   const second = await post("/api/auth/password", { current_password: temporary, new_password: own, expected_version: version }, cookieOf(waiting));
   assert.equal(second.status, 200, "두 번째 계정의 비밀번호");
-  for (const cookie of [admin, cookieOf(second)]) assert.equal((await get("/api/weather/v1/admin/me", cookie)).status, 200, "관리 API");
+  assert.equal((await get("/api/weather/v1/admin/me", admin)).status, 200, "첫 계정의 관리 API");
+  assert.equal((await get("/api/weather/v1/admin/me", cookieOf(second))).status, 200, "두 번째 계정의 관리 API");
   assert.deepEqual(received, [["admin", "admin,operator"], ["second", "operator"]], "API가 받은 계정 이름과 권한");
   console.log("이미지 안 로그인, 비밀번호 변경, 계정 추가 확인");
 } finally {

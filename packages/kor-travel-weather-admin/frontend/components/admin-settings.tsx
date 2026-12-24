@@ -4,7 +4,7 @@
 import { formatDateTime } from "@kor-travel/ui/admin-format";
 import { AdminPasswordSection, SettingsWorkspace, AuthEventSection, SettingsBoundary, SettingsSection, SecretSettingsForm, providerKeyField } from "@kor-travel/ui/settings";
 import { AdminAccountsSection, type AdminRoleOption } from "@kor-travel/ui/settings-accounts";
-import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { useIsFetching, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { RotateCcwIcon } from "lucide-react";
 
 import { AdminShell } from "@/components/admin-shell";
@@ -31,25 +31,13 @@ export function AdminSettingsView({ view }: { view?: "audit" | "credentials" } =
   const client = useQueryClient();
   const access = useSettingsSession();
   const { sessionKey, isAdmin } = access;
-  const settingsKey = ["weather-admin", "settings", sessionKey] as const;
+  const pageKey = ["weather-admin", "settings", sessionKey] as const;
+  const settingsKey = [...pageKey, "provider-keys"] as const;
+  const fetching = useIsFetching({ queryKey: pageKey }) > 0;
   const settings = useQuery({
     queryKey: settingsKey,
     enabled: sessionKey !== null && view !== "audit",
     queryFn: async () => (await getAdminSettings()).data,
-    retry: false,
-    gcTime: 0,
-  });
-  const authEvents = useQuery({
-    queryKey: ["weather-admin", "auth-events", sessionKey],
-    queryFn: async () => ({ sessionKey, rows: (await getAuthEvents(50)).data }),
-    enabled: view !== "credentials" && isAdmin,
-    retry: false,
-    gcTime: 0,
-  });
-  const auditEvents = useQuery({
-    queryKey: ["weather-admin", "audit-events", sessionKey],
-    queryFn: async () => (await getAuditEvents(50)).data,
-    enabled: view !== "credentials" && isAdmin,
     retry: false,
     gcTime: 0,
   });
@@ -68,14 +56,9 @@ export function AdminSettingsView({ view }: { view?: "audit" | "credentials" } =
           type="button"
           variant="outline"
           disabled={!sessionKey}
-          loading={view === "audit" ? authEvents.isFetching || auditEvents.isFetching : settings.isFetching}
+          loading={fetching}
           onClick={() => {
-            if (!access.isCurrent()) return;
-            if (view !== "audit") void settings.refetch();
-            if (view !== "credentials" && isAdmin) {
-              void authEvents.refetch();
-              void auditEvents.refetch();
-            }
+            if (access.isCurrent()) void client.refetchQueries({ queryKey: pageKey, type: "active" });
           }}
         >
           <RotateCcwIcon data-icon="inline-start" />
@@ -99,15 +82,36 @@ export function AdminSettingsView({ view }: { view?: "audit" | "credentials" } =
               </div>
             ),
             audit: view !== "credentials" && (isAdmin
-              ? <>
-                  <LoginHistory sessionKey={sessionKey} query={authEvents} />
-                  <ActionHistory sessionKey={sessionKey} query={auditEvents} />
-                </>
-              : view === "audit" ? <p role="status">로그인과 작업 기록은 관리자만 볼 수 있습니다.</p> : null),
+              ? <AdminRecords sessionKey={sessionKey} pageKey={pageKey} />
+              : view === "audit" && <p role="status">로그인과 작업 기록은 관리자만 볼 수 있습니다.</p>),
           }} />
         </SettingsBoundary>
       </div>
     </AdminShell>
+  );
+}
+
+/** 관리자만 보는 로그인 기록과 작업 기록. */
+function AdminRecords({ sessionKey, pageKey }: { sessionKey: string | null; pageKey: readonly (string | null)[] }) {
+  const authEvents = useQuery({
+    queryKey: [...pageKey, "auth-events"],
+    queryFn: async () => ({ sessionKey, rows: (await getAuthEvents(50)).data }),
+    enabled: sessionKey !== null,
+    retry: false,
+    gcTime: 0,
+  });
+  const auditEvents = useQuery({
+    queryKey: [...pageKey, "audit-events"],
+    queryFn: async () => (await getAuditEvents(50)).data,
+    enabled: sessionKey !== null,
+    retry: false,
+    gcTime: 0,
+  });
+  return (
+    <>
+      <LoginHistory sessionKey={sessionKey} query={authEvents} />
+      <ActionHistory sessionKey={sessionKey} query={auditEvents} />
+    </>
   );
 }
 
