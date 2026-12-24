@@ -32,6 +32,13 @@ def test_every_schedule_is_described_with_its_real_cron():
         assert shown[LABEL_KEY] == labels[schedule.name]
 
 
+def test_sensor_collections_name_a_real_sensor_and_its_job():
+    real = {sensor.name: sensor for sensor in defs.sensors}
+    assert CATALOG.sensors
+    for spec in CATALOG.sensors:
+        assert [target.name for target in real[spec.sensor].jobs] == [spec.job]
+
+
 def test_only_external_collections_can_be_changed():
     assert {
         spec.schedule for spec in CATALOG.specs if locked_reason(spec) is None

@@ -55,6 +55,15 @@ def _extract(archive: Path, source: Path) -> None:
         raise BuildInputError("Git 아카이브 추출 실패") from exc
 
 
+def _exists(path: Path) -> bool:
+    """읽을 수 없는 경로는 "없음"이 아니라 오류다(Python 3.14의 `Path.exists`는 거짓으로 답한다)."""
+    try:
+        path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
 def materialize(
     repo: Path, revision: str, output: Path, *, run: Callable[[list[str]], bytes]
 ) -> dict:
@@ -63,7 +72,7 @@ def materialize(
         raise BuildInputError("전체 Git 커밋 SHA가 필요합니다")
     archive = output / "tracked-source.tar"
     source = output / "source"
-    if archive.exists() or archive.is_symlink() or source.exists() or source.is_symlink():
+    if _exists(archive) or _exists(source):
         raise BuildInputError("새 빌드 출력 경로가 필요합니다")
     git = ["git", "--no-replace-objects"]
     root = ["-C", str(repo)]
@@ -249,9 +258,9 @@ def copy_inputs(source: Path, dockerfile: str, snapshot: dict) -> dict:
         return data
 
     ignore = dockerfile + ".dockerignore"
-    if ignore not in files and not (source / ignore).exists():
+    if ignore not in files and not _exists(source / ignore):
         ignore = ".dockerignore"
-    raw = read(ignore) if ignore in files or (source / ignore).exists() else None
+    raw = read(ignore) if ignore in files or _exists(source / ignore) else None
     patterns = _patterns(raw.decode() if raw is not None else "")
     selectors = _selectors(read(dockerfile).decode().replace("\r\n", "\n"))
     selected = {}

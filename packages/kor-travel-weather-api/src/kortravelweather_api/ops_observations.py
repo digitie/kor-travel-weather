@@ -7,14 +7,14 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
+from kortravelcommon.ops.action_store import ACTION_VISIBLE_SQL
 from kortravelcommon.ops.live import Principal
 from kortravelcommon.ops.log_query import read_log_rows
 from kortravelcommon.ops.models import LogLevel, OpsEnvelope, OpsTimelineData
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from .ops_access import OWN_RECORD, record_viewer
-from .ops_live import OpsHttpError, require_ops_admin
+from .ops_live import OpsAccess, OpsHttpError, require_ops_admin
 from .ops_log_console import ConsoleLogs, read_console_logs, read_timeline
 from .ops_query import CALL_TARGET, REQUEST_ROUTE, ReadQuery, iso, rows, safe_call_url
 from .ops_redaction import WeatherRedaction
@@ -33,7 +33,7 @@ status,result_code,duration_ms,bytes_in,attempt,error_class,started_at,ended_at
 LOG_QUERIES = {
     "system": f"""
     SELECT at, log_id AS ref, level, logger, event, message, request_id,run_id,
-           CASE WHEN {OWN_RECORD} THEN actor END AS actor,detail
+           CASE WHEN {ACTION_VISIBLE_SQL} THEN actor END AS actor,detail
     FROM ops_console.ops_log
     WHERE (CAST(:q AS text) IS NULL OR strpos(lower(message),lower(:q)) > 0)
       AND (CAST(:levels AS text[]) IS NULL OR level=ANY(CAST(:levels AS text[])))
@@ -48,7 +48,7 @@ LOG_QUERIES = {
     SELECT created_at AS at,action_id::text AS ref,request_id,actor,action,target_kind,target_id,
            result,reason_code,reason
     FROM ops_console.ops_action
-    WHERE {OWN_RECORD}
+    WHERE {ACTION_VISIBLE_SQL}
       AND (CAST(:q AS text) IS NULL OR strpos(lower(action),lower(:q)) > 0)
     """,
     "run": """
@@ -94,14 +94,15 @@ async def _page_rows(
     *,
     size: int,
     cursor: str | None,
-    viewer: str | None = None,
+    audit_actor: str | None = None,
 ) -> list[dict[str, Any]]:
     key = query.decode(kind, filters, cursor)
     # 기존 두 필드 커서는 계속 받되 새 커서는 원장과 페이지 크기도 고정한다.
     if key and len(key) > 2 and key[2:] != [size, query.meta.ledger_id]:
         raise OpsHttpError(422, "CURSOR_TAMPERED", "Invalid cursor")
     page, more = await read_log_rows(
-        conn, f"SELECT * FROM ({sql}) page_rows WHERE TRUE", {**filters, "viewer": viewer},
+        conn, f"SELECT * FROM ({sql}) page_rows WHERE TRUE",
+        {**filters, "audit_actor": audit_actor},
         at_column="at", key_column="ref", page_size=size,
         after=(datetime.fromisoformat(key[0]), key[1]) if key else None,
     )
@@ -274,7 +275,7 @@ def install_observations(
     )
     async def logs(
         request: Request,
-        principal: Annotated[Principal, Depends(require_ops_admin)],
+        access: OpsAccess,
         source: Literal["all", "system", "run", "audit", "request"] = "system",
         minutes: Annotated[
             int | None,
@@ -317,7 +318,7 @@ def install_observations(
                     page_size=page_size,
                     cursor=cursor,
                     redaction=redaction,
-                    viewer=record_viewer(principal),
+                    audit_actor=access.audit_actor,
                 )
             return query.response(result)
         if source == "all" or (min_level and source != "system") or (run_id and source != "run"):
@@ -331,7 +332,7 @@ def install_observations(
                 {"q": q, "levels": levels, "run_id": run_id},
                 size=page_size,
                 cursor=cursor,
-                viewer=record_viewer(principal),
+                audit_actor=access.audit_actor,
             )
         return query.response(
             {
@@ -351,7 +352,7 @@ def install_observations(
     async def timeline(
         request: Request,
         request_id: str,
-        principal: Annotated[Principal, Depends(require_ops_admin)],
+        access: OpsAccess,
     ) -> dict[str, Any]:
         """저장된 요청 표본과 관련 이벤트를 종류별 최신 100건까지 시간순으로 돌려준다.
 
@@ -367,6 +368,6 @@ def install_observations(
         query = query_for(request)
         async with query.snapshot(engine) as conn:
             timeline_data = await read_timeline(
-                query, conn, request_id, app_name, redaction, record_viewer(principal)
+                query, conn, request_id, app_name, redaction, access.audit_actor
             )
         return query.response(timeline_data)

@@ -76,7 +76,7 @@ async function ticket(request: NextRequest, { actor, roles }: { actor: string; r
   }
   const signed = await issueOpsTicket({
     key: config.key, aud: `${config.app}-ops-live`, sub: liveSubject(actor),
-    // 다른 계정의 동작까지 담긴 이벤트는 관리자만 받는다(백엔드의 `ops_access.AUDIT_SCOPE`).
+    // 다른 계정의 동작까지 담긴 이벤트는 관리자만 받는다(common `ops.live.SCOPE_AUDIT`).
     scopes: ["ops:read", "ops:logs", ...(roles.includes("admin") ? ["ops:audit"] : [])], origin,
   });
   return NextResponse.json({ ticket: signed }, { headers: PRIVATE });

@@ -6,11 +6,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from kortravelcommon.collection_spec import CollectionTargets
 from kortravelcommon.ops.action_handler import ActionAccess, ActionDecision
 from kortravelcommon.ops.collection_console import CollectionConsole
 from kortravelcommon.ops.models import OpsActionRequest, OpsActionTarget
@@ -18,7 +20,12 @@ from kortravelcommon.ops.resources import read_available_memory
 from kortravelcommon.schedule_apply import ScheduleApplier
 from kortravelcommon.schedule_settings import ScheduleSetting, mark_applied, read_settings
 
-from kortravelweather.collection_catalog import collection_catalog, daily_budgets
+from kortravelweather.address_refresh import address_repository, address_source, configured
+from kortravelweather.collection_catalog import (
+    ADDRESS_REFRESH,
+    collection_catalog,
+    daily_budgets,
+)
 from kortravelweather.repository import COLLECTION_LOAD_TABLES, SCHEDULE_SETTINGS_TABLE
 
 from .ops_dagster import LOCATION
@@ -44,6 +51,14 @@ _APP_LABELS = {
 _RELOAD_SECONDS = 25
 #: BFF가 30초에 끊으므로 그 전에 "저장했고 반영을 기다린다"고 답한다. 1분마다 도는 대조가 잇는다.
 _APPLY_SECONDS = 20
+
+
+def _address_targets(settings: WeatherSettings) -> CollectionTargets:
+    """감지기와 같은 규칙으로 센다. 주소 키가 없으면 감지기가 멈추므로 대상도 0이다."""
+    with address_repository(settings) as repository:
+        if not configured(settings, repository.engine):
+            return CollectionTargets(count=0, due=0)
+        return address_source(repository).targets(automatic=settings.address_refresh_auto_enabled)
 
 
 class WeatherCollections:
@@ -86,6 +101,7 @@ class WeatherCollections:
             host=_HOST,
             app_labels=_APP_LABELS,
             budgets=lambda: budgets,
+            targets={ADDRESS_REFRESH: lambda: asyncio.to_thread(_address_targets, settings)},
             memory_history=memory if prometheus else None,
             apply_seconds=_APPLY_SECONDS,
         )
@@ -126,7 +142,7 @@ class WeatherCollections:
             if seen is not None:
                 return seen if seen.result == "accepted" else _NEEDS_OPERATOR
         decision = await self.console.execute(
-            ActionAccess(record.actor, frozenset(), frozenset()),
+            ActionAccess(record.actor, frozenset(), frozenset(), all_actors=False),
             OpsActionRequest(
                 action=record.action,
                 target=OpsActionTarget(kind=record.target_kind, id=record.target_id),

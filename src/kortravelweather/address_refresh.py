@@ -1,15 +1,31 @@
 """원천·관리자 좌표를 바꾸지 않는 최신 주소 갱신."""
 
+from contextlib import contextmanager
+from types import SimpleNamespace
+
 from kortravelcommon.address_providers import VworldKakaoAddressResolver
 from kortravelcommon.reverse_address import (
     DatabaseAddressSource,
     ReverseAddressStore,
+    address_engine,
     refresh_reverse_addresses,
 )
 from sqlalchemy import select
 
 from .provider_keys import build_provider_keys, environment_key
 from .repository import WeatherLocationRow
+
+
+@contextmanager
+def address_repository(settings):
+    """주소 갱신만 쓰는 연결 하나. 앱의 접속 묶음을 쓰지 않고 다 쓰면 닫는다."""
+    engine = address_engine(
+        settings.database_url.replace("postgresql://", "postgresql+psycopg://", 1)
+    )
+    try:
+        yield SimpleNamespace(engine=engine)
+    finally:
+        engine.dispose()
 
 
 def address_source(repository):

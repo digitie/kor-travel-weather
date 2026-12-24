@@ -13,6 +13,7 @@ import httpx
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from kortravelcommon.dagster_run_scope import matches_run_events
 from kortravelcommon.ops.action_handler import ActionAccess
+from kortravelcommon.ops.action_store import ACTION_VISIBLE_SQL
 from kortravelcommon.ops.cursor import CursorCodec
 from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
 from kortravelcommon.ops.dagster_events import EventCursorError, matches_event, next_event_cursor
@@ -24,7 +25,6 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kortravelweather.settings import WeatherSettings
 
-from .ops_access import OWN_RECORD, record_viewer
 from .ops_actions import WeatherActions, install_actions, run_allowed
 from .ops_collections import WeatherCollections
 from .ops_dagster import LOCATION
@@ -264,11 +264,11 @@ def install_catalog(router: APIRouter, ops: WeatherOpsRest) -> None:
                 SELECT CASE WHEN actor=:actor THEN action_id::text END AS action_id,
                        action,target_kind,target_id,result,actor,created_at
                 FROM ops_console.ops_action
-                WHERE {OWN_RECORD} AND action=ANY(:actions)
+                WHERE {ACTION_VISIBLE_SQL} AND action=ANY(:actions)
                 ORDER BY created_at DESC,id DESC LIMIT 12
             """,
                 {
-                    "actor": access.actor, "viewer": record_viewer(access),
+                    "actor": access.actor, "audit_actor": access.audit_actor,
                     "actions": list(access.actions),
                 },
             ) if can_read_audit(access.scopes) and access.actions else []

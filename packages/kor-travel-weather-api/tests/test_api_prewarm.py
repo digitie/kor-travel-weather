@@ -445,9 +445,21 @@ def test_statement_cut_by_the_budget_still_finishes_within_it(
     """예산 마감에 잘린 문장의 취소·rollback도 예산 안에 끝난다(마감 여유).
 
     예전에는 문장 마감이 예산 끝과 같아 잘린 문장을 정리하는 시간만큼 전체가 예산을 넘겼다.
+    2초 예산은 잘릴 단계 바로 앞에서 재기 시작한다. 처음부터 재면 느린 기계에서 연결을 여는
+    시간이 예산을 다 써, 문장을 보내지도 못하고 끝난다. 잘리고 정리하는 시간은 실제 시계로 본다.
     """
     _seed(repository, 2)
-    monkeypatch.setattr(prewarm, "PREWARM_BUDGET_SECONDS", 2.0)
+    session_check = ApiPrewarm._session_check
+
+    async def then_start_the_budget(self):
+        outcome = await session_check(self)
+        self.budget_seconds = 2.0
+        self.state.started_at = started = monotonic()
+        self._deadline = started + self.budget_seconds
+        self._read_deadline = self._deadline - self.finish_margin_seconds
+        return outcome
+
+    monkeypatch.setattr(ApiPrewarm, "_session_check", then_start_the_budget)
 
     def endless_regions():
         with repository.engine.connect() as connection:

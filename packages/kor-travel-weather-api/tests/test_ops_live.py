@@ -180,17 +180,19 @@ def test_origin_ticket_binding_and_nonce_across_replicas(live_settings, reposito
                 with pytest.raises(WebSocketDisconnect) as closed:
                     ws.receive_json()
                 assert closed.value.code == code
-        # 운영자의 ticket(기록 권한 없음)도 다른 계정의 동작이 담긴 이벤트를 받지 못한다.
-        for scopes, allowed in (
-            (("ops:read",), ["failure.signature"]),
-            (("ops:read", "ops:logs"), ["failure.signature", "log.tail"]),
+        # 운영자의 ticket(기록 권한 없음)으로 동작을 신청하면 받아 주되 이벤트는 보내지 않는다
+        # (아래 test_operator_reads_only_its_own_actions). 로그 권한도 없으면 거절한다.
+        for scopes, allowed, answer in (
+            (("ops:read",), ["failure.signature"], ("error", "SCOPE_DENIED")),
+            (("ops:read", "ops:logs"), ["failure.signature", "log.tail"], ("subscribed", None)),
         ):
             with _connect(client, _ticket(scopes=scopes)) as ws:
                 assert ws.receive_json()["topics_allowed"] == allowed
                 ws.send_json({"type": "subscribe", "id": "audit", "subs": [
                     {"topic": "action", "sub_id": "a", "since": "0"},
                 ]})
-                assert ws.receive_json()["code"] == "SCOPE_DENIED"
+                reply = ws.receive_json()
+                assert (reply["type"], reply.get("code")) == answer
         with _connect(client, ticket) as ws:
             assert ws.accepted_subprotocol == LIVE_SUBPROTOCOL
             assert ws.receive_json()["topics_allowed"] == [
@@ -237,7 +239,11 @@ def test_subscribed_client_disconnect_closes_stream_and_allows_fresh_subscriptio
             assert subscribe(fresh) != previous
 
 
-def test_telemetry_commit_stream_reconnect_then_poll(live_settings, repository: WeatherRepository):
+def test_telemetry_commit_stream_reconnect_then_poll(
+    monkeypatch, live_settings, repository: WeatherRepository,
+):
+    # 같은 세션의 Alembic fileConfig가 이미 있던 logger를 끈다. 꺼져 있으면 로그를 끝없이 기다린다.
+    monkeypatch.setattr(LOG, "disabled", False)
     since = _cursor(repository)
     marker = f"ops-live {uuid4().hex}"
     settings = live_settings.model_copy(update={"ops_telemetry_active": True})
@@ -403,10 +409,12 @@ def test_operator_reads_only_its_own_actions(live_settings, repository) -> None:
         subs = base64.urlsafe_b64encode(json.dumps(
             [{"sub_id": "a", "topic": "action", "since": since}]
         ).encode()).decode().rstrip("=")
-        denied = client.get(
+        for role, seen in (("operator", False), ("admin", True)):
+            topics = client.get(f"{OPS}/capabilities", headers=headers[role]).json()["data"]
+            assert ("action" in topics["topics"]) is seen
+        hidden = client.get(
             f"{OPS}/live/events", headers=headers["operator"], params={"subs": subs}
         )
-        assert denied.json()["code"] == "SCOPE_DENIED"
-        assert not everyone & set(denied.text.split('"'))
+        assert hidden.status_code == 200 and hidden.json()["data"]["events"] == []
         events = client.get(f"{OPS}/live/events", headers=headers["admin"], params={"subs": subs})
         assert {row["data"]["actor"] for row in events.json()["data"]["events"]} >= everyone

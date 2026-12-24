@@ -671,7 +671,14 @@ td {
   border-bottom: 1px solid var(--surface-muted);
   text-align: left;
   vertical-align: middle;
-  white-space: nowrap;
+}
+
+/* 기본값으로만 둔다. layer 밖에 두면 공용 표가 칸마다 정한 줄바꿈을 이겨 긴 글이 표 밖으로 잘린다. */
+@layer base {
+  th,
+  td {
+    white-space: nowrap;
+  }
 }
 
 th {
@@ -2544,8 +2551,12 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
     & td > span {
       flex-wrap: wrap;
     }
-    & :is(a, button) {
+    & a {
       min-height: 32px;
+
+      @media (max-width: 767px) {
+        min-height: 44px;
+      }
     }
   }
 }

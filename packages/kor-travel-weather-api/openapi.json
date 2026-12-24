@@ -9755,6 +9755,26 @@
               }
             ]
           },
+          "often": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpsCollectionOften"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "targets": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpsCollectionTargets"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "recent_together": {
             "anyOf": [
               {
@@ -10288,6 +10308,38 @@
         "title": "OpsCollectionLoad",
         "description": "실행 하나가 쓴 자원. DB 값은 이 실행의 연결만 센 추정이다."
       },
+      "OpsCollectionOften": {
+        "properties": {
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          },
+          "runs": {
+            "type": "integer",
+            "title": "Runs"
+          },
+          "needed": {
+            "type": "integer",
+            "title": "Needed"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "text",
+          "runs",
+          "needed"
+        ],
+        "title": "OpsCollectionOften",
+        "description": "지난 실행 기록으로 본, 많이 겹치는 날의 빈도. 살펴보는 7일 안에 도는 날만 센다."
+      },
       "OpsCollectionPreview": {
         "properties": {
           "before": {
@@ -10347,6 +10399,21 @@
                 "type": "null"
               }
             ]
+          },
+          "day_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "crowded",
+                  "not_today"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Day Reason"
           },
           "revision": {
             "type": "integer",
@@ -10454,6 +10521,76 @@
           "seconds"
         ],
         "title": "OpsCollectionRun"
+      },
+      "OpsCollectionTargets": {
+        "properties": {
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Count"
+          },
+          "due": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due"
+          },
+          "min_interval_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Interval Seconds"
+          },
+          "max_interval_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Interval Seconds"
+          },
+          "next_check_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Check At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "count",
+          "due",
+          "min_interval_seconds",
+          "max_interval_seconds",
+          "next_check_at"
+        ],
+        "title": "OpsCollectionTargets",
+        "description": "감지기가 대상마다 정한 간격으로 도는 수집의 요약. 정본은 앱이고 여기서는 읽기만 한다."
       },
       "OpsCollectionTimeline": {
         "properties": {
@@ -12674,6 +12811,16 @@
             },
             "type": "array",
             "title": "Crowded"
+          },
+          "often": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpsCollectionOften"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "next_run_at": {
             "anyOf": [

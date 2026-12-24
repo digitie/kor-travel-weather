@@ -1,3 +1,14 @@
+# Common UI 1.11.1 · Python 1.13.1
+
+- 제작 커밋 153f356090ccaa007522b6a9bad5e9a7db41123d
+- Common 카탈로그·CI 정책·gate #334 efa7d358a5e47fcb07ef0084a467116482d49d75
+- 제작 시 원장 상태 CANDIDATE_NOT_RELEASED(카탈로그 기록 값)
+- kor-travel-toast-1.11.1.tgz SHA-256 41988c130302e7e891ea8b9775e8af6dbe7355020279d4b6ffdfeb5b62217720
+- kor-travel-tokens-1.11.1.tgz SHA-256 bb0c40c4e308f427a5c7b79bb888d9ca084222e692c4c6581708f6d71d6d76a8
+- kor-travel-ui-1.11.1.tgz SHA-256 5fcf908b5bd9f7f623dd4e85f6803b062fced9262d8e4b18fe4751d871e14749
+
+## 이전 기록
+
 # Common UI 1.10.0 · Python 1.12.0
 
 - 제작 커밋 921bb02bf8ca8affde867f4aa4f0e4ead1f6c512
