@@ -1,8 +1,8 @@
 """수집 일정마다 하나씩 적는 설명과 기본 주기. 관리 화면의 수집 화면이 이 표를 읽는다.
 
 형식과 검사는 common ``kortravelcommon.collection_spec``이 갖는다. API는 Dagster를 import하지
-않으므로 일정 이름과 기본 cron을 여기에도 적고, Dagster 패키지의 ``test_collection_schedules.py``가
-실제 정의와 맞춰 본다.
+않으므로 일정, 감지기, job의 이름과 기본 cron을 여기에도 적고, Dagster 패키지의
+``test_collection_schedules.py``가 실제 정의와 맞춰 본다.
 
 화면에서 바꿀 수 있는 것은 외부 날씨 제공자 수집뿐이다. 간격은 지금(3시간)보다 길게만 바꿀 수
 있다. 기상청과 에어코리아는 발표 시각에 맞춰 두었고, 지역 자료는 재시도 시각이 cron에 함께 있다.
@@ -24,6 +24,7 @@ from kortravelcommon.collection_spec import (
     Marker,
     Quota,
     Recommendation,
+    SensorCollection,
 )
 from kortravelcommon.cron_period import max_daily_runs
 from kortravelcommon.sync_freshness import ScheduledDataset, SyncFreshness
@@ -250,6 +251,20 @@ _INTERNAL_SPECS = (
               "쓰지 않는 내보내기 파일과 기록을 지움", "다른 작업이 시작하지 않는 분이다"),
 )
 
+#: 일정 없이 감지기가 위치마다 때를 보고 띄우는 수집. 이름은 화면 주소에 쓰므로 바꾸지 않는다.
+ADDRESS_REFRESH: Final = "address_refresh"
+_SENSORS = (
+    SensorCollection(
+        name=ADDRESS_REFRESH, sensor="weather_address_refresh", job="address_refresh_job",
+        label="위치 주소 갱신", kind="place",
+        provides="위치 좌표의 도로명·지번 주소와 행정구역. 위치마다 6개월에 한 번 다시 받음",
+        source="국토교통부 브이월드, 없으면 카카오", source_update=TO_CONFIRM, terms=TO_CONFIRM,
+        quota=Quota(daily_limit=TO_CONFIRM),
+        apply_url="https://www.vworld.kr/dev/v4apiRefer.do",
+        docs_url="https://www.vworld.kr/dev/v4dv_geocoderguide2_s002.do",
+    ),
+)
+
 _UNCONFIRMED_QUOTA = frozenset(
     (name, "quota") for name in DEFAULT_CRONS
     if name not in {spec.schedule for spec in _INTERNAL_SPECS}
@@ -267,7 +282,11 @@ def collection_catalog(settings: WeatherSettings) -> CollectionCatalog:
             ("twice_daily_krex_restarea", "terms"),
             ("three_hourly_openweathermap_current_weather", "source_update"),
             ("three_hourly_openweathermap_forecast_weather", "source_update"),
+            *((ADDRESS_REFRESH, name) for name in ("source_update", "terms", "quota")),
         },
+        sensors=_SENSORS,
+        sensor_names=frozenset(spec.sensor for spec in _SENSORS),
+        jobs=frozenset(spec.job for spec in _SENSORS),
     )
 
 
@@ -320,6 +339,7 @@ def since_applied(
 
 
 __all__ = [
+    "ADDRESS_REFRESH",
     "DEFAULT_CRONS",
     "EDITABLE_DATASETS",
     "applied_times",

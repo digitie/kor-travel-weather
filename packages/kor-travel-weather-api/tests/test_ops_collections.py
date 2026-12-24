@@ -17,7 +17,7 @@ from kortravelweather_api.ops_dagster import LOCATION, REPOSITORY
 from kortravelweather_api.roles import ADMIN_ROLES_HEADER
 from sqlalchemy import text
 
-from kortravelweather.collection_catalog import DEFAULT_CRONS
+from kortravelweather.collection_catalog import ADDRESS_REFRESH, DEFAULT_CRONS
 from kortravelweather.settings import WeatherSettings
 
 AUTH = {"x-admin-token": "local-weather-ops-admin"}
@@ -72,6 +72,9 @@ def collections(monkeypatch, repository):
                     }
                     for name, (cron, revision) in loaded.items()
                 ],
+                "sensors": [
+                    {"name": "weather_address_refresh", "sensorState": {"status": "RUNNING"}},
+                ],
             }]}}
         else:
             data = {name: {"__typename": "Runs", "results": []} for name in json["variables"]}
@@ -119,7 +122,7 @@ def test_screens_describe_every_collection_and_need_the_admin_token(collections)
     client, _ = collections
     assert client.get(f"{PREFIX}/collections").status_code == 403
     page = client.get(f"{PREFIX}/collections", headers=AUTH).json()["data"]["items"]
-    assert {row["schedule"] for row in page} == set(DEFAULT_CRONS)
+    assert {row["schedule"] for row in page} == {*DEFAULT_CRONS, ADDRESS_REFRESH}
     assert _item(client)["applied"] and _item(client, LOCKED)["edit"]["locked_reason"]
     for path in (NAME, "timeline", "live"):
         found = client.get(f"{PREFIX}/collections/{path}", headers=AUTH)
@@ -129,6 +132,24 @@ def test_screens_describe_every_collection_and_need_the_admin_token(collections)
     )
     assert shown.status_code == 200, shown.text
     assert client.get(f"{PREFIX}/collections/none", headers=AUTH).status_code == 404
+
+
+def test_address_refresh_is_shown_with_its_targets_and_cannot_be_changed(collections, repository):
+    client, state = collections
+    enabled = sum(row.enabled for row in repository.list_locations())
+    item = _item(client, ADDRESS_REFRESH)
+    assert item["enabled"] is True and item["targets"]["count"] == enabled
+    assert 0 <= item["targets"]["due"] <= enabled
+    assert client.get(f"{PREFIX}/collections/{ADDRESS_REFRESH}", headers=AUTH).status_code == 200
+    refused = client.post(
+        f"{PREFIX}/actions", headers={**AUTH, "Idempotency-Key": str(uuid4())},
+        json={
+            "action": "schedule.set_cron", "target": {"kind": "schedule", "id": ADDRESS_REFRESH},
+            "reason": "시험", "params": {"expected_revision": 0, "expected_cron": "0 * * * *",
+                                       "cron": "0 * * * *"},
+        },
+    )
+    assert refused.json()["code"] == "INVALID_ACTION_TARGET" and state["reloads"] == 0
 
 
 def test_saved_cron_is_applied_judged_and_restored(collections, repository):

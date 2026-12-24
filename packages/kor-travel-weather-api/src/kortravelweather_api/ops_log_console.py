@@ -5,13 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, cast
 
+from kortravelcommon.ops.action_store import ACTION_VISIBLE_SQL
 from kortravelcommon.ops.cursor import CursorCodec, CursorTampered, query_fingerprint
 from kortravelcommon.ops.log_query import LogQuery, LogQueryEngine, LogReadStatus
 from kortravelcommon.ops.models import OpsLogListData, OpsLogRecord, OpsPageMeta, OpsTimelineData
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from .ops_access import OWN_RECORD
 from .ops_live import OpsHttpError
 from .ops_query import CALL_TARGET, REQUEST_ROUTE, ReadQuery
 from .ops_redaction import WeatherRedaction, first_line
@@ -31,7 +31,7 @@ _SEARCH_LIMIT = 1000
 _BRANCHES = {
     "system": f"""
         SELECT at, log_id AS pk, log_id AS display_id, level, message, logger, event,
-               request_id, run_id, CASE WHEN {OWN_RECORD} THEN actor END AS actor,
+               request_id, run_id, CASE WHEN {ACTION_VISIBLE_SQL} THEN actor END AS actor,
                jsonb_strip_nulls(jsonb_build_object(
                    'job_key',detail->'job_key','step_key',detail->'step_key',
                    'status',detail->'status','dataset_key',detail->'dataset_key',
@@ -63,14 +63,14 @@ _BRANCHES = {
                jsonb_strip_nulls(jsonb_build_object(
                    'target_kind',target_kind,'result',result,'reason_code',reason_code
                )) AS detail
-        FROM ops_console.ops_action WHERE {OWN_RECORD}
+        FROM ops_console.ops_action WHERE {ACTION_VISIBLE_SQL}
     """,
     "request": f"""
         SELECT at, request_log_id AS pk, request_log_id AS display_id, 'INFO' AS level,
                concat_ws(' ',method,{REQUEST_ROUTE},status) AS message,
                NULL::text AS logger,
                error_code AS event, request_id, NULL::text AS run_id,
-               CASE WHEN {OWN_RECORD} THEN actor END AS actor,
+               CASE WHEN {ACTION_VISIBLE_SQL} THEN actor END AS actor,
                jsonb_strip_nulls(jsonb_build_object(
                    'status',status,'duration_ms',duration_ms,'error_code',error_code
                )) AS detail
@@ -103,7 +103,7 @@ SELECT * FROM (
          action || ' ' || COALESCE(result,state), NULL::text,
          NULL, NULL, NULL, NULL
   FROM ops_console.ops_action
-  WHERE {OWN_RECORD}
+  WHERE {ACTION_VISIBLE_SQL}
     AND (request_id=:rid OR recovered_request_id=:rid OR resolved_request_id=:rid)
   ORDER BY created_at DESC, action_id DESC LIMIT 101)
  UNION ALL
@@ -223,9 +223,9 @@ async def read_console_logs(
     page_size: int,
     cursor: str | None,
     redaction: WeatherRedaction,
-    viewer: str | None,
+    audit_actor: str | None,
 ) -> ConsoleLogs:
-    """``viewer``를 주면 동작과 이름은 그 계정의 것만 보인다."""
+    """``audit_actor``를 주면 동작과 이름은 그 계정의 것만 보인다."""
     needle = (q or "").strip() or None
     filters = dict(
         ledger=query.meta.ledger_id,
@@ -252,7 +252,7 @@ async def read_console_logs(
         data, page = await reader.read_logs(
             conn, app_name, codec, params, status=status, resume_search=True,
             bindings=lambda: {
-                "event_seq": codec.seq, "legacy": codec.legacy, "viewer": viewer,
+                "event_seq": codec.seq, "legacy": codec.legacy, "audit_actor": audit_actor,
             },
         )
     except CursorTampered as exc:
@@ -274,14 +274,14 @@ async def read_timeline(
     request_id: str,
     app_name: str,
     redaction: WeatherRedaction,
-    viewer: str | None,
+    audit_actor: str | None,
 ) -> OpsTimelineData:
     reader = _WeatherLogs(
         rows_sql=_ROWS, timeline_sql=TIMELINE, timeline_limit=5 * 101,
         redaction=redaction,
     )
     data, _ = await reader.read_timeline(
-        conn, app_name, request_id, bindings={"viewer": viewer},
+        conn, app_name, request_id, bindings={"audit_actor": audit_actor},
         latest_per_kind=100, include_http=False,
         on_kind_limit=lambda kind: query.add_source(f"timeline.{kind}", "TIMELINE_TRUNCATED"),
     )

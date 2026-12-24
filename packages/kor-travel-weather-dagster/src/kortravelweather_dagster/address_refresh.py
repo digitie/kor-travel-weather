@@ -2,7 +2,9 @@
 
 from types import SimpleNamespace
 
+from dagster import OpExecutionContext
 from kortravelcommon.address_dagster import address_refresh_definitions
+from kortravelcommon.collection_sampler import mark_current_run
 from kortravelcommon.reverse_address import address_engine
 
 from kortravelweather.address_refresh import address_source, configured, run_address_refresh
@@ -12,6 +14,9 @@ from .location_schedules import LOCATION_NAME
 
 
 def _run(force):
+    # 공용이 정의한 job이라 Weather resource를 쓰지 않는다. 부하를 셀 실행을 여기서 알린다.
+    context = OpExecutionContext.get()
+    mark_current_run(context.run_id, context.job_name)
     settings = get_settings()
     repository = SimpleNamespace(
         engine=address_engine(

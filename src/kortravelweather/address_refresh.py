@@ -6,10 +6,10 @@ from kortravelcommon.reverse_address import (
     ReverseAddressStore,
     refresh_reverse_addresses,
 )
-from sqlalchemy import select
+from sqlalchemy import and_, case, func, select
 
 from .provider_keys import build_provider_keys, environment_key
-from .repository import WeatherLocationRow
+from .repository import Base, WeatherLocationRow
 
 
 def address_source(repository):
@@ -22,6 +22,34 @@ def address_source(repository):
             row.latitude,
             row.name.label("display_name"),
         ).where(row.enabled.is_(True)),
+    )
+
+
+def address_targets(now):
+    """켜진 위치의 수, 아직 때가 되지 않은 수, 그 가운데 가장 이른 때를 한 번에 읽는 조회.
+
+    새 위치, 좌표가 바뀐 위치, 때가 지난 위치는 맞대지지 않아 비어 있다. 때를 고르는 규칙은
+    ``DatabaseAddressSource``와 같고, 시험이 ``summary()``와 견준다.
+    """
+    row, entries = WeatherLocationRow, Base.metadata.tables["reverse_address_entries"]
+    entry = entries.c
+    at = case((entry.status == "error", entry.next_retry_at), else_=entry.next_refresh_at)
+    waiting = and_(
+        entry.provider_id == VworldKakaoAddressResolver.provider_id,
+        entry.target_key == row.location_id,
+        entry.longitude == row.longitude,
+        entry.latitude == row.latitude,
+        at > now,
+    )
+    return (
+        select(
+            func.count().label("total"),
+            func.count(entry.target_key).label("waiting"),
+            func.min(at).label("next_check_at"),
+        )
+        .select_from(row)
+        .outerjoin(entries, waiting)
+        .where(row.enabled.is_(True))
     )
 
 
