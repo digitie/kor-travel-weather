@@ -39,7 +39,7 @@ function WeatherActivity({ overview, enabled }: Omit<Props, "live">) {
   const { data, meta } = overview;
   const postgres = sourceAvailable(meta, "postgres");
   const dagster = sourceAvailable(meta, "dagster");
-  const actions = data.recent_actions;
+  const actions = data.recent_actions?.map((row, index) => ({ ...row, key: row.action_id ?? row.at + ":" + index }));
   // 서버가 관리자에게는 모두의 동작을, 운영자에게는 자기 동작만 준다. 남의 동작은 번호가 비어 있다.
   const { roles } = useWeatherAdminRoles();
   const everyone = topAdminRole(roles.roles) === "admin";
@@ -62,8 +62,8 @@ function WeatherActivity({ overview, enabled }: Omit<Props, "live">) {
     <section className={card + " md:col-span-2"}>
       <h2 className="font-semibold">최근 운영 동작</h2>
       {!postgres || !actions ? <p>확인 불가</p> : actions.length === 0 ? <p>{everyone ? "최근 동작이 없습니다." : "최근 내 동작이 없습니다."}</p>
-        : <ul className="grid gap-2">{actions.map((row, index) =>
-          <li className="flex flex-wrap items-center gap-2 text-xs" key={row.action_id ?? `${row.at}-${index}`}>
+        : <ul className="grid gap-2">{actions.map((row) =>
+          <li className="flex flex-wrap items-center gap-2 text-xs" key={row.key}>
             {row.result === null ? <span className="font-semibold">처리 중</span>
               : <OpsStatusBadge domain="action_result" value={row.result} />}
             {opsActionLabel(row.action)} · {redactText(row.target_id)} · {redactText(row.actor)} · {formatKst(row.at)} KST

@@ -6,5 +6,4 @@ export const RAIL_SERVICE = "weather";
 export const LOGIN_BRAND = {
   brand: "Weather Scraper Admin UI",
   railService: RAIL_SERVICE,
-  surfaceClassName: "map-common-surface",
 } as const;

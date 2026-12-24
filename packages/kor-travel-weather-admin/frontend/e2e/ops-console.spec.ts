@@ -1042,7 +1042,7 @@ async function checkCallWidth(page: Page, table: Locator) {
   })).toBeLessThanOrEqual(1);
 }
 
-/** 좁은 화면에서는 호출 표의 단추와 링크가 모두 44px 이상이다. */
+/** 휴대폰에서는 호출 표의 단추와 링크가 모두 44px 이상이다. 폭이 아니라 손가락으로 쓰는 화면인지로 정해진다. */
 async function checkCallTouchHeight(table: Locator) {
   await expect(table.getByRole("button", { name: /JSON 보기/ })).toBeVisible();
   const heights = await table.locator("tbody :is(a, button)").evaluateAll((items) =>
@@ -1061,6 +1061,9 @@ async function inspectCallJson(page: Page, table: Locator) {
 }
 
 for (const width of [320, 390, 768, 1024, 1440]) {
+  test.describe(() => {
+  const phone = width < 768;
+  test.use({ hasTouch: phone, isMobile: phone });
   test("API 호출 집계·표본·커서·상세 " + width, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
     await callFixture(page);
@@ -1106,15 +1109,16 @@ for (const width of [320, 390, 768, 1024, 1440]) {
     const calls = explorer.getByRole("table", { name: "아웃바운드 호출" });
     await expect(calls.getByRole("link", { name: NEW_LEDGER })).toHaveAttribute("href", "/admin/ops/dagster/runs/" + NEW_LEDGER);
     await checkCallWidth(page, calls);
-    if (width < 768) await checkCallTouchHeight(calls);
+    if (phone) await checkCallTouchHeight(calls);
     await inspectCallJson(page, calls);
     await calls.getByRole("button", { name: /호출 .* 상세/ }).click();
     await expect(page).toHaveURL(/\/admin\/ops\/calls\/weather-out-1$/);
     const detail = page.getByRole("table", { name: "아웃바운드 호출" });
     await expect(detail).toContainText(CALL.target);
     await checkCallWidth(page, detail);
-    if (width < 768) await checkCallTouchHeight(detail);
+    if (phone) await checkCallTouchHeight(detail);
     await inspectCallJson(page, detail);
+  });
   });
 }
 

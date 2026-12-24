@@ -9734,6 +9734,21 @@
               }
             ]
           },
+          "last_run_unmeasured": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "too_short",
+                  "missed"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Run Unmeasured"
+          },
           "crowded_runs": {
             "anyOf": [
               {
@@ -10578,6 +10593,28 @@
               }
             ],
             "title": "Next Check At"
+          },
+          "interval_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval Seconds"
+          },
+          "none_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "None Reason"
           }
         },
         "additionalProperties": false,
@@ -10590,7 +10627,7 @@
           "next_check_at"
         ],
         "title": "OpsCollectionTargets",
-        "description": "감지기가 대상마다 정한 간격으로 도는 수집의 요약. 정본은 앱이고 여기서는 읽기만 한다."
+        "description": "감지기로 도는 수집의 간격과 대상 요약. 정본은 앱이고 여기서는 읽기만 한다."
       },
       "OpsCollectionTimeline": {
         "properties": {
