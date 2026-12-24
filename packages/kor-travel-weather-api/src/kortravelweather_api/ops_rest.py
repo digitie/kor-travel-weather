@@ -258,11 +258,15 @@ def install_catalog(router: APIRouter, ops: WeatherOpsRest) -> None:
                 )
             )[0]["n"]
             freshness = await datasets(conn, ops.settings)
+            # 처리할 시간이 지난 동작은 결과를 모르는 것으로 읽기만 한다. 저장된 상태는 그대로 두고,
+            # 확정은 공용 저장소가 그 동작을 다시 조회할 때 한다.
             recent = await rows(
                 conn,
                 f"""
                 SELECT CASE WHEN actor=:actor THEN action_id::text END AS action_id,
-                       action,target_kind,target_id,result,actor,created_at
+                       action,target_kind,target_id,actor,created_at,
+                       CASE WHEN state='in_progress' AND lease_until<now() THEN 'unknown'
+                            ELSE result END AS result
                 FROM ops_console.ops_action
                 WHERE {ACTION_VISIBLE_SQL} AND action=ANY(:actions)
                 ORDER BY created_at DESC,id DESC LIMIT 12
@@ -304,6 +308,7 @@ def install_catalog(router: APIRouter, ops: WeatherOpsRest) -> None:
                     )
                     for row in recent
                 ],
+                recent_actions_scope="all" if access.all_actors else "own",
             )
         )
 

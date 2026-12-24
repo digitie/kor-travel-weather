@@ -55,7 +55,7 @@ D=<배포 기록 디렉터리, NVMe·0700>
 S=$D/weather-quiesce-$(date -u +%Y%m%dT%H%M%SZ).json   # 배포마다 새 파일
 ls $D/weather-quiesce-*.json   # 앞선 배포가 남긴 snapshot이 있으면 그것으로 restore부터
 
-# 0단계 — 이미지 빌드·적재, receipt 준비, apply --dry-run은 여기서 끝낸다(아무것도 멈추지 않은 상태).
+# 0단계 — 이미지 빌드·적재와 멈춰도 바뀌지 않는 입력 준비는 여기서 끝낸다(아무것도 멈추지 않은 상태).
 # 0'. 다른 배포 도구와 겹치지 않는다(아래 §2.1). 스크립트도 snapshot·pause-long·pause에서 같은 검사로 거절한다.
 pgrep -af 'apply-when-ready|rollout\.py' && echo "중단: 다른 배포 도구가 돈다"
 systemctl list-units --no-legend --plain 'codex-*'      # 출력이 있으면 중단
@@ -74,6 +74,9 @@ $Q drain-long --snapshot "$S"     # 기본 상한 3시간. 넘으면 종료 3 �
 $Q pause --snapshot "$S"
 $Q drain --snapshot "$S" --timeout 600   # 넘으면 오래 기다리지 말고 restore 후 원인 확인
 $Q check --snapshot "$S"                 # Manager와 같은 조건(0 통과)
+
+# 3단계 — 도는 schedule·sensor 회차(tick)가 0인 것을 두 번 이어서 본 다음 state·schema 증빙과 receipt를 만든다(아래 "도는 회차").
+ktdctl service-release apply-core-candidate weather ... --dry-run   # 통과하면 바로 이어서 --confirm
 
 ktdctl service-release apply-core-candidate weather ... --confirm   # receipt의 instigators = $S의 "instigators"
 
@@ -94,6 +97,13 @@ $Q status
     `drain-long`은 그 run도 기다린다(run의 job으로 가른다).
 - `drain-long`은 짧은 job(지금 RUNNING인 schedule의 job)이 아닌 run — 1단계에서 멈춘 schedule의 run, 손으로 띄운 run, job을 모르는
   run, 출처 불명 run — 을 기다린다.
+- **도는 회차:** `pause`는 새 회차만 막고 이미 시작한 schedule·sensor 회차는 끝까지 돈다. run을 내지 않는 회차는 `drain`과
+  `check`에도 보이지 않는다. 그 회차가 증빙을 만드는 사이에 Dagster state에 로그를 쓰면 state 지문이 달라져 apply가
+  `--dry-run`에서 "live schema/state가 승인 입력과 다릅니다"로 멈춘다. 그래서 다음 순서를 지킨다.
+  1. `pause`와 `drain`이 끝난 뒤, Dagster GraphQL의 `repositoriesOrError`에서 각 schedule·sensor의 최근 tick 세 개를 본다.
+  2. `STARTED`인 tick이 하나도 없는 것을 몇 초 간격으로 두 번 이어서 확인한다. 2분이 넘으면 `restore`하고 어느 회차인지 본다.
+     tick의 시작 시각도 함께 본다. 컨테이너가 죽어 `STARTED`로 남은 옛 tick이면 기다려도 끝나지 않는다.
+  3. 그 뒤에 state·schema 증빙을 만들고 `--dry-run`과 apply를 이어서 한다. 멈추기 전에 만든 증빙은 쓰지 않는다.
 - `--code-server`는 **필수**다(기본값은 transport 컨테이너라, 빠뜨리면 weather worker가 살아 있어도 drain이 통과할 수 있었다 —
   이제 스크립트가 거절한다). snapshot이 code-server를 적어 두므로 다른 값으로 부른 drain·check·restore는 거절된다.
 - **종료 코드 2는 멈춤 신호다**(snapshot 뒤 instigator drift, 잘못된 `--keep`, code-server 불일치, GraphQL 오류). 다음 단계로
@@ -101,7 +111,7 @@ $Q status
 - `snapshot`이 STOPPED 집합 불일치로 거절하면(위 세 개 말고 STOPPED가 있거나 셋 중 하나가 RUNNING) 앞선 배포의 pause 잔재다 —
   앞선 snapshot으로 `restore`부터 하거나 마지막 배포자와 확인한다. 이름을 늘려 우회하지 않는다.
 - `weather_export_publisher` sensor는 run을 내지 않으므로 1단계에도 기본으로 계속 돈다(export 발행 공백 없음).
-- **모두 멈춘 창 = 2단계 drain(짧은 run, 보통 1~3분) + apply(Manager factory: 정지·state archive·weather DB dump·필요 시
+- **모두 멈춘 창 = 2단계 drain(짧은 run, 보통 1~3분) + 도는 회차 기다리기(최대 2분) + 증빙과 `--dry-run` + apply(Manager factory: 정지·state archive·weather DB dump·필요 시
   migration·새 컨테이너 시작·health) + restore.** factory의 DB dump·migration이 이 창 안에 있으므로, 창을 더 줄이려면 그 시간을
   따로 재서 기록한다(후속: Manager에 "dump를 pause 전에" 선택지를 요청할지 판단).
 - 짧은 주기는 공백 없이 다시 돈다: restore 뒤 첫 tick부터. Dagster는 STOPPED였던 동안의 tick을 따라잡지 않는다 — 놓친 특보

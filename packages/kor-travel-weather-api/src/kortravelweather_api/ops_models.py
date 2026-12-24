@@ -181,7 +181,9 @@ class OpsAction(_Model):
     action: str
     target_kind: str
     target_id: str
-    result: str | None
+    result: str | None = Field(
+        description="처리 중이면 null. 처리할 시간이 지났는데 결과가 없으면 unknown"
+    )
     actor: str
     at: Instant
 
@@ -192,5 +194,8 @@ class OpsOverview(_Model):
     stalled_runs: int
     stale_datasets: int
     recent_actions: list[OpsAction]
+    recent_actions_scope: Literal["all", "own"] = Field(
+        description="모두의 동작인지 자기 동작만인지"
+    )
     active_runs: list[OpsRunItem]
     stalled_run_items: list[OpsRunItem]

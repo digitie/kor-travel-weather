@@ -48,6 +48,7 @@ export function LocationAdmin() {
   const [locations, setLocations] = useState<Location[]>([]);
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [offset, setOffset] = useState(0);
   const [total, setTotal] = useState(0);
@@ -68,8 +69,10 @@ export function LocationAdmin() {
       const result = await getLocations(search, PAGE_SIZE, offset);
       setLocations(result.data);
       setTotal(result.meta.page?.total ?? result.data.length);
+      setLoadFailed(false);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "불러오기 실패");
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -209,7 +212,7 @@ export function LocationAdmin() {
             위치를 불러오는 중…
           </p>
         ) : locations.length === 0 ? (
-          <EmptyState title="등록된 위치가 없습니다." />
+          loadFailed ? null : <EmptyState title="등록된 위치가 없습니다." />
         ) : (
           <DataTable
             ariaLabel="등록된 위치 목록"

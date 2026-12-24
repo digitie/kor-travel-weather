@@ -214,7 +214,7 @@ function RunDetail({
 }
 
 export default function SyncRunsPage() {
-  const [runs, setRuns] = useState<SyncRun[]>([]);
+  const [runs, setRuns] = useState<SyncRun[] | null>(null);
   const [providers, setProviders] = useState<Map<string, Provider>>(
     () => new Map(),
   );
@@ -258,7 +258,13 @@ export default function SyncRunsPage() {
             </Alert>
           </CardContent>
         ) : null}
-        {runs.length === 0 ? (
+        {runs === null ? (
+          error ? null : (
+            <CardContent>
+              <p aria-busy="true" className="text-sm text-text-secondary">수집 실행을 불러오는 중…</p>
+            </CardContent>
+          )
+        ) : runs.length === 0 ? (
           <CardContent>
             <EmptyState title="아직 수집 실행이 없습니다." />
           </CardContent>

@@ -13,15 +13,13 @@ import { AppMenu } from "@kor-travel/ui/app-menu";
 import { DrawerFocus, WeatherMenuLink } from "@/components/weather-ops-menu";
 import { activeWeatherMenuId, useWeatherOpsCapabilities, weatherAdminMenu } from "@/lib/ops-menu";
 import { HelpTip } from "@/components/help-tip";
+import { ADMIN_AREA, RAIL_SERVICE } from "@/lib/admin-brand";
 import { identityRoles, useWeatherAdminRoles } from "@/lib/admin-identity";
 import {
   beginAdminLogout,
   cancelPendingAdminLogout,
   publishAdminLogout,
 } from "@/lib/admin-auth-events";
-
-/** 상단 바 제목의 영역 이름. 제목은 "날씨 - <페이지>" 한 줄이다. */
-export const ADMIN_AREA = "날씨";
 
 const SIDEBAR_COLLAPSED_KEY = "kor-travel-weather:sidebar-collapsed";
 
@@ -113,7 +111,7 @@ export function AdminShell({
         </>
       )}
       railTone="brand"
-      railService="weather"
+      railService={RAIL_SERVICE}
       testId="weather-admin-shell"
       title={title}
     >
@@ -146,13 +144,15 @@ function WeatherIdentity({ collapsed }: { collapsed: boolean }) {
 function WeatherRolesNotice() {
   const { identity, roles } = useWeatherAdminRoles();
   return (
-    <AdminRolesNotice
-      status={roles.status}
-      onRetry={() => void identity.refetch()}
-      retrying={identity.isFetching}
-      testId="weather-admin-roles-notice"
-      className="mb-3"
-    />
+    // 안내 상자와 다시 확인한 결과가 한 묶음이라 여백은 바깥에 둔다.
+    <div className="mb-3 empty:hidden">
+      <AdminRolesNotice
+        status={roles.status}
+        onRetry={() => void identity.refetch()}
+        retrying={identity.isFetching}
+        testId="weather-admin-roles-notice"
+      />
+    </div>
   );
 }
 

@@ -346,6 +346,36 @@ def test_weather_capabilities_separate_read_live_and_actions(monkeypatch, live):
             }
 
 
+def test_expired_action_reads_as_unknown_without_changing_the_record(
+    live_settings, repository
+) -> None:
+    """끊긴 동작이 계속 "처리 중"으로 보이지 않는다. 읽기만 하고 기록은 그대로 둔다."""
+    settings = live_settings.model_copy(update={"ops_telemetry_active": True})
+    late, busy = f"late-{uuid4().hex[:8]}", f"busy-{uuid4().hex[:8]}"
+    stored = text(
+        "SELECT target_id,state,result FROM ops_console.ops_action WHERE target_id=ANY(:targets)"
+    )
+    with repository.engine.begin() as conn:
+        for target, lease in ((late, "-1 minute"), (busy, "1 hour")):
+            conn.execute(text("""
+                INSERT INTO ops_console.ops_action
+                  (actor,action_id,action,target_kind,target_id,tier,request_fingerprint,
+                   state,lease_until,attempt_token)
+                VALUES ('someone-else',gen_random_uuid(),'failure.ack','signature',:target,1,
+                        'fixture','in_progress',now()+CAST(:lease AS interval),gen_random_uuid())
+            """), {"target": target, "lease": lease})
+        before = sorted(map(tuple, conn.execute(stored, {"targets": [late, busy]})))
+    with TestClient(create_app(settings, repository)) as client:
+        overview = client.get(f"{OPS}/overview", headers={
+            **AUTH, "x-weather-admin-actor": "viewer-admin", "x-kor-travel-weather-roles": "admin",
+        }).json()["data"]
+    rows = {row["target_id"]: row for row in overview["recent_actions"]}
+    assert (rows[late]["result"], rows[busy]["result"]) == ("unknown", None)
+    assert (rows[late]["actor"], rows[late]["action_id"]) == ("someone-else", None)
+    with repository.engine.connect() as conn:
+        assert sorted(map(tuple, conn.execute(stored, {"targets": [late, busy]}))) == before
+
+
 def test_operator_reads_only_its_own_actions(live_settings, repository) -> None:
     settings = live_settings.model_copy(update={"ops_telemetry_active": True})
     names = {role: f"{role}-{uuid4().hex[:8]}" for role in ("operator", "admin")}
@@ -392,6 +422,7 @@ def test_operator_reads_only_its_own_actions(live_settings, repository) -> None:
                 assert viewer == "admin" or actors == own
             overview = client.get(f"{OPS}/overview", headers=headers[viewer]).json()["data"]
             assert {row["actor"] for row in overview["recent_actions"]} & everyone == seen
+            assert overview["recent_actions_scope"] == ("all" if viewer == "admin" else "own")
             timeline = client.get(f"{OPS}/timeline/{rids['admin']}", headers=headers[viewer])
             kinds = {row["kind"] for row in timeline.json()["data"]["items"]}
             assert ("action" in kinds) == (viewer == "admin")

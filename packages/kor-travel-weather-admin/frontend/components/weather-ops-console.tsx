@@ -30,7 +30,7 @@ import {
 } from "@/lib/ops-weather-view";
 
 const descriptions: Record<OpsNavView, string> = {
-  overview: "활성 실행, 실패, 데이터셋 신선도와 최근 운영 동작",
+  overview: "활성 실행, 실패, 데이터셋 신선도와 최근 동작",
   dagster: "날씨 수집 작업과 주소 갱신",
   failures: "실패 서명별 발생 내역과 대응 상태",
   schedules: "날씨 수집 스케줄과 센서의 실행 주기 및 상태",

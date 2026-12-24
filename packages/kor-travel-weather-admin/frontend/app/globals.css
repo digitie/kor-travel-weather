@@ -472,8 +472,7 @@
 
 /* 공통 컴포넌트는 Map의 기존 의미 색상에 연결한다. */
 :root,
-.dark,
-.map-common-surface {
+.dark {
   --kt-surface-page: var(--surface-page);
   --kt-surface-subtle: var(--surface-subtle);
   --kt-surface-muted: var(--surface-muted);
@@ -2550,13 +2549,6 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
     }
     & td > span {
       flex-wrap: wrap;
-    }
-    & a {
-      min-height: 32px;
-
-      @media (max-width: 767px) {
-        min-height: 44px;
-      }
     }
   }
 }

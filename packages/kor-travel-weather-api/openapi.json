@@ -9066,7 +9066,8 @@
                 "type": "null"
               }
             ],
-            "title": "Result"
+            "title": "Result",
+            "description": "처리 중이면 null. 처리할 시간이 지났는데 결과가 없으면 unknown"
           },
           "actor": {
             "type": "string",
@@ -9733,6 +9734,21 @@
                 "type": "null"
               }
             ]
+          },
+          "last_run_unmeasured": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "too_short",
+                  "missed"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Run Unmeasured"
           },
           "crowded_runs": {
             "anyOf": [
@@ -10578,6 +10594,28 @@
               }
             ],
             "title": "Next Check At"
+          },
+          "interval_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval Seconds"
+          },
+          "none_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "None Reason"
           }
         },
         "additionalProperties": false,
@@ -10590,7 +10628,7 @@
           "next_check_at"
         ],
         "title": "OpsCollectionTargets",
-        "description": "감지기가 대상마다 정한 간격으로 도는 수집의 요약. 정본은 앱이고 여기서는 읽기만 한다."
+        "description": "감지기로 도는 수집의 간격과 대상 요약. 정본은 앱이고 여기서는 읽기만 한다."
       },
       "OpsCollectionTimeline": {
         "properties": {
@@ -12615,6 +12653,15 @@
             "type": "array",
             "title": "Recent Actions"
           },
+          "recent_actions_scope": {
+            "type": "string",
+            "enum": [
+              "all",
+              "own"
+            ],
+            "title": "Recent Actions Scope",
+            "description": "모두의 동작인지 자기 동작만인지"
+          },
           "active_runs": {
             "items": {
               "$ref": "#/components/schemas/OpsRunItem"
@@ -12638,6 +12685,7 @@
           "stalled_runs",
           "stale_datasets",
           "recent_actions",
+          "recent_actions_scope",
           "active_runs",
           "stalled_run_items"
         ],

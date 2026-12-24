@@ -17,7 +17,7 @@ const run = (status: RunItem["status"]): RunItem => ({
 const overview: OpsEnvelope<WeatherOverview> = { meta, data: {
   active_runs: [run("STARTING"), run("QUEUED"), run("STARTED"), run("NOT_STARTED"), run("CANCELING")],
   stalled_run_items: [run("STARTED")], running_runs: 5, stalled_runs: 1,
-  open_signatures: 12, stale_datasets: 3, recent_actions: [],
+  open_signatures: 12, stale_datasets: 3, recent_actions: [], recent_actions_scope: "all",
 } };
 const failure: WeatherFailure = {
   signature: "v1:abc", job_keys: ["weather:job"], last_seen_at: at, first_seen_at: at, state: "acked",

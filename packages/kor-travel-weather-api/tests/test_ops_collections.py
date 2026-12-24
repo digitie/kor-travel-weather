@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -18,6 +19,7 @@ from kortravelweather_api.ops_dagster import LOCATION, REPOSITORY
 from kortravelweather_api.roles import ADMIN_ROLES_HEADER
 from sqlalchemy import text
 
+from kortravelweather.address_refresh import address_source
 from kortravelweather.collection_catalog import ADDRESS_REFRESH, DEFAULT_CRONS
 from kortravelweather.models import WeatherLocation
 from kortravelweather.settings import WeatherSettings
@@ -167,9 +169,21 @@ def test_address_targets_are_zero_when_the_sensor_would_not_start(repository):
     )
     shown = _address_targets(settings)
     assert shown.count >= 1 and shown.due >= 1
-    for change in ({"vworld_api_key": None}, {"address_refresh_auto_enabled": False}):
+    assert shown.none_reason is None
+    for change, reason in (
+        ({"vworld_api_key": None}, "인증키를 넣지 않음"),
+        ({"address_refresh_auto_enabled": False}, "자동 갱신을 꺼 둠"),
+    ):
         stopped = _address_targets(settings.model_copy(update=change))
-        assert (stopped.count, stopped.due) == (0, 0), change
+        assert (stopped.count, stopped.due, stopped.none_reason) == (0, 0, reason), change
+
+    # 자동 갱신을 꺼도 손으로 시작한 전체 갱신이 남아 있으면 대상이 있고 까닭은 없다.
+    store, now = address_source(repository).store, datetime.now(UTC)
+    assert store.claim("manual", now)
+    store.prepare("manual", True, now)
+    store.release("manual")
+    manual = _address_targets(settings.model_copy(update={"address_refresh_auto_enabled": False}))
+    assert manual.count >= 1 and manual.none_reason is None
 
 
 def test_saved_cron_is_applied_judged_and_restored(collections, repository):

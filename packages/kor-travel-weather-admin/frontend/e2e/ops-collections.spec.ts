@@ -82,7 +82,9 @@ const envelope = (data: unknown) => ({ data, meta: {
 type Answer = { status: number; body: unknown };
 
 /** 수집 화면이 읽는 주소를 모두 막는다. `saved`는 저장 요청의 답, `checked`는 결과를 다시 물을 때의 답이다. */
-async function install(page: Page, { actions, saved, checked }: { actions: string[]; saved?: Answer; checked?: Answer }) {
+async function install(page: Page, { actions, saved, checked, targets }: {
+  actions: string[]; saved?: Answer; checked?: Answer; targets?: Pick<NonNullable<OpsCollection["targets"]>, "count" | "due" | "none_reason">;
+}) {
   const state = { item: open, lists: 0, sent: [] as Request[], checks: [] as string[], unexpected: [] as string[] };
   await page.route("**/api/weather/v1/admin/me", (route) => route.fulfill({
     json: { data: { actor: "admin", roles: ["viewer", "operator", "admin"] }, meta: {} },
@@ -100,7 +102,7 @@ async function install(page: Page, { actions, saved, checked }: { actions: strin
     }
     const found: Record<string, unknown> = {
       capabilities: { capabilities: ["dagster", "logs"], topics: [], actions },
-      collections: { items: [state.item, locked, addresses] }, "collections/timeline": timeline, "collections/live": live,
+      collections: { items: [state.item, locked, { ...addresses, targets: { ...addresses.targets!, ...targets } }] }, "collections/timeline": timeline, "collections/live": live,
       ["collections/" + SCHEDULE]: { ...detail, collection: state.item },
       ["collections/" + SCHEDULE + "/preview"]: preview(new URL(request.url()).searchParams.get("cron") ?? ""),
     };
@@ -138,21 +140,24 @@ async function edit(page: Page) {
   return dialog;
 }
 
-for (const width of [390, 1440]) test("수집 간격을 바꾸고 목록을 다시 읽는다 " + width, async ({ page }) => {
+for (const width of [390, 1100, 1440]) test("수집 간격을 바꾸고 목록을 다시 읽는다 " + width, async ({ page }) => {
   await page.setViewportSize({ width, height: 910 });
   const state = await install(page, { actions: ["schedule.set_cron", "schedule.clear_cron"], saved: accepted(true) });
   await login(page, "/admin/ops/collections");
   await expect(page.getByRole("heading", { name: "수집 일정", level: 1 })).toBeVisible();
   await expect(page.getByRole("heading", { name: "수집 3개" })).toBeVisible();
   // 좁은 화면은 카드, 넓은 화면은 표 하나만 보인다.
-  await expect(page.getByRole("list", { name: "수집", exact: true })).toHaveCount(width < 1024 ? 1 : 0);
-  await expect(page.getByRole("table", { name: "수집", exact: true })).toHaveCount(width < 1024 ? 0 : 1);
+  await expect(page.getByRole("list", { name: "수집", exact: true })).toHaveCount(width < 1280 ? 1 : 0);
+  await expect(page.getByRole("table", { name: "수집", exact: true })).toHaveCount(width < 1280 ? 0 : 1);
   await expect(page.getByText("소유자가 정한 주기").filter({ visible: true })).toHaveCount(1);
   for (const { label } of [locked, addresses]) await expect(page.getByRole("button", { name: label + " 주기 바꾸기" })).toHaveCount(0);
   await expect(page.getByText("확인하는 때는 대상마다 다름, 대상 120개").filter({ visible: true })).toHaveCount(1);
   await fits(page);
+  const change = (await page.getByRole("button", { name: open.label + " 주기 바꾸기" }).boundingBox())!;
+  expect(change.x).toBeGreaterThanOrEqual(0);
+  expect(change.x + change.width).toBeLessThanOrEqual(width);
   // 옆 메뉴를 펼친 1440px에서 마지막 칸의 글이 표 밖으로 잘리지 않는다.
-  if (width >= 1024) expect(await page.getByRole("table", { name: "수집", exact: true })
+  if (width >= 1280) expect(await page.getByRole("table", { name: "수집", exact: true })
     .evaluate((table) => table.parentElement!.scrollWidth - table.parentElement!.clientWidth)).toBe(0);
 
   const dialog = await edit(page);
@@ -170,6 +175,13 @@ for (const width of [390, 1440]) test("수집 간격을 바꾸고 목록을 다�
     params: { cron: every6.cron, expected_cron: every3.cron, expected_revision: 4 },
   });
   expect(state.unexpected).toEqual([]);
+});
+
+for (const reason of ["인증키를 넣지 않음", "자동 갱신을 꺼 둠", null]) test("주소 갱신의 대상이 없는 까닭을 보인다 " + (reason ?? "까닭 없음"), async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 910 });
+  await install(page, { actions: [], targets: { count: 0, due: 0, none_reason: reason } });
+  await login(page, "/admin/ops/collections");
+  await expect(page.getByRole("listitem").filter({ hasText: addresses.label })).toContainText(reason ?? "대상 없음");
 });
 
 test("결과를 모르면 같은 요청의 결과를 다시 묻고, 반영이 늦으면 저장만 됐다고 알린다", async ({ page }) => {

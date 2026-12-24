@@ -16,10 +16,12 @@ test("Weather 로그인 화면의 서버 렌더는 hydration 전까지 입력과
   const html = renderToStaticMarkup(createElement(LoginForm, { nextPath: "/weather" }));
   expect(html.match(/<main\b/g)).toHaveLength(1);
   expect(html).toMatch(/<main\b[^>]*data-kt-surface/);
-  expect(html).toMatch(/<main\b[^>]*class="[^"]*\bmap-common-surface\b/);
+  // 이 class는 공용 토큰과 서로를 가리켜 구분선 색을 비운다. 색은 :root가 정한다.
+  expect(html).not.toContain("map-common-surface");
   expect(html).toContain('data-testid="weather-common-login"');
+  expect(html).toContain('data-kt-service="weather"');
   expect(html).toContain("기상 데이터 수집·복구 관리");
-  expect(html.split("Weather Scraper Admin UI · 내부 전용 콘솔")).toHaveLength(2);
+  expect(html.split("날씨 · 내부 전용 콘솔")).toHaveLength(2);
   for (const slot of ["login-username", "login-password", "login-submit"]) {
     expect(slotTag(html, slot), slot).toMatch(/\sdisabled=""/);
   }
