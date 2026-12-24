@@ -21,6 +21,7 @@ repositoryOrigin { repositoryLocationName repositoryName }
 tags { key value }
 """
 RUN_FRAGMENT = "fragment KtWeatherRunFields on Run {" + RUN_FIELDS + "}"
+# 조회 조건이다. SUSPENDED를 모르는 옛 host는 조회 전체를 거절하므로 넣지 않는다.
 ACTIVE = ("NOT_STARTED", "QUEUED", "STARTING", "STARTED", "CANCELING")
 TERMINAL = ("SUCCESS", "FAILURE", "CANCELED")
 # 네 상태를 모두 지정해야 Dagster가 전체 이력 순위 계산 대신 대상별 최신 한 건을 읽는다.

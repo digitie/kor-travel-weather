@@ -12,6 +12,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from kortravelcommon.ops.collection_console import CollectionConsole
 from kortravelweather_api import ops_bridge, ops_graphql
 from kortravelweather_api.app import create_app
 from kortravelweather_api.ops_collections import _address_targets
@@ -121,6 +122,31 @@ def _item(client, name=NAME):
     page = client.get(f"{PREFIX}/collections", headers=AUTH)
     assert page.status_code == 200, page.text
     return next(row for row in page.json()["data"]["items"] if row["schedule"] == name)
+
+
+@pytest.mark.parametrize("origin", ["http://127.0.0.1:9", None])
+def test_startup_reads_ahead_without_waiting(monkeypatch, repository, origin):
+    """값을 미리 읽는 일이 끝나지 않아도 API는 뜨고 꺼진다. Dagster 주소가 없으면 읽지 않는다."""
+    seen = []
+
+    async def warm(_console):
+        seen.append("시작")
+        try:
+            await asyncio.Event().wait()
+        finally:
+            seen.append("멈춤")
+
+    monkeypatch.setattr(CollectionConsole, "warm", warm)
+    settings = WeatherSettings(
+        environment="development",
+        database_url=repository.engine.url.render_as_string(hide_password=False),
+        admin_token=AUTH["x-admin-token"],
+        ops_dagster_origin=origin,
+    )
+    with TestClient(create_app(settings, repository)) as client:
+        assert client.get("/health").status_code == 200
+        assert seen == (["시작"] if origin else [])
+    assert seen == (["시작", "멈춤"] if origin else [])
 
 
 def test_screens_describe_every_collection_and_need_the_admin_token(collections):

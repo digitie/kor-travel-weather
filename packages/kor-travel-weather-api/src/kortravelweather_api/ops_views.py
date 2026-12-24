@@ -22,6 +22,7 @@ RUN_STATES = (
     "NOT_STARTED",
     "STARTING",
     "STARTED",
+    "SUSPENDED",
     "CANCELING",
     "SUCCESS",
     "FAILURE",

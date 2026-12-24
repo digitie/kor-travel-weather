@@ -11,6 +11,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse
+from kortravelcommon.dagster_diagnostics import UNFINISHED_RUN_STATUSES
 from kortravelcommon.dagster_ops import supports_full_reexecution
 from kortravelcommon.ops.action_handler import ActionAccess, ActionDecision
 from kortravelcommon.ops.action_store import REPLAY_HEADERS, ActionRecord, ActionStore
@@ -93,7 +94,9 @@ def replay_block(run: dict[str, Any]) -> str | None:
 def cancel_block(run: dict[str, Any], *, force: bool) -> str | None:
     if force and run.get("status") != "CANCELING":
         return "RUN_NOT_CANCELING"
-    if run.get("status") not in ACTIVE or (not force and run.get("status") == "CANCELING"):
+    if run.get("status") not in UNFINISHED_RUN_STATUSES or (
+        not force and run.get("status") == "CANCELING"
+    ):
         return "RUN_NOT_ACTIVE"
     if run.get("hasTerminatePermission") is not True or (
         not force and run.get("canTerminate") is not True

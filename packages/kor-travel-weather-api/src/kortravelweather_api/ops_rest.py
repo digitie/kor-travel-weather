@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -181,7 +182,17 @@ class WeatherOpsRest:
     async def lifespan(self) -> AsyncIterator[None]:
         try:
             async with self.resources.client:
-                yield
+                # 수집 화면이 읽을 값을 뒤에서 미리 읽는다. 기다리지 않는다.
+                # 실패하면 화면을 열 때 읽는다.
+                warm = asyncio.create_task(
+                    self.collections.console.warm(), name="weather-collections-warm"
+                ) if self.settings.ops_dagster_origin else None
+                try:
+                    yield
+                finally:
+                    if warm is not None:
+                        warm.cancel()
+                        await asyncio.gather(warm, return_exceptions=True)
         finally:
             try:
                 await self.client.aclose()

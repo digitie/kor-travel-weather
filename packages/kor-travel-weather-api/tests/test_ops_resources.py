@@ -125,9 +125,13 @@ def test_without_prometheus_keeps_dagster_and_db_and_caches_only_snapshot(
         assert repeat["meta"]["generated_at"] == first["meta"]["generated_at"]
         assert repeat["data"] == first["data"]
         database.assert_awaited_once()
-        assert len(requests) == 1
-        assert requests[0].url == DAGSTER + "/graphql"
-        assert json.loads(requests[0].content)["operationName"] == "KtOpsResources"
+        # API가 뜰 때 수집 화면의 값을 미리 읽는 요청은 세지 않는다.
+        reads = [
+            item for item in requests
+            if json.loads(item.content).get("operationName") == "KtOpsResources"
+        ]
+        assert len(reads) == 1
+        assert reads[0].url == DAGSTER + "/graphql"
         sources = {s["name"]: s for s in first["meta"]["sources"]}
         assert set(sources) == {"prometheus", "postgres", "dagster"}
         assert sources["prometheus"]["reason"] == "NOT_CONFIGURED"
