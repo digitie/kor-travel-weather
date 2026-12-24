@@ -2551,7 +2551,7 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
     & td > span {
       flex-wrap: wrap;
     }
-    & :is(a, button) {
+    & a {
       min-height: 32px;
     }
   }

@@ -6,9 +6,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from kortravelcommon.collection_spec import CollectionTargets
@@ -19,7 +20,7 @@ from kortravelcommon.ops.resources import read_available_memory
 from kortravelcommon.schedule_apply import ScheduleApplier
 from kortravelcommon.schedule_settings import ScheduleSetting, mark_applied, read_settings
 
-from kortravelweather.address_refresh import address_targets
+from kortravelweather.address_refresh import address_repository, address_source
 from kortravelweather.collection_catalog import (
     ADDRESS_REFRESH,
     collection_catalog,
@@ -50,8 +51,11 @@ _APP_LABELS = {
 _RELOAD_SECONDS = 25
 #: BFF가 30초에 끊으므로 그 전에 "저장했고 반영을 기다린다"고 답한다. 1분마다 도는 대조가 잇는다.
 _APPLY_SECONDS = 20
-#: 주소 갱신은 달력으로 6개월마다다(181~184일). 화면은 날 수로 보인다.
-_ADDRESS_INTERVAL = timedelta(days=183)
+
+
+def _address_targets(settings: WeatherSettings) -> CollectionTargets:
+    with address_repository(settings) as repository:
+        return address_source(repository).targets(automatic=settings.address_refresh_auto_enabled)
 
 
 class WeatherCollections:
@@ -65,7 +69,6 @@ class WeatherCollections:
         audit: ActionStore,
     ) -> None:
         self._engine, self._dagster = engine, dagster
-        self._address_auto = settings.address_refresh_auto_enabled
         catalog = collection_catalog(settings)
         self._schedules = frozenset(spec.schedule for spec in catalog.specs)
         #: 반영이 거듭 실패했을 때 운영자에게 알리는 함수. 브리지가 Telegram을 켰을 때만 있다.
@@ -95,7 +98,7 @@ class WeatherCollections:
             host=_HOST,
             app_labels=_APP_LABELS,
             budgets=lambda: budgets,
-            targets={ADDRESS_REFRESH: self._addresses},
+            targets={ADDRESS_REFRESH: lambda: asyncio.to_thread(_address_targets, settings)},
             memory_history=memory if prometheus else None,
             apply_seconds=_APPLY_SECONDS,
         )
@@ -104,16 +107,6 @@ class WeatherCollections:
         reload = "reloadRepositoryLocation" in query
         return await self._dagster.request(
             query, variables, **({"seconds": _RELOAD_SECONDS} if reload else {})
-        )
-
-    async def _addresses(self) -> CollectionTargets:
-        if not self._address_auto:  # 감지기가 스스로 시작하지 않는 설정이면 기다리는 대상이 없다.
-            return CollectionTargets(count=0, due=0)
-        async with self._engine.connect() as conn:
-            found = (await conn.execute(address_targets(datetime.now(UTC)))).one()
-        return CollectionTargets(
-            count=found.total, due=found.total - found.waiting, next_check_at=found.next_check_at,
-            min_interval=_ADDRESS_INTERVAL, max_interval=_ADDRESS_INTERVAL,
         )
 
     async def _read(self) -> dict[str, ScheduleSetting]:

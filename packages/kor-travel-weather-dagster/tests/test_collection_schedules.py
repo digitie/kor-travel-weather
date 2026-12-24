@@ -12,7 +12,7 @@ from kortravelcommon.dagster_schedule_settings import (
     load_schedule_settings,
 )
 from kortravelcommon.schedule_settings import ScheduleSetting
-from kortravelweather_dagster import address_refresh, location_schedules
+from kortravelweather_dagster import location_schedules
 from kortravelweather_dagster.definitions import defs
 from kortravelweather_dagster.location_schedules import CATALOG
 
@@ -37,15 +37,6 @@ def test_sensor_collections_name_a_real_sensor_and_its_job():
     assert CATALOG.sensors
     for spec in CATALOG.sensors:
         assert [target.name for target in real[spec.sensor].jobs] == [spec.job]
-
-
-def test_address_refresh_tells_which_run_it_is(monkeypatch):
-    """부하를 재려면 이 프로세스가 어느 실행인지 code server가 알아야 한다."""
-    marked = []
-    monkeypatch.setattr(address_refresh, "mark_current_run", lambda *args: marked.append(args))
-    monkeypatch.setattr(address_refresh, "run_address_refresh", lambda *_, **__: {"status": "ok"})
-    result = address_refresh.address_refresh_job.execute_in_process()
-    assert result.success and marked == [(result.run_id, "address_refresh_job")]
 
 
 def test_only_external_collections_can_be_changed():

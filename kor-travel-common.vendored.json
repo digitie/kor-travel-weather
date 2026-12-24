@@ -1,7 +1,7 @@
 {
   "schema": "kor-travel-common.vendored.v1",
-  "common_commit": "b2622fb854e8d83f53b0412ce0914349169054fe",
+  "common_commit": "153f356090ccaa007522b6a9bad5e9a7db41123d",
   "copies": [
-    {"path": "scripts/_common/build_inputs.py", "source": "packages/py/kor-travel-common/src/kortravelcommon/build_inputs.py", "sha256": "a8e9051a814b60c70664cf809fb7c033bd83ed223336ff01342b1ae72ebea5c8", "referenced_by": ["scripts/build-images.py"]}
+    {"path": "scripts/_common/build_inputs.py", "source": "packages/py/kor-travel-common/src/kortravelcommon/build_inputs.py", "sha256": "e02e6188e1e4768673a0861cec8990d028382ea6b335a183f0378fa5f8ba9795", "referenced_by": ["scripts/build-images.py"]}
   ]
 }

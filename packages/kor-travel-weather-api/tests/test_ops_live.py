@@ -239,7 +239,11 @@ def test_subscribed_client_disconnect_closes_stream_and_allows_fresh_subscriptio
             assert subscribe(fresh) != previous
 
 
-def test_telemetry_commit_stream_reconnect_then_poll(live_settings, repository: WeatherRepository):
+def test_telemetry_commit_stream_reconnect_then_poll(
+    monkeypatch, live_settings, repository: WeatherRepository,
+):
+    # 같은 세션의 Alembic fileConfig가 이미 있던 logger를 끈다. 꺼져 있으면 로그를 끝없이 기다린다.
+    monkeypatch.setattr(LOG, "disabled", False)
     since = _cursor(repository)
     marker = f"ops-live {uuid4().hex}"
     settings = live_settings.model_copy(update={"ops_telemetry_active": True})

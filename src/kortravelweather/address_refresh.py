@@ -1,15 +1,31 @@
 """원천·관리자 좌표를 바꾸지 않는 최신 주소 갱신."""
 
+from contextlib import contextmanager
+from types import SimpleNamespace
+
 from kortravelcommon.address_providers import VworldKakaoAddressResolver
 from kortravelcommon.reverse_address import (
     DatabaseAddressSource,
     ReverseAddressStore,
+    address_engine,
     refresh_reverse_addresses,
 )
-from sqlalchemy import and_, case, func, select
+from sqlalchemy import select
 
 from .provider_keys import build_provider_keys, environment_key
-from .repository import Base, WeatherLocationRow
+from .repository import WeatherLocationRow
+
+
+@contextmanager
+def address_repository(settings):
+    """주소 갱신만 쓰는 연결 하나. 앱의 접속 묶음을 쓰지 않고 다 쓰면 닫는다."""
+    engine = address_engine(
+        settings.database_url.replace("postgresql://", "postgresql+psycopg://", 1)
+    )
+    try:
+        yield SimpleNamespace(engine=engine)
+    finally:
+        engine.dispose()
 
 
 def address_source(repository):
@@ -22,34 +38,6 @@ def address_source(repository):
             row.latitude,
             row.name.label("display_name"),
         ).where(row.enabled.is_(True)),
-    )
-
-
-def address_targets(now):
-    """켜진 위치의 수, 아직 때가 되지 않은 수, 그 가운데 가장 이른 때를 한 번에 읽는 조회.
-
-    새 위치, 좌표가 바뀐 위치, 때가 지난 위치는 맞대지지 않아 비어 있다. 때를 고르는 규칙은
-    ``DatabaseAddressSource``와 같고, 시험이 ``summary()``와 견준다.
-    """
-    row, entries = WeatherLocationRow, Base.metadata.tables["reverse_address_entries"]
-    entry = entries.c
-    at = case((entry.status == "error", entry.next_retry_at), else_=entry.next_refresh_at)
-    waiting = and_(
-        entry.provider_id == VworldKakaoAddressResolver.provider_id,
-        entry.target_key == row.location_id,
-        entry.longitude == row.longitude,
-        entry.latitude == row.latitude,
-        at > now,
-    )
-    return (
-        select(
-            func.count().label("total"),
-            func.count(entry.target_key).label("waiting"),
-            func.min(at).label("next_check_at"),
-        )
-        .select_from(row)
-        .outerjoin(entries, waiting)
-        .where(row.enabled.is_(True))
     )
 
 

@@ -190,7 +190,7 @@ def verify_source(repo: Path, revision: str, tree: str) -> None:
 
 
 # Common의 표준 라이브러리 전용 모듈 원문이다. 갱신 시 사본과 해시를 함께 검토한다.
-_BUILD_INPUTS_SHA256 = "a8e9051a814b60c70664cf809fb7c033bd83ed223336ff01342b1ae72ebea5c8"
+_BUILD_INPUTS_SHA256 = "e02e6188e1e4768673a0861cec8990d028382ea6b335a183f0378fa5f8ba9795"
 
 
 def _load_build_inputs():

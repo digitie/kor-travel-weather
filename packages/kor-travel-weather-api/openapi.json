@@ -10400,6 +10400,21 @@
               }
             ]
           },
+          "day_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "crowded",
+                  "not_today"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Day Reason"
+          },
           "revision": {
             "type": "integer",
             "title": "Revision"
