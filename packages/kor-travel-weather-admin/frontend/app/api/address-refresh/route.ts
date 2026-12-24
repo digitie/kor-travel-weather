@@ -1,9 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { ADMIN_ROLES_HEADER, hasRole, sessionRolesHeader } from "@/lib/admin-roles";
 import { isAllowedOrigin } from "@/lib/origin";
 import { DAGSTER_LOCATION_NAME, DAGSTER_REPOSITORY_NAME,
   ADDRESS_REFRESH_PREVIOUS_QUERY, ADDRESS_REFRESH_ACTIVE_QUERY, ADDRESS_REFRESH_LAUNCH_MUTATION } from "@/lib/dagster-scope";
-import { sessionHttpStatus } from "@/lib/route-session";
+import { adminHeaders, deniedDetail, requestAdmin } from "@/lib/route-session";
 
 const headers = { "cache-control": "no-store, private" };
 const reply = (detail: string, status: number) => NextResponse.json({ detail }, { status, headers });
@@ -25,8 +24,6 @@ async function bounded(stream: ReadableStream<Uint8Array> | null, limit: number)
     }
   } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
 }
-// 실행 예약(POST)은 캐시된 active 판정을 쓰지 않는다(`verifyRequest`).
-const authenticated = async (request: NextRequest) => (await sessionHttpStatus(request)) === 200;
 async function graphql(query: string, variables: Record<string, unknown>) {
   const base = (process.env.DAGSTER_UI_INTERNAL_URL ?? "http://127.0.0.1:14102");
   const response = await fetch(base.replace(/\/$/, "") + "/graphql", {
@@ -39,12 +36,13 @@ async function graphql(query: string, variables: Record<string, unknown>) {
   return result.data;
 }
 export async function GET(request: NextRequest) {
-  if (!(await authenticated(request))) return reply("로그인이 필요합니다.", 401);
+  const admin = await requestAdmin(request);
+  if (!admin.ok) return reply(deniedDetail(admin.code)!, admin.status);
   const token = (process.env.WEATHER_ADMIN_TOKEN ?? process.env.KOR_TRAVEL_WEATHER_ADMIN_TOKEN ?? "");
   if (token.length < 16) return reply("관리자 API 토큰이 설정되지 않았습니다.", 503);
   try {
     const response = await fetch(new URL("/v1/admin/address-refresh", (process.env.WEATHER_API_INTERNAL_URL ?? "http://127.0.0.1:14101")), {
-      headers: { "x-admin-token": token, [ADMIN_ROLES_HEADER]: sessionRolesHeader() }, cache: "no-store", signal: AbortSignal.timeout(12_000),
+      headers: { "x-admin-token": token, ...adminHeaders(admin) }, cache: "no-store", signal: AbortSignal.timeout(12_000),
     });
     if (!response.ok) return reply("주소 갱신 상태를 읽지 못했습니다.", response.status);
     const result = JSON.parse(await bounded(response.body, 262144));
@@ -52,10 +50,10 @@ export async function GET(request: NextRequest) {
   } catch { return reply("주소 갱신 API에 연결하지 못했습니다.", 502); }
 }
 export async function POST(request: NextRequest) {
-  if (!(await authenticated(request))) return reply("로그인이 필요합니다.", 401);
+  // 실행 예약은 Dagster로 바로 가므로 백엔드 대신 여기서 확인한다. 캐시된 active 판정은 쓰지 않는다(`verifyRequest`).
+  const admin = await requestAdmin(request);
+  if (!admin.ok) return reply(deniedDetail(admin.code)!, admin.status);
   if (!isAllowedOrigin(request)) return reply("허용되지 않은 요청입니다.", 403);
-  // 실행 예약은 Dagster로 바로 가므로 백엔드 대신 여기서 operator 역할을 확인한다.
-  if (!hasRole("operator")) return reply("수집 실행 권한이 없습니다.", 403);
   if (!request.headers.get("content-type")?.startsWith("application/json")) return reply("JSON 요청만 허용합니다.", 415);
   let body: Record<string, unknown>;
   try { body = JSON.parse(await bounded(request.body, 1024)); } catch { return reply("요청 본문을 확인해 주세요.", 422); }
@@ -88,6 +86,7 @@ export async function POST(request: NextRequest) {
           { key: "kortravel/address-request", value: requestId },
           { key: "dagster/code_location", value: DAGSTER_LOCATION_NAME },
           { key: "kortravel/address-refresh", value: "manual" },
+          { key: "kortravel/actor", value: admin.actor },
         ] },
       } },
     );

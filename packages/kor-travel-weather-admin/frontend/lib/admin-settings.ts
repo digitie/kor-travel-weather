@@ -31,6 +31,21 @@ export function providerKeyErrorMessage(error: unknown): string | null {
   return error instanceof ApiError && error.code !== null ? PROVIDER_KEY_ERRORS[error.code] ?? null : null;
 }
 
+const AUDIT_ACTIONS: Record<string, string> = {
+  "location.create": "위치 추가",
+  "location.update": "위치 수정",
+  "location.enable": "위치 사용",
+  "location.disable": "위치 사용 중지",
+  "provider_key.set": "키 저장",
+  "provider_key.clear": "키 삭제",
+  "provider_key.rotate": "키 다시 암호화",
+};
+
+/** 모르는 작업은 이름을 그대로 보인다. */
+export function auditActionLabel(action: string): string {
+  return AUDIT_ACTIONS[action] ?? action;
+}
+
 export function toAuthEventRows(records: readonly AuthEventRecord[] | null | undefined): AuthEventRow[] {
   return (records ?? []).map((record) => ({
     id: String(record.id),

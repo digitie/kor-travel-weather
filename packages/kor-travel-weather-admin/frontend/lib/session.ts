@@ -7,7 +7,8 @@
  *   개발은 비어 있으면 `${user}:${password}`를 쓴다.
  * - 폐기: production은 Weather API(`/v1/admin/session-revocations/*`)가 정본이고 그 앞에 active 판정 읽기 캐시
  *   (`WEATHER_UI_SESSION_CHECK_CACHE_SECONDS`)를 둔다. GET/HEAD만 캐시를 쓴다. 개발은 프로세스 메모리다.
- * - 비밀번호를 바꾸면 그보다 먼저 발급한 세션이 끝난다(`validFrom`). 저장소가 SQLite라 Node에서만 돈다.
+ * - 계정은 비밀번호 저장소에 여럿 둔다. 비밀번호를 바꾸거나 계정을 멈추면 그보다 먼저 발급한 세션이 끝나고(`validFrom`),
+ *   임시 비밀번호를 바꾸지 않은 계정은 비밀번호 화면만 연다. 저장소가 SQLite라 Node에서만 돈다.
  */
 import {
   createAdminSession,
@@ -17,7 +18,7 @@ import {
   type SessionRevocationStore,
 } from "@kor-travel/ui/admin-session";
 
-import { adminPasswordRotation, adminUsername } from "./password-rotation";
+import { adminAccounts, adminUsername } from "./password-rotation";
 
 export const SESSION_AUDIENCE = "kor-travel-weather-admin-ui";
 export const SESSION_COOKIE = "ktw_admin_session";
@@ -75,9 +76,9 @@ export function adminSession() {
     cookieName: SESSION_COOKIE,
     secret: sessionSecret(),
     allowWeakSecret: !strongSecretRequired(),
-    expectedSubject: adminUsername(),
     revocations: sessionRevocations(),
-    validFrom: () => adminPasswordRotation().changedAt(),
+    validFrom: (username) => adminAccounts().session.validFrom(username),
+    passwordChangeRequired: (username) => adminAccounts().session.passwordChangeRequired(username),
     https: { trustForwardedHeaders: true, forceSecure: production() },
   });
 }

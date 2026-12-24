@@ -5,9 +5,9 @@ header 이름, 길이 상한, 개발 환경 단일 관리자 fallback만 더한�
 
 - ``viewer``: 조회
 - ``operator``: 수집 실행·운영 조작(위치 추가·비활성화, Dagster 실행·일정 조작)
-- ``admin``: 설정·provider 키·파괴적 작업(실행 강제 종료)
+- ``admin``: 계정·설정·provider 키·수집 간격, 실행 강제 종료, 로그인과 작업 기록 조회
 
-역할은 관리 웹(Next.js) 서버가 세션 설정(``KOR_TRAVEL_WEATHER_ADMIN_SESSION_ROLES``)에서 읽어
+역할은 관리 웹(Next.js) 서버가 로그인한 계정의 권한(관리자 또는 운영자)을 읽어
 ``x-kor-travel-weather-roles`` header로 넘긴다. 이 header는 admin token과 함께 올 때만 믿는다.
 production에서 header가 없거나 형식이 틀리면 403이다. 개발 환경에서 header가 없으면 기존 단일
 관리자처럼 ``admin``으로 본다(형식이 틀린 header는 개발에서도 403).

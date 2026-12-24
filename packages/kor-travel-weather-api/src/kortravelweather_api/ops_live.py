@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from kortravelweather.ops_console import OPS_CONSOLE_SCHEMA, SYNC_CONSOLE_TOPIC
 
+from .auth import bind_actor
 from .ops_access import ACTION_SCOPES, ACTION_SPECS, ADMIN_ACTOR, action_access
 from .response import request_id
 from .roles import ADMIN_ROLES_HEADER, ROLE_ORDER, expand_roles, parse_roles
@@ -110,28 +111,30 @@ class WeatherLiveHub(LiveHub):
 
 
 async def require_ops_admin(request: Request) -> Principal:
-    # The server-side BFF token grants the existing single Weather administrator role.
+    # 관리 웹 서버의 token을 먼저 확인하고, 그 서버가 넣은 계정 이름과 역할만 읽는다.
+    denied = OpsHttpError(
+        403, "FORBIDDEN", "Forbidden",
+        result="rejected" if request.url.path.startswith(f"{OPS_PREFIX}/actions") else None,
+    )
     expected = request.app.state.settings.require_admin_token()
     supplied = request.headers.get("x-admin-token", "").encode()
     if not expected or not hmac.compare_digest(supplied, expected.encode()):
-        raise OpsHttpError(
-            403, "FORBIDDEN", "Forbidden",
-            result="rejected" if request.url.path.startswith(f"{OPS_PREFIX}/actions") else None,
-        )
+        raise denied
+    try:
+        actor = bind_actor(request) or ADMIN_ACTOR
+    except ValueError as exc:
+        raise denied from exc
     raw = request.headers.get(ADMIN_ROLES_HEADER)
     roles = parse_roles(raw)
     if roles is None:
         # production은 역할 header가 없거나 틀리면 거부한다.
         # 개발은 header가 없을 때만 단일 관리자다.
         if raw is not None or request.app.state.settings.is_production:
-            raise OpsHttpError(
-                403, "FORBIDDEN", "Forbidden",
-                result="rejected" if request.url.path.startswith(f"{OPS_PREFIX}/actions") else None,
-            )
+            raise denied
         top = ROLE_ORDER[-1]
     else:
         top = expand_roles(roles)[-1]
-    return Principal(sub=ADMIN_ACTOR, scopes=role_ops_scopes(top))
+    return Principal(sub=actor, scopes=role_ops_scopes(top))
 
 
 async def require_ops_access(

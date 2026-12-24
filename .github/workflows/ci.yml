@@ -235,6 +235,10 @@ jobs:
           echo "::error::/login: $code"
           docker logs web
           exit 1
+      - name: Log in inside the web image
+        run: |
+          image="$(jq -er .images.frontend "$RUNNER_TEMP/web-image/build-receipt.json")"
+          docker run --rm -i --network none --entrypoint node "$image" --input-type=module - < scripts/check-image-login.mjs
 
   gate:
     # 필수 검사는 이것 하나다. 다른 job이 실패하거나 취소되거나, 까닭 없이 건너뛰어지면 막는다.

@@ -2164,8 +2164,13 @@ class WeatherRepository:
             row.updated_at = now
         return location
 
-    def create_location(self, location: WeatherLocation) -> WeatherLocation:
-        """Insert a new catalog row without an update-on-conflict path."""
+    def create_location(
+        self, location: WeatherLocation, *, actor: str | None = None
+    ) -> WeatherLocation:
+        """Insert a new catalog row without an update-on-conflict path.
+
+        ``actor``를 주면 같은 트랜잭션에서 작업 기록을 남긴다.
+        """
         now = kst_now()
         try:
             with self._session_factory.begin() as session:
@@ -2187,11 +2192,25 @@ class WeatherRepository:
                         updated_at=now,
                     )
                 )
+                self._audit_location(session, actor, "create", location.location_id)
         except IntegrityError as exc:
             raise ValueError(f"location_id가 이미 존재합니다: {location.location_id}") from exc
         return location
 
-    def patch_location(self, location_id: str, changes: Mapping[str, Any]) -> WeatherLocation:
+    @staticmethod
+    def _audit_location(
+        session: Session, actor: str | None, action: str, location_id: str,
+        fields: Iterable[str] = (),
+    ) -> None:
+        if actor is not None:
+            session.add(AdminAuditEventRow(
+                at=kst_now().astimezone(UTC), actor=actor, action=f"location.{action}",
+                target=location_id, payload={"fields": sorted(fields)},
+            ))
+
+    def patch_location(
+        self, location_id: str, changes: Mapping[str, Any], *, actor: str | None = None
+    ) -> WeatherLocation:
         """Apply an admin patch atomically without overwriting concurrent fields."""
         with self._session_factory.begin() as session:
             self._lock_location_session(session, location_id)
@@ -2229,6 +2248,12 @@ class WeatherRepository:
             row.enabled = updated.enabled
             row.metadata_json = updated.metadata
             row.updated_at = kst_now()
+            changed = [name for name in patch if getattr(current, name) != getattr(updated, name)]
+            if changed:
+                action = "update"
+                if changed == ["enabled"]:
+                    action = "enable" if updated.enabled else "disable"
+                self._audit_location(session, actor, action, location_id, changed)
             return updated
 
     def ensure_location_grid(
@@ -7047,6 +7072,24 @@ class WeatherRepository:
             ).all()
             total = session.scalar(select(func.count()).select_from(AdminAuthEventRow)) or 0
             return [self._admin_auth_event(row) for row in rows], int(total)
+
+    def list_admin_audit_events(
+        self, *, limit: int = 50, offset: int = 0
+    ) -> tuple[list[dict[str, Any]], int]:
+        """관리자 작업 기록을 최신순으로 한 쪽 읽고 전체 건수를 함께 돌려준다."""
+        with self._session_factory() as session:
+            rows = session.scalars(
+                select(AdminAuditEventRow)
+                .order_by(AdminAuditEventRow.at.desc(), AdminAuditEventRow.id.desc())
+                .limit(limit)
+                .offset(offset)
+            ).all()
+            total = session.scalar(select(func.count()).select_from(AdminAuditEventRow)) or 0
+            return [
+                {"id": row.id, "at": row.at.astimezone(UTC), "actor": row.actor,
+                 "action": row.action, "target": row.target}
+                for row in rows
+            ], int(total)
 
     @staticmethod
     def _session_digest(session_value: str) -> str:
