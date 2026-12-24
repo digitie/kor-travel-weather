@@ -2553,6 +2553,10 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
     }
     & a {
       min-height: 32px;
+
+      @media (max-width: 767px) {
+        min-height: 44px;
+      }
     }
   }
 }

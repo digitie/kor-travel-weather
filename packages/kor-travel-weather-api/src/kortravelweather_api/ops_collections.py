@@ -20,7 +20,7 @@ from kortravelcommon.ops.resources import read_available_memory
 from kortravelcommon.schedule_apply import ScheduleApplier
 from kortravelcommon.schedule_settings import ScheduleSetting, mark_applied, read_settings
 
-from kortravelweather.address_refresh import address_repository, address_source
+from kortravelweather.address_refresh import address_repository, address_source, configured
 from kortravelweather.collection_catalog import (
     ADDRESS_REFRESH,
     collection_catalog,
@@ -54,7 +54,10 @@ _APPLY_SECONDS = 20
 
 
 def _address_targets(settings: WeatherSettings) -> CollectionTargets:
+    """감지기와 같은 규칙으로 센다. 주소 키가 없으면 감지기가 멈추므로 대상도 0이다."""
     with address_repository(settings) as repository:
+        if not configured(settings, repository.engine):
+            return CollectionTargets(count=0, due=0)
         return address_source(repository).targets(automatic=settings.address_refresh_auto_enabled)
 
 

@@ -13,11 +13,13 @@ import pytest
 from fastapi.testclient import TestClient
 from kortravelweather_api import ops_bridge, ops_graphql
 from kortravelweather_api.app import create_app
+from kortravelweather_api.ops_collections import _address_targets
 from kortravelweather_api.ops_dagster import LOCATION, REPOSITORY
 from kortravelweather_api.roles import ADMIN_ROLES_HEADER
 from sqlalchemy import text
 
 from kortravelweather.collection_catalog import ADDRESS_REFRESH, DEFAULT_CRONS
+from kortravelweather.models import WeatherLocation
 from kortravelweather.settings import WeatherSettings
 
 AUTH = {"x-admin-token": "local-weather-ops-admin"}
@@ -90,6 +92,7 @@ def collections(monkeypatch, repository):
         ops_dagster_origin="http://127.0.0.1:9",
         enabled_providers=["open_meteo"],
         provider_location_caps={"open_meteo": 10},
+        vworld_api_key="fixture",
     )
     with TestClient(create_app(settings, repository)) as client:
         yield client, state
@@ -150,6 +153,23 @@ def test_address_refresh_is_shown_with_its_targets_and_cannot_be_changed(collect
         },
     )
     assert refused.json()["code"] == "INVALID_ACTION_TARGET" and state["reloads"] == 0
+
+
+def test_address_targets_are_zero_when_the_sensor_would_not_start(repository):
+    """화면의 대상 수는 감지기와 같은 조건을 쓴다. 키가 없거나 자동 갱신을 끄면 0이다."""
+    repository.upsert_location(WeatherLocation(
+        location_id="address-target", name="주소 대상", latitude=37.5, longitude=127.0,
+    ))
+    settings = WeatherSettings(
+        _env_file=None, environment="development",
+        database_url=repository.engine.url.render_as_string(hide_password=False),
+        vworld_api_key="fixture", kakao_rest_api_key=None, address_refresh_auto_enabled=True,
+    )
+    shown = _address_targets(settings)
+    assert shown.count >= 1 and shown.due >= 1
+    for change in ({"vworld_api_key": None}, {"address_refresh_auto_enabled": False}):
+        stopped = _address_targets(settings.model_copy(update=change))
+        assert (stopped.count, stopped.due) == (0, 0), change
 
 
 def test_saved_cron_is_applied_judged_and_restored(collections, repository):
