@@ -187,7 +187,12 @@ test("개요 집계 0과 신선도 조회 장애를 구분하고 처리 중인 �
   }));
   await page.route("**/api/ops/overview", (route) => route.fulfill({ json: envelope({
     stale_datasets: 0, open_signatures: 7, active_runs: [], running_runs: 0,
-    recent_actions: [{ action_id: RUN, action: "ack", result: null, actor: "weather-admin", target_id: "weather-test", at: STAMP }],
+    // 남의 동작은 서버가 번호를 비워 보낸다. 번호가 없는 줄이 둘이어도 모두 보인다.
+    recent_actions: [
+      { action_id: RUN, action: "ack", result: null, actor: "weather-admin", target_id: "weather-test", at: STAMP },
+      { action_id: null, action: "ack", result: "accepted", actor: "second-operator", target_id: "weather-other", at: STAMP },
+      { action_id: null, action: "mute", result: "accepted", actor: "second-operator", target_id: "weather-other", at: STAMP },
+    ],
   }) }));
   await page.route("**/api/ops/datasets", (route) => route.fulfill({ status: 503 }));
   await page.route(/\/api\/ops\/(dagster|failures)/, (route) => {
@@ -198,11 +203,22 @@ test("개요 집계 0과 신선도 조회 장애를 구분하고 처리 중인 �
   const board = page.locator('[data-slot="ops-dashboard"]');
   await expect(board).toContainText("부분 수집 여부 미확인");
   await expect(page.getByText("처리 중", { exact: true })).toBeVisible();
+  await expect(page.getByRole("listitem").filter({ hasText: "weather-other · second-operator" })).toHaveCount(2);
   await expect(board.getByRole("searchbox")).toHaveCount(0);
   await expect(page.getByText("미해결 원인", { exact: true })).toHaveCount(0);
   await expect(opsNavigation(page).locator('a[aria-current="page"]')).toHaveText("운영 개요");
   expect(denied).toEqual([]);
 });
+
+for (const [role, text] of [["admin", "최근 동작이 없습니다."], ["operator", "최근 내 동작이 없습니다."]] as const) {
+  test("동작이 없을 때 " + role + "에게 보이는 범위에 맞게 알린다", async ({ page }) => {
+    await page.route("**/api/weather/v1/admin/me", (route) => route.fulfill({ json: { data: { actor: "someone", roles: [role] }, meta: {} } }));
+    await page.route("**/api/ops/capabilities", (route) => route.fulfill({ json: envelope({ capabilities: ["overview"], topics: [], actions: [] }) }));
+    await page.route("**/api/ops/overview", (route) => route.fulfill({ json: envelope({ recent_actions: [] }) }));
+    await login(page, "/admin/ops/overview");
+    await expect(page.getByText(text, { exact: true })).toBeVisible();
+  });
+}
 
 test("실패 목록의 다음 쪽에서 취소 포함과 쪽 크기를 바꾸면 첫 쪽을 조회한다", async ({ page }) => {
   await page.route("**/api/ops/capabilities", route => route.fulfill({

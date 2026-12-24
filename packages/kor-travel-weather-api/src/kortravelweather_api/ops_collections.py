@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -54,11 +55,17 @@ _APPLY_SECONDS = 20
 
 
 def _address_targets(settings: WeatherSettings) -> CollectionTargets:
-    """감지기와 같은 규칙으로 센다. 주소 키가 없으면 감지기가 멈추므로 대상도 0이다."""
+    """감지기와 같은 규칙으로 센다. 주소 키가 없으면 감지기가 멈추므로 대상도 0이다.
+
+    자동 갱신을 꺼도 손으로 시작한 갱신이 도는 동안에는 대상이 있다. 그때는 까닭을 적지 않는다.
+    """
     with address_repository(settings) as repository:
         if not configured(settings, repository.engine):
-            return CollectionTargets(count=0, due=0)
-        return address_source(repository).targets(automatic=settings.address_refresh_auto_enabled)
+            return CollectionTargets(count=0, due=0, none_reason="인증키를 넣지 않음")
+        found = address_source(repository).targets(automatic=settings.address_refresh_auto_enabled)
+    if found.count == 0 and not settings.address_refresh_auto_enabled:
+        return replace(found, none_reason="자동 갱신을 꺼 둠")
+    return found
 
 
 class WeatherCollections:

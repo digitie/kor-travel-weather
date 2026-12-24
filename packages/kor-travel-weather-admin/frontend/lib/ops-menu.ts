@@ -1,13 +1,10 @@
-import { buildAdminMenu, type AdminSystemMenuItem } from "@kor-travel/ui/admin-menu";
-import type { AppMenuGroup, AppMenuItem, AppMenuLinkItem } from "@kor-travel/ui/app-menu";
+import { adminHomeItem, buildAdminMenu } from "@kor-travel/ui/admin-menu";
+import type { AppMenuGroup, AppMenuLinkItem } from "@kor-travel/ui/app-menu";
 import {
   activeOpsMenuId, opsMenuGroups, type OpsCapabilities, type OpsNavView,
 } from "@kor-travel/ui/ops";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  ActivityIcon, BellIcon, CalendarClockIcon, ChartNoAxesCombinedIcon, CloudSunIcon, CodeIcon, DatabaseIcon,
-  HeartPulseIcon, HomeIcon, KeyRoundIcon, LayoutDashboardIcon, ListTreeIcon, MapPinIcon, NetworkIcon, WorkflowIcon,
-} from "lucide-react";
+import { ActivityIcon, CloudSunIcon, DatabaseIcon, MapPinIcon } from "lucide-react";
 import { createElement, useEffect } from "react";
 
 import { opsHref, readOps, subscribeOpsSession } from "@/lib/ops-client";
@@ -29,11 +26,6 @@ export function weatherOpsGroups(capabilities: readonly string[]) {
   return opsMenuGroups({
     capabilities, routes,
     collections: capabilities.includes("dagster") ? opsHref("collections") : undefined,
-    icons: {
-      overview: icon(LayoutDashboardIcon), dagster: icon(WorkflowIcon), failures: icon(BellIcon),
-      schedules: icon(CalendarClockIcon), datasets: icon(HeartPulseIcon),
-      resources: icon(ChartNoAxesCombinedIcon), calls: icon(NetworkIcon), logs: icon(ListTreeIcon),
-    },
     // 수집 실행은 운영 콘솔과 별개인 기존 관리자 업무다. 그룹 id는 공용 `ops-extensions` 그대로다.
     extensions: [
       { id: "sync-runs", href: "/sync-runs", label: "수집 실행", icon: icon(ActivityIcon) },
@@ -44,9 +36,10 @@ export function weatherOpsGroups(capabilities: readonly string[]) {
 
 const link = (href: string, label: string, Icon: typeof ActivityIcon): AppMenuLinkItem =>
   ({ id: href, href, label, icon: icon(Icon) });
-const systemLink = (href: string, Icon: typeof ActivityIcon): AdminSystemMenuItem => ({ id: href, href, icon: icon(Icon) });
+// 표준 항목의 이름과 아이콘은 공용이 채운다.
+const standard = (href: string) => ({ id: href, href });
 
-const home: AppMenuItem[] = [{ ...link("/", "홈", HomeIcon), exact: true }];
+const home = [adminHomeItem(standard("/"))];
 const weather: AppMenuGroup = {
   id: "weather", label: "날씨",
   items: [
@@ -55,15 +48,12 @@ const weather: AppMenuGroup = {
     link("/datasets", "데이터셋", DatabaseIcon),
   ],
 };
-const system = { settings: systemLink("/settings", KeyRoundIcon), apiCheck: systemLink("/api-test", CodeIcon) };
+const system = { settings: standard("/settings"), apiCheck: standard("/api-test") };
 
 /** 공용 표준 순서(홈 → 날씨 → 수집 파이프라인 → 모니터링 → 수집 도구(앱 확장) → 시스템)의 주 메뉴. */
 export function weatherAdminMenu(capabilities: readonly string[]): AppMenuGroup[] {
   return buildAdminMenu({ home, domains: [weather], ops: weatherOpsGroups(capabilities), system,
-    security: {
-      audit: systemLink("/settings/audit", ListTreeIcon),
-      credentials: systemLink("/settings/credentials", KeyRoundIcon),
-    },
+    security: { audit: standard("/settings/audit"), credentials: standard("/settings/credentials") },
   });
 }
 

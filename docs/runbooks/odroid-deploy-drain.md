@@ -74,6 +74,7 @@ $Q drain-long --snapshot "$S"     # 기본 상한 3시간. 넘으면 종료 3 �
 $Q pause --snapshot "$S"
 $Q drain --snapshot "$S" --timeout 600   # 넘으면 오래 기다리지 말고 restore 후 원인 확인
 $Q check --snapshot "$S"                 # Manager와 같은 조건(0 통과)
+# 도는 schedule·sensor 회차(tick)가 0인 것을 두 번 이어서 본 다음 증빙을 만들고 바로 apply 한다(아래 "도는 회차").
 
 ktdctl service-release apply-core-candidate weather ... --confirm   # receipt의 instigators = $S의 "instigators"
 
@@ -94,6 +95,12 @@ $Q status
     `drain-long`은 그 run도 기다린다(run의 job으로 가른다).
 - `drain-long`은 짧은 job(지금 RUNNING인 schedule의 job)이 아닌 run — 1단계에서 멈춘 schedule의 run, 손으로 띄운 run, job을 모르는
   run, 출처 불명 run — 을 기다린다.
+- **도는 회차:** `pause`는 새 회차만 막고 이미 시작한 schedule·sensor 회차는 끝까지 돈다. run을 내지 않는 회차는 `drain`과
+  `check`에도 보이지 않는다. 그 회차가 증빙을 만드는 사이에 Dagster state에 로그를 쓰면 state 지문이 달라져 apply가
+  `--dry-run`에서 "live schema/state가 승인 입력과 다릅니다"로 멈춘다. 그래서 다음 순서를 지킨다.
+  1. `pause`와 `drain`이 끝난 뒤, Dagster GraphQL의 `repositoriesOrError`에서 각 schedule·sensor의 최근 tick 세 개를 본다.
+  2. `STARTED`인 tick이 하나도 없는 것을 몇 초 간격으로 두 번 이어서 확인한다. 2분이 넘으면 `restore`하고 어느 회차인지 본다.
+  3. 그 뒤에 state·schema 증빙을 만들고 `--dry-run`과 apply를 이어서 한다. 멈추기 전에 만든 증빙은 쓰지 않는다.
 - `--code-server`는 **필수**다(기본값은 transport 컨테이너라, 빠뜨리면 weather worker가 살아 있어도 drain이 통과할 수 있었다 —
   이제 스크립트가 거절한다). snapshot이 code-server를 적어 두므로 다른 값으로 부른 drain·check·restore는 거절된다.
 - **종료 코드 2는 멈춤 신호다**(snapshot 뒤 instigator drift, 잘못된 `--keep`, code-server 불일치, GraphQL 오류). 다음 단계로

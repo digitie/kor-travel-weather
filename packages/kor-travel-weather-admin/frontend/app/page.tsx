@@ -1,5 +1,6 @@
 "use client";
 
+import { ADMIN_HOME_MENU_LABEL } from "@kor-travel/ui/admin-menu";
 import { RefreshCwIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -141,7 +142,7 @@ export default function HomePage() {
         </>
       }
       description="날씨 데이터 수집 현황과 공개 API 상태를 한눈에 확인합니다."
-      title="운영 홈"
+      title={ADMIN_HOME_MENU_LABEL}
     >
       <div className="space-y-6">
         {error ? (

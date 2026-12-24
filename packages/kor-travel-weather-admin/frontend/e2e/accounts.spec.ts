@@ -64,6 +64,8 @@ for (const [width, height] of [[1440, 1000], [390, 844]] as const) {
       const next = randomBytes(12).toString("hex");
       await login(second, username, temporary, "/locations");
       await expect(second.getByRole("heading", { name: "새 비밀번호를 정하세요" })).toBeVisible();
+      // 로그인과 같은 이름과 색으로 이어진다.
+      await expect(second.locator("[data-slot=admin-login-rail]")).toContainText("Weather Scraper Admin UI");
       await shoot(second, "4-first-password");
       await second.goto("/locations");
       await expect(second).toHaveURL(/\/password$/);

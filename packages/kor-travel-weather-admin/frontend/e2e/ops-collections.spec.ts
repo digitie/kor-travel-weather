@@ -138,21 +138,24 @@ async function edit(page: Page) {
   return dialog;
 }
 
-for (const width of [390, 1440]) test("수집 간격을 바꾸고 목록을 다시 읽는다 " + width, async ({ page }) => {
+for (const width of [390, 1100, 1440]) test("수집 간격을 바꾸고 목록을 다시 읽는다 " + width, async ({ page }) => {
   await page.setViewportSize({ width, height: 910 });
   const state = await install(page, { actions: ["schedule.set_cron", "schedule.clear_cron"], saved: accepted(true) });
   await login(page, "/admin/ops/collections");
   await expect(page.getByRole("heading", { name: "수집 일정", level: 1 })).toBeVisible();
   await expect(page.getByRole("heading", { name: "수집 3개" })).toBeVisible();
   // 좁은 화면은 카드, 넓은 화면은 표 하나만 보인다.
-  await expect(page.getByRole("list", { name: "수집", exact: true })).toHaveCount(width < 1024 ? 1 : 0);
-  await expect(page.getByRole("table", { name: "수집", exact: true })).toHaveCount(width < 1024 ? 0 : 1);
+  await expect(page.getByRole("list", { name: "수집", exact: true })).toHaveCount(width < 1280 ? 1 : 0);
+  await expect(page.getByRole("table", { name: "수집", exact: true })).toHaveCount(width < 1280 ? 0 : 1);
   await expect(page.getByText("소유자가 정한 주기").filter({ visible: true })).toHaveCount(1);
   for (const { label } of [locked, addresses]) await expect(page.getByRole("button", { name: label + " 주기 바꾸기" })).toHaveCount(0);
   await expect(page.getByText("확인하는 때는 대상마다 다름, 대상 120개").filter({ visible: true })).toHaveCount(1);
   await fits(page);
+  const change = (await page.getByRole("button", { name: open.label + " 주기 바꾸기" }).boundingBox())!;
+  expect(change.x).toBeGreaterThanOrEqual(0);
+  expect(change.x + change.width).toBeLessThanOrEqual(width);
   // 옆 메뉴를 펼친 1440px에서 마지막 칸의 글이 표 밖으로 잘리지 않는다.
-  if (width >= 1024) expect(await page.getByRole("table", { name: "수집", exact: true })
+  if (width >= 1280) expect(await page.getByRole("table", { name: "수집", exact: true })
     .evaluate((table) => table.parentElement!.scrollWidth - table.parentElement!.clientWidth)).toBe(0);
 
   const dialog = await edit(page);

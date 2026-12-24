@@ -13,6 +13,7 @@ import { AppMenu } from "@kor-travel/ui/app-menu";
 import { DrawerFocus, WeatherMenuLink } from "@/components/weather-ops-menu";
 import { activeWeatherMenuId, useWeatherOpsCapabilities, weatherAdminMenu } from "@/lib/ops-menu";
 import { HelpTip } from "@/components/help-tip";
+import { RAIL_SERVICE } from "@/lib/admin-brand";
 import { identityRoles, useWeatherAdminRoles } from "@/lib/admin-identity";
 import {
   beginAdminLogout,
@@ -113,7 +114,7 @@ export function AdminShell({
         </>
       )}
       railTone="brand"
-      railService="weather"
+      railService={RAIL_SERVICE}
       testId="weather-admin-shell"
       title={title}
     >

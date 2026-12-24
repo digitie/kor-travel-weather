@@ -18,6 +18,7 @@ test("Weather 로그인 화면의 서버 렌더는 hydration 전까지 입력과
   expect(html).toMatch(/<main\b[^>]*data-kt-surface/);
   expect(html).toMatch(/<main\b[^>]*class="[^"]*\bmap-common-surface\b/);
   expect(html).toContain('data-testid="weather-common-login"');
+  expect(html).toContain('data-kt-rail-service="weather"');
   expect(html).toContain("기상 데이터 수집·복구 관리");
   expect(html.split("Weather Scraper Admin UI · 내부 전용 콘솔")).toHaveLength(2);
   for (const slot of ["login-username", "login-password", "login-submit"]) {
