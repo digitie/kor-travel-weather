@@ -55,6 +55,10 @@ WEATHER_UI_PASSWORD_DB=/var/lib/kor-travel/weather-ui/auth/password.sqlite
   관리자였던 계정은 그동안 다른 계정의 동작도 받는다.
 - 계정을 지우지는 않는다. 멈추면 기록은 남는다.
 
+배포는 API를 먼저, 웹을 나중에 바꾼다. 되돌릴 때는 웹을 먼저, API를 나중에 바꾼다. 새 웹은 주소 전체의 로그인 실패를 세는
+API(`login-rate-limit/network`)를 부르는데 이전 API에는 없어서, 순서가 바뀌면 그동안 아무도 로그인하지 못한다.
+되돌리기 전에 계정 이름으로 시작해 결과를 확인하지 못한 동작의 확인을 끝낸다. 이전 버전에서는 이어서 확인할 수 없다.
+
 이전 버전으로 되돌리면 첫 계정만 로그인된다. 더한 계정은 저장소에 남아 있다가 새 버전에서 다시 쓸 수 있다.
 
 배포한 뒤 관리자로 `GET /api/auth/accounts`를 읽어 `state`가 `ready`인지 본다. `unconfigured`는 저장소 경로가 빠진 것이고
