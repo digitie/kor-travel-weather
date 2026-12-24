@@ -11,6 +11,7 @@ from kortravelcommon.ops.models import OpsLogListData, OpsLogRecord, OpsPageMeta
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from .ops_access import OWN_RECORD
 from .ops_live import OpsHttpError
 from .ops_query import CALL_TARGET, REQUEST_ROUTE, ReadQuery
 from .ops_redaction import WeatherRedaction, first_line
@@ -28,9 +29,9 @@ _SEARCH_LIMIT = 1000
 # 형식은 시각, 정렬용 PK, 표시 ID, 수준, 메시지, 로거, 이벤트, 요청, 실행, 작업자, 상세 순서다.
 # 대상 표와 SQL 조각은 상수로만 선택한다. 검색어는 SQL에 전달하지 않는다.
 _BRANCHES = {
-    "system": """
+    "system": f"""
         SELECT at, log_id AS pk, log_id AS display_id, level, message, logger, event,
-               request_id, run_id, actor,
+               request_id, run_id, CASE WHEN {OWN_RECORD} THEN actor END AS actor,
                jsonb_strip_nulls(jsonb_build_object(
                    'job_key',detail->'job_key','step_key',detail->'step_key',
                    'status',detail->'status','dataset_key',detail->'dataset_key',
@@ -55,20 +56,21 @@ _BRANCHES = {
         FROM ops_console.ops_event
         WHERE topic IN ('dagster.run','dagster.step') AND seq <= :event_seq
     """,
-    "audit": """
+    "audit": f"""
         SELECT created_at AS at, CAST(id AS text) AS pk, CAST(action_id AS text) AS display_id,
                'INFO' AS level, concat_ws(' ',action,result) AS message,
                NULL::text AS logger, action AS event, request_id, NULL::text AS run_id, actor,
                jsonb_strip_nulls(jsonb_build_object(
                    'target_kind',target_kind,'result',result,'reason_code',reason_code
                )) AS detail
-        FROM ops_console.ops_action
+        FROM ops_console.ops_action WHERE {OWN_RECORD}
     """,
     "request": f"""
         SELECT at, request_log_id AS pk, request_log_id AS display_id, 'INFO' AS level,
                concat_ws(' ',method,{REQUEST_ROUTE},status) AS message,
                NULL::text AS logger,
-               error_code AS event, request_id, NULL::text AS run_id, NULL::text AS actor,
+               error_code AS event, request_id, NULL::text AS run_id,
+               CASE WHEN {OWN_RECORD} THEN actor END AS actor,
                jsonb_strip_nulls(jsonb_build_object(
                    'status',status,'duration_ms',duration_ms,'error_code',error_code
                )) AS detail
@@ -101,7 +103,8 @@ SELECT * FROM (
          action || ' ' || COALESCE(result,state), NULL::text,
          NULL, NULL, NULL, NULL
   FROM ops_console.ops_action
-  WHERE request_id=:rid OR recovered_request_id=:rid OR resolved_request_id=:rid
+  WHERE {OWN_RECORD}
+    AND (request_id=:rid OR recovered_request_id=:rid OR resolved_request_id=:rid)
   ORDER BY created_at DESC, action_id DESC LIMIT 101)
  UNION ALL
  (SELECT coalesce(started_at,ended_at,recorded_at), 'run_event', run_id,
@@ -220,7 +223,9 @@ async def read_console_logs(
     page_size: int,
     cursor: str | None,
     redaction: WeatherRedaction,
+    viewer: str | None,
 ) -> ConsoleLogs:
+    """``viewer``를 주면 동작과 이름은 그 계정의 것만 보인다."""
     needle = (q or "").strip() or None
     filters = dict(
         ledger=query.meta.ledger_id,
@@ -246,7 +251,9 @@ async def read_console_logs(
     try:
         data, page = await reader.read_logs(
             conn, app_name, codec, params, status=status, resume_search=True,
-            bindings=lambda: {"event_seq": codec.seq, "legacy": codec.legacy},
+            bindings=lambda: {
+                "event_seq": codec.seq, "legacy": codec.legacy, "viewer": viewer,
+            },
         )
     except CursorTampered as exc:
         raise OpsHttpError(422, "CURSOR_TAMPERED", "Invalid cursor") from exc
@@ -267,13 +274,15 @@ async def read_timeline(
     request_id: str,
     app_name: str,
     redaction: WeatherRedaction,
+    viewer: str | None,
 ) -> OpsTimelineData:
     reader = _WeatherLogs(
         rows_sql=_ROWS, timeline_sql=TIMELINE, timeline_limit=5 * 101,
         redaction=redaction,
     )
     data, _ = await reader.read_timeline(
-        conn, app_name, request_id, latest_per_kind=100, include_http=False,
+        conn, app_name, request_id, bindings={"viewer": viewer},
+        latest_per_kind=100, include_http=False,
         on_kind_limit=lambda kind: query.add_source(f"timeline.{kind}", "TIMELINE_TRUNCATED"),
     )
     for item in data.items:

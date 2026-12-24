@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hmac
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from time import monotonic
 from typing import TYPE_CHECKING, Annotated
 
@@ -28,7 +29,13 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from kortravelweather.ops_console import OPS_CONSOLE_SCHEMA, SYNC_CONSOLE_TOPIC
 
 from .auth import bind_actor
-from .ops_access import ACTION_SCOPES, ACTION_SPECS, ADMIN_ACTOR, action_access
+from .ops_access import (
+    ACTION_SCOPES,
+    ACTION_SPECS,
+    ADMIN_ACTOR,
+    AUDIT_SCOPE,
+    action_access,
+)
 from .response import request_id
 from .roles import ADMIN_ROLES_HEADER, ROLE_ORDER, expand_roles, parse_roles
 
@@ -40,11 +47,13 @@ if TYPE_CHECKING:
     from kortravelweather.settings import WeatherSettings
 
 OPS_PREFIX = "/v1/ops"
-ADMIN_OPS_SCOPES = frozenset({"ops:read", "ops:logs", "ops:metrics", *ACTION_SCOPES.values()})
+ADMIN_OPS_SCOPES = frozenset({
+    "ops:read", "ops:logs", "ops:metrics", AUDIT_SCOPE, *ACTION_SCOPES.values(),
+})
 #: 공용 동작 등급 3 이상(실행 강제 종료)은 파괴적 작업이라 admin만 쓴다.
 #: 수집 주기 변경은 등급이 낮아도 모든 회차에 영향을 주므로 admin만 쓴다.
 DESTRUCTIVE_ACTION_TIER = 3
-_ACTION_SCOPE_VALUES = frozenset(ACTION_SCOPES.values())
+_GRANTED_SCOPES = frozenset({AUDIT_SCOPE, *ACTION_SCOPES.values()})
 OPERATOR_ACTION_SCOPES = frozenset(
     scope for name, scope in ACTION_SCOPES.items()
     if ACTION_SPECS[name][1] < DESTRUCTIVE_ACTION_TIER and name not in COLLECTION_ACTIONS
@@ -58,7 +67,7 @@ def role_ops_scopes(top: str) -> frozenset[str]:
     allowed_actions = OPERATOR_ACTION_SCOPES if top == "operator" else frozenset()
     return frozenset(
         scope for scope in ADMIN_OPS_SCOPES
-        if scope not in _ACTION_SCOPE_VALUES or scope in allowed_actions
+        if scope not in _GRANTED_SCOPES or scope in allowed_actions
     )
 
 
@@ -167,7 +176,9 @@ def install_ops_live(
     origins = settings.ops_live_allowed_origins if key else ()
     enabled = bool(origins)
     topics = [
-        topic for topic in DEFAULT_TOPICS
+        # 동작 이벤트에는 계정 이름이 있고 공용 채널은 계정으로 거르지 않는다. 관리자만 구독한다.
+        replace(topic, scope=AUDIT_SCOPE) if topic.name == "action" else topic
+        for topic in DEFAULT_TOPICS
         if topic.name == "log.tail"
         or (actions and topic.name in {"action", "failure.signature"})
         or (settings.ops_bridge_enabled and topic.name in _BRIDGE_TOPICS)

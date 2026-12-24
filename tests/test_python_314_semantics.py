@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+import tomllib
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -71,3 +72,15 @@ def test_missing_artifact_root_is_empty_but_an_unreadable_one_is_an_error(
         collect_legacy_export_artifacts(None, root, deadline=time.monotonic() + 5)
     with pytest.raises(PermissionError):
         migrate_legacy_export_artifacts(repository, root, deadline=time.monotonic() + 5)
+
+
+def test_the_image_check_expects_the_python_this_project_requires() -> None:
+    """이미지 점검은 CI에서 돌지 않는다. 버전을 올릴 때 빠뜨리면 배포용 빌드에서야 드러난다."""
+    root = Path(__file__).resolve().parents[1]
+    required = tomllib.loads((root / "pyproject.toml").read_text("utf-8"))["project"][
+        "requires-python"
+    ].removeprefix(">=")
+    probe = (root / "scripts/weather-build-contract.py").read_text("utf-8")
+    assert f"sys.version_info[:2]=={tuple(map(int, required.split('.')))}".replace(" ", "") in probe
+    base = (root / "deploy/Dockerfile.python").read_text("utf-8")
+    assert f"python:{required}-slim" in base

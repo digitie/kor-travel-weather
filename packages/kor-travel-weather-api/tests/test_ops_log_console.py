@@ -111,7 +111,7 @@ async def test_resume_uses_snapshot_and_signed_sequence_before_binding(monkeypat
         query.meta.live_cursor = seq
         data = await ops_log_console.read_console_logs(
             query, conn, app_name="weather", source="system", minutes=15, levels=["INFO"],
-            q="hit", page_size=2, cursor=cursor, redaction=WeatherRedaction(),
+            q="hit", page_size=2, cursor=cursor, redaction=WeatherRedaction(), viewer=None,
         )
         return data, query.meta
 

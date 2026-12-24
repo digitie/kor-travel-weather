@@ -107,7 +107,12 @@ test("ticket requires same-origin fetch metadata, fresh session and a distinct k
   const { ticket } = await response.json();
   const claim = JSON.parse(Buffer.from(ticket.split(".")[1], "base64url").toString());
   expect(claim).toMatchObject({ aud: "weather-ops-live", origin: ORIGIN, sub: expect.stringMatching(/^[0-9a-f]{32}$/) });
+  // 운영자의 ticket에는 다른 계정의 동작을 받는 권한이 없다.
   expect(claim.scopes).toEqual(["ops:read", "ops:logs"]);
+  vi.mocked(requestAdmin).mockResolvedValueOnce({ ok: true, actor: "lee", roles: ["admin", "operator"] });
+  const admin = await (await handleOps(request("live/ticket", { method: "POST" }), path)).json();
+  expect(JSON.parse(Buffer.from(admin.ticket.split(".")[1], "base64url").toString()).scopes)
+    .toEqual(["ops:read", "ops:logs", "ops:audit"]);
   expect(claim.exp - claim.iat).toBe(30);
   expect(requestAdmin).toHaveBeenCalledWith(expect.anything(), true);
   vi.stubEnv("WEATHER_UI_SESSION_SECRET", KEY);

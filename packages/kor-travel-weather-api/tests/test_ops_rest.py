@@ -921,7 +921,7 @@ def test_calls_samples_and_private_history(ops_client, repository):
             INSERT INTO ops_console.ops_request_log
               (request_log_id,request_id,at,method,route,status,duration_ms,actor,client)
             VALUES (:row1,:rid,now(),'GET','/forecast?x=hidden#hidden',200,1,'x','hidden'),
-                   (:row2,:rid,now(),'GET','https://hidden.test/path',500,2,'hidden','hidden')
+                   (:row2,:rid,now(),'GET','https://hidden.test/path',500,2,'kim','hidden')
             """), {"rid": rid, "row1": row1, "row2": row2})
         conn.execute(text("""
             INSERT INTO ops_console.ops_call_log
@@ -965,6 +965,8 @@ def test_calls_samples_and_private_history(ops_client, repository):
     for params in ({}, {"minutes": 15, "q": rid}):
         logs = get("/logs", source="request", page_size=200, **params)["data"]["items"]
         assert {row["log_id"] for row in logs if row["request_id"] == rid} == {row1, row2}
+        if params:  # 관리자는 누가 보낸 요청인지 본다.
+            assert {row["log_id"]: row["actor"] for row in logs} == {row1: "x", row2: "kim"}
     timeline = get("/timeline/" + rid)["data"]
     assert timeline["request_id"] == rid
     assert sorted(row["ref"] for row in timeline["items"]) == sorted([rid, rid, call_id])
