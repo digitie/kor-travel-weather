@@ -151,6 +151,9 @@ for (const width of [390, 1440]) test("수집 간격을 바꾸고 목록을 다�
   for (const { label } of [locked, addresses]) await expect(page.getByRole("button", { name: label + " 주기 바꾸기" })).toHaveCount(0);
   await expect(page.getByText("확인하는 때는 대상마다 다름, 대상 120개").filter({ visible: true })).toHaveCount(1);
   await fits(page);
+  // 옆 메뉴를 펼친 1440px에서 마지막 칸의 글이 표 밖으로 잘리지 않는다.
+  if (width >= 1024) expect(await page.getByRole("table", { name: "수집", exact: true })
+    .evaluate((table) => table.parentElement!.scrollWidth - table.parentElement!.clientWidth)).toBe(0);
 
   const dialog = await edit(page);
   await fits(page);
