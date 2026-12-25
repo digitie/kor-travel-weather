@@ -1174,3 +1174,44 @@ def test_event_page_checks_signed_cursor_length_before_returning_it(scoped_clien
     assert response.status_code == 503
     assert response.json()["code"] == "DAGSTER_UNAVAILABLE"
     assert raw not in response.text and "next_cursor" not in response.text
+
+
+def test_datasets_count_delayed_locations(ops_client, repository, tmp_path, monkeypatch):
+    from datetime import timedelta
+
+    from kortravelweather_api import ops_query
+    from sqlalchemy import update
+    from test_frozen_service_exports import _collect
+
+    from kortravelweather.export_artifacts import ExportArtifactError
+    from kortravelweather.export_heads import ExportHeads
+    from kortravelweather.export_inventory import export_inventory_table
+
+    client = ops_client[0]
+
+    def locations():
+        response = client.get(f"{PREFIX}/datasets", headers=AUTH)
+        assert response.status_code == 200, response.text
+        items = response.json()["data"]["items"]
+        return {item["dataset_key"]: item["locations"] for item in items}
+
+    _collect(repository, tmp_path)
+    table = export_inventory_table(ExportHeads(repository).metadata)
+    with repository.engine.begin() as connection:
+        connection.execute(update(table).values(source_collected_at=datetime.now(UTC)))
+    before = locations()
+    total = before["kma_ultra_short_nowcast"]["total"]
+    assert total > 0 and before["kma_ultra_short_nowcast"]["delayed"] == 0
+    # 승인이 없는 데이터셋은 0곳이 아니라 모름이다.
+    assert before["kma_short_forecast"] is None
+    with repository.engine.begin() as connection:
+        connection.execute(update(table).where(table.c.location_id == "a").values(
+            source_collected_at=datetime.now(UTC) - timedelta(hours=9),
+        ))
+    assert locations()["kma_ultra_short_nowcast"] == {"total": total, "delayed": 1}
+
+    def over_limit(*args, **kwargs):
+        raise ExportArtifactError("sample")
+
+    monkeypatch.setattr(ops_query, "read_location_times", over_limit)
+    assert set(locations().values()) == {None}

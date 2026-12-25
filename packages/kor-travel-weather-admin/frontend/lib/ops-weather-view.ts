@@ -138,10 +138,21 @@ export type WeatherDataset = Omit<OpsDatasetItem, "actual" | "policy" | "flags" 
     last_update_at: string | null;
     latest_status: string | null;
   };
+  /** 지점마다 받은 시각으로 센 지연. 셀 수 없으면 null이고, 이전 API에는 없다. */
+  locations?: { total: number; delayed: number } | null;
 };
-export function datasetView(row: WeatherDataset): OpsDatasetItem {
+
+/** "3 / 1,000곳". 셀 수 없으면 0곳으로 보이지 않게 "모름"이다. */
+export function delayedLocations({ locations }: Pick<WeatherDataset, "locations">): string {
+  return locations
+    ? locations.delayed.toLocaleString("ko-KR") + " / " + locations.total.toLocaleString("ko-KR") + "곳"
+    : "모름";
+}
+
+export function datasetView({ locations, ...row }: WeatherDataset): OpsDatasetItem {
   return {
     ...row, policy: { ...row.policy, revision: 0 },
+    dimensions: [{ key: "delayed_locations", label: "지연 지점", value: delayedLocations({ locations }) }],
     actual: { ...row.actual, observed_interval_p50_ms: null },
     flags: { cooldown: false, quarantined: false, quota_exhausted: false },
     cooldown_until: null, quota: null, completeness: null,

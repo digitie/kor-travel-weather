@@ -22,7 +22,7 @@ import gzip
 import hashlib
 import json
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from time import monotonic, perf_counter
@@ -62,7 +62,9 @@ from kortravelweather.detail_state import (
     DetailLocation,
     DetailObservation,
     ForecastStyle,
+    LocationSource,
     future_groups,
+    load_location_sources,
     usable_daily_slots,
 )
 from kortravelweather.detail_store import DetailStateStore, DetailStoreError, GenerationMeta
@@ -104,6 +106,8 @@ _LOCATION_ID_PATTERN: Final = r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$"
 Section = Literal["current", "forecasts", "daily_summaries", "alerts"]
 SectionStatus = Literal["ok", "not_loaded", "unavailable", "no_data"]
 ServedFrom = Literal["valkey", "database"]
+DelayStatus = Literal["ok", "delayed", "unknown"]
+_DELAY_DOC: Final = "이 위치가 쓰는 측정소와 격자만 본 지연. `freshness`는 묶음 전체의 상태다."
 _DEFAULT_SECTIONS: Final[tuple[Section, ...]] = ("current", "forecasts", "daily_summaries")
 _STATUS_DOC = (
     "ok · not_loaded(Valkey 세대가 아직 없고 DB 경로도 쓸 수 없음) · unavailable(읽지 못했거나 "
@@ -151,6 +155,32 @@ class DetailFreshness(BaseModel):
     item_count: int | None = Field(description="Valkey 세대 항목 수. database는 null.")
 
 
+class DetailSourceDelay(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider: str
+    dataset_key: str | None = Field(description="원천 데이터셋. status가 unknown이면 null.")
+    collected_at: AwareDatetime | None = Field(
+        description="이 위치의 측정소나 격자를 마지막으로 성공해 받은 시각. 모르면 null.",
+    )
+    max_age_seconds: int | None = Field(description="이 원천을 지연으로 보는 나이. 모르면 null.")
+    status: DelayStatus
+
+
+class DetailDelay(BaseModel):
+    """이 위치만의 지연. 묶음 전체의 상태인 `freshness`와 따로 본다."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: DelayStatus = Field(description=(
+        "ok: 이 부분의 값을 낸 원천을 모두 제때 받음 · delayed: 하나라도 늦음 · "
+        "unknown: 늦은 것은 없지만 받은 시각을 모르는 원천이 있음"
+        "(값이 없을 때와 DB에서 읽은 때 포함). "
+        "unknown을 정상으로 읽지 않는다."
+    ))
+    sources: list[DetailSourceDelay] = Field(description="이 부분의 값을 낸 원천별 판단.")
+
+
 class DetailLocationOut(DetailLocation):
     distance_m: float | None = Field(default=None, description="/resolve일 때 요청 좌표와의 거리.")
 
@@ -169,6 +199,7 @@ class DetailCurrentSection(BaseModel):
     source: DetailSectionSource | None
     freshness: DetailFreshness | None
     observations: list[DetailObservation]
+    delay: DetailDelay = Field(description=_DELAY_DOC)
 
 
 class DetailForecastSection(BaseModel):
@@ -182,6 +213,7 @@ class DetailForecastSection(BaseModel):
             "provider별 묶음. forecast_from(기본 지금)보다 이른·forecast_to 뒤 시각은 뗐다."
         ),
     )
+    delay: DetailDelay = Field(description=_DELAY_DOC)
 
 
 class DetailForecastSections(BaseModel):
@@ -202,6 +234,7 @@ class DetailDailySection(BaseModel):
     slots: list[DetailDailySlotOut] = Field(
         description="최근 daily_days일의 (date, slot) 오름차순.",
     )
+    delay: DetailDelay = Field(description=_DELAY_DOC)
 
 
 class DetailAlertSection(BaseModel):
@@ -409,6 +442,7 @@ class WeatherMarker(WeatherFeatureFields):
     name: str
     coord: DetailCoordinate
     observations: list[DetailObservation]
+    delay: DetailDelay = Field(description=_DELAY_DOC)
 
 
 class MarkerData(BaseModel):
@@ -469,6 +503,8 @@ class _Dataset:
     meta: GenerationMeta | None = None
     status: Literal["ok", "not_loaded", "unavailable"] = "not_loaded"
     values: dict[str, Any] = field(default_factory=dict)
+    #: Valkey 세대의 위치별 원천 시각. 없는 위치는 모름이다.
+    sources: dict[str, list[LocationSource]] = field(default_factory=dict)
     read_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     #: DB 경로 일별 요약의 사전 계산 checkpoint 시각(신선도 기준).
     source_at: datetime | None = None
@@ -549,6 +585,32 @@ def _freshness(entry: _Dataset, now: datetime, value: Any = None) -> DetailFresh
     )
 
 
+def _delay(
+    entry: _Dataset, location_id: str, providers: Iterable[str], now: datetime,
+) -> DetailDelay:
+    """값을 낸 원천마다 이 위치의 시각으로 판단한다. 시각이 없는 원천은 모름이다."""
+    # DB 경로의 값은 Valkey 세대와 다른 회차일 수 있어 그 시각을 붙이지 않는다.
+    known = entry.sources.get(location_id, []) if entry.served_from == "valkey" else []
+    sources = []
+    for provider in sorted(set(providers)):
+        matched = [source for source in known if source.provider == provider]
+        sources.extend(DetailSourceDelay(
+            provider=provider, dataset_key=source.dataset_key, collected_at=source.collected_at,
+            max_age_seconds=int(source.max_age.total_seconds()),
+            status="delayed" if source.delayed(now) else "ok",
+        ) for source in matched)
+        if not matched:
+            sources.append(DetailSourceDelay(
+                provider=provider, dataset_key=None, collected_at=None, max_age_seconds=None,
+                status="unknown",
+            ))
+    statuses = {source.status for source in sources}
+    status: DelayStatus = (
+        "delayed" if "delayed" in statuses else "ok" if statuses == {"ok"} else "unknown"
+    )
+    return DetailDelay(status=status, sources=sources)
+
+
 @dataclass
 class _Plan:
     """요청 하나의 데이터셋 판정. Valkey 단계 → (필요하면) DB 단계."""
@@ -593,6 +655,11 @@ def _valkey_phase(
             location_id: parsed
             for location_id, raw in zip(ids, read.values, strict=True)
             if (parsed := _parse(dataset, raw)) is not None
+        }
+        entry.sources = {
+            location_id: sources
+            for location_id, raw in zip(ids, read.sources, strict=True)
+            if (sources := load_location_sources(raw)) is not None
         }
         if _lagging(dataset, read.meta, now):
             entry.backup = (read.meta, values)
@@ -761,6 +828,7 @@ def _bundle(
             status=status, source=_section_source(location_id, status),
             freshness=_freshness(entry, now, value) if entry.served_from else None,
             observations=observations,
+            delay=_delay(entry, location_id, (o.provider for o in observations), now),
         )
     forecast_sections: dict[str, DetailForecastSection] = {}
     if "forecasts" in sections:
@@ -778,6 +846,7 @@ def _bundle(
                 status=status, source=_section_source(location_id, status),
                 freshness=_freshness(entry, now, value) if entry.served_from else None,
                 groups=groups,
+                delay=_delay(entry, location_id, (g.provider for g in groups), now),
             )
     daily = None
     if "daily_summaries" in sections:
@@ -792,6 +861,11 @@ def _bundle(
             status=status, source=_section_source(location_id, status),
             freshness=_freshness(entry, now, value) if entry.served_from else None,
             slots=slots,
+            # 가장 최근 날의 요약을 만든 원천만 본다. 지난날의 원천이 지금 늦었는지는 상관없다.
+            delay=_delay(entry, location_id, (
+                provider for slot in slots if slot.date == slots[-1].date
+                for provider in slot.source_providers
+            ), now),
         )
     location_freshness = _freshness(plan.entries[DATASET_LOCATIONS.name], now)
     assert location_freshness is not None
@@ -1461,7 +1535,10 @@ async def markers(
             **marker_fields,
             location_id=row.location_id, name=row.name.strip() or row.location_id,
             coord=DetailCoordinate(lon=row.longitude, lat=row.latitude),
-            observations=values[row.location_id].observations if row.location_id in values else [],
+            observations=(observations := (
+                values[row.location_id].observations if row.location_id in values else []
+            )),
+            delay=_delay(current, row.location_id, (o.provider for o in observations), now),
         ) for row, marker_fields in zip(rows[:limit], fields, strict=True)],
         truncated=len(rows) > limit, freshness=freshness,
         current_freshness=max((f for f in observed if f), key=lambda f: f.age_seconds,

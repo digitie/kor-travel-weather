@@ -868,6 +868,10 @@
       "DetailCurrentSection": {
         "additionalProperties": false,
         "properties": {
+          "delay": {
+            "$ref": "#/components/schemas/DetailDelay",
+            "description": "이 위치가 쓰는 측정소와 격자만 본 지연. `freshness`는 묶음 전체의 상태다."
+          },
           "freshness": {
             "anyOf": [
               {
@@ -911,7 +915,8 @@
           "status",
           "source",
           "freshness",
-          "observations"
+          "observations",
+          "delay"
         ],
         "title": "DetailCurrentSection",
         "type": "object"
@@ -919,6 +924,10 @@
       "DetailDailySection": {
         "additionalProperties": false,
         "properties": {
+          "delay": {
+            "$ref": "#/components/schemas/DetailDelay",
+            "description": "이 위치가 쓰는 측정소와 격자만 본 지연. `freshness`는 묶음 전체의 상태다."
+          },
           "freshness": {
             "anyOf": [
               {
@@ -963,7 +972,8 @@
           "status",
           "source",
           "freshness",
-          "slots"
+          "slots",
+          "delay"
         ],
         "title": "DetailDailySection",
         "type": "object"
@@ -1148,6 +1158,36 @@
         "title": "DetailDatasetStatus",
         "type": "object"
       },
+      "DetailDelay": {
+        "additionalProperties": false,
+        "description": "이 위치만의 지연. 묶음 전체의 상태인 `freshness`와 따로 본다.",
+        "properties": {
+          "sources": {
+            "description": "이 부분의 값을 낸 원천별 판단.",
+            "items": {
+              "$ref": "#/components/schemas/DetailSourceDelay"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "status": {
+            "description": "ok: 이 부분의 값을 낸 원천을 모두 제때 받음 · delayed: 하나라도 늦음 · unknown: 늦은 것은 없지만 받은 시각을 모르는 원천이 있음(값이 없을 때와 DB에서 읽은 때 포함). unknown을 정상으로 읽지 않는다.",
+            "enum": [
+              "ok",
+              "delayed",
+              "unknown"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "sources"
+        ],
+        "title": "DetailDelay",
+        "type": "object"
+      },
       "DetailForecastGroup": {
         "additionalProperties": false,
         "description": "위치×provider 예보 묶음(W3). ``metrics``의 배열은 ``target_at``과 길이가 같다.",
@@ -1208,6 +1248,10 @@
       "DetailForecastSection": {
         "additionalProperties": false,
         "properties": {
+          "delay": {
+            "$ref": "#/components/schemas/DetailDelay",
+            "description": "이 위치가 쓰는 측정소와 격자만 본 지연. `freshness`는 묶음 전체의 상태다."
+          },
           "freshness": {
             "anyOf": [
               {
@@ -1252,7 +1296,8 @@
           "status",
           "source",
           "freshness",
-          "groups"
+          "groups",
+          "delay"
         ],
         "title": "DetailForecastSection",
         "type": "object"
@@ -1853,6 +1898,70 @@
           "humidity_avg_delta"
         ],
         "title": "DetailSlotDelta",
+        "type": "object"
+      },
+      "DetailSourceDelay": {
+        "additionalProperties": false,
+        "properties": {
+          "collected_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "이 위치의 측정소나 격자를 마지막으로 성공해 받은 시각. 모르면 null.",
+            "title": "Collected At"
+          },
+          "dataset_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "원천 데이터셋. status가 unknown이면 null.",
+            "title": "Dataset Key"
+          },
+          "max_age_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "이 원천을 지연으로 보는 나이. 모르면 null.",
+            "title": "Max Age Seconds"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "delayed",
+              "unknown"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "dataset_key",
+          "collected_at",
+          "max_age_seconds",
+          "status"
+        ],
+        "title": "DetailSourceDelay",
         "type": "object"
       },
       "DetailStatusData": {
@@ -5718,6 +5827,17 @@
             "title": "Label",
             "type": "string"
           },
+          "locations": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpsDatasetLocations"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "지점마다 받은 시각으로 센 지연. 지점별 시각이 없거나 읽지 못하면 null(모름)."
+          },
           "policy": {
             "additionalProperties": true,
             "title": "Policy",
@@ -5744,6 +5864,29 @@
           "actual"
         ],
         "title": "OpsDataset",
+        "type": "object"
+      },
+      "OpsDatasetLocations": {
+        "additionalProperties": false,
+        "properties": {
+          "delayed": {
+            "description": "그 가운데 제때 받지 못한 지점 수",
+            "minimum": 0.0,
+            "title": "Delayed",
+            "type": "integer"
+          },
+          "total": {
+            "description": "지금 값을 내는 지점 수",
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "delayed"
+        ],
+        "title": "OpsDatasetLocations",
         "type": "object"
       },
       "OpsDatasets": {
@@ -9966,6 +10109,10 @@
           "coord": {
             "$ref": "#/components/schemas/DetailCoordinate"
           },
+          "delay": {
+            "$ref": "#/components/schemas/DetailDelay",
+            "description": "이 위치가 쓰는 측정소와 격자만 본 지연. `freshness`는 묶음 전체의 상태다."
+          },
           "feature_id": {
             "title": "Feature Id",
             "type": "string"
@@ -10008,7 +10155,8 @@
           "location_id",
           "name",
           "coord",
-          "observations"
+          "observations",
+          "delay"
         ],
         "title": "WeatherMarker",
         "type": "object"

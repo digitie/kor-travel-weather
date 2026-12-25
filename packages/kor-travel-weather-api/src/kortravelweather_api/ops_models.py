@@ -161,6 +161,11 @@ class OpsFailureDetail(_Model):
     occurrences: list[OpsFailureOccurrence]
 
 
+class OpsDatasetLocations(_Model):
+    total: int = Field(ge=0, description="지금 값을 내는 지점 수")
+    delayed: int = Field(ge=0, description="그 가운데 제때 받지 못한 지점 수")
+
+
 class OpsDataset(_Model):
     dataset_key: str
     label: str
@@ -170,6 +175,10 @@ class OpsDataset(_Model):
     actual: dict[str, Any]
     consecutive_failures: int = 0
     allowed_actions: list[OpsAllowedAction] = Field(default_factory=list)
+    locations: OpsDatasetLocations | None = Field(
+        default=None,
+        description="지점마다 받은 시각으로 센 지연. 지점별 시각이 없거나 읽지 못하면 null(모름).",
+    )
 
 
 class OpsDatasets(_Model):

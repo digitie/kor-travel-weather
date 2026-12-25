@@ -291,6 +291,19 @@ snapshot은 만들 때의 상한을 manifest에 담아 같은 cursor의 판정�
 `freshness.stale`의 `max_age_seconds`는 원천 여럿이 섞인 묶음의 고정 상한이다. 다섯 회차로 한 바퀴 도는 데까지
 지연으로 보지 않는다. 그보다 회차가 늘면 `detail_state.py`의 값을 함께 고친다.
 
+### 지점마다의 지연
+
+`source_status`와 `freshness`는 묶음 전체의 상태라 한 지점만 늦어도 지연이다. `/v1/service/weather/locations/batch`의
+현재값·예보·일별 요약과 마커는 그 위치만의 지연을 `delay`로 함께 준다.
+
+- `delay.sources`는 그 부분의 값을 낸 원천마다 받은 시각(`collected_at`), 상한(`max_age_seconds`), `status`를 담는다.
+  측정소와 격자가 따로 나오므로 한쪽이 늦어도 다른 쪽 값은 정상으로 읽을 수 있다.
+- `delay.status`는 하나라도 늦으면 `delayed`, 모두 제때 받았으면 `ok`, 늦은 것은 없지만 모르는 원천이 있으면 `unknown`이다.
+- 값이 없을 때, DB에서 읽었을 때, 이전 버전이 만든 세대를 읽을 때는 `unknown`이다. 정상으로 읽지 않는다.
+- 일별 요약은 응답에 담긴 가장 최근 날을 만든 원천만 본다.
+
+운영 화면의 데이터셋 표(`/ops/datasets`의 `locations`)는 같은 상한으로 지연인 지점 수와 전체 지점 수를 보인다.
+
 ## Regional observation networks
 
 Collected twice a day (05·17시 Asia/Seoul), one job and schedule per source so one

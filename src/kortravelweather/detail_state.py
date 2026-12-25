@@ -15,6 +15,7 @@ Valkey가 없거나 늦으면 API는 DB(:mod:`kortravelweather.detail_fallback`)
 from __future__ import annotations
 
 import datetime as dt
+import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -313,6 +314,43 @@ class DailyGrouper:
             )
             for location_id, slots in self._slots.items()
         }
+
+
+# -- 지점마다의 원천 시각 ---------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class LocationSource:
+    """한 위치가 쓰는 원천 하나를 마지막으로 받은 시각과 신선도 상한."""
+
+    provider: str
+    dataset_key: str
+    collected_at: dt.datetime
+    max_age: timedelta
+
+    def delayed(self, now: dt.datetime) -> bool:
+        return now - self.collected_at > self.max_age
+
+
+def dump_location_sources(sources: Sequence[LocationSource]) -> bytes:
+    return json.dumps([
+        [s.provider, s.dataset_key, int(s.collected_at.timestamp()),
+         int(s.max_age.total_seconds())]
+        for s in sources
+    ], separators=(",", ":")).encode()
+
+
+def load_location_sources(raw: bytes | None) -> list[LocationSource] | None:
+    """없거나 읽을 수 없으면 ``None``(모름). 정상으로 꾸미지 않는다."""
+    if raw is None:
+        return None
+    try:
+        return [LocationSource(
+            str(provider), str(dataset), dt.datetime.fromtimestamp(int(at), dt.UTC),
+            timedelta(seconds=int(limit)),
+        ) for provider, dataset, at, limit in json.loads(raw)]
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
 
 
 # -- 읽는 시각의 규칙 -----------------------------------------------------------

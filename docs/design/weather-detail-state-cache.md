@@ -60,6 +60,7 @@ API `routers/service_weather.py`, Dagster `detail_state.py`.
 | `{p}:{ds}:current` | STRING(세대 id) | 없음 |
 | `{p}:{ds}:g:{gen}:meta` | STRING(JSON: count·digest·bytes·loaded_at·checked_at·source_collected_at·source_status·snapshot_ids·has_geo) | 쓰는 동안 3,600초, 교체 뒤 없음, 물러나면 120초 |
 | `{p}:{ds}:g:{gen}:items` | HASH(location_id → 값 JSON). 0건 세대에는 없다 | 〃 |
+| `{p}:{ds}:g:{gen}:sources` | HASH(location_id → 원천마다 [provider, dataset_key, 받은 시각, 상한 초]). 값과 digest에 넣지 않는다. 없으면 `delay`가 `unknown`이고, 값이 같아도 확인할 때마다 새로 쓴다 | 〃 |
 | `{p}:locations:g:{gen}:geo` | GEO(좌표 있는 모든 location_id) | 〃 |
 | `{p}:locations:g:{gen}:geo_station` | GEO(측정소 location_id — 공개 /resolve 기준점 규칙) | 〃 |
 | `{p}:{ds}:lock` | STRING(writer token) | run 상한 1,200초 + 300초 = 1,500초 |
@@ -152,7 +153,8 @@ W3가 "provider별 승인 발표 하나"인 것과 달리 위치×style×provide
 DB 경로도 provider 범위는 export와 같다: `KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS`를 `select_export_sources`와
 같은 규칙(W2 `CURRENT`·W3 `FORECASTS` 표 ∩ 활성 provider)으로 적용한다. 신선도는 이 위치 값의 가장 늦은
 `known_at`(일별 요약은 사전 계산 checkpoint의 원천 수집 시각)으로 `age_seconds`·`stale`을 계산하고, 값이
-없어 시각을 알 수 없으면 `freshness=null`이다.
+없어 시각을 알 수 없으면 `freshness=null`이다. 지점마다의 `delay`는 DB 경로에서
+`unknown`이다. DB의 지금 projection은 값마다 받은 시각을 담지 않는다.
 
 ## 7. 인증
 

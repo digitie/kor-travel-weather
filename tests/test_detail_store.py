@@ -112,6 +112,29 @@ def test_swap_leaves_no_ttl_less_generation_and_never_cuts_the_grace(client):
         assert client.ttl(key) > 0 or client.exists(key) == 0, generation
     assert third.generation in _generations(client, DATASET_CURRENT.name)
 
+def test_source_times_follow_every_check_and_missing_means_unknown(client):
+    store = DetailStateStore(client)
+
+    def read():
+        (result,) = store.read_many([(DATASET_CURRENT.name, ["a", "b"])])
+        assert result.status == "ok" and result.values == [b"1", b"2"]
+        return result.sources
+
+    items = _items(("a", "1"), ("b", "2"))
+    first = _write(store, DATASET_CURRENT, items, sources={"a": b"old", "b": b"old"})
+    key = store.gen_key(DATASET_CURRENT.name, first.generation, "sources")
+    assert read() == [b"old", b"old"] and client.ttl(key) == -1
+    # 값이 같아도 받은 시각은 바뀐다. 더는 알 수 없는 위치에 옛 시각을 남기지 않는다.
+    assert _write(store, DATASET_CURRENT, items, sources={"a": b"new"}).outcome == "unchanged"
+    assert read() == [b"new", None] and client.ttl(key) == -1
+    assert _write(store, DATASET_CURRENT, items).outcome == "unchanged"
+    assert read() == [None, None]
+    # 물러난 세대의 시각도 함께 사라진다.
+    _write(store, DATASET_CURRENT, items, sources={"a": b"new"})
+    _write(store, DATASET_CURRENT, _items(("a", "3")))
+    assert 0 < client.ttl(key) <= 120
+
+
 def test_empty_set_does_not_replace_a_filled_generation_unless_allowed(client):
     store = DetailStateStore(client)
     first = _write(store, DATASET_CURRENT, _items(("a", "1")))
@@ -140,8 +163,8 @@ def test_pointer_change_during_write_is_a_conflict_and_leaves_no_keys(client, mo
     first = _write(store, DATASET_CURRENT, _items(("a", "1")))
     original = store._write_keys
 
-    def racing(dataset, generation, items, geo):
-        written = original(dataset, generation, items, geo)
+    def racing(*args):
+        written = original(*args)
         client.set(store.pointer_key(DATASET_CURRENT.name), "someone-else")
         return written
 

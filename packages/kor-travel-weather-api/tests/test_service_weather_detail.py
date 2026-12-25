@@ -187,6 +187,55 @@ def test_writer_copies_the_export_and_api_reads_it_from_valkey(repository, tmp_p
     assert again["current"]["generation"] == reports["current"]["generation"]
 
 
+def test_each_location_reports_its_own_delay(repository, tmp_path, store):
+    from datetime import UTC
+
+    from sqlalchemy import update
+
+    from kortravelweather.export_heads import ExportHeads, export_head_tables
+    from kortravelweather.export_inventory import export_inventory_table
+
+    _collect(repository, tmp_path)
+    metadata = ExportHeads(repository).metadata
+    _heads, generations, *_ = export_head_tables(metadata)
+
+    def collected(age):
+        at = datetime.now(UTC) - age
+        with repository.engine.begin() as connection:
+            for table in (generations, export_inventory_table(metadata)):
+                connection.execute(update(table).values(source_collected_at=at))
+        return at
+
+    def delay(client):
+        section = _batch(client, sections=["current"]).json()["data"]["items"][0]["current"]
+        assert section["status"] == "ok"
+        return section["delay"]
+
+    collected(timedelta(minutes=10))
+    reports = _write_state(repository, tmp_path, store)
+    client = _client(repository, tmp_path, store)
+    fresh = delay(client)
+    assert fresh["status"] == "ok"
+    assert {s["provider"] for s in fresh["sources"]} == {"python-kma-api"}
+    assert {s["dataset_key"] for s in fresh["sources"]} == {"kma_ultra_short_nowcast"}
+
+    # 값이 그대로라 세대는 같지만 받은 시각은 늦었다.
+    at = collected(timedelta(hours=9))
+    again = _write_state(repository, tmp_path, store)
+    assert again["current"]["generation"] == reports["current"]["generation"]
+    late = delay(client)
+    assert late["status"] == "delayed"
+    assert datetime.fromisoformat(late["sources"][0]["collected_at"]) == at.replace(microsecond=0)
+
+    # 시각을 모르면(이전 세대·DB 경로) 정상이 아니라 모름이다.
+    key = store.gen_key("current", again["current"]["generation"], "sources")
+    assert store.client.delete(key) == 1
+    for reader in (client, _client(repository, tmp_path)):
+        unknown = delay(reader)
+        assert unknown["status"] == "unknown"
+        assert [s["status"] for s in unknown["sources"]] == ["unknown"]
+
+
 def test_lagging_writer_and_unreachable_valkey_fall_back_to_the_database(
     repository, tmp_path, store,
 ):
@@ -767,6 +816,7 @@ def test_marker_legacy_feature_id_and_detail_key(repository, tmp_path, monkeypat
         "category": "99000000", "marker_icon": "weather", "marker_color": "P-01",
         "location_id": key, "name": "서울 중구",
         "coord": {"lat": 37.5636, "lon": 126.9975}, "observations": [],
+        "delay": {"status": "unknown", "sources": []},
     }
     assert WEATHER_LOCATION.matches(key, marker)
     detail = _batch(client, location_ids=[marker["location_id"]], sections=["current"])

@@ -19,16 +19,19 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from kortravelweather.collection_catalog import applied_times, with_applied_crons
+from kortravelweather.export_artifacts import ExportArtifactError
+from kortravelweather.export_location_times import SourceTimes, read_location_times
 from kortravelweather.ops_telemetry import LEDGER
-from kortravelweather.repository import SCHEDULE_SETTINGS_TABLE
+from kortravelweather.repository import SCHEDULE_SETTINGS_TABLE, Base
 from kortravelweather.sync_catalog import SCHEDULED_DATASETS
 
 from .ops_live import OpsHttpError
-from .ops_models import OpsDataset
+from .ops_models import OpsDataset, OpsDatasetLocations
 from .response import request_id
 
 if TYPE_CHECKING:
     from fastapi import Request
+    from sqlalchemy import Connection
     from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
     from kortravelweather.settings import WeatherSettings
@@ -187,7 +190,20 @@ _OPS_STATES: dict[str, OpsDatasetState] = {
 }
 
 
-async def datasets(conn: AsyncConnection, settings: WeatherSettings) -> list[OpsDataset]:
+def _location_times(
+    sync: Connection, keys: set[tuple[str, str]], now: datetime,
+) -> dict[tuple[str, str], SourceTimes]:
+    try:
+        return read_location_times(sync, Base.metadata, keys, now=now)
+    except ExportArtifactError:
+        # 승인 행이 상한을 넘었다. 개수는 모름으로 두고 나머지 화면은 그대로 보인다.
+        return {}
+
+
+async def datasets(
+    conn: AsyncConnection, settings: WeatherSettings, *, locations: bool = False,
+) -> list[OpsDataset]:
+    """``locations``일 때만 지점별 지연을 센다(승인표를 읽으므로 개요에서는 세지 않는다)."""
     now = datetime.now(UTC)
     saved = await conn.run_sync(lambda sync: read_settings(sync, SCHEDULE_SETTINGS_TABLE))
     applied = applied_times(saved)
@@ -205,8 +221,11 @@ async def datasets(conn: AsyncConnection, settings: WeatherSettings) -> list[Ops
             },
         )
     }
+    keys = {(entry.provider, entry.dataset) for entry in entries}
+    times = await conn.run_sync(_location_times, keys, now) if locations else {}
     values = []
     for entry in entries:
+        located = times.get((entry.provider, entry.dataset))
         current = evidence[entry.dataset]
         skipped = bool(current["skipped_at"]) and (
             current["started_at"] is None or current["skipped_at"] > current["started_at"]
@@ -253,6 +272,9 @@ async def datasets(conn: AsyncConnection, settings: WeatherSettings) -> list[Ops
                     "latest_status": status,
                     "skip_reason": current["reason"] if skipped else None,
                 },
+                locations=OpsDatasetLocations(
+                    total=len(located.collected_at), delayed=located.delayed(now),
+                ) if located else None,
             )
         )
     return values

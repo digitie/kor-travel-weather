@@ -51,6 +51,8 @@ LOCK_TTL_SECONDS: Final = LOCK_MAX_HOLD_SECONDS + 300
 """writer 잠금 TTL = run 상한 + 여유. 죽은 writer의 잠금이 다음 정규 run을 막지 않게 한다."""
 GEO_PARTS: Final = ("geo", "geo_station")
 """GEO 키. ``geo``는 좌표 있는 모든 위치, ``geo_station``은 측정소만(공개 /resolve 기준점 규칙)."""
+SOURCES_PART: Final = "sources"
+"""위치별 원천 수집 시각 키. 값과 digest에 넣지 않아, 이 키가 없어도 값은 그대로 읽는다."""
 RETIRE_GRACE_SECONDS: Final = 120
 """교체로 물러난 세대가 더 살아 있는 시간. 읽기는 포인터→값 두 왕복(밀리초)이라 짧아도 된다."""
 WRITE_BATCH: Final = 500
@@ -129,6 +131,8 @@ class DatasetRead:
     status: ReadStatus
     meta: GenerationMeta | None
     values: list[bytes | None] = field(default_factory=list)
+    #: 요청 id 순서의 원천별 수집 시각(:func:`.detail_state.dump_location_sources`). 모르면 None.
+    sources: list[bytes | None] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
@@ -300,6 +304,7 @@ class DetailStateStore:
                 pipe.get(self.gen_key(dataset, generation, "meta"))
                 if ids:
                     pipe.hmget(self.gen_key(dataset, generation, "items"), list(ids))
+                    pipe.hmget(self.gen_key(dataset, generation, SOURCES_PART), list(ids))
             raw = self._call(pipe.execute) if any(g for _, g, _ in plan) else []
             out: list[DatasetRead] = []
             vanished = False
@@ -311,9 +316,10 @@ class DetailStateStore:
                 meta_raw = raw[position]
                 position += 1
                 values: list[bytes | None] = [None] * len(ids)
+                sources: list[bytes | None] = [None] * len(ids)
                 if ids:
-                    values = list(raw[position])
-                    position += 1
+                    values, sources = list(raw[position]), list(raw[position + 1])
+                    position += 2
                 if meta_raw is None:
                     vanished = True
                     out.append(DatasetRead(dataset, "unavailable", None, [None] * len(ids)))
@@ -322,7 +328,7 @@ class DetailStateStore:
                 if meta is None:
                     out.append(DatasetRead(dataset, "unavailable", None, [None] * len(ids)))
                     continue
-                out.append(DatasetRead(dataset, "ok", meta, values))
+                out.append(DatasetRead(dataset, "ok", meta, values, sources))
             if not vanished or attempt == 1:
                 return out
         raise AssertionError("unreachable")
@@ -424,9 +430,12 @@ class DetailStateStore:
         source_collected_at: datetime | None, source_status: Literal["ok", "stale"],
         snapshot_ids: Sequence[str] = (),
         geo: Mapping[str, Mapping[str, tuple[float, float]]] | None = None,
+        sources: Mapping[str, bytes] | None = None,
         allow_empty: bool = False,
     ) -> SwapResult:
         """새 세대를 쓰고 포인터를 교체한 뒤 옛 세대를 지운다. 값이 같으면 meta만 갱신한다.
+
+        ``sources``는 위치별 원천 수집 시각이다. 값이 그대로여도 매번 바꾸고, 없으면 지운다(모름).
 
         ``geo``는 GEO 키 이름(:data:`GEO_PARTS`) → ``location_id → (lon, lat)``이다.
         """
@@ -443,7 +452,7 @@ class DetailStateStore:
             return self._write_locked(
                 dataset, items, source_collected_at=source_collected_at,
                 source_status=source_status, snapshot_ids=tuple(snapshot_ids), geo=geo or {},
-                allow_empty=allow_empty,
+                sources=sources or {}, allow_empty=allow_empty,
             )
         finally:
             try:
@@ -462,7 +471,7 @@ class DetailStateStore:
         self, dataset: DetailDataset, items: Mapping[str, bytes], *,
         source_collected_at: datetime | None, source_status: Literal["ok", "stale"],
         snapshot_ids: tuple[str, ...], geo: Mapping[str, Mapping[str, tuple[float, float]]],
-        allow_empty: bool,
+        sources: Mapping[str, bytes], allow_empty: bool,
     ) -> SwapResult:
         name = dataset.name
         now = self.clock()
@@ -487,6 +496,7 @@ class DetailStateStore:
                 args=[old, touched.dumps()],
             ))
             if int(result) == 1:
+                self._replace_sources(self.gen_key(name, old, SOURCES_PART), sources)
                 swept = self.sweep(name, keep={old})
                 return SwapResult(name, "unchanged", old, current.count, current.bytes,
                                   swept_keys=swept)
@@ -494,7 +504,7 @@ class DetailStateStore:
             # 원천이 빈 집합을 줬다고 채워진 세대를 비우지 않는다. 직전 세대를 그대로 둔다.
             return SwapResult(name, "refused", old or None, 0, 0)
         generation = f"{now:%Y%m%dT%H%M%S}-{secrets.token_hex(4)}"
-        written = self._write_keys(dataset, generation, items, geo)
+        written = self._write_keys(dataset, generation, items, geo, sources)
         meta = GenerationMeta(
             generation=generation, dataset=name, count=len(items), digest=digest, bytes=size,
             loaded_at=now, checked_at=now, source_collected_at=source_collected_at,
@@ -509,7 +519,7 @@ class DetailStateStore:
             raise
         written.append(meta_key)
         old_keys = (
-            [self.gen_key(name, old, part) for part in ("meta", "items", *GEO_PARTS)]
+            [self.gen_key(name, old, part) for part in ("meta", "items", SOURCES_PART, *GEO_PARTS)]
             if old else []
         )
         try:
@@ -549,11 +559,12 @@ class DetailStateStore:
 
     def _write_keys(
         self, dataset: DetailDataset, generation: str, items: Mapping[str, bytes],
-        geo: Mapping[str, Mapping[str, tuple[float, float]]],
+        geo: Mapping[str, Mapping[str, tuple[float, float]]], sources: Mapping[str, bytes],
     ) -> list[str]:
         name = dataset.name
         written: list[str] = []
         items_key = self.gen_key(name, generation, "items")
+        sources_key = self.gen_key(name, generation, SOURCES_PART)
         geo_keys = [self.gen_key(name, generation, part) for part in GEO_PARTS]
         try:
             keys = list(items)
@@ -565,6 +576,9 @@ class DetailStateStore:
                 self._call(pipe.execute)
             if keys:
                 written.append(items_key)
+            if sources:
+                self._replace_sources(sources_key, sources, ttl=self.build_ttl)
+                written.append(sources_key)
             for part in GEO_PARTS:
                 geo_key = self.gen_key(name, generation, part)
                 points = [
@@ -582,9 +596,21 @@ class DetailStateStore:
                 if points:
                     written.append(geo_key)
         except DetailStoreError:
-            self._discard([items_key, *geo_keys])
+            self._discard([items_key, sources_key, *geo_keys])
             raise
         return written
+
+    def _replace_sources(
+        self, key: str, sources: Mapping[str, bytes], *, ttl: int | None = None,
+    ) -> None:
+        """한 번에 바꾼다. 읽는 쪽이 빈 자리(모름)와 옛 시각을 섞어 보지 않는다."""
+        pipe = self.client.pipeline(transaction=True)
+        pipe.unlink(key)
+        if sources:
+            pipe.hset(key, mapping=dict(sources))
+            if ttl is not None:
+                pipe.expire(key, ttl)
+        self._call(pipe.execute)
 
     def _discard(self, keys: Sequence[str]) -> None:
         try:
