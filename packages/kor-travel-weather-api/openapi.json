@@ -9715,6 +9715,21 @@
             "type": "boolean",
             "title": "Next Run May Skip"
           },
+          "next_run_missing": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "not_registered",
+                  "unread"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Run Missing"
+          },
           "last_run": {
             "anyOf": [
               {
@@ -9785,6 +9800,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/OpsCollectionTargets"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "loop": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpsCollectionLoop"
               },
               {
                 "type": "null"
@@ -10076,6 +10101,13 @@
             },
             "type": "array",
             "title": "Changes"
+          },
+          "loop_runs": {
+            "items": {
+              "$ref": "#/components/schemas/OpsLoopRun"
+            },
+            "type": "array",
+            "title": "Loop Runs"
           }
         },
         "additionalProperties": false,
@@ -10323,6 +10355,56 @@
         ],
         "title": "OpsCollectionLoad",
         "description": "실행 하나가 쓴 자원. DB 값은 이 실행의 연결만 센 추정이다."
+      },
+      "OpsCollectionLoop": {
+        "properties": {
+          "interval_seconds": {
+            "type": "integer",
+            "title": "Interval Seconds"
+          },
+          "last": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpsLoopRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "calls_today": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calls Today"
+          },
+          "calls_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calls Limit"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "interval_seconds",
+          "last",
+          "calls_today",
+          "calls_limit"
+        ],
+        "title": "OpsCollectionLoop",
+        "description": "앱의 프로세스 안에서 도는 수집의 간격과 호출 수. 여기서는 읽기만 한다."
       },
       "OpsCollectionOften": {
         "properties": {
@@ -10686,6 +10768,13 @@
             },
             "type": "array",
             "title": "Missing"
+          },
+          "loops": {
+            "items": {
+              "$ref": "#/components/schemas/OpsTimelineLoop"
+            },
+            "type": "array",
+            "title": "Loops"
           }
         },
         "additionalProperties": false,
@@ -12549,6 +12638,56 @@
         "title": "OpsLogRecord",
         "description": "로그 한 줄(§4.8). `GET {ops}/logs` 항목과 `log.tail` 이벤트 `data`가 같은 모양이다.\n\n`message`·`detail`은 저장 전에 가린 값이다(§10). UI는 React text로만 그린다."
       },
+      "OpsLoopRun": {
+        "properties": {
+          "started_at": {
+            "type": "string",
+            "title": "Started At"
+          },
+          "seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seconds"
+          },
+          "result": {
+            "type": "string",
+            "enum": [
+              "success",
+              "failure",
+              "skipped",
+              "running"
+            ],
+            "title": "Result"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "started_at",
+          "seconds",
+          "result",
+          "note"
+        ],
+        "title": "OpsLoopRun",
+        "description": "앱의 프로세스 안에서 돈 수집 하나. Dagster 실행이 아니라 번호와 링크가 없다."
+      },
       "OpsMeta": {
         "properties": {
           "request_id": {
@@ -13795,6 +13934,43 @@
         ],
         "title": "OpsTimelineItem",
         "description": "요청 타임라인 항목 하나(§4.8·§9.3).\n\n`ref`는 `kind`의 안정 키다 — request: `request_id`, call: `call_id`, log: `log_id`,\naction: `action_id`, run_event: `run_id`. `summary`는 가린 짧은 문장이다."
+      },
+      "OpsTimelineLoop": {
+        "properties": {
+          "schedule": {
+            "type": "string",
+            "title": "Schedule"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "interval_seconds": {
+            "type": "integer",
+            "title": "Interval Seconds"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "schedule",
+          "label",
+          "interval_seconds",
+          "enabled"
+        ],
+        "title": "OpsTimelineLoop",
+        "description": "앱의 프로세스 안에서 도는 수집. Dagster의 자리를 쓰지 않아 겹침에 세지 않는다."
       },
       "OpsTimelineRow": {
         "properties": {
