@@ -275,6 +275,22 @@ What "deferred" and "partial" do and do not keep:
   skipped count is recorded only in the Dagster metadata (`locations_failed`,
   `location_failure_counts`), not in `weather_sync_runs`.
 
+### 순환 수집의 신선도 상한
+
+KMA 실황·초단기예보·단기예보는 한 회차에 전체 격자의 일부만 받고 여러 회차로 한 바퀴를 돈다. 그래서 정상으로
+돌아도 가장 오래된 격자의 나이는 한 바퀴까지 늘어난다. `source_status`는 이 원천을 다음 상한으로 판정한다.
+
+- 회차 수 = 승인된 전체 격자 ÷ 최근 회차가 고른 격자(올림).
+- 상한 = 수집 간격 × (회차 수 + 1). 원천의 고정 상한이 더 길면 고정 상한을 쓰고, 신선도 창(24시간)을 넘지 않는다.
+- 더한 한 간격은 그 회차의 수집과 보충 회차가 끝나는 시간이다. 그때까지 새로 받지 못한 격자는 차례를 놓친
+  것이므로 지연이다.
+
+상한은 격자 수와 회차 크기에서 계산하므로 지점이 늘거나 회차 크기가 바뀌어도 따로 고칠 값이 없다. export
+snapshot은 만들 때의 상한을 manifest에 담아 같은 cursor의 판정이 흔들리지 않는다.
+
+`freshness.stale`의 `max_age_seconds`는 원천 여럿이 섞인 묶음의 고정 상한이다. 다섯 회차로 한 바퀴 도는 데까지
+지연으로 보지 않는다. 그보다 회차가 늘면 `detail_state.py`의 값을 함께 고친다.
+
 ## Regional observation networks
 
 Collected twice a day (05·17시 Asia/Seoul), one job and schedule per source so one

@@ -664,7 +664,7 @@ class FrozenCurrentExports:
             } for item in selection.scopes}
             return (
                 [item.descriptor for item in selection.scopes], heads, selected,
-                selection.unconfirmed,
+                selection.unconfirmed, selection.rotation_manifest(),
             )
         grids = defaultdict(list)
         for location in locations:
@@ -711,7 +711,7 @@ class FrozenCurrentExports:
         }
         if len(heads) != len(descriptors):
             raise ExportSnapshotUnavailable("선택 위치 전체의 성공 head가 준비되지 않았습니다.")
-        return descriptors, heads, None, False
+        return descriptors, heads, None, False, {}
 
     def _catalog_locations(self, connection):
         """freeze가 읽는 활성 catalog 행(상한+1)."""
@@ -809,7 +809,7 @@ class FrozenCurrentExports:
                 raise ExportSnapshotUnavailable("활성 location 전체 집합이 준비되지 않았습니다.")
             self._keep_freeze_selection = True
             try:
-                descriptors, heads, selected, unconfirmed = self._select_current_scopes(
+                descriptors, heads, selected, unconfirmed, rotation = self._select_current_scopes(
                     connection, locations
                 )
             finally:
@@ -883,6 +883,7 @@ class FrozenCurrentExports:
             manifest = {"schema": 1, "scopes": scopes, "locations": items}
             if self.source_inventory:
                 manifest["unconfirmed_sources"] = unconfirmed
+                manifest.update(rotation)
             if self.current_selection is not None:
                 manifest["selection"] = self.current_selection
             digest = bounded_manifest_digest(
@@ -1640,13 +1641,14 @@ class FrozenCurrentExports:
             or now - frozen["data_revision_at"] > SOURCE_MAX_AGE
         )
         if self.source_inventory:
-            from .export_inventory_selection import source_max_age
+            from .export_inventory_selection import manifest_max_age
 
             stale = frozen.get("_source_unconfirmed", False) or manifest["unconfirmed_sources"]
             from .export_inventory_selection import counts_for_freshness
 
             stale |= any(
-                now - datetime.fromisoformat(scope[key]) > source_max_age(scope["dataset_key"])
+                now - datetime.fromisoformat(scope[key])
+                > manifest_max_age(manifest, scope["dataset_key"])
                 for scope in manifest["scopes"]
                 if counts_for_freshness(
                     datetime.fromisoformat(scope["source_collected_at"]), now,

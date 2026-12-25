@@ -54,8 +54,10 @@ class DetailDataset:
 
     ``max_age``는 원천 수집 시각 기준 신선도(응답의 ``stale``)다. ``max_lag``는 writer가 마지막으로
     이 세대를 확인한 시각(``checked_at``) 기준 상한이다 — 넘으면 writer가 멈춘 것으로 보고 API가
-    DB에서 읽는다. 둘은 다르다: KMA 격자는 4시간 남짓에 한 바퀴 돌아 원천 나이는 늘 3시간을
-    넘을 수 있지만, 그 값은 DB에 가도 같다.
+    DB에서 읽는다. KMA 격자는 여러 회차에 나눠 한 바퀴를 돌므로 정상으로 돌아도 원천 나이가 한
+    바퀴까지 늘어난다. 그래서 KMA가 드는 ``max_age``는 다섯 회차로 한 바퀴 도는 데까지(실황·초단기
+    6시간, 단기 18시간) 지연으로 보지 않는다. 회차 수에 꼭 맞춘 판정은 ``source_status``가 한다
+    (:func:`.export_inventory_selection.rotation_max_ages`).
     """
 
     name: str
@@ -71,15 +73,15 @@ DATASET_LOCATIONS: Final = DetailDataset(
     reports_source_status=False,
 )
 DATASET_CURRENT: Final = DetailDataset(
-    "current", "current", max_age=timedelta(hours=3), max_lag=timedelta(hours=3),
+    "current", "current", max_age=timedelta(hours=6), max_lag=timedelta(hours=3),
 )
 DATASET_FORECASTS: Final[dict[str, DetailDataset]] = {
     "ultra_short": DetailDataset(
-        "forecast_ultra_short", "forecasts", max_age=timedelta(hours=3),
+        "forecast_ultra_short", "forecasts", max_age=timedelta(hours=6),
         max_lag=timedelta(hours=3), style="ultra_short",
     ),
     "short": DetailDataset(
-        "forecast_short", "forecasts", max_age=timedelta(hours=12),
+        "forecast_short", "forecasts", max_age=timedelta(hours=18),
         max_lag=timedelta(hours=3), style="short",
     ),
     "mid": DetailDataset(

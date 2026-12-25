@@ -176,11 +176,11 @@ class FrozenForecastExports(FrozenCurrentExports):
                 )
                 for (nx, ny), keys in sorted(groups.items())
             ]
-            selected, unconfirmed = None, False
+            selected, unconfirmed, rotation = None, False, {}
             if self.source_inventory:
-                descriptors, selected_heads, selected, unconfirmed = self._select_current_scopes(
-                    c, [row._mapping for row in roster],
-                )
+                (
+                    descriptors, selected_heads, selected, unconfirmed, rotation,
+                ) = self._select_current_scopes(c, [row._mapping for row in roster])
             elif self.style == "external":
                 from .export_artifacts import ExportArtifactError
                 from .export_external_cohorts import selected_external_descriptors
@@ -266,6 +266,7 @@ class FrozenForecastExports(FrozenCurrentExports):
                 "scopes": scopes,
                 "next_since": watermark.isoformat(),
                 "unconfirmed_sources": unconfirmed,
+                **rotation,
             }
             manifest = self._prepare_manifest(manifest)
             digest = bounded_manifest_digest(
@@ -703,11 +704,12 @@ class FrozenForecastExports(FrozenCurrentExports):
     @measured_stage("metadata")
     def _inventory_forecast_health(self, manifest, frozen, now):
         from .export_artifacts import ExportArtifactError, ExportGuardTimeout
-        from .export_inventory_selection import counts_for_freshness, source_max_age
+        from .export_inventory_selection import counts_for_freshness, manifest_max_age
 
         stale = bool(manifest.get("unconfirmed_sources"))
         stale |= any(
-            now - datetime.fromisoformat(scope[key]) > source_max_age(scope["dataset_key"])
+            now - datetime.fromisoformat(scope[key])
+            > manifest_max_age(manifest, scope["dataset_key"])
             for scope in manifest["scopes"]
             if counts_for_freshness(
                 datetime.fromisoformat(scope["source_collected_at"]), now,

@@ -90,6 +90,40 @@ def source_max_age(dataset):
     return timedelta(hours=3)
 
 
+#: 격자를 나눠 도는 원천의 정규 수집 간격. 한 회차가 전체 격자의 일부만 받으므로, 정상으로 돌아도
+#: 승인 나이는 한 바퀴(간격 × 회차 수)까지 늘어난다.
+ROTATING_DATASETS = {
+    "kma_ultra_short_nowcast": timedelta(hours=1),
+    "kma_ultra_short_forecast": timedelta(hours=1),
+    "kma_short_forecast": timedelta(hours=3),
+}
+
+
+def rotation_max_ages(grids, cohort_grids):
+    """순환 원천의 신선도 상한 ``{dataset: timedelta}``. 고정 상한보다 긴 것만 담는다.
+
+    ``grids``는 원천별 전체 격자, ``cohort_grids``는 최근 회차가 고른 격자 수다. 상한은 한 바퀴에
+    한 간격을 더한 값이다. 더한 간격 안에 그 회차의 수집과 보충 회차가 끝나므로, 그때까지 새로 받지
+    못한 격자는 자기 차례를 놓친 것이다. 신선도 창보다 길게 늘리지는 않는다.
+    """
+    limits = {}
+    for dataset, interval in ROTATING_DATASETS.items():
+        total, taken = len(grids.get(dataset, ())), cohort_grids.get(dataset, 0)
+        if not taken or total <= taken:
+            continue
+        runs = -(-total // taken)
+        limit = min((runs + 1) * interval, freshness_window(dataset))
+        if limit > source_max_age(dataset):
+            limits[dataset] = limit
+    return limits
+
+
+def manifest_max_age(manifest, dataset):
+    """고정 manifest를 만들 때의 순환 상한. 없으면(순환 아님·예전 snapshot) 고정 상한이다."""
+    seconds = (manifest.get("rotation_max_age_seconds") or {}).get(dataset)
+    return source_max_age(dataset) if seconds is None else timedelta(seconds=seconds)
+
+
 #: 승인 만료 = max(하한, 배수 × 신선도 상한). 신선도 상한을 넘으면 stale, 만료를 넘으면 그 원천이
 #: 더 이상 그 위치를 내지 않는 것으로 보고 export에서 뺀다(2026-11-03: 응답에서 빠진 지점의 6일 전
 #: 값이 "현재값"으로 나가며 전체 meta를 10-26으로 끌어내렸다). KMA 회전 slot은 수 시간 안에
@@ -193,6 +227,17 @@ class ApprovedSelection:
     #: 같은 scope의 큰 attempt·generation 표를 다시 찾지 않도록 넘긴다(선택과 같은 수명).
     scope_states: tuple = ()
     state_scopes: frozenset[str] = frozenset()
+    #: 순환 원천의 (dataset_key, 신선도 상한). 고정 상한을 쓰는 원천은 없다.
+    max_ages: tuple[tuple[str, timedelta], ...] = ()
+
+    def max_age(self, dataset):
+        return dict(self.max_ages).get(dataset) or source_max_age(dataset)
+
+    def rotation_manifest(self):
+        """manifest에 고정할 순환 상한. 없으면 키를 넣지 않아 예전 digest를 유지한다."""
+        return {"rotation_max_age_seconds": {
+            dataset: int(limit.total_seconds()) for dataset, limit in self.max_ages
+        }} if self.max_ages else {}
 
 
 #: attempt별 불변 plan의 해석 결과. descriptor 열은 insert 뒤 바뀌지 않으므로(export_heads는
@@ -515,6 +560,27 @@ def approved_source_selection(
         sources.add(key[:2])
     if expected - optional - ever:
         raise ExportArtifactError("필수 provider/dataset의 최초 승인 위치가 없습니다.")
+    cohorts = external_cohort_table(metadata)
+    declarations = {
+        (row["provider"], row["dataset_key"]): row for row in connection.execute(select(
+            cohorts, runs.c.status.label("native_status"),
+        ).outerjoin(runs, runs.c.run_id == cohorts.c.run_id).where(
+            tuple_(cohorts.c.provider, cohorts.c.dataset_key).in_(expected),
+        )).mappings()
+    }
+    # 전체 격자는 요청 위치가 아니라 원천의 승인 전체로 센다(한 위치 요청도 같은 상한을 쓴다).
+    grids = defaultdict(set)
+    for row in rows:
+        if row["dataset_key"] in ROTATING_DATASETS:
+            grids[row["dataset_key"]].add((row["nx"], row["ny"]))
+    max_ages = rotation_max_ages(grids, {
+        dataset: len({(d.nx, d.ny) for d in _cohort_descriptors(row)})
+        for (_, dataset), row in declarations.items() if dataset in ROTATING_DATASETS
+    })
+
+    def max_age(dataset):
+        return max_ages.get(dataset) or source_max_age(dataset)
+
     # 신선도 창 밖(만료 전) 승인은 값으로는 내지만 건강도·미확인 판정에서는 뺀다.
     health_rows = [
         r for r in valid.values()
@@ -530,8 +596,8 @@ def approved_source_selection(
             if r["location_id"] in health_keys
         } - fresh_sources)
     ) or any(
-        now - row["source_collected_at"] > source_max_age(row["dataset_key"])
-        or now - row["data_revision_at"] > source_max_age(row["dataset_key"])
+        now - row["source_collected_at"] > max_age(row["dataset_key"])
+        or now - row["data_revision_at"] > max_age(row["dataset_key"])
         for row in health_rows
     )
     namespaces = {row["namespace"] for row in health_rows}
@@ -555,14 +621,6 @@ def approved_source_selection(
         or not epoch_matches
         for _, _, _, attempt, generation, native_status, epoch_matches in active
     )
-    cohorts = external_cohort_table(metadata)
-    declarations = {
-        (row["provider"], row["dataset_key"]): row for row in connection.execute(select(
-            cohorts, runs.c.status.label("native_status"),
-        ).outerjoin(runs, runs.c.run_id == cohorts.c.run_id).where(
-            tuple_(cohorts.c.provider, cohorts.c.dataset_key).in_(expected),
-        )).mappings()
-    }
     # cohort 대조에만 run_id가 필요하다. attempt 이력이 정리됐으면 미확인으로 본다.
     run_ids = {row[1]: row[2] for row in active}
     needed = sorted({
@@ -648,8 +706,8 @@ def approved_source_selection(
             for boundary in (
                 row["source_collected_at"] + source_expiry(row["dataset_key"]),
                 row["source_collected_at"] + freshness_window(row["dataset_key"]),
-                row["source_collected_at"] + source_max_age(row["dataset_key"]),
-                row["data_revision_at"] + source_max_age(row["dataset_key"]),
+                row["source_collected_at"] + max_age(row["dataset_key"]),
+                row["data_revision_at"] + max_age(row["dataset_key"]),
             )
             if boundary >= now
         ), default=None)
@@ -657,4 +715,5 @@ def approved_source_selection(
         tuple(scopes), unconfirmed, frozenset(key[:3] for key in expired_parts),
         health_checked_at=now if health_proof else None, health_recheck_at=recheck_at,
         scope_states=tuple(active), state_scopes=frozenset(source_scopes),
+        max_ages=tuple(sorted(max_ages.items())),
     )
