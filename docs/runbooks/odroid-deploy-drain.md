@@ -46,7 +46,8 @@ docker update --cpu-shares 1024 kor-travel-weather-dagster-code-server-latest
 ## 2. 배포 순서
 
 공용 도구 `scripts/_common/dagster_quiesce.py`로 멈추고 되살린다. 표준 라이브러리만 쓴다(Python 3.11 이상). 옆의
-`dagster_deploy_runs.py`와 함께 서버의 배포 폴더로 옮긴다. 종료 코드별 할 일은 common의 `docs/runbooks/dagster-quiesce.md`에 있다.
+`dagster_deploy_runs.py`와 함께 저장소 밖의 배포 기록 폴더에 복사해 두고, `pause`부터 `restore`까지 그 사본을 부른다. 저장소를 앞
+커밋으로 되돌려도 `restore`를 부를 수 있어야 하기 때문이다. 종료 코드별 할 일은 common의 `docs/runbooks/dagster-quiesce.md`에 있다.
 전에 쓰던 transport의 `scripts/dagster-transport-quiesce.py`와 함께 쓰지 않는다. 그 도구의 snapshot은 이 도구가 읽지 못하므로, 그
 도구로 멈춘 것이 있으면 그 도구로 먼저 되살린다.
 
@@ -54,7 +55,8 @@ docker update --cpu-shares 1024 kor-travel-weather-dagster-code-server-latest
 set -o pipefail
 D=<배포 기록 디렉터리, NVMe·0700>
 S=$D/weather-quiesce-<배포 이름>.json       # 배포마다 새 이름. /tmp는 쓰지 않는다
-q() { python3 <저장소>/scripts/_common/dagster_quiesce.py --location kortravelweather_dagster.definitions \
+cp <저장소>/scripts/_common/dagster_{quiesce,deploy_runs}.py "$D"/
+q() { python3 "$D/dagster_quiesce.py" --location kortravelweather_dagster.definitions \
         --code-server kor-travel-weather-dagster-code-server-latest "$@"; }
 
 # 0. 이미지 빌드·적재와 멈춰도 바뀌지 않는 입력 준비를 끝낸다(아무것도 멈추지 않은 상태)
@@ -89,7 +91,7 @@ q status
 - `pause`는 도는 실행, 코드 서버 안의 작업, 일정과 감지기의 도는 확인이 모두 없는 것을 30초 넘게 떨어진 두 번의 확인으로 보고 끝난다.
   그래서 도는 회차가 증빙을 만드는 사이에 Dagster state를 바꿔 "live schema/state가 승인 입력과 다릅니다"로 멈추는 일을 막는다.
   증빙은 `pause`가 0으로 끝난 뒤에 만든다. 멈추기 전에 만든 증빙은 쓰지 않는다.
-- 원래 꺼 둔 이름은 위의 셋이다. 다르다고 거절하면 앞 배포의 멈춤이 남은 것일 수 있다. 남은 상태 파일로 `restore`하거나 마지막
+- 원래 꺼 둔 이름은 위의 셋이다(2026-12-26에 확인). 멈추기 전에 `q status`로 다시 맞춰 본다. 다르다고 거절하면 앞 배포의 멈춤이 남은 것일 수 있다. 남은 상태 파일로 `restore`하거나 마지막
   배포자와 확인한다. 이름을 늘려 넘기지 않는다.
 - **종료 코드 4는 꺼진 것이 남았거나 확인하지 못했다는 뜻이다.** 적힌 이름을 보고 원인을 고친 뒤 `restore`를 다시 부른다.
   앞에서 `pause`가 성공했다면 `check`나 `restore`가 2로 끝나도 모두 꺼진 채다.
@@ -210,6 +212,14 @@ q status
   - `0068`: 그날 센 보충 호출의 횟수가 지워진다.
   - `0067`: 바꾼 일정과 측정 기록이 지워지고 기본 일정으로 돈다.
   - `0066`: 옛 키 표를 다시 쓴다.
+
+### 2.0.3 공용 1.16.0과 UI 1.14.0 배포
+
+- API와 화면을 한 배포로 함께 바꾼다. 나눠서 바꿔야 하면 배포는 API를 먼저, 되돌리기는 화면을 먼저 한다. 새 화면이 옛 API를
+  부르는 동안에는 수집 일정의 미리 보기가 422로 실패한다. 다른 화면은 그대로 된다.
+- 바꾸거나 되돌리는 동안에는 수집 일정을 고치지 않는다.
+- DB 변경이 없다. 되돌리기는 API, code server, 화면을 이전 이미지로 바꾸면 된다.
+- 새로 더하거나 바꾼 환경값이 없다.
 
 ### 2.1 다른 배포 도구와 절대 함께 돌리지 않는다
 

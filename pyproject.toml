@@ -98,6 +98,8 @@ asyncio_mode = "auto"
 [tool.ruff]
 line-length = 100
 target-version = "py314"
+# common 원본과 바이트까지 같아야 하는 사본이다. lint는 원본 저장소가 하고, 여기서는 사본 대조가 본다.
+extend-exclude = ["scripts/_common"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "ASYNC", "RET", "SIM"]

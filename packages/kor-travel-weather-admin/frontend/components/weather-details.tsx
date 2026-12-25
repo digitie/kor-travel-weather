@@ -1,6 +1,5 @@
 "use client";
 
-import { ErrorText } from "@kor-travel/ui/request-id-note";
 import { ChartRowTimeSelector } from "@kor-travel/ui/chart-time-selector";
 import { VirtualTable, type ColumnDef } from "@kor-travel/ui/virtual-table";
 import dynamic from "next/dynamic";
@@ -266,7 +265,7 @@ export function WeatherDetails({
           {outlookPending ? (
             <p role="status">예보 조회 중…</p>
           ) : outlookMessage ? (
-            <p role="status"><ErrorText>{outlookMessage}</ErrorText></p>
+            <p role="status">{outlookMessage}</p>
           ) : !tomorrow.rows.length ? (
             <p>내일 예보 미제공</p>
           ) : (

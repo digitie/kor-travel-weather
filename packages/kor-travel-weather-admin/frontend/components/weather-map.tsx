@@ -1416,6 +1416,12 @@ function WeatherLoading({ label }: { label: string }) {
   );
 }
 
+/** 불러오지 못한 칸. 요청 번호는 문구와 나눠 복사 단추와 함께 보인다. */
+function FailureState({ text }: { text: string }) {
+  const { message, requestId } = splitRequestId(text);
+  return <EmptyState title={message} description={requestId ? <RequestIdNote id={requestId} /> : undefined} size="sm" />;
+}
+
 function WeatherCurrentInfo({ model }: { model: WeatherMapModel }) {
   const {
     values,
@@ -1431,7 +1437,6 @@ function WeatherCurrentInfo({ model }: { model: WeatherMapModel }) {
     isFresh,
   } = model;
   if (!selected) return null;
-  const notice = splitRequestId(message);
   return (
     <>
       {includesCurrentKind(kindFilter) ? (
@@ -1449,7 +1454,7 @@ function WeatherCurrentInfo({ model }: { model: WeatherMapModel }) {
       {loading ? <WeatherLoading label="날씨 조회 중…" /> : null}
       {message ? (
         <div role="status">
-          <EmptyState title={notice.message} description={notice.requestId ? <RequestIdNote id={notice.requestId} /> : undefined} size="sm" />
+          <FailureState text={message} />
         </div>
       ) : null}
       {selectedSummary?.alerts.length ? (
@@ -1471,7 +1476,7 @@ function WeatherCurrentInfo({ model }: { model: WeatherMapModel }) {
             values={values}
             outlook={forecast}
             outlookPending={forecastLoading}
-            outlookMessage={forecastMessage}
+            outlookMessage={splitRequestId(forecastMessage).message}
             condition={(rows) =>
               markerState({
                 location_id: selected.location_id,
@@ -1566,7 +1571,7 @@ function WeatherInspector({ model }: { model: WeatherMapModel }) {
             <WeatherLoading label="예보 조회 중…" />
           ) : forecastMessage ? (
             <div role="status">
-              <EmptyState title={forecastMessage} size="sm" />
+              <FailureState text={forecastMessage} />
             </div>
           ) : groupedForecast.length ? (
             <WeatherDetails
