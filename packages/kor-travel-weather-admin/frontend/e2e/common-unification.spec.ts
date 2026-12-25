@@ -71,6 +71,7 @@ test("실패한 요청의 번호를 오류 문구 아래에 보인다", async ({
 test("상세의 예보 오류와 행정 경계 오류는 요청 번호를 문구와 나눠 보인다", async ({ page }) => {
   test.skip(!process.env.E2E_UI_PASSWORD);
   const requestId = "0198f7a2-4c1e-7b3a-9d25-6f0e8a1b2c3d";
+  const boundaryId = "0198f7a2-5d2f-7c4b-8e36-7a1f9b2c3d4e";
   await page.route("**/api/weather/**", (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/forecast")) return route.fulfill({
@@ -84,15 +85,23 @@ test("상세의 예보 오류와 행정 경계 오류는 요청 번호를 문구
   });
   await page.route("**/api/region-boundary?*", (route) => route.fulfill({
     status: 502,
-    json: { data: null, detail: "행정 경계 서버에 연결하지 못했습니다.", request_id: "0198f7a2-boundary" },
+    json: { data: null, detail: "행정 경계 서버에 연결하지 못했습니다.", request_id: boundaryId },
   }));
   await login(page, "/weather");
   await page.getByRole("tab", { name: "목록", exact: true }).click();
   await page.locator(".location-list").getByRole("button", { name: /서울/ }).click();
   const boundary = page.locator(".weather-boundary-status");
-  await expect(boundary).toContainText("0198f7a2-boundary");
-  await boundary.getByRole("button").click();
+  await expect(boundary).toContainText(boundaryId);
   const detail = page.getByRole("complementary", { name: "선택한 위치 상세" });
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    // 상세 카드가 문구와 복사 단추를 가리지 않는다.
+    await expect.poll(async () => {
+      const [card, status] = await Promise.all([detail.boundingBox(), boundary.boundingBox()]);
+      return card && status ? status.y - (card.y + card.height) : -1;
+    }).toBeGreaterThanOrEqual(0);
+    await boundary.getByRole("button").click();
+  }
   await expect(detail.getByText("시험 오류", { exact: true })).toHaveCount(2);
   await expect(detail.getByText(requestId)).toHaveCount(1);
   await expect(detail.locator(".forecast-section").locator('[data-slot="request-id-note"]').getByRole("button")).toBeVisible();
