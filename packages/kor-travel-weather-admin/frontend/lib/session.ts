@@ -18,6 +18,7 @@ import {
   type SessionRevocationStore,
 } from "@kor-travel/ui/admin-session";
 
+import { adminTokenHeaders } from "./admin-token-headers";
 import { adminAccounts, adminUsername } from "./password-rotation";
 
 export const SESSION_AUDIENCE = "kor-travel-weather-admin-ui";
@@ -32,7 +33,7 @@ const production = () => process.env.NODE_ENV === "production";
 /** Weather API 연결. 토큰이 없으면 주소도 없는 것으로 보아 네트워크 전에 실패한다. */
 export const internalApi = {
   baseUrl: () => (process.env.WEATHER_ADMIN_TOKEN?.trim() ? process.env.WEATHER_API_INTERNAL_URL?.trim() || undefined : undefined),
-  headers: () => ({ "x-admin-token": process.env.WEATHER_ADMIN_TOKEN?.trim() ?? "" }),
+  headers: () => adminTokenHeaders(process.env.WEATHER_ADMIN_TOKEN?.trim() ?? ""),
 };
 
 /** active 판정 재사용 시간(ms). 비어 있으면 10초, 0이면 끈다. 숫자가 아니거나 음수여도 끈다. */

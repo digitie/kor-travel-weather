@@ -16,7 +16,15 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from .ops_live import OpsAccess, OpsHttpError, require_ops_admin
 from .ops_log_console import ConsoleLogs, read_console_logs, read_timeline
-from .ops_query import CALL_TARGET, REQUEST_ROUTE, ReadQuery, iso, rows, safe_call_url
+from .ops_query import (
+    ACTION_RESULT_SQL,
+    CALL_TARGET,
+    REQUEST_ROUTE,
+    ReadQuery,
+    iso,
+    rows,
+    safe_call_url,
+)
 from .ops_redaction import WeatherRedaction
 from .ops_views import LOG_LEVELS
 
@@ -46,7 +54,7 @@ LOG_QUERIES = {
     """,
     "audit": f"""
     SELECT created_at AS at,action_id::text AS ref,request_id,actor,action,target_kind,target_id,
-           result,reason_code,reason
+           {ACTION_RESULT_SQL} AS result,reason_code,reason
     FROM ops_console.ops_action
     WHERE {ACTION_VISIBLE_SQL}
       AND (CAST(:q AS text) IS NULL OR strpos(lower(action),lower(:q)) > 0)

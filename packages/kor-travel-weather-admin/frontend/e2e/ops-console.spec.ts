@@ -333,8 +333,8 @@ test("공통 메뉴 순서와 카탈로그·스케줄 분리, 요청 추적 딥�
 
   await page.route("**/api/ops/logs?*", (route) => route.fulfill({ json: envelope({ items: [], first_cursor: "start" }) }));
   await nav.getByRole("link", { name: "로그·요청 타임라인" }).click();
-  await page.getByRole("link", { name: "요청 ID 별도 조회" }).click();
-  await page.getByLabel("요청 ID", { exact: true }).fill(RUN);
+  await page.getByRole("link", { name: "요청 번호로 조회" }).click();
+  await page.getByLabel("요청 번호", { exact: true }).fill(RUN);
   await page.getByRole("button", { name: "타임라인 보기" }).click();
   await expect(page).toHaveURL(new RegExp("/admin/ops/timeline/" + RUN + "$"));
   await expect(current).toHaveText("로그·요청 타임라인");

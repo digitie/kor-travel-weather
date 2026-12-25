@@ -78,7 +78,8 @@ test("admin token stays server-side, and only selected response headers are forw
   }));
   vi.stubGlobal("fetch", upstream);
   const response = await handleOps(request("actions", { method: "POST", body: "{}", headers: {
-    authorization: "Bearer fake", "x-request-id": "browser-id", "x-admin-token": "browser-token",
+    authorization: "Bearer fake", "x-request-id": "browser-id", "x-admin-token": "browser-token", "x-kor-travel-weather-admin-proxy-secret": "browser-token",
+    "x-kor-travel-weather-actor": "forged",
     "idempotency-key": "chosen-key",
   } }), ["actions"]);
   const [url, options] = upstream.mock.calls[0];
@@ -86,6 +87,8 @@ test("admin token stays server-side, and only selected response headers are forw
   expect(options.headers.get("x-admin-token")).toBe("server-token");
   expect(options.headers.get("idempotency-key")).toBe("chosen-key");
   expect(options.headers.get("x-weather-admin-actor")).toBe("kim");
+  expect(options.headers.get("x-kor-travel-weather-actor")).toBe("kim");
+  expect(options.headers.get("x-kor-travel-weather-admin-proxy-secret")).toBe("server-token");
   expect(options.headers.get("x-kor-travel-weather-roles")).toBe("operator");
   for (const name of ["authorization", "x-request-id", "origin", "cookie"]) {
     expect(options.headers.get(name)).toBeNull();

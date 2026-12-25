@@ -81,7 +81,7 @@ scrape하고 PromQL에서 합산하거나, 프로세스가 공유하는 전용
 `KOR_TRAVEL_WEATHER_METRICS_TOKEN`은 API의 전용 scrape bearer token이다. production
 기동 시 16자 이상이고 admin token과 달라야 한다. 저장소나 이미지에 토큰을 기록하지
 말고, Prometheus 컨테이너는 Compose native secret을
-`/run/secrets/metrics.token`으로 읽는다. API `/metrics`는 Bearer token과 `x-metrics-token`만 허용하며
+`/run/secrets/metrics.token`으로 읽는다. API `/metrics`는 `Authorization: Bearer`로 온 token만 허용하며
 브라우저 cookie, admin token, query string token은 받지 않는다.
 
 ## 지표 계약

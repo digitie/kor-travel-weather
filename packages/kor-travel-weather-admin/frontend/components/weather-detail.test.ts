@@ -3,6 +3,7 @@ import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { FORECAST_DETAIL_LIMIT, forecastWindowEnd, forecastWindowStart, getForecast, getLatest } from "../lib/api";
+import { errorText } from "../lib/error-text";
 
 // 실제 상세 effect를 실행해 지연·실패·cleanup 응답 순서 역전을 검증한다.
 const source = readFileSync(new URL("./weather-map.tsx", import.meta.url), "utf8");
@@ -25,7 +26,7 @@ if (!callback || helpers.length !== 2) throw new Error("상세 effect를 찾지 
 const setters = ["setValues", "setForecast", "setMessage", "setForecastMessage",
   "setLastRefreshedAt", "setLoading", "setForecastLoading"];
 const effect = new Function("selectedLocationId", "providerFilter", "detailOpen", ...setters, "getLatest", "getForecast", "forecastWindowStart", "kindFilter",
-  "forecastWindowEnd", "FORECAST_DETAIL_LIMIT",
+  "forecastWindowEnd", "FORECAST_DETAIL_LIMIT", "errorText",
   ts.transpileModule(helpers.join("\n") + "\nreturn (" + callback.getText(tree) + ")();", {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText,
@@ -40,7 +41,7 @@ function setup() {
   const state: Record<string, unknown> = {};
   const mount = (id: string | undefined, open = true) => effect(id, undefined, open,
     ...setters.map((key) => (value: unknown) => { state[key] = value; }),
-    getLatest, getForecast, forecastWindowStart, undefined, forecastWindowEnd, FORECAST_DETAIL_LIMIT);
+    getLatest, getForecast, forecastWindowStart, undefined, forecastWindowEnd, FORECAST_DETAIL_LIMIT, errorText);
   return { requests, state, mount };
 }
 function respond(request: Pending, data: unknown[], status = 200, scopeUnverified = false) {

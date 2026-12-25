@@ -5,6 +5,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useRef, useState, type ReactNode } from "react";
+import { readRequestId } from "@kor-travel/ui/request-id";
 import { AdminIdentity } from "@kor-travel/ui/admin-identity";
 import { AdminRolesNotice } from "@kor-travel/ui/admin-roles-notice";
 import { AdminBrandLink, AdminLogoutButton, AdminShell as CommonAdminShell } from "@kor-travel/ui/admin-shell";
@@ -13,6 +14,7 @@ import { AppMenu } from "@kor-travel/ui/app-menu";
 import { DrawerFocus, WeatherMenuLink } from "@/components/weather-ops-menu";
 import { activeWeatherMenuId, useWeatherOpsCapabilities, weatherAdminMenu } from "@/lib/ops-menu";
 import { HelpTip } from "@/components/help-tip";
+import { failureText } from "@/lib/error-text";
 import { ADMIN_AREA, RAIL_SERVICE } from "@/lib/admin-brand";
 import { identityRoles, useWeatherAdminRoles } from "@/lib/admin-identity";
 import {
@@ -171,12 +173,12 @@ function WeatherLogout({ collapsed }: { collapsed: boolean }) {
         method: "POST",
         signal: AbortSignal.timeout(5000),
       });
-      if (!response.ok) throw new Error("logout failed");
+      if (!response.ok) throw Object.assign(new Error("logout failed"), { requestId: readRequestId(await response.text(), response.headers) });
       publishAdminLogout();
       window.location.assign("/login");
-    } catch {
+    } catch (reason) {
       cancelPendingAdminLogout();
-      setError("로그아웃하지 못했습니다. 다시 시도해 주세요.");
+      setError(failureText("로그아웃하지 못했습니다. 다시 시도해 주세요.", reason));
     } finally {
       inFlight.current = false;
       setBusy(false);

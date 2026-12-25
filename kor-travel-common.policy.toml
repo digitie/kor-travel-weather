@@ -14,8 +14,9 @@ lock = [
   ["uv", "uv.lock", "root"],
 ]
 palette = [
-  ["packages/kor-travel-weather-admin/frontend/app/globals.css", "both", "text-primary", "text-secondary", "surface-page"],
+  ["packages/kor-travel-weather-admin/frontend/app/colors.css", "both", "text-primary", "text-secondary", "surface-page"],
 ]
+token-file = ["packages/kor-travel-weather-admin/frontend/app/colors.css"]
 ux = ["packages/kor-travel-weather-admin/frontend"]
 
 [[python]]
@@ -28,6 +29,11 @@ node-dockerfiles = ["deploy/Dockerfile.web"]
 
 [migrations]
 config = "alembic-lint.toml"
+
+# 배포한 migration 파일은 고치지 않는다. 배포한 뒤 `deployed_migrations.py record`로 더한다.
+[[deployed]]
+versions = "alembic/versions"
+list = "alembic/deployed.sha256"
 
 [fragments]
 config = "docs/fragments.toml"

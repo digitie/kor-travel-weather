@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { issueOpsTicket } from "@kor-travel/ui/ops-ticket";
 import { NextRequest, NextResponse } from "next/server";
 
+import { adminTokenHeaders } from "@/lib/admin-token-headers";
 import { isAllowedOrigin } from "@/lib/origin";
 import { adminHeaders, requestAdmin } from "@/lib/route-session";
 import { sessionSecret } from "@/lib/session";
@@ -127,7 +128,7 @@ export async function handleOps(request: NextRequest, path: string[]) {
   if (!token) return problem(503, "UPSTREAM_UNAVAILABLE");
   const headers = new Headers({
     accept: "application/json, application/problem+json",
-    "x-admin-token": token,
+    ...adminTokenHeaders(token),
     // 계정의 권한에 따라 백엔드가 보이는 동작(capabilities.actions)과 실행을 좁히고 이름을 기록한다.
     ...adminHeaders(admin),
   });

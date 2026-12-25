@@ -1,5 +1,7 @@
 "use client";
 
+import { splitRequestId } from "@kor-travel/ui/request-id";
+import { ErrorText, RequestIdNote } from "@kor-travel/ui/request-id-note";
 import {
   Bell,
   CalendarDays,
@@ -63,6 +65,7 @@ import {
   SourceMultiSelect,
   type SourceOption,
 } from "@/components/source-multi-select";
+import { errorText, failureText } from "@/lib/error-text";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -85,7 +88,8 @@ type RegionCardRect = {
   width: number;
   height: number;
 };
-// 원좌표는 유지한다. 대표 pill마다 최대 129곳만 검사하고 공간 부족은 스크롤 목록에서 제공한다.
+// 원좌표는 유지한다. 대표 카드마다 이웃에 붙는 가까운 자리(최대 169곳)와 격자(최대 128곳)만 검사하고,
+// 자리가 없으면 숨긴다.
 function layoutWeatherRegionCards(
   cards: RegionCardRect[],
   width: number,
@@ -94,13 +98,14 @@ function layoutWeatherRegionCards(
   points = false,
 ) {
   const gap = 8;
-  const occupied = [...reserved];
+  // 이웃에 딱 붙인 자리가 소수점 오차로 겹침이 되지 않게 0.01px을 봐준다.
+  const near = gap - 0.01;
   const overlaps = (a: RegionCardRect, b: RegionCardRect) =>
-    a.left < b.left + b.width + gap &&
-    a.left + a.width + gap > b.left &&
-    a.top < b.top + b.height + gap &&
-    a.top + a.height + gap > b.top;
-  return cards.map((card) => {
+    a.left < b.left + b.width + near &&
+    a.left + a.width + near > b.left &&
+    a.top < b.top + b.height + near &&
+    a.top + a.height + near > b.top;
+  const place = (card: RegionCardRect, occupied: RegionCardRect[]) => {
     const candidates: RegionCardRect[] = [];
     if (points) {
       // 개별 지점은 원점을 우선하고 가까운 자리만 찾는다. 화면 밖 지점을 끌어오지 않는다.
@@ -115,19 +120,33 @@ function layoutWeatherRegionCards(
           candidates.push({ ...card, left, top });
       }
     } else if (card.width <= width - gap * 2 && card.height <= height - gap * 2) {
-      candidates.push({
-        ...card,
-        left: Math.max(gap, Math.min(width - card.width - gap, card.left)),
-        top: Math.max(gap, Math.min(height - card.height - gap, card.top)),
-      });
+      const maxLeft = width - card.width - gap;
+      const maxTop = height - card.height - gap;
+      const home = {
+        left: Math.max(gap, Math.min(maxLeft, card.left)),
+        top: Math.max(gap, Math.min(maxTop, card.top)),
+      };
+      // 가장 적게 비키는 자리는 원래 자리이거나 이미 놓인 카드·조작 단추의 변에 붙은 자리다.
+      const closest = (from: number, max: number, edges: number[]) =>
+        [from, ...edges.filter((edge) => edge >= gap && edge <= max)]
+          .sort((a, b) => Math.abs(a - from) - Math.abs(b - from))
+          .slice(0, 13);
+      const lefts = closest(home.left, maxLeft, occupied.flatMap((other) =>
+        [other.left - card.width - gap, other.left + other.width + gap]));
+      const tops = closest(home.top, maxTop, occupied.flatMap((other) =>
+        [other.top - card.height - gap, other.top + other.height + gap]));
+      for (const top of tops)
+        for (const left of lefts) candidates.push({ ...card, left, top });
+      // 가까운 자리가 모두 찼을 때만 쓰이는 먼 자리다.
+      const limit = candidates.length + 128;
       for (
         let top = gap;
-        top <= height - card.height - gap && candidates.length < 129;
+        top <= height - card.height - gap && candidates.length < limit;
         top += card.height + gap
       )
         for (
           let left = gap;
-          left <= width - card.width - gap && candidates.length < 129;
+          left <= width - card.width - gap && candidates.length < limit;
           left += card.width + gap
         )
           candidates.push({ ...card, left, top });
@@ -146,7 +165,34 @@ function layoutWeatherRegionCards(
       y: placed ? placed.top - card.top : 0,
       placed: Boolean(placed),
     };
-  });
+  };
+  const arrange = (order: number[]) => {
+    const occupied = [...reserved];
+    const offsets: ReturnType<typeof place>[] = [];
+    for (const index of order) offsets[index] = place(cards[index], occupied);
+    return offsets;
+  };
+  const cost = (offset: ReturnType<typeof place>) =>
+    offset.placed ? offset.x ** 2 + offset.y ** 2 : Infinity;
+  const order = cards.map((_, index) => index);
+  let best = arrange(order);
+  if (points) return best;
+  // 먼저 놓인 카드가 자리를 다 차지하면 나중 카드가 멀리 밀린다. 가장 멀리 밀린(또는 숨은) 카드를
+  // 먼저 놓아 다시 배치하고, 숨은 카드가 적고 비켜난 거리가 짧은 쪽을 쓴다.
+  const hidden = (offsets: typeof best) => offsets.filter((offset) => !offset.placed).length;
+  const moved = (offsets: typeof best) =>
+    offsets.reduce((sum, offset) => sum + offset.x ** 2 + offset.y ** 2, 0);
+  let current = best;
+  for (let round = 0; round < (cards.length > 40 ? 0 : 16); round += 1) {
+    const worst = order.reduce((a, b) => (cost(current[b]) > cost(current[a]) ? b : a), order[0]);
+    if (order[0] === worst || cost(current[worst]) === 0) break;
+    order.splice(order.indexOf(worst), 1);
+    order.unshift(worst);
+    current = arrange(order);
+    if (hidden(current) < hidden(best) || (hidden(current) === hidden(best) && moved(current) < moved(best)))
+      best = current;
+  }
+  return best;
 }
 
 function metricDisplayUnit(unit: string | null) {
@@ -469,7 +515,7 @@ function useSourceCatalog(
     ? sourceQuery.data.locations
     : null;
   const sourceError = needsSourceCatalog && sourceQuery.isError
-    ? "선택한 소스의 위치를 불러오지 못했습니다. 다시 선택해 주세요."
+    ? failureText("선택한 소스의 위치를 불러오지 못했습니다. 다시 선택해 주세요.", sourceQuery.error)
     : "";
   return {
     sourceLocations,
@@ -670,10 +716,8 @@ function useWeatherMapModel({
         setDatasetLabels(datasets);
         setProviderLabels(providers);
       })
-      .catch(() =>
-        setSourceListError(
-          "소스 목록을 불러오지 못했습니다. 페이지를 새로고침해 주세요.",
-        ),
+      .catch((reason: unknown) =>
+        setSourceListError(failureText("소스 목록을 불러오지 못했습니다. 페이지를 새로고침해 주세요.", reason)),
       );
   }, []);
 
@@ -1051,11 +1095,7 @@ function useWeatherMapModel({
         })
         .catch((reason: unknown) => {
           if (!signal.aborted)
-            setMessage(
-              reason instanceof Error
-                ? reason.message
-                : "날씨를 불러오지 못했습니다.",
-            );
+            setMessage(errorText(reason, "날씨를 불러오지 못했습니다."));
         })
         .finally(() => {
           if (!signal.aborted) setLoading(false);
@@ -1087,11 +1127,7 @@ function useWeatherMapModel({
       })
       .catch((reason: unknown) => {
         if (!signal.aborted)
-          setForecastMessage(
-            reason instanceof Error
-              ? reason.message
-              : "예보를 불러오지 못했습니다.",
-          );
+          setForecastMessage(errorText(reason, "예보를 불러오지 못했습니다."));
       })
       .finally(() => {
         if (!signal.aborted) setForecastLoading(false);
@@ -1228,7 +1264,7 @@ function WeatherDataNotice({ model }: { model: WeatherMapModel }) {
       aria-live="polite"
     >
       {messages.map((text) => (
-        <span key={text}>{text}</span>
+        <ErrorText key={text}>{text}</ErrorText>
       ))}
       {catalogError && onRetryCatalog ? (
         <Button type="button" variant="outline" size="sm" onClick={onRetryCatalog}>
@@ -1378,6 +1414,12 @@ function WeatherLoading({ label }: { label: string }) {
   );
 }
 
+/** 불러오지 못한 칸. 요청 번호는 문구와 나눠 복사 단추와 함께 보인다. */
+function FailureState({ text }: { text: string }) {
+  const { message, requestId } = splitRequestId(text);
+  return <EmptyState title={message} description={requestId ? <RequestIdNote id={requestId} /> : undefined} size="sm" />;
+}
+
 function WeatherCurrentInfo({ model }: { model: WeatherMapModel }) {
   const {
     values,
@@ -1410,7 +1452,7 @@ function WeatherCurrentInfo({ model }: { model: WeatherMapModel }) {
       {loading ? <WeatherLoading label="날씨 조회 중…" /> : null}
       {message ? (
         <div role="status">
-          <EmptyState title={message} size="sm" />
+          <FailureState text={message} />
         </div>
       ) : null}
       {selectedSummary?.alerts.length ? (
@@ -1432,7 +1474,7 @@ function WeatherCurrentInfo({ model }: { model: WeatherMapModel }) {
             values={values}
             outlook={forecast}
             outlookPending={forecastLoading}
-            outlookMessage={forecastMessage}
+            outlookMessage={splitRequestId(forecastMessage).message}
             condition={(rows) =>
               markerState({
                 location_id: selected.location_id,
@@ -1527,7 +1569,7 @@ function WeatherInspector({ model }: { model: WeatherMapModel }) {
             <WeatherLoading label="예보 조회 중…" />
           ) : forecastMessage ? (
             <div role="status">
-              <EmptyState title={forecastMessage} size="sm" />
+              <FailureState text={forecastMessage} />
             </div>
           ) : groupedForecast.length ? (
             <WeatherDetails

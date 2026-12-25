@@ -50,6 +50,12 @@ it("미설정/잘못된 좌표는 upstream에 보내지 않고 실패 원문은 
   expect(result.status).toBe(502);
   expect(await result.text()).not.toContain("private upstream");
 });
+it("원천이 실패하면 원문은 버리고 요청 번호만 넘긴다", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("private body", { status: 503, headers: { "x-request-id": "req-upstream" } })));
+  const result = await GET(request(128.4));
+  expect(result.status).toBe(502);
+  expect(await result.json()).toEqual({ data: null, detail: "행정 경계 서버에 연결하지 못했습니다.", request_id: "req-upstream" });
+});
 it("동시 원천 조회는 네 건으로 제한하고 실패 후 슬롯을 반환한다", async () => {
   const pending: ((value: Response) => void)[] = [];
   vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(resolve => pending.push(resolve))));
@@ -122,7 +128,7 @@ it("Geo 없이 계정의 이름과 권한으로 좌표를 보내고 같은 표�
   } });
   expect(upstream.mock.calls[0][0].toString()).toBe("http://api.test/v1/admin/region-boundary?level=ri&lat=37&lon=127");
   expect(upstream.mock.calls[0][1]).toMatchObject({
-    headers: { "x-admin-token": "test-only", "x-weather-admin-actor": "kim", "x-kor-travel-weather-roles": "admin,operator" },
+    headers: { "x-admin-token": "test-only", "x-kor-travel-weather-admin-proxy-secret": "test-only", "x-weather-admin-actor": "kim", "x-kor-travel-weather-actor": "kim", "x-kor-travel-weather-roles": "admin,operator" },
     cache: "no-store", redirect: "error", signal: expect.any(AbortSignal),
   });
   expect((await GET(riRequest(127))).status).toBe(200);

@@ -1,10 +1,10 @@
 /* Hallmark · genre: editorial-utilitarian · macrostructure: Rail-Workbench · design-system: design.md · designed-as-app */
 /*
- * 토큰 정본(design.md §Theme/§Typography/§Spacing/§Motion). Tailwind v4에서는 이 파일의
- * `:root`/`.dark` + `@theme inline`이 곧 토큰 파일이다(별도 tokens.css 없음).
+ * 토큰 정본(design.md §Theme/§Typography/§Spacing/§Motion). 색은 `colors.css`, 나머지는 이 파일의
+ * `:root`/`.dark` + `@theme inline`이다.
  *
  * 규칙:
- * - 색 값(oklch)은 이 파일에만 둔다. 컴포넌트는 아래 utility 이름만 쓴다.
+ * - 색 값은 `colors.css`에만 둔다. 컴포넌트는 아래 utility 이름만 쓴다.
  * - alpha는 `--overlay`(dialog scrim)와 shadow에만 허용. 팔레트 alpha(`/10`,`/50`) 금지 →
  *   불투명 `*-tint` 토큰 사용.
  * - radius 2종(`rounded-control` 6px · `rounded-panel` 8px), control 높이 2종
@@ -32,6 +32,7 @@
 @import "@kor-travel/tokens/theme.css";
 @import "@kor-travel/tokens/radix.css";
 @import "./tokens.css";
+@import "./colors.css";
 @import "@kor-travel/ui/map-controls.css";
 @import "@kor-travel/ui/map-engine.css";
 @import "@kor-travel/ui/map-presentation.css";
@@ -234,53 +235,8 @@
   --dur-fast: var(--duration-fast); /* design.md name parity */
   --dur-base: var(--duration-base);
 
-  /* paper · ink (light) */
-  --surface-page: oklch(97.8% 0.003 250);
-  --surface-subtle: oklch(96.7% 0.006 250);
-  --surface-muted: oklch(92.5% 0.01 250);
-  --card: oklch(99.2% 0.002 250);
-  --text-primary: oklch(30% 0.025 255);
-  --text-secondary: oklch(48% 0.04 255);
-  /* design.md 명목값 56%는 paper 4.35:1 / subtle 4.21:1로 계산돼 AA(≥4.5:1) 목표에 미달 →
-     54%(paper 4.73 · subtle 4.58 · card 4.92)로 조정. */
-  --text-tertiary: oklch(54% 0.04 255);
-  --text-disabled: oklch(79% 0.012 154); /* non-text cue only */
-  --icon-default: oklch(54% 0.012 154); /* 의미 있는 아이콘(= text-tertiary와 같은 값) */
-
-  /* hairline 2종. `--border`(= --surface-muted)는 표 구분선·패널 테두리 같은 *장식*이고,
-     컨트롤 경계는 WCAG 1.4.11(non-text contrast) 대상이라 인접 배경 대비 3:1이 필요하다.
-     이전 값 oklch(89% 0.01 145)는 card 1.36 · page 1.30 · subtle 1.26으로 전부 미달했다.
-     oklch(61% 0.012 145) = card 3.69 · surface-page 3.54 · surface-subtle 3.43
-     · surface-muted 3.03 — 컨트롤이 놓이는 네 표면 모두 3:1 이상. */
-  --control-line: oklch(61% 0.035 255);
-
-  /* brand */
-  --brand: oklch(47% 0.14 255);
-  --brand-hover: oklch(41% 0.15 255);
-  --brand-tint: oklch(95% 0.025 250);
-  --brand-foreground: oklch(99% 0.002 250);
-
-  /* status (AA as text on paper and on its own tint) */
-  --success: oklch(46.9% 0.087 149);
-  --success-tint: oklch(95% 0.03 150);
-  --warning: oklch(50.9% 0.103 71);
-  --warning-tint: oklch(96% 0.035 80);
-  --info: oklch(50% 0.16 258);
-  --info-tint: oklch(95.5% 0.025 255);
-  --destructive: oklch(51.4% 0.167 27);
-  --destructive-tint: oklch(96% 0.03 25);
-
-  /* focus · overlay · compare */
-  --focus: oklch(45% 0.09 169); /* opaque, used with 2px offset */
-  --overlay: oklch(30% 0.006 157 / 0.45); /* the ONLY alpha colour */
   --compare-a: var(--brand);
   --compare-b: var(--info);
-
-  /* shadows — overlays only; --shadow-card* stay defined, unused at rest */
-  --shadow-card: 0 1px 3px oklch(30% 0.025 255 / 0.04);
-  --shadow-card-hover: 0 2px 4px oklch(30% 0.025 255 / 0.08);
-  --shadow-elevated: 0 4px 12px oklch(30% 0.025 255 / 0.1);
-  --shadow-modal: 0 8px 24px oklch(30% 0.025 255 / 0.14);
 
   /* shadcn aliases → project tokens */
   --card-foreground: var(--text-primary);
@@ -368,45 +324,8 @@
 }
 
 .dark {
-  /* paper · ink (dark) — same names, dark values; no toggle mounted */
-  --surface-page: oklch(19% 0.025 255);
-  --surface-subtle: oklch(24% 0.03 255);
-  --surface-muted: oklch(31% 0.04 255);
-  --card: oklch(23% 0.028 255);
-  --text-primary: oklch(93% 0.02 255);
-  --text-secondary: oklch(78% 0.025 255);
-  --text-tertiary: oklch(68% 0.03 255);
-  --text-disabled: oklch(52% 0.025 255);
-  --icon-default: oklch(70% 0.03 255);
-
-  /* light와 같은 규칙: 이전 oklch(36% 0.012 145)는 card 1.56 · page 1.71 · subtle 1.52로
-     미달. oklch(58% 0.012 145) = card 3.96 · surface-page 4.33 · surface-subtle 3.85
-     · surface-muted 3.07. */
-  --control-line: oklch(58% 0.035 255);
-
-  --brand: oklch(76% 0.13 250);
-  --brand-hover: oklch(81% 0.13 250);
-  --brand-tint: oklch(31% 0.06 250);
-  --brand-foreground: oklch(20% 0.04 250);
-
-  --success: oklch(75% 0.09 149);
-  --success-tint: oklch(28% 0.04 150);
-  --warning: oklch(77% 0.12 75);
-  --warning-tint: oklch(30% 0.045 80);
-  --info: oklch(75% 0.11 258);
-  --info-tint: oklch(30% 0.05 258);
-  --destructive: oklch(72% 0.14 27);
-  --destructive-tint: oklch(30% 0.06 27);
-
-  --focus: oklch(80% 0.12 250);
-  --overlay: oklch(10% 0.025 255 / 0.6);
   --compare-a: var(--brand);
   --compare-b: var(--info);
-
-  --shadow-card: 0 1px 3px oklch(30% 0.025 255 / 0.04);
-  --shadow-card-hover: 0 2px 4px oklch(30% 0.025 255 / 0.08);
-  --shadow-elevated: 0 4px 12px oklch(10% 0.025 255 / 0.32);
-  --shadow-modal: 0 8px 24px oklch(10% 0.025 255 / 0.4);
 
   --background: var(--surface-page);
   --foreground: var(--text-primary);
@@ -464,7 +383,7 @@
      반대로 Skeleton은 콘텐츠 자리표시(장식)라 컴포넌트에서 `motion-reduce:animate-none`으로
      완전히 끈다 — 로딩 여부는 감싸는 영역의 `aria-busy`가 알린다. */
   [data-slot="button-spinner"] svg,
-  [data-sonner-toast] [data-icon] svg.animate-spin {
+  .animate-spin {
     animation-duration: 1.6s !important;
     animation-iteration-count: infinite !important;
   }
@@ -649,13 +568,6 @@ h3 {
   color: var(--brand);
 }
 
-.table-wrap {
-  margin: 1rem;
-  overflow-x: auto;
-  border: 1px solid var(--surface-muted);
-  border-radius: var(--radius-panel);
-}
-
 table {
   width: 100%;
   border-collapse: collapse;
@@ -686,8 +598,6 @@ th {
   color: var(--text-secondary);
   font-size: 0.75rem;
   font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
 }
 
 td {
@@ -704,7 +614,12 @@ tbody tr:hover {
   background: var(--surface-subtle);
 }
 
-.empty,
+.empty {
+  color: var(--text-secondary);
+  padding: 1rem;
+  text-align: left;
+}
+
 .loading,
 .loading-banner,
 .loading-block {
@@ -754,9 +669,7 @@ tbody tr:hover {
   color: var(--brand);
   font-size: 0.75rem;
   font-weight: 500;
-  letter-spacing: 0.05em;
   line-height: 1.5;
-  text-transform: uppercase;
 }
 
 .section-label {
@@ -766,8 +679,6 @@ tbody tr:hover {
   color: var(--text-secondary);
   font-size: 0.75rem;
   font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
 }
 
 .muted-note {
@@ -810,8 +721,6 @@ tbody tr:hover {
   color: var(--text-secondary);
   font-size: 0.75rem;
   font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
 }
 
 .summary-card-icon {
@@ -1218,7 +1127,7 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
   margin: 0.25rem 0 0;
   color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   overflow-wrap: anywhere;
 }
 
@@ -1233,12 +1142,15 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
 
 .inspector-freshness small {
   color: var(--text-secondary);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
 }
 
 .weather-current-status { margin-top: 0; padding: 0.5rem 1rem; }
 
-.weather-boundary-status { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); max-width: 80%; padding: 4px 8px; border-radius: 6px; background: var(--card); color: var(--foreground); font-size: 0.75rem; pointer-events: none; z-index: 3; }
+.weather-boundary-status { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); width: max-content; max-width: 80%; padding: 4px 8px; border-radius: 6px; background: var(--card); color: var(--foreground); font-size: 0.75rem; pointer-events: none; z-index: 3; }
+.weather-boundary-status [data-slot="request-id-note"] { pointer-events: auto; }
+/* 번호가 붙은 문구는 여러 줄이라 상세 카드가 아래 자리를 비운다. */
+.weather-region-stage:has(.weather-boundary-status [data-slot="request-id-note"]) .kt-map-stage-detail { max-height: calc(100% - 4rem); }
 
 .weather-boundary-open[data-weather-boundary-compact="true"] .kt-map-stage-detail { flex: 0 1 auto; height: 42%; max-height: 42%; min-height: 58px; }
 
@@ -1273,8 +1185,8 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
 @container weather-inspector (max-width: 16rem) {
   .kt-map-detail-header { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; row-gap: 0; }
   .kt-map-detail-heading, .inspector-heading { display: contents; }
-  /* 제어 행을 제목 상한에서 빼 확대 글자가 본문을 밀지 않게 하며 제목은 최소 32px를 둔다. */
-  .inspector-heading > div:first-child { grid-column: 1 / -1; grid-row: 2; max-height: max(32px, calc(3em - 32px)); overflow: auto; overscroll-behavior: contain; }
+  /* 좁으면 단추를 윗줄에, 제목을 아랫줄에 둔다. 머리글의 높이와 스크롤은 공용이 정한다. */
+  .inspector-heading > div:first-child { grid-column: 1 / -1; grid-row: 2; padding-inline-end: 0.5rem; }
   .inspector-title { align-items: flex-start; }
   .inspector-header-actions { grid-column: 1; grid-row: 1; justify-self: end; }
   .kt-map-detail-header > button { grid-row: 1; }
@@ -1378,7 +1290,7 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
   display: block;
   margin-top: 0.125rem;
   color: var(--text-secondary);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   font-weight: 400;
 }
 
@@ -1412,7 +1324,7 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
 .forecast-row time {
   color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
 }
 
 .forecast-values {
@@ -1424,7 +1336,7 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
 
 .forecast-values span {
   color: var(--text-primary);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
 }
 
 .location-list {
@@ -1473,7 +1385,7 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
   margin-top: 0.125rem;
   color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
 }
 
 .list-pin {
@@ -1488,14 +1400,6 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
   flex: 0 0 auto;
   color: var(--text-tertiary);
   font-size: 1.125rem;
-}
-
-.weather-table-wrap {
-  overflow-x: auto;
-}
-
-.weather-table-wrap table {
-  min-width: 44rem;
 }
 
 .location-create-form {
@@ -1596,7 +1500,7 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
 
 .preset-list button code {
   color: var(--brand);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
 }
 
 .api-form {
@@ -1718,7 +1622,7 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
   overflow-wrap: anywhere;
   color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
 }
 
 .credential-meta {
@@ -1732,9 +1636,8 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
 
 .credential-meta dt {
   color: var(--text-secondary);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   font-weight: 600;
-  text-transform: uppercase;
 }
 
 .credential-meta dd {
@@ -1745,7 +1648,7 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
 
 .credential-meta code {
   color: var(--brand);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
 }
 
 .credential-form {
@@ -1844,7 +1747,7 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
   margin-top: 0.75rem;
   color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
 }
 
 .dagster-tags code {
@@ -1852,7 +1755,7 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
   background: var(--brand-tint);
   color: var(--brand);
   padding: 0.25rem 0.5rem;
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
 }
 
 .schedule-row {
@@ -1877,7 +1780,7 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
 .schedule-row small {
   color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
 }
 
 .dagster-runs {
@@ -1893,14 +1796,14 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
   display: block;
   margin-top: 0.125rem;
   color: var(--text-secondary);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
 }
 
 .dagster-run-elapsed {
   display: block;
   margin-top: 0.25rem;
   color: var(--text-secondary);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   white-space: nowrap;
 }
 
@@ -1977,9 +1880,7 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
 
 .sync-run-detail-grid span {
   color: var(--text-secondary);
-  font-size: 0.6875rem;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-size: 0.75rem;
 }
 
 .spin {
@@ -1990,7 +1891,7 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
   to { transform: rotate(360deg); }
 }
 
-@media (max-width: 62rem) {
+@media (width < 64rem) {
 .weather-layout,
   .dagster-layout {
     grid-template-columns: minmax(0, 1fr);
@@ -2020,7 +1921,7 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
   }
 }
 
-@media (max-width: 42rem) {
+@media (width < 40rem) {
 .home-metrics,
   .ops-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -2028,9 +1929,6 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
 .panel-head {
     flex-direction: column;
     padding: 1rem 1rem 0;
-  }
-.table-wrap {
-    margin: 0.75rem;
   }
 .location-create-form,
   .api-form {
@@ -2095,7 +1993,7 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
   border-radius: 999px;
   background: var(--brand);
   color: var(--brand-foreground);
-  box-shadow: 0 2px 8px oklch(20% 0.04 255 / 0.32);
+  box-shadow: var(--shadow-weather-marker);
   font-size: 1.15rem;
   transition: transform var(--duration-fast) var(--ease-out), box-shadow var(--duration-fast) var(--ease-out);
 }
@@ -2104,19 +2002,19 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
 .weather-marker.selected {
   z-index: 2;
   transform: scale(1.12);
-  box-shadow: 0 3px 12px oklch(20% 0.04 255 / 0.42);
+  box-shadow: var(--shadow-weather-marker-raised);
 }
 
-.weather-marker-clear { background: #d98b20; }
+.weather-marker-clear { background: var(--weather-clear); }
 
-.weather-marker-cloud { background: #526b90; }
+.weather-marker-cloud { background: var(--weather-cloud); }
 
-.weather-marker-rain { background: #2563a8; }
+.weather-marker-rain { background: var(--weather-rain); }
 
-.weather-marker-snow { background: #5f82a8; }
+.weather-marker-snow { background: var(--weather-snow); }
 
 .weather-marker-storm,
-.weather-marker-alert { background: #b13b4a; }
+.weather-marker-alert { background: var(--weather-alert); }
 
 .weather-marker-unknown { background: var(--brand); }
 
@@ -2142,9 +2040,9 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
   place-items: center;
   border: 2px solid var(--card);
   border-radius: 999px;
-  background: #8f2035;
-  color: #fff;
-  font-size: 0.68rem;
+  background: var(--weather-alert-badge);
+  color: var(--weather-alert-badge-foreground);
+  font-size: 0.75rem;
   font-weight: 800;
 }
 
@@ -2156,7 +2054,7 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
   align-items: center;
   justify-content: center;
   gap: var(--space-2xs);
-  padding: var(--space-2xs) var(--space-xs);
+  padding: var(--space-2xs) var(--space-sm) var(--space-2xs) var(--space-xs);
   border: 1px solid var(--weather-marker-color, var(--brand));
   border-radius: 999px;
   background: var(--card);
@@ -2178,38 +2076,42 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
   box-shadow: none;
 }
 
-.vworld-weather-marker.weather-marker-sunny { --weather-marker-color: #ffa500; }
+/* 지도 부품은 고른 카드의 바깥을 키워 비켜난 거리까지 늘린다. 강조는 안쪽 단추만 맡는다.
+   지도가 정하는 위치를 천천히 옮기면 배치가 옮기는 도중의 자리를 재므로 바깥은 전환하지 않는다. */
+.weather-marker.vworld-weather-marker { --vworld-marker-scale: 1 !important; transition: none; }
 
-.vworld-weather-marker.weather-marker-cloudy { --weather-marker-color: #808080; }
+.vworld-weather-marker.weather-marker-sunny { --weather-marker-color: var(--weather-line-sunny); }
 
-.vworld-weather-marker.weather-marker-rainy { --weather-marker-color: #4169e1; }
+.vworld-weather-marker.weather-marker-cloudy { --weather-marker-color: var(--weather-line-cloudy); }
 
-.vworld-weather-marker.weather-marker-snowy { --weather-marker-color: #add8e6; }
+.vworld-weather-marker.weather-marker-rainy { --weather-marker-color: var(--weather-line-rainy); }
+
+.vworld-weather-marker.weather-marker-snowy { --weather-marker-color: var(--weather-line-snowy); }
 
 .vworld-weather-marker.weather-marker-storm,
-.vworld-weather-marker.weather-marker-alert { --weather-marker-color: #b13b4a; }
+.vworld-weather-marker.weather-marker-alert { --weather-marker-color: var(--weather-alert); }
 
 .vworld-weather-marker-button:hover,
 .vworld-weather-marker-button[aria-pressed="true"] {
-  box-shadow: 0 4px 8px rgb(0 0 0 / 30%);
+  box-shadow: var(--shadow-weather-marker-hover);
   transform: scale(1.05);
 }
 
 .vworld-weather-cluster {
-  --kt-map-bubble-bg: #183b66;
-  --kt-map-bubble-fg: #fff;
-  --kt-surface-card: #fff;
-  --kt-shadow-elevated: 0 2px 6px rgb(0 0 0 / 28%);
+  --kt-map-bubble-bg: var(--weather-cluster);
+  --kt-map-bubble-fg: var(--weather-cluster-foreground);
+  --kt-surface-card: var(--weather-cluster-surface);
+  --kt-shadow-elevated: var(--shadow-weather-cluster);
   transition: box-shadow var(--duration-fast) var(--ease-out);
 }
 
-.vworld-weather-cluster[data-cluster-size="medium"] { --kt-map-bubble-bg: #244f7d; }
+.vworld-weather-cluster[data-cluster-size="medium"] { --kt-map-bubble-bg: var(--weather-cluster-medium); }
 
-.vworld-weather-cluster[data-cluster-size="large"] { --kt-map-bubble-bg: #2d5f91; }
+.vworld-weather-cluster[data-cluster-size="large"] { --kt-map-bubble-bg: var(--weather-cluster-large); }
 
 .vworld-weather-cluster:hover,
 .vworld-weather-cluster:focus-visible {
-  --kt-shadow-elevated: 0 4px 10px rgb(0 0 0 / 35%);
+  --kt-shadow-elevated: var(--shadow-weather-cluster-raised);
 }
 
 .vworld-weather-cluster:focus-visible,
@@ -2240,7 +2142,7 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
 }
 
 .vworld-weather-marker-copy small {
-  font-size: 0.62rem;
+  font-size: 0.75rem;
   opacity: 0.88;
 }
 
@@ -2290,7 +2192,7 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
   background: var(--card);
   padding: 0.375rem;
   color: var(--text-primary);
-  box-shadow: 0 6px 20px rgb(0 0 0 / 12%);
+  box-shadow: var(--shadow-weather-menu);
 }
 
 .multi-select-label { padding: 0.5rem; font-size: 0.75rem; color: var(--text-secondary); }
@@ -2308,6 +2210,8 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
 }
 
 .multi-select-option[data-highlighted], .multi-select-action[data-highlighted] { background: var(--surface-subtle); }
+
+.multi-select-option:focus-visible, .multi-select-action:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 
 .multi-select-check { display: inline-flex; width: 1rem; height: 1rem; flex-shrink: 0; align-items: center; justify-content: center; border: 1px solid var(--control-line); border-radius: 3px; }
 
@@ -2439,17 +2343,17 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
 
 .weather-current-hero { display:flex; align-items:center; justify-content:center; gap:0.25rem; margin-block:var(--space-sm); }
 
-.weather-current-hero > strong { font-size:clamp(2.5rem,6vw,3.75rem); line-height:1.15; letter-spacing:-0.05em; }
+.weather-current-hero > strong { font-size:clamp(1.75rem,12.5cqi,3.75rem); line-height:1.15; letter-spacing:-0.05em; }
 
 .weather-current-hero > span:first-child { font-size:2.5rem; }
 
 .weather-current-panel > p { margin-block:0.375rem 0; color:var(--text-secondary); font-size:0.75rem; }
 
-.weather-tomorrow-range { display:flex; align-items:end; justify-content:center; gap:0.375rem; margin-block:var(--space-sm); }
+.weather-tomorrow-range { display:flex; align-items:end; justify-content:center; gap:0.25rem; margin-block:var(--space-sm); }
 
-.weather-tomorrow-range small { display:block; color:var(--text-secondary); font-size:0.6875rem; }
+.weather-tomorrow-range small { display:block; color:var(--text-secondary); font-size:0.75rem; }
 
-.weather-tomorrow-range strong { font-size:clamp(1.5rem,4vw,2.5rem); font-weight:600; line-height:1.15; letter-spacing:-0.04em; }
+.weather-tomorrow-range strong { font-size:clamp(1.25rem,7cqi,2.5rem); font-weight:600; line-height:1.15; letter-spacing:-0.04em; }
 
 .weather-tomorrow-period { display:flex; flex-wrap:wrap; justify-content:center; column-gap:0.375rem; row-gap:0.125rem; margin:0.25rem 0; font-size:0.75rem; }
 
@@ -2457,13 +2361,13 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
 
 .weather-detail-overview .metric-card { min-width:0; padding:0; border:0; border-radius:0; background:transparent; box-shadow:none; line-height:1.35; gap:0.125rem; }
 
-.weather-detail-overview .metric-card > span { font-size:0.625rem; }
+.weather-detail-overview .metric-card > span { font-size:0.75rem; }
 
 .weather-detail-overview .metric-card strong { display:block; font-size:0.75rem; font-weight:600; white-space:nowrap; }
 
 .weather-sun-times { display:flex; flex-direction:column; justify-content:center; }
 
-.weather-detail-overview .weather-sun-times strong { display:inline; font-size:0.6875rem; }
+.weather-detail-overview .weather-sun-times strong { display:inline; font-size:0.75rem; }
 
 .weather-source-details { color:var(--text-secondary); font-size:0.75rem; }
 
@@ -2485,7 +2389,7 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
 
 .weather-hourly time { display:block; }
 
-.weather-hourly time small { display:block; color:var(--text-secondary); font-size:0.625rem; font-weight:400; }
+.weather-hourly time small { display:block; color:var(--text-secondary); font-size:0.75rem; font-weight:400; }
 
 .weather-hour-icon { display:block; font-size:1.5rem; margin-top:0.25rem; }
 
@@ -2499,9 +2403,9 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
 
 .weather-chart-empty { margin:0; padding:2rem var(--space-sm); white-space:normal; }
 
-.weather-forecast-basis { color:var(--text-secondary); font-size:0.6875rem; margin-block:var(--space-sm); }
+.weather-forecast-basis { color:var(--text-secondary); font-size:0.75rem; margin-block:var(--space-sm); }
 
-@media (width < 25rem) {
+@container weather-inspector (max-width: 20rem) {
 .weather-current-panel, .weather-tomorrow-panel { padding-inline:0.25rem; }
 .weather-current-hero { gap:0; }
 .weather-current-hero > span:first-child { font-size:2rem; }

@@ -23,6 +23,9 @@ and KMA advisories from that point.
 - `GET /ready` (API 시작 warmup 상태. 진행 중이면 503·`retry-after: 1`, 완료·생략·비활성이면
   200. DB를 읽지 않으며 DB 건강 검사가 아니다. 본문·공개 범위는
   [weather-api-prewarm.md](weather-api-prewarm.md))
+- `GET /readyz` (DB 연결과 시작 warmup을 함께 본다. 모두 준비됐으면 200, 아니면 503·`retry-after: 1`.
+  본문은 `status`, `ready`, `components[]`(`name`·`status`·`latency_ms`)이고 예외 원문은 담지 않는다.
+  배포 확인은 계속 `/ready`를 읽는다)
 - `GET /v1/weather/locations?search=&limit=&offset=` (항상 enabled만. 페이지 내용의 약한 `ETag`,
   `If-None-Match`가 맞으면 본문 없는 304)
 - `GET /v1/weather/markers?location_id=...&view=full|compact` (기본 full. compact는 같은 행의 지도
@@ -46,9 +49,10 @@ disabled location은 404로 숨긴다. forecast의 기본 응답은 current proj
 
 ### Admin
 
-`X-Admin-Token`이 설정된 환경에서는 constant-time 비교로 보호한다.
-OpenAPI의 `AdminToken` api-key security scheme(`x-admin-token`)로 생성 client가
-헤더를 주입할 수 있다.
+admin token이 설정된 환경에서는 constant-time 비교로 보호한다. header는
+`X-Kor-Travel-Weather-Admin-Proxy-Secret`(OpenAPI `AdminProxySecret`)이고, 옮기는 동안 옛 이름
+`X-Admin-Token`(`AdminToken`)도 받는다. 계정 이름도 `X-Kor-Travel-Weather-Actor`와 옛 이름
+`X-Weather-Admin-Actor`를 함께 받는다. 두 이름을 다 보냈는데 값이 다르면 거절한다.
 
 - `GET /v1/admin/locations`
 - `POST /v1/admin/locations`
@@ -62,7 +66,7 @@ admin에도 DELETE는 없다. 운영 설정에서 token이 없으면 app startup
 #### 관리자 역할
 
 역할은 `viewer`(조회) ⊂ `operator`(수집 실행·운영 조작) ⊂ `admin`(계정·설정·키·파괴적 작업)이다.
-관리 웹 서버가 로그인한 계정의 권한을 `x-kor-travel-weather-roles`로, 이름을 `x-weather-admin-actor`로 넘기고,
+관리 웹 서버가 로그인한 계정의 권한을 `x-kor-travel-weather-roles`로, 이름을 `x-kor-travel-weather-actor`로 넘기고,
 API는 admin token과 함께 온 이 header만 믿는다. 이름은 작업 기록, 요청 기록, 로그, Dagster run tag에 남는다.
 이름의 형식이 틀리면 403이다. 이름이 없으면 서버가 직접 부른 것으로 보고 `admin-token`(운영 동작은 `weather-admin`)으로 남긴다.
 production에서 역할 header가 없거나 형식이 틀리면 403이다. 개발 환경에서 header가 없으면 `admin`이다.
@@ -100,7 +104,7 @@ ops `capabilities.actions`는 역할로 좁힌 동작만 보여 준다. 주소 �
   빈 문자열은 유지, `null`은 DB 값 삭제(환경변수로 복귀). 허용 목록 밖의 키는 422이고 오류에 값을
   담지 않는다. 저장은 공용 표(`weather_provider_keys`, common `SecretCipher`·Fernet)에 하고, 한 요청의 변경
   전체와 키마다 한 줄인 감사 기록(`weather_admin_audit_events`, 값 없음)이 한 transaction이다.
-  actor는 관리 웹 proxy가 붙이는 `x-weather-admin-actor`(세션 사용자)이고 없으면 `admin-token`이다.
+  actor는 관리 웹 proxy가 붙이는 `x-kor-travel-weather-actor`(세션 사용자. 옛 이름도 같은 값으로 보낸다)이고 없으면 `admin-token`이다.
 - `ktwctl provider-keys status|rotate [--check]|clear <이름>`은 상태를 보고 암호화 키를 바꾼다. 값은 출력하지 않는다.
   저장한 키를 쓸 수 없으면 지표 `ktw_secret_unreadable{code}`가 1이고 `KorTravelWeatherProviderKeyUnreadable`이 울린다.
 - `GET /v1/admin/auth-events?limit=&offset=` 로그인·로그아웃 기록 최신순. 행은 공용
@@ -123,13 +127,13 @@ ops `capabilities.actions`는 역할로 좁힌 동작만 보여 준다. 주소 �
 - `POST /v1/service/weather/locations/batch`
 - `GET /v1/service/weather/resolve?lat=&lon=&radius_m=`
 - `POST /v1/service/weather/resolve/batch`
-- `GET /v1/service/weather/markers?bbox=&limit=`
+- `GET /v1/service/weather/markers?min_lon=&min_lat=&max_lon=&max_lat=&limit=`(전부터 쓰던 `bbox=`도 받는다)
 - `GET /v1/service/weather/status`
 
 ## Base URL and authentication
 
 The public API is served under `/v1/weather` by `weather-api`. Public reads do
-not require a token. `/v1/admin/*` requires the `x-admin-token` header and is
+not require a token. `/v1/admin/*` requires the admin token header (see Admin) and is
 for catalog, provider credential, and run operations only.
 
 All timestamps are ISO-8601 with an explicit timezone. `target_at` is the
@@ -644,9 +648,10 @@ ETag에서 뺀다).
   `POST /locations/batch`에 `location_ids`와 `sections=["current","forecasts","daily_summaries","alerts"]`를
   보낸다. 반환 순서가 아닌 `location_id`로 조립한다. 특보는 명시해야 하며 기존 범위 검증 표시를 유지한다.
 
-### `GET /v1/service/weather/markers?bbox=126.9,37.3,127.3,37.7&limit=100`
+### `GET /v1/service/weather/markers?min_lon=126.9&min_lat=37.3&max_lon=127.3&max_lat=37.7&limit=100`
 
-서·남·동·북 순서로 경도 124~132, 위도 33~43 안에 자른 사각형을 보낸다. 너비와 높이는 양수다.
+경도 124~132, 위도 33~43 안에 자른 사각형의 네 값을 모두 보낸다. 너비와 높이는 양수다. 네 값이 모자라거나 순서가
+틀리면 422다. 전부터 쓰던 `bbox=서,남,동,북`도 받는다. 둘을 함께 보내면 400이다.
 `limit`은 1~100(기본 100)이다. DB에서 경계 포함 활성 위치를 먼저 거른 뒤 중심 거리·ID 순으로
 한 건 더 확인해 `data.truncated`를 정한다. `data.items`의 각 항목은 `location_id`, `name`,
 `coord`(lon·lat), `observations`(묶음의 current와 같은 관측 배열)와 공용 날씨 마커 필드를 싣는다.

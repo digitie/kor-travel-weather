@@ -28,6 +28,8 @@ _SHARED_TARGETS = (
     ("odroid", "kor-travel-dagster-webserver"),
 )
 READ_TIMEOUT_SECONDS = 5.0
+#: Valkey 하나가 화면을 붙잡는 상한(초). 설정이 더 길어도 이만큼만 기다린다.
+VALKEY_MAX_SECONDS = 1.0
 
 
 async def _read_valkey(
@@ -35,7 +37,7 @@ async def _read_valkey(
 ) -> tuple[OpsValkey | None, OpsSourceStatus | None]:
     if not settings.valkey_url:
         return None, None
-    seconds = min(settings.valkey_timeout_seconds, 1.0)
+    seconds = min(settings.valkey_timeout_seconds, VALKEY_MAX_SECONDS)
     password = settings.valkey_password
     try:
         # Redis.from_url은 전달한 옵션보다 URL을 우선하므로 명시 설정을 마지막에 적용한다.

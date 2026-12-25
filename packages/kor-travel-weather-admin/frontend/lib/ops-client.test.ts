@@ -45,8 +45,8 @@ it("BFF의 거부는 확정하고 서버 장애는 미확정으로 남긴다", a
 
 it("실시간 폴링은 중단 신호와 권한 거부 상태를 보존한다", async () => {
   const signal = new AbortController().signal;
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({}, { status: 403 })));
-  await expect(pollOps("sub+/=", signal)).rejects.toMatchObject({ status: 403 });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({}, { status: 403, headers: { "x-request-id": "req-poll" } })));
+  await expect(pollOps("sub+/=", signal)).rejects.toMatchObject({ status: 403, requestId: "req-poll" });
   expect(fetch).toHaveBeenCalledWith("/api/ops/live/events?subs=sub%2B%2F%3D", { signal, cache: "no-store" });
 });
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 "use client";
 
+import { ErrorText } from "@kor-travel/ui/request-id-note";
 import { formatDateTime } from "@kor-travel/ui/admin-format";
 import { AdminPasswordSection, SettingsWorkspace, AuthEventSection, SettingsBoundary, SettingsSection, SecretSettingsForm, providerKeyField } from "@kor-travel/ui/settings";
 import { AdminAccountsSection, type AdminRoleOption } from "@kor-travel/ui/settings-accounts";
@@ -11,6 +12,7 @@ import { AdminShell } from "@/components/admin-shell";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { useSettingsSession } from "@/components/settings-session";
+import { failureText } from "@/lib/error-text";
 import {
   auditActionLabel,
   PROVIDER_KEYS_ANCHOR,
@@ -120,13 +122,14 @@ function LoginHistory({ sessionKey, query }: {
   query: UseQueryResult<{ sessionKey: string | null; rows: AuthEventRecord[] }>;
 }) {
   const retry = () => void query.refetch();
+  const failure = failureText("로그인 기록을 불러오지 못했습니다.", query.error);
   return (
     <SettingsBoundary sessionKey={sessionKey} state={query.isError && !query.data ? "error" : "ready"}
-      errorMessage="로그인 기록을 불러오지 못했습니다." onRetry={retry}>
+      errorMessage={failure} onRetry={retry}>
       <AuthEventSection sessionKey={sessionKey} rowsSessionKey={query.data?.sessionKey ?? null}
         title="로그인 기록" description="관리 화면 로그인·로그아웃 최근 50건(최신순, KST)"
         rows={toAuthEventRows(query.data?.rows)}
-        loading={query.isFetching} error={query.isError} onRetry={retry} />
+        loading={query.isFetching} error={query.isError ? <ErrorText>{failure}</ErrorText> : undefined} onRetry={retry} />
     </SettingsBoundary>
   );
 }
@@ -135,7 +138,7 @@ function ActionHistory({ sessionKey, query }: { sessionKey: string | null; query
   const rows = query.data;
   return (
     <SettingsBoundary sessionKey={sessionKey} state={rows ? "ready" : query.isError ? "error" : "loading"}
-      errorMessage="작업 기록을 불러오지 못했습니다." onRetry={() => void query.refetch()}>
+      errorMessage={failureText("작업 기록을 불러오지 못했습니다.", query.error)} onRetry={() => void query.refetch()}>
       <SettingsSection title="작업 기록" description="위치와 제공기관 키를 바꾼 최근 50건(최신순, KST)">
         {rows?.length ? (
           <ul aria-label="작업 기록" className="grid gap-3 text-sm sm:gap-2">
@@ -164,10 +167,10 @@ function ProviderFields({ access, settings, save }: {
 
   return (
     <SettingsBoundary sessionKey={sessionKey} state={settings.data ? "ready" : settings.isError ? "error" : "loading"}
-      onRetry={() => void settings.refetch()}>
+      errorMessage={failureText("설정을 불러오지 못했습니다.", settings.error)} onRetry={() => void settings.refetch()}>
       {settings.isError && settings.data ? (
         <Alert variant="destructive">
-          <AlertDescription>설정을 새로 불러오지 못했습니다. 이전 정보를 표시합니다.</AlertDescription>
+          <AlertDescription><ErrorText>{failureText("설정을 새로 불러오지 못했습니다. 이전 정보를 표시합니다.", settings.error)}</ErrorText></AlertDescription>
         </Alert>
       ) : null}
       {settings.data ? (

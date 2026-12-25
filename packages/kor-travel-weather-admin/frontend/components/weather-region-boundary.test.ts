@@ -1,6 +1,9 @@
 import { readFileSync } from "node:fs";
+import { readRequestId, withRequestId } from "@kor-travel/ui/request-id";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
+
+import { readBody } from "@/lib/http";
 
 const source = readFileSync(new URL("./weather-region-boundary.tsx", import.meta.url), "utf8");
 const tree = ts.createSourceFile("boundary.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -24,7 +27,7 @@ function fixture(width: number, fetcher: ReturnType<typeof vi.fn>, height = 800,
       ownerDocument: { defaultView: { getComputedStyle: () => ({ fontSize: `${fontSize}px` }) } } }), fitBounds: vi.fn(),
   };
   const message = vi.fn();
-  const run = new Function("map", "request", "setBoundary", "setMessage", "fetch", effect)(map, { latitude: 37, longitude: 127, level: "emd" }, setBoundary, message, fetcher);
+  const run = new Function("map", "request", "setBoundary", "setMessage", "fetch", "readBody", "readRequestId", "withRequestId", effect)(map, { latitude: 37, longitude: 127, level: "emd" }, setBoundary, message, fetcher, readBody, readRequestId, withRequestId);
   return { map, setBoundary, stage, listeners, message, resize: (next: number) => { observedWidth = next; listeners.get("resize")?.({}); }, cleanup: run() as () => void };
 }
 const boundary = { name: "테스트동", bbox: [127, 37, 127.1, 37.1], feature: { type: "Feature", properties: {}, geometry: { type: "Polygon", coordinates: [] } } };
@@ -55,6 +58,15 @@ describe("지역 경계 지도 생명주기", () => {
     current.listeners.get("movestart")?.({ originalEvent: {} }); await flush();
     expect(current.setBoundary).toHaveBeenCalled(); expect(current.map.fitBounds).not.toHaveBeenCalled();
     expect(current.stage.setAttribute).toHaveBeenLastCalledWith("data-weather-boundary-compact", "true"); current.cleanup();
+  });
+  it.each([
+    ["본문의 번호", JSON.stringify({ data: null, detail: "연결 실패", request_id: "req-body" }), {}, "연결 실패 (요청 번호 req-body)"],
+    ["본문이 JSON이 아니면 헤더의 번호", "<html>", { "x-request-id": "req-header" }, "행정 경계를 읽지 못했습니다. (요청 번호 req-header)"],
+    ["번호가 없으면 문구만", JSON.stringify({ data: null, detail: "연결 실패" }), {}, "연결 실패"],
+  ])("실패 문구에 요청 번호를 붙인다: %s", async (_name, body, headers, expected) => {
+    const current = fixture(1440, vi.fn().mockResolvedValue(new Response(body, { status: 502, headers })));
+    await flush(); expect(current.message).toHaveBeenLastCalledWith(expected);
+    expect(current.setBoundary).not.toHaveBeenCalled(); current.cleanup();
   });
   it("경계가 없거나 작은 화면의 글자200%에서는 본문을 축소하지 않는다", async () => {
     const absent = fixture(320, vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: null }))));

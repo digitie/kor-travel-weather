@@ -78,6 +78,14 @@ describe("지역 대표 카드의 화면 충돌", () => {
     else expect(placed).toHaveLength(cards.length);
     expect(cards.every(card => card.left === 200 && card.top === 240)).toBe(true);
   });
+  it("막힌 카드는 격자 자리로 멀리 가지 않고 이웃 바로 옆으로 비킨다", () => {
+    const card = { left: 300, top: 300, width: 106, height: 52 };
+    const [first, second, third] = layout([card, { ...card, left: 310, top: 330 }, { ...card, left: 290 }], 900, 800, []);
+    expect(first).toEqual({ x: 0, y: 0, placed: true });
+    // 이웃 아래로 필요한 만큼(52 + 간격 8 - 30)만 내려간다.
+    expect(second).toEqual({ x: 0, y: 30, placed: true });
+    expect(third).toEqual({ x: 0, y: -60, placed: true });
+  });
   // 지역 목록(「지역 날씨 모두 보기」)은 2026-11-19 삭제했다. 자리가 없어 숨긴 카드는 키보드에서도 빠지고,
   // 그 안에 있던 포커스는 아직 보이는 지역 카드로, 없으면 지도 캔버스로 옮긴다.
   it.each([["보이는 지역 카드", true], ["지도 캔버스", false]] as const)("숨겨진 카드의 포커스를 %s로 옮긴다", (_target, hasVisible) => {

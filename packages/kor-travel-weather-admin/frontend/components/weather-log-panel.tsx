@@ -18,7 +18,7 @@ export function WeatherLogPanel({ live, enabled }: Props) {
   return <OpsLogWorkspace loadLogs={loadWeatherLogs} loadTimeline={loadWeatherTimeline}
     include={columns}
     live={canTail ? { ...weatherConnection(live), fetchPage: fetchWeatherSystemLogs, requestHref, runHref } : undefined}
-    actions={<Link className="text-kt-brand underline" href={opsHref("timeline")}>요청 ID 별도 조회</Link>}
+    actions={<Link className="text-kt-brand underline" href={opsHref("timeline")}>요청 번호로 조회</Link>}
     scopeNote="실행·감사·요청은 INFO 수준입니다. 요청 타임라인은 종류별로 최신 100건까지 표시합니다."
     requestNote="일반 조회 요청은 일부만 저장됩니다." />;
 }

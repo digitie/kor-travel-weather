@@ -1,7 +1,9 @@
 {
   "schema": "kor-travel-common.vendored.v1",
-  "common_commit": "7f6f163744504348d6eaf96652534814764de77f",
+  "common_commit": "cea9266ef3ee3d2f337d7e5f4f4a567e30aa8471",
   "copies": [
-    {"path": "scripts/_common/build_inputs.py", "source": "packages/py/kor-travel-common/src/kortravelcommon/build_inputs.py", "sha256": "e02e6188e1e4768673a0861cec8990d028382ea6b335a183f0378fa5f8ba9795", "referenced_by": ["scripts/build-images.py"]}
+    {"path": "scripts/_common/build_inputs.py", "source": "packages/py/kor-travel-common/src/kortravelcommon/build_inputs.py", "sha256": "e02e6188e1e4768673a0861cec8990d028382ea6b335a183f0378fa5f8ba9795", "referenced_by": ["scripts/build-images.py"]},
+    {"path": "scripts/_common/dagster_deploy_runs.py", "source": "packages/py/kor-travel-common/src/kortravelcommon/dagster_deploy_runs.py", "sha256": "521768d8c7dfe11bee4a613c3bd1b2308a73c859f85b75f060b61e39448c0649", "referenced_by": ["scripts/_common/dagster_quiesce.py"]},
+    {"path": "scripts/_common/dagster_quiesce.py", "source": "tools/dagster_quiesce.py", "sha256": "218271622fabc10f8509c4158758275b1551d5472a1a7a46e38887a806a984a2"}
   ]
 }

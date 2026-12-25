@@ -257,6 +257,11 @@ async def datasets(conn: AsyncConnection, settings: WeatherSettings) -> list[Ops
         )
     return values
 
+# 처리할 시간이 지난 동작은 결과를 모르는 것으로 읽기만 한다. 저장된 상태는 그대로 두고,
+# 확정은 공용 저장소가 그 동작을 다시 조회할 때 한다.
+ACTION_RESULT_SQL = (
+    "CASE WHEN state='in_progress' AND lease_until<now() THEN 'unknown' ELSE result END"
+)
 
 # 요청 원천은 서버의 상대 경로 템플릿만 공개한다. 과거 절대 URL과 쿼리도
 # 로그·타임라인·호출 표본에서 같은 방식으로 제외한다.

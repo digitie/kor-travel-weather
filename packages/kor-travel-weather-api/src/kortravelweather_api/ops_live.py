@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from kortravelweather.ops_console import OPS_CONSOLE_SCHEMA, SYNC_CONSOLE_TOPIC
 
-from .auth import bind_actor
+from .auth import bind_actor, supplied_admin_token
 from .ops_access import (
     ACTION_SCOPES,
     ACTION_SPECS,
@@ -125,7 +125,7 @@ async def require_ops_admin(request: Request) -> Principal:
         result="rejected" if request.url.path.startswith(f"{OPS_PREFIX}/actions") else None,
     )
     expected = request.app.state.settings.require_admin_token()
-    supplied = request.headers.get("x-admin-token", "").encode()
+    supplied = supplied_admin_token(request).encode()
     if not expected or not hmac.compare_digest(supplied, expected.encode()):
         raise denied
     try:

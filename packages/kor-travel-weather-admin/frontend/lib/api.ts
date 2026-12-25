@@ -1,5 +1,6 @@
 import type { ProviderKeyItem } from "@kor-travel/ui/settings";
 import type { RegionalAlertEvents } from "@/lib/alert-event-types";
+import { readRequestId } from "@kor-travel/ui/request-id";
 import { failureMessage, readBody } from "@/lib/http";
 
 export type PageMeta = {
@@ -240,21 +241,35 @@ function waitBeforeRetry(ms: number, signal?: AbortSignal): Promise<void> {
 
 type ApiPayload<T> = (ApiEnvelope<T> & { detail?: string }) | { detail?: string; code?: unknown };
 
-/** 서버가 거절한 요청. `code`는 problem 응답의 오류 코드이며 없으면 null이다. */
+/**
+ * 서버가 거절했거나 해석하지 못한 응답. `code`는 problem 응답의 오류 코드이며 없으면 null이다.
+ * `requestId`는 서버 기록에서 이 요청을 찾는 번호이며 응답에 없으면 null이다.
+ */
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string | null;
+  readonly requestId: string | null;
 
-  constructor(message: string, status: number, code: string | null) {
+  constructor(message: string, status: number, code: string | null, requestId: string | null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.requestId = requestId;
   }
 }
 
 function errorCode(data: object | null): string | null {
   return data && "code" in data && typeof data.code === "string" ? data.code : null;
+}
+
+function responseError(response: Response, body: { data: object | null; text: string }): ApiError {
+  return new ApiError(
+    failureMessage(response, body),
+    response.status,
+    errorCode(body.data),
+    readRequestId(body.data, response.headers),
+  );
 }
 
 /** 브라우저의 영어 전송 오류("Failed to fetch" 등)를 화면에 그대로 보이지 않는다. */
@@ -285,8 +300,10 @@ async function send<T>(
 }
 
 function unwrap<T>(response: Response, body: ApiBody<T>): ApiEnvelope<T> {
-  if (!response.ok) throw new ApiError(failureMessage(response, body), response.status, errorCode(body.data));
-  if (!body.data) throw new Error(`응답을 해석하지 못했습니다 (${response.status})`);
+  if (!response.ok) throw responseError(response, body);
+  if (!body.data) {
+    throw new ApiError(`응답을 해석하지 못했습니다 (${response.status})`, response.status, null, readRequestId(body.data, response.headers));
+  }
   return body.data as ApiEnvelope<T>;
 }
 
@@ -749,7 +766,7 @@ export type AdminIdentity = {
 
 export async function getAdminIdentity(): Promise<unknown> {
   const { response, body } = await exchange<AdminIdentity>("/v1/admin/me");
-  if (!response.ok) throw new Error(failureMessage(response, body));
+  if (!response.ok) throw responseError(response, body);
   // 2xx 형식 오류도 공용 역할 파서에 전달한다. undefined는 조회 대기용이다.
   return body.data && typeof body.data === "object" && "data" in body.data ? body.data.data ?? null : null;
 }
@@ -771,9 +788,13 @@ export function getAuditEvents(limit = 50): Promise<ApiEnvelope<AuditEventRecord
   return request<AuditEventRecord[]>(`/v1/admin/audit-events?limit=${limit}`);
 }
 
+function connectionFailure(response: Response): ApiError {
+  return new ApiError(`API 연결 실패 (${response.status})`, response.status, null, readRequestId(null, response.headers));
+}
+
 export function getHealth(): Promise<{ status: string; service: string; version: string | null }> {
   return fetch("/api/weather/health", { cache: "no-store" }).then(async (response) => {
-    if (!response.ok) throw new Error(`API 연결 실패 (${response.status})`);
+    if (!response.ok) throw connectionFailure(response);
     return (await response.json()) as { status: string; service: string; version: string | null };
   });
 }
@@ -820,10 +841,10 @@ function isReadiness(body: unknown): body is ApiReadiness {
 export function getReadiness(): Promise<ApiReadiness> {
   return fetch("/api/weather/ready", { cache: "no-store" }).then(async (response) => {
     if (response.status !== 200 && response.status !== 503) {
-      throw new Error(`API 연결 실패 (${response.status})`);
+      throw connectionFailure(response);
     }
     const body: unknown = await response.json().catch(() => null);
-    if (!isReadiness(body)) throw new Error(`API 연결 실패 (${response.status})`);
+    if (!isReadiness(body)) throw connectionFailure(response);
     return body;
   });
 }

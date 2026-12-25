@@ -1,4 +1,6 @@
 import { NextRequest } from "next/server";
+import { readRequestId } from "@kor-travel/ui/request-id";
+import { adminTokenHeaders } from "@/lib/admin-token-headers";
 import { adminHeaders, deniedResponse, routeAdmin } from "@/lib/route-session";
 import { checkedBoundary, sdkLevel, parseBoundary, regionLookup, type BoundaryLevel, type WeatherBoundary } from "@/lib/weather-boundary";
 
@@ -8,6 +10,11 @@ const cache = new Map<string, { expires: number; value: WeatherBoundary; bytes: 
 const MAX_BYTES = 16 * 1024 * 1024;
 let bytes = 0;
 let active = 0;
+
+/** 원천의 실패. 원문은 버리고 서버 기록에서 찾을 요청 번호만 남긴다. */
+class UpstreamError extends Error {
+  constructor(readonly requestId: string | null) { super("upstream"); }
+}
 
 async function boundedJson(response: Response) {
   const reader = response.body?.getReader();
@@ -59,7 +66,7 @@ export async function GET(request: NextRequest) {
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("configuration");
     const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json", "X-KTG-API-Key": apiKey },
       body: JSON.stringify(body), cache: "no-store", redirect: "error", signal });
-    if (!response.ok) throw new Error("upstream");
+    if (!response.ok) throw new UpstreamError(readRequestId(null, response.headers));
     return boundedJson(response);
   }
   async function fromWeather(lookup?: { code: string; query: string }): Promise<WeatherBoundary | null> {
@@ -73,10 +80,10 @@ export async function GET(request: NextRequest) {
     }
     url.search = query.toString();
     const response = await fetch(url, {
-      headers: { "x-admin-token": token, ...identity },
+      headers: { ...adminTokenHeaders(token), ...identity },
       signal, redirect: "error", cache: "no-store",
     });
-    if (!response.ok) throw new Error("upstream");
+    if (!response.ok) throw new UpstreamError(readRequestId(null, response.headers));
     const feature = await boundedJson(response);
     const code = feature?.properties?.__vworld_code;
     if (feature?.properties?.__vworld_level !== sdkLevel[level] || (lookup && code !== lookup.code)) return null;
@@ -110,8 +117,9 @@ export async function GET(request: NextRequest) {
     }
     cache.set(cacheKey, { expires: Date.now() + 6 * 60 * 60 * 1000, value, bytes: size }); bytes += size;
     return Response.json({ data: value }, { headers });
-  } catch {
+  } catch (reason) {
+    const requestId = reason instanceof UpstreamError ? reason.requestId : null;
     // URL·키·오류 cause·원 응답을 로그/브라우저에 노출하지 않는다.
-    return Response.json({ data: null, detail: "행정 경계 서버에 연결하지 못했습니다." }, { status: 502, headers });
+    return Response.json({ data: null, detail: "행정 경계 서버에 연결하지 못했습니다.", ...(requestId ? { request_id: requestId } : {}) }, { status: 502, headers });
   } finally { active -= 1; }
 }

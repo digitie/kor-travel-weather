@@ -69,7 +69,7 @@ def test_service_openapi_has_existing_security_and_typed_failed_response(export_
     document = export_client.get("/openapi.json").json()
     for resource in ("locations", "current", "status"):
         operation = document["paths"][f"/v1/service/exports/{resource}"]["get"]
-        assert operation["security"] == [{"AdminToken": []}]
+        assert operation["security"] == [{"AdminProxySecret": []}, {"AdminToken": []}]
         assert "401" in operation["responses"]
         unavailable = operation["responses"]["503"]["content"]
         assert list(unavailable) == ["application/problem+json"]

@@ -464,6 +464,7 @@ RESOLVE_BATCH = "/v1/service/weather/resolve/batch"
 MARKERS = "/v1/service/weather/markers"
 POINT = {"lat": 37.5, "lon": 127}
 BOX = "126.99,37.49,127.01,37.51"
+EDGES = ("min_lon", "min_lat", "max_lon", "max_lat")
 
 
 def test_pinvi_read_boundary_and_limits(repository, tmp_path):
@@ -488,6 +489,15 @@ def test_pinvi_read_boundary_and_limits(repository, tmp_path):
         assert client.post(RESOLVE_BATCH, headers=HEADERS, json=body).status_code == 422
     for bbox in ("127,37,126,38", "127,37,127,38", "nan,37,128,38", "127,38", "1,2,3,4"):
         assert client.get(MARKERS, params={"bbox": bbox}, headers=HEADERS).status_code == 422
+    edges = dict(zip(EDGES, BOX.split(","), strict=True))
+    for name in EDGES:
+        missing = {key: value for key, value in edges.items() if key != name}
+        assert client.get(MARKERS, params=missing, headers=HEADERS).status_code == 422, name
+        both = {"bbox": BOX, name: edges[name]}
+        assert client.get(MARKERS, params=both, headers=HEADERS).status_code == 400, name
+    assert client.get(MARKERS, headers=HEADERS).status_code == 422
+    for change in ({"max_lon": "126"}, {"min_lat": "nan"}, {"max_lat": "44"}, {"min_lon": "x"}):
+        assert client.get(MARKERS, params={**edges, **change}, headers=HEADERS).status_code == 422
     for limit in (0, 101):
         assert client.get(MARKERS, params={"bbox": BOX, "limit": limit},
                           headers=HEADERS).status_code == 422
@@ -527,6 +537,9 @@ def test_pinvi_batch_matches_single_and_loads_all_sections(repository, tmp_path,
     marker = next(item for item in data["items"] if item["location_id"] == "a")
     assert marker["observations"] == first["current"]["observations"]
     assert marker["coord"] == {"lon": 127, "lat": 37.5}
+    named = client.get(MARKERS, params=dict(zip(EDGES, BOX.split(","), strict=True)),
+                       headers=HEADERS)
+    assert named.status_code == 200 and named.json()["data"]["items"] == data["items"]
     again = client.get(MARKERS, params={"bbox": BOX},
                        headers={**HEADERS, "if-none-match": response.headers["etag"]})
     assert again.status_code == 304

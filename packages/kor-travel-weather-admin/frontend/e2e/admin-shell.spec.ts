@@ -139,6 +139,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
       await page.goto(path);
       const topBar = page.locator('[data-slot="admin-shell-header"]');
       await expect(topBar.getByRole("heading", { level: 1 })).toHaveText(`날씨 - ${label}`);
+      await expect(page).toHaveTitle(`날씨 - ${label}`);
       await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
       // 앱 설명 워드마크("Weather Scraper")는 없다.
       await expect(page.getByText(/Weather Scraper/i)).toHaveCount(0);
@@ -296,6 +297,18 @@ test.describe("390px 메뉴 drawer", () => {
     await expect(page).toHaveURL(/\/sync-runs$/);
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("날씨 - 수집 실행");
+  });
+
+  test("움직임 줄이기에서도 처리 중 표시는 멈추지 않는다", async ({ page }) => {
+    test.skip(!process.env.E2E_UI_PASSWORD, "전용 로컬 UI 암호 필요");
+    await routeWeather(page);
+    // 답이 오지 않는 요청 하나로 홈을 "불러오는 중"에 둔다.
+    await page.route("**/api/weather/v1/admin/sync-runs**", () => new Promise<void>(() => {}));
+    await login(page, "/");
+    const spinner = page.getByRole("button", { name: "새로고침", exact: true }).locator("svg");
+    await expect(spinner).toHaveCSS("animation-name", "spin");
+    await expect(spinner).toHaveCSS("animation-iteration-count", "infinite");
+    await expect(spinner).toHaveCSS("animation-duration", "1.6s");
   });
 });
 
@@ -461,6 +474,7 @@ for (const event of ["active", "focus", "pageshow", "logout"]) {
     await login(page, "/settings");
     const current = page.locator('input[name="current"]');
     await current.fill("fixture-current");
+    const typed = await current.elementHandle();
     for (const name of ["next", "repeat"]) await page.locator(`input[name="${name}"]`).fill("fixture-replacement");
     await page.route("**/api/weather/v1/admin/me", route =>
       route.fulfill({ json: { data: { actor: "next", roles: ["viewer"] }, meta: {} } }));
@@ -488,6 +502,10 @@ for (const event of ["active", "focus", "pageshow", "logout"]) {
       }
     }, event);
     expect(writes).toEqual(event === "active" ? ["POST"] : []);
-    if (event !== "active") await expect(current).toHaveCount(0);
+    if (event === "active") return;
+    // 다시 확인한 뒤에는 새 계정의 빈 입력란이 나올 수 있다. 이전 계정이 적던 입력란은 버려져야 한다.
+    await expect.poll(() => typed!.evaluate((element) => element.isConnected)).toBe(false);
+    if (event === "logout") await expect(current).toHaveCount(0);
+    else await expect(current).toHaveValue("");
   });
 }

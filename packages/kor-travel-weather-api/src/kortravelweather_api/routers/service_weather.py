@@ -1382,18 +1382,35 @@ async def resolve_batch(request: Request, body: ResolveBatchRequest) -> Response
 
 @router.get(
     "/markers", response_model=MarkerResponse, summary="지도 사각형 안의 활성 위치와 최신 관측",
-    responses={**_PROBLEM_RESPONSES, 304: {"description": "이전 응답과 동일."}},
+    responses={
+        **_PROBLEM_RESPONSES,
+        304: {"description": "이전 응답과 동일."},
+        400: {"model": Problem, "description": "범위 네 값과 bbox를 함께 보냈다."},
+    },
 )
 async def markers(
     request: Request,
-    bbox: Annotated[str, Query(max_length=128, description="서,남,동,북 순서의 경위도")],
+    min_lon: Annotated[float | None, Query(description="서쪽 경도. 네 값을 모두 보낸다.")] = None,
+    min_lat: Annotated[float | None, Query(description="남쪽 위도")] = None,
+    max_lon: Annotated[float | None, Query(description="동쪽 경도")] = None,
+    max_lat: Annotated[float | None, Query(description="북쪽 위도")] = None,
+    bbox: Annotated[str | None, Query(
+        max_length=128,
+        description="서,남,동,북 순서의 경위도. 전부터 쓰던 형식이며 네 값과 함께 보낼 수 없다.",
+    )] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 100,
 ) -> Response:
     from kortravelweather.read_scope import shared_read
 
     started = perf_counter()
+    edges = (min_lon, min_lat, max_lon, max_lat)
+    if bbox is not None and any(edge is not None for edge in edges):
+        raise HTTPException(400, "지도 범위는 네 값이나 bbox 가운데 하나로만 보내세요.")
     try:
-        west, south, east, north = (float(part) for part in bbox.split(","))
+        west, south, east, north = (
+            (float(part) for part in bbox.split(","))
+            if bbox is not None else (float(edge) for edge in edges if edge is not None)
+        )
         southwest = GeoPoint(lon=west, lat=south)
         northeast = GeoPoint(lon=east, lat=north)
         if west >= east or south >= north or not all(
@@ -1402,7 +1419,7 @@ async def markers(
         ):
             raise ValueError
     except ValueError:
-        raise HTTPException(422, "bbox의 범위와 순서를 확인하세요.") from None
+        raise HTTPException(422, "지도 범위의 네 값과 순서를 확인하세요.") from None
 
     repository = request.app.state.repository
     settings = request.app.state.settings

@@ -23,17 +23,23 @@ def test_metrics_header_contract() -> None:
     token = "m" * 16
     client = TestClient(create_app(_settings(token), repository=object()))
     for headers in (
-        [(b"authorization", b"Bearer \xff"), (b"x-metrics-token", token.encode())],
-        [(b"x-metrics-token", b"\xff")],
+        [(b"authorization", b"Bearer \xff")],
+        [(b"x-metrics-token", token.encode())],
+        [],
         [(b"authorization", b"Bearer " + token.encode()), (b"authorization", b"Bearer wrong")],
-        [(b"x-metrics-token", token.encode()), (b"x-metrics-token", b"wrong")],
     ):
         response = client.get("/metrics", headers=headers)
         assert response.status_code == 401
         assert response.headers["www-authenticate"] == "Bearer"
         assert response.headers["cache-control"] == "no-store, private"
-    assert client.get("/metrics", headers={"x-metrics-token": token}).status_code == 200
     assert client.get("/metrics", headers={"authorization": f"Bearer {token}"}).status_code == 200
+
+
+def test_production_serves_the_schema_but_no_document_page() -> None:
+    client = TestClient(create_app(_settings("m" * 16), repository=object()))
+    assert client.get("/openapi.json").status_code == 200
+    for path in ("/docs", "/redoc", "/docs/oauth2-redirect"):
+        assert client.get(path).status_code == 404, path
 
 
 @pytest.mark.parametrize("token", ["a" * 16 + "é", "m" * 16 + " x"])

@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 
+import { adminTokenHeaders } from "@/lib/admin-token-headers";
 import { adminHeaders, deniedResponse, routeAdmin } from "@/lib/route-session";
 
 const apiBase = () => process.env.WEATHER_API_INTERNAL_URL ?? "http://127.0.0.1:14101";
@@ -108,10 +109,8 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
     const value = request.headers.get(name);
     if (value) headers.set(name, value);
   }
-  headers.set(
-    "x-admin-token",
-    process.env.WEATHER_ADMIN_TOKEN ?? process.env.KOR_TRAVEL_WEATHER_ADMIN_TOKEN ?? "",
-  );
+  const token = process.env.WEATHER_ADMIN_TOKEN ?? process.env.KOR_TRAVEL_WEATHER_ADMIN_TOKEN ?? "";
+  for (const [name, value] of Object.entries(adminTokenHeaders(token))) headers.set(name, value);
   // 위에서 확인한 계정의 이름과 권한. 백엔드가 작업 기록과 권한 판정에 쓴다. 브라우저가 보낸 같은 header는
   // 위 허용 목록에서 이미 버렸다.
   for (const [name, value] of Object.entries(adminHeaders(admin))) headers.set(name, value);

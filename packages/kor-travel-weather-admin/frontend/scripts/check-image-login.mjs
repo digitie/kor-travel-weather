@@ -19,7 +19,7 @@ initializePasswordStore("/tmp/auth/password.sqlite", "admin");
 // Weather API 자리. 세션 폐기와 로그인 실패 제한에 답하고, 받은 계정 이름과 권한을 적어 둔다.
 const received = [];
 const api = createServer((request, response) => {
-  if (request.url === "/v1/admin/me") received.push([request.headers["x-weather-admin-actor"], request.headers["x-kor-travel-weather-roles"]]);
+  if (request.url === "/v1/admin/me") received.push([request.headers["x-kor-travel-weather-actor"], request.headers["x-kor-travel-weather-roles"]]);
   request.resume();
   response.setHeader("content-type", "application/json");
   response.end(JSON.stringify({ revoked: request.url.endsWith("/revoke"), allowed: true, retry_after: null, cleared: true, data: {} }));

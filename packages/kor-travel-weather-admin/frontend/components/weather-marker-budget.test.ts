@@ -187,6 +187,15 @@ describe("필터 범위별 동시2 marker queue", () => {
     expect(Object.keys(view.summariesRef.current)).toHaveLength(120);
     expect(view.setMarkerError).toHaveBeenLastCalledWith(""); view.cleanup();
   });
+  it("실패 문구에 실패한 요청의 번호를 붙인다", async () => {
+    const onError = vi.fn();
+    const queue = createMarkerQueue({
+      fetchBatch: () => Promise.reject(Object.assign(new Error("원문"), { requestId: "req-1" })),
+      cache: { current: {} }, fresh: new Set<string>(), onData: vi.fn(), onError,
+    });
+    queue.update(["a"], 0); await flush();
+    expect(onError).toHaveBeenLastCalledWith(`${MARKER_PARTIAL_ERROR} (요청 번호 req-1)`); queue.cancel();
+  });
   it("부분응답은즉시반복하지않고누락만수동retry한다", async () => {
     const pending = setupFetch(); const view = mount(["a", "b"]).start();
     respond(pending[0], 200, ["a"]); await flush();

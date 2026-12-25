@@ -10,6 +10,7 @@ from kortravelcommon.web.access_log import install_access_log_redaction
 #: 이 API가 받는 이름에 잘못 쓰기 쉬운 이름을 더한다. 키와 토큰 이름은 공용 규칙이 이미 가린다.
 _PRIVATE_PARAMS = (
     "lat", "lon", "lng", "latitude", "longitude", "x", "y", "bbox", "q", "query", "search",
+    "min_lon", "min_lat", "max_lon", "max_lat",
 )
 REDACTOR = Redactor(extra_query_params=_PRIVATE_PARAMS)
 

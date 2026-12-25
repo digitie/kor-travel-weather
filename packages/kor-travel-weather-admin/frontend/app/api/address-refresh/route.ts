@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { adminTokenHeaders } from "@/lib/admin-token-headers";
 import { isAllowedOrigin } from "@/lib/origin";
 import { DAGSTER_LOCATION_NAME, DAGSTER_REPOSITORY_NAME,
   ADDRESS_REFRESH_PREVIOUS_QUERY, ADDRESS_REFRESH_ACTIVE_QUERY, ADDRESS_REFRESH_LAUNCH_MUTATION } from "@/lib/dagster-scope";
@@ -42,7 +43,7 @@ export async function GET(request: NextRequest) {
   if (token.length < 16) return reply("관리자 API 토큰이 설정되지 않았습니다.", 503);
   try {
     const response = await fetch(new URL("/v1/admin/address-refresh", (process.env.WEATHER_API_INTERNAL_URL ?? "http://127.0.0.1:14101")), {
-      headers: { "x-admin-token": token, ...adminHeaders(admin) }, cache: "no-store", signal: AbortSignal.timeout(12_000),
+      headers: { ...adminTokenHeaders(token), ...adminHeaders(admin) }, cache: "no-store", signal: AbortSignal.timeout(12_000),
     });
     if (!response.ok) return reply("주소 갱신 상태를 읽지 못했습니다.", response.status);
     const result = JSON.parse(await bounded(response.body, 262144));

@@ -665,13 +665,36 @@ def test_openapi_error_contract_matches_problem_handler(api_client: TestClient) 
     assert "application/problem+json" in admin_errors["401"]["content"]
     assert "application/problem+json" in admin_errors["409"]["content"]
     assert "Problem" in schema["components"]["schemas"]
-    assert schema["components"]["securitySchemes"]["AdminToken"] == {
+    assert schema["components"]["securitySchemes"]["AdminProxySecret"] == {
         "type": "apiKey",
         "in": "header",
-        "name": "x-admin-token",
+        "name": "x-kor-travel-weather-admin-proxy-secret",
         "description": "관리자 API token (server-side only)",
     }
-    assert schema["paths"]["/v1/admin/locations"]["post"]["security"] == [{"AdminToken": []}]
+    assert schema["components"]["securitySchemes"]["AdminToken"]["name"] == "x-admin-token"
+    assert schema["paths"]["/v1/admin/locations"]["post"]["security"] == [
+        {"AdminProxySecret": []}, {"AdminToken": []},
+    ]
+
+
+def test_openapi_has_no_dangling_or_unused_schema(api_client: TestClient) -> None:
+    schema = api_client.get("/openapi.json").json()
+    used = set(re.findall(r"#/components/schemas/([^\"]+)", json.dumps(schema)))
+    assert used == set(schema["components"]["schemas"])
+
+
+def test_cors_exposes_the_request_id(weather_test_database_url: str) -> None:
+    origin = "https://weather.test"
+    settings = WeatherSettings(
+        environment="development", database_url=weather_test_database_url, cors_origins=[origin],
+    )
+    client = TestClient(create_app(settings, WeatherRepository(settings.database_url)))
+    response = client.get("/health", headers={"origin": origin})
+    exposed = response.headers["access-control-expose-headers"].split(", ")
+    assert sorted(exposed) == ["ETag", "Retry-After", "X-Request-ID"]
+    assert response.headers["x-request-id"]
+    other = client.get("/health", headers={"origin": "https://other.test"})
+    assert "access-control-allow-origin" not in other.headers
 
 
 def test_checked_in_openapi_matches_runtime(api_client: TestClient) -> None:
@@ -1323,7 +1346,8 @@ def test_validation_and_prewarm_keep_public_contract() -> None:
     assert response.json()["code"] == "VALIDATION_ERROR"
     error = response.json()["errors"][0]
     assert error["loc"] == ["body", "0"]
-    assert set(error) == {"loc", "msg", "type"}
+    assert set(error) == {"field", "message", "loc", "msg", "type"}
+    assert error["field"] == "body.0" and error["message"] == error["msg"]
     assert "private-marker" not in response.text
 
     app.state.prewarm.status = "running"

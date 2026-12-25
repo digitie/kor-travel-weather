@@ -1,5 +1,6 @@
 "use client";
 
+import { ErrorText } from "@kor-travel/ui/request-id-note";
 import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useStore } from "zustand";
@@ -10,6 +11,7 @@ import { AdminShell } from "@/components/admin-shell";
 import { DetailList, type DetailItem } from "@/components/detail-list";
 import { EmptyState } from "@/components/empty-state";
 import { StatusBadge } from "@/components/status-badge";
+import { errorText } from "@/lib/error-text";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -73,11 +75,7 @@ function RunDetail({
     try {
       setSources((await getSyncRunSources(run.run_id)).data);
     } catch (reason) {
-      setSourcesError(
-        reason instanceof Error
-          ? reason.message
-          : "원본 데이터를 불러오지 못했습니다.",
-      );
+      setSourcesError(errorText(reason, "원본 데이터를 불러오지 못했습니다."));
       setSources([]);
     }
   }
@@ -98,7 +96,7 @@ function RunDetail({
     if (sourcesError) {
       return (
         <Alert variant="destructive">
-          <AlertDescription>{sourcesError}</AlertDescription>
+          <AlertDescription><ErrorText>{sourcesError}</ErrorText></AlertDescription>
         </Alert>
       );
     }
@@ -230,11 +228,7 @@ export default function SyncRunsPage() {
     getSyncRuns()
       .then((result) => setRuns(result.data))
       .catch((reason: unknown) =>
-        setError(
-          reason instanceof Error
-            ? reason.message
-            : "실행 이력을 불러오지 못했습니다.",
-        ),
+        setError(errorText(reason, "실행 이력을 불러오지 못했습니다.")),
       );
     getProviders()
       .then((result) =>
@@ -254,7 +248,7 @@ export default function SyncRunsPage() {
         {error ? (
           <CardContent>
             <Alert variant="destructive">
-              <AlertDescription>{error}</AlertDescription>
+              <AlertDescription><ErrorText>{error}</ErrorText></AlertDescription>
             </Alert>
           </CardContent>
         ) : null}

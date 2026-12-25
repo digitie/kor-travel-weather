@@ -35,32 +35,7 @@
   --space-xl: 2.5rem;
   --space-2xl: 4rem;
 
-  /* Weather navy 표면·텍스트·브랜드 */
-  --surface-page: oklch(97.8% 0.003 250);
-  --surface-subtle: oklch(96.7% 0.006 250);
-  --surface-muted: oklch(92.5% 0.01 250);
-  --card: oklch(99.2% 0.002 250);
-  --text-primary: oklch(30% 0.025 255);
-  --text-secondary: oklch(48% 0.04 255);
-  --text-tertiary: oklch(54% 0.04 255);
-  --text-disabled: oklch(79% 0.025 255);
-  --icon-default: oklch(54% 0.04 255);
-  --control-line: oklch(61% 0.035 255);
-  --brand: oklch(47% 0.14 255);
-  --brand-hover: oklch(41% 0.15 255);
-  --brand-tint: oklch(95% 0.025 250);
-  --brand-foreground: oklch(99% 0.002 250);
-  --success: oklch(46.9% 0.087 149);
-  --success-tint: oklch(95% 0.03 150);
-  --warning: oklch(50.9% 0.103 71);
-  --warning-tint: oklch(96% 0.035 80);
-  --info: oklch(50% 0.16 258);
-  --info-tint: oklch(95.5% 0.025 255);
-  --destructive: oklch(51.4% 0.167 27);
-  --destructive-tint: oklch(96% 0.03 25);
-  --focus: oklch(43% 0.13 255);
-  --overlay: oklch(30% 0.025 255 / 0.45);
-
+  /* 색 값은 colors.css에 있다. 여기는 이름만 잇는다. */
   --background: var(--surface-page);
   --foreground: var(--text-primary);
   --popover: var(--card);
@@ -79,8 +54,6 @@
 
   --shadow-card: none;
   --shadow-card-hover: none;
-  --shadow-elevated: 0 4px 12px oklch(30% 0.025 255 / 0.1);
-  --shadow-modal: 0 8px 24px oklch(30% 0.025 255 / 0.14);
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-in: cubic-bezier(0.7, 0, 0.84, 1);
   --duration-fast: 100ms;
@@ -106,32 +79,6 @@
 }
 
  .dark {
-  --surface-page: oklch(19% 0.025 255);
-  --surface-subtle: oklch(24% 0.03 255);
-  --surface-muted: oklch(31% 0.04 255);
-  --card: oklch(23% 0.028 255);
-  --text-primary: oklch(93% 0.02 255);
-  --text-secondary: oklch(78% 0.025 255);
-  --text-tertiary: oklch(68% 0.03 255);
-  --text-disabled: oklch(52% 0.025 255);
-  --icon-default: oklch(70% 0.03 255);
-  --control-line: oklch(58% 0.035 255);
-  --brand: oklch(76% 0.13 250);
-  --brand-hover: oklch(81% 0.13 250);
-  --brand-tint: oklch(31% 0.06 250);
-  --brand-foreground: oklch(20% 0.04 250);
-  --success: oklch(75% 0.09 149);
-  --success-tint: oklch(28% 0.04 150);
-  --warning: oklch(77% 0.12 75);
-  --warning-tint: oklch(30% 0.045 80);
-  --info: oklch(75% 0.11 258);
-  --info-tint: oklch(30% 0.05 258);
-  --destructive: oklch(72% 0.14 27);
-  --destructive-tint: oklch(30% 0.06 27);
-  --focus: oklch(80% 0.12 250);
-  --overlay: oklch(10% 0.025 255 / 0.6);
-  --shadow-elevated: 0 4px 12px oklch(10% 0.025 255 / 0.32);
-  --shadow-modal: 0 8px 24px oklch(10% 0.025 255 / 0.4);
   --background: var(--surface-page);
   --foreground: var(--text-primary);
   --popover: var(--card);

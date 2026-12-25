@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from time import perf_counter
+from typing import Any
 
 from anyio import CapacityLimiter, to_thread
 from fastapi import FastAPI, HTTPException, Request
@@ -13,7 +14,6 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse, Response
-from kortravelcommon.auth import constant_time_equal
 from kortravelcommon.health import liveness, readiness_status_code
 from kortravelcommon.ops.context import bind_call_context
 from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
@@ -59,7 +59,12 @@ from kortravelweather.sync_catalog import SCHEDULED_DATASETS
 
 from . import __version__
 from .access_log import install_log_redaction
-from .auth import SERVICE_READ_TOKEN_HEADER, SERVICE_READ_USAGE
+from .auth import (
+    ADMIN_TOKEN_HEADER,
+    LEGACY_ADMIN_TOKEN_HEADER,
+    SERVICE_READ_TOKEN_HEADER,
+    SERVICE_READ_USAGE,
+)
 from .ops_actions import ACTION_SPECS
 from .ops_bridge import ops_bridge_lifespan
 from .ops_live import OPS_PREFIX, OpsHttpError, install_ops_live, ops_problem
@@ -72,7 +77,8 @@ from .read_limits import (
     install_public_read_limits,
     public_read_deadline,
 )
-from .response import Problem, request_id
+from .readiness import DependencyReadiness, DependencyReadinessOut
+from .response import Problem, ProblemError, request_id
 from .routers.admin_settings import settings_router as admin_settings_router
 from .routers.alert_events import router as alert_event_router
 from .routers.region_boundary import router as region_boundary_router
@@ -83,6 +89,9 @@ from .runtime_memory import freeze_startup_objects
 from .runtime_watch import RuntimeWatch
 
 logger = logging.getLogger(__name__)
+
+#: 관리 경로의 OpenAPI 인증 선언. 새 header와 옛 header 가운데 하나면 된다.
+ADMIN_SECURITY = [{"AdminProxySecret": []}, {"AdminToken": []}]
 
 #: 이보다 오래 걸린 요청은 ``slow_request`` 한 줄을 남긴다(ms).
 SLOW_REQUEST_MS = 1000
@@ -131,7 +140,7 @@ class RequestContextMiddleware:
         path = scope.get("path", "")
         public = path.startswith("/v1/weather/")
         trace = ReadTrace("public", "public") if public else None
-        # 점검(/health·/ready·/version·/metrics)과 문서는 세지 않는다.
+        # 점검(/health·/ready·/readyz·/version·/metrics)과 문서는 세지 않는다.
         counted = self.activity if path.startswith("/v1/") else None
         if counted is not None:
             counted.active += 1
@@ -172,7 +181,7 @@ def _problem(
     detail: str,
     code: str,
     *,
-    errors: list[dict[str, object]] | None = None,
+    errors: Sequence[Mapping[str, Any]] = (),
 ) -> JSONResponse:
     request.state.ops_error_code = code
     body = Problem(
@@ -181,7 +190,7 @@ def _problem(
         detail=detail,
         code=code,
         request_id=request_id(request),
-        errors=errors or [],
+        errors=[ProblemError.from_validation(error) for error in errors],
     ).model_dump(mode="json")
     return JSONResponse(status_code=status, content=body, media_type="application/problem+json")
 
@@ -276,6 +285,9 @@ def create_app(
         version=__version__,
         description="Provider-independent Korean weather facts and forecasts.",
         lifespan=lifespan,
+        # 문서 화면은 개발에서만 연다. `/openapi.json`은 운영에서도 준다.
+        docs_url=None if runtime_settings.is_production else "/docs",
+        redoc_url=None if runtime_settings.is_production else "/redoc",
     )
     api.state.settings = runtime_settings
     api.state.repository = runtime_repository
@@ -316,6 +328,7 @@ def create_app(
             allow_credentials=False,
             allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
             allow_headers=["*"],
+            expose_headers=["ETag", "Retry-After", "X-Request-ID"],
         )
 
     # CORS 다음에 등록해 기존과 같이 가장 바깥(ServerErrorMiddleware 안쪽)에 둔다.
@@ -465,6 +478,25 @@ def create_app(
             headers=headers,
         )
 
+    readiness = DependencyReadiness(runtime_repository, prewarm_state)
+
+    @api.get(
+        "/readyz",
+        tags=["system"],
+        response_model=DependencyReadinessOut,
+        responses={
+            503: {"model": DependencyReadinessOut, "description": "준비되지 않은 항목이 있음"},
+        },
+    )
+    async def readyz() -> JSONResponse:
+        """DB 연결과 시작 warmup을 함께 본다. 모두 준비됐으면 200, 아니면 503."""
+        body = await readiness.read()
+        return JSONResponse(
+            status_code=readiness_status_code(body.ready),
+            content=body.model_dump(mode="json"),
+            headers={"cache-control": "no-store"} | ({} if body.ready else {"retry-after": "1"}),
+        )
+
     @api.get("/version", tags=["system"])
     async def version() -> dict[str, str | None]:
         return {
@@ -477,30 +509,21 @@ def create_app(
     async def metrics(request: Request) -> Response:
         """Return aggregate Prometheus samples without catalog identifiers."""
         expected = runtime_settings.require_metrics_token()
-        if expected:
-            authorization = request.headers.getlist("authorization")
-            if len(authorization) > 1:
-                valid = False
-            elif authorization and authorization[0].lower().startswith("bearer "):
-                valid = matches_metrics_bearer(
-                    request,
-                    expected,
-                    min_length=METRICS_TOKEN_MIN_LENGTH if runtime_settings.is_production else 1,
-                )
-            else:
-                legacy = request.headers.getlist("x-metrics-token")
-                valid = len(legacy) == 1 and constant_time_equal(legacy[0], expected)
-            if not valid:
-                return Response(
-                    status_code=401,
-                    content="metrics authentication required\n",
-                    media_type="text/plain",
-                    headers={
-                        "cache-control": "no-store, private",
-                        "www-authenticate": "Bearer",
-                        "x-content-type-options": "nosniff",
-                    },
-                )
+        if expected and not matches_metrics_bearer(
+            request,
+            expected,
+            min_length=METRICS_TOKEN_MIN_LENGTH if runtime_settings.is_production else 1,
+        ):
+            return Response(
+                status_code=401,
+                content="metrics authentication required\n",
+                media_type="text/plain",
+                headers={
+                    "cache-control": "no-store, private",
+                    "www-authenticate": "Bearer",
+                    "x-content-type-options": "nosniff",
+                },
+            )
         forward_days = getattr(runtime_repository, "forward_partition_days", None)
         oldest_age = getattr(runtime_repository, "oldest_partition_age_days", None)
         forward_sample = b""
@@ -624,11 +647,17 @@ class _WeatherAPI(FastAPI):
         components = schema.setdefault("components", {})
         schemas = components.setdefault("schemas", {})
         components["securitySchemes"] = {
+            "AdminProxySecret": {
+                "type": "apiKey",
+                "in": "header",
+                "name": ADMIN_TOKEN_HEADER,
+                "description": "관리자 API token (server-side only)",
+            },
             "AdminToken": {
                 "type": "apiKey",
                 "in": "header",
-                "name": "x-admin-token",
-                "description": "관리자 API token (server-side only)",
+                "name": LEGACY_ADMIN_TOKEN_HEADER,
+                "description": "`AdminProxySecret`의 옛 header 이름. 옮기는 동안 함께 받는다.",
             },
             "ServiceReadToken": {
                 "type": "apiKey",
@@ -641,7 +670,9 @@ class _WeatherAPI(FastAPI):
                 ),
             },
         }
-        schemas["Problem"] = Problem.model_json_schema(ref_template="#/components/schemas/{model}")
+        problem = Problem.model_json_schema(ref_template="#/components/schemas/{model}")
+        schemas.update(problem.pop("$defs"))
+        schemas["Problem"] = problem
         add_marker_compact_schema(schema)
 
         def problem_response(description: str) -> dict[str, object]:
@@ -660,7 +691,7 @@ class _WeatherAPI(FastAPI):
                     continue
                 responses = operation.setdefault("responses", {})
                 if path.startswith(f"{OPS_PREFIX}/"):
-                    operation["security"] = [{"AdminToken": []}]
+                    operation["security"] = ADMIN_SECURITY
                     descriptions = {"403": "Admin authentication required"}
                     if path != f"{OPS_PREFIX}/capabilities":
                         descriptions |= {
@@ -698,7 +729,7 @@ class _WeatherAPI(FastAPI):
                                 "schema": {"$ref": "#/components/schemas/Problem"},
                             }}
                 elif path.startswith(("/v1/admin/", "/v1/service/")):
-                    operation["security"] = [{"AdminToken": []}]
+                    operation["security"] = ADMIN_SECURITY
                     responses["401"] = problem_response("Admin authentication required")
                 if path.startswith("/v1/service/") and not detail_read and "503" in responses:
                     response = responses["503"]
@@ -712,6 +743,9 @@ class _WeatherAPI(FastAPI):
                     operation_name in {"create", "patch", "put", "delete"}
                 ):
                     responses["409"] = problem_response("Resource conflict")
+        # 422는 모두 Problem으로 바꿨다. FastAPI가 넣은 기본 모델은 가리키는 곳이 없다.
+        for unused in ("HTTPValidationError", "ValidationError"):
+            schemas.pop(unused, None)
         self.openapi_schema = schema
         return schema
 

@@ -1,4 +1,4 @@
-"""공개 OpenAPI의 키 순서와 검사 모드를 검증한다."""
+"""공개 OpenAPI의 정렬한 키와 검사 모드를 검증한다."""
 
 import os
 import runpy
@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 
-def test_export_preserves_key_order_and_final_newline(
+def test_export_sorts_keys_and_final_newline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     script = Path(__file__).resolve().parents[1] / "scripts" / "export_openapi.py"
@@ -18,8 +18,8 @@ def test_export_preserves_key_order_and_final_newline(
     target = tmp_path / "openapi.json"
     args = ["--output", str(target)]
     assert module["main"](args) == 0
-    assert capsys.readouterr().out == f"{target}\n"
-    expected = '{\n  "paths": {},\n  "info": {\n    "title": "날씨"\n  }\n}\n'.encode()
+    assert capsys.readouterr().out == f"wrote {target}\n"
+    expected = '{\n  "info": {\n    "title": "날씨"\n  },\n  "paths": {}\n}\n'.encode()
     assert target.read_bytes() == expected
     assert module["main"]([*args, "--check"]) == 0
     target.write_bytes(expected[:-1])

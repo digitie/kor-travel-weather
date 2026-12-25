@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from time import perf_counter
 from typing import Any
 from uuid import uuid4
@@ -102,6 +103,27 @@ def envelope(
     }
 
 
+class ProblemError(BaseModel):
+    """검증 오류 하나. ``field``와 ``message``를 쓴다. 나머지 셋은 옛 호출자를 위해 남긴다."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    field: str = Field(description="틀린 값의 자리. 예: ``body.lat``")
+    message: str
+    loc: list[str]
+    msg: str
+    type: str
+
+    @classmethod
+    def from_validation(cls, error: Mapping[str, Any]) -> ProblemError:
+        """공용 ``safe_validation_errors``의 항목을 옮긴다."""
+        loc = [str(part) for part in error["loc"]]
+        return cls(
+            field=".".join(loc), message=error["msg"], loc=loc,
+            msg=error["msg"], type=error["type"],
+        )
+
+
 class Problem(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -111,4 +133,4 @@ class Problem(BaseModel):
     detail: str
     code: str
     request_id: str
-    errors: list[dict[str, Any]] = Field(default_factory=list)
+    errors: list[ProblemError] = Field(default_factory=list)

@@ -1,5 +1,6 @@
 "use client";
 
+import { ErrorText } from "@kor-travel/ui/request-id-note";
 import Link from "next/link";
 import { MapPin } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -7,6 +8,7 @@ import { useEffect, useState } from "react";
 import { AdminShell } from "@/components/admin-shell";
 import { EmptyState } from "@/components/empty-state";
 import { StatusBadge } from "@/components/status-badge";
+import { errorText } from "@/lib/error-text";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   Card,
@@ -57,7 +59,7 @@ export default function DatasetsPage() {
   const [providers, setProviders] = useState<Provider[]>([]);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    getProviders().then((result) => setProviders(result.data)).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "데이터셋을 불러오지 못했습니다."));
+    getProviders().then((result) => setProviders(result.data)).catch((reason: unknown) => setError(errorText(reason, "데이터셋을 불러오지 못했습니다.")));
   }, []);
   return (
     <AdminShell
@@ -67,7 +69,7 @@ export default function DatasetsPage() {
       <div className="flex flex-col gap-6">
         {error ? (
           <Alert variant="destructive">
-            <AlertDescription>{error}</AlertDescription>
+            <AlertDescription><ErrorText>{error}</ErrorText></AlertDescription>
           </Alert>
         ) : null}
         <section
