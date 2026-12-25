@@ -22,8 +22,6 @@ def main(argv: list[str] | None = None) -> int:
         Path(__file__).resolve().parents[1] / "openapi.json",
         argv,
         description=__doc__,
-        sort_keys=False,
-        write_prefix="",
     )
 
 

@@ -665,13 +665,16 @@ def test_openapi_error_contract_matches_problem_handler(api_client: TestClient) 
     assert "application/problem+json" in admin_errors["401"]["content"]
     assert "application/problem+json" in admin_errors["409"]["content"]
     assert "Problem" in schema["components"]["schemas"]
-    assert schema["components"]["securitySchemes"]["AdminToken"] == {
+    assert schema["components"]["securitySchemes"]["AdminProxySecret"] == {
         "type": "apiKey",
         "in": "header",
-        "name": "x-admin-token",
+        "name": "x-kor-travel-weather-admin-proxy-secret",
         "description": "관리자 API token (server-side only)",
     }
-    assert schema["paths"]["/v1/admin/locations"]["post"]["security"] == [{"AdminToken": []}]
+    assert schema["components"]["securitySchemes"]["AdminToken"]["name"] == "x-admin-token"
+    assert schema["paths"]["/v1/admin/locations"]["post"]["security"] == [
+        {"AdminProxySecret": []}, {"AdminToken": []},
+    ]
 
 
 def test_checked_in_openapi_matches_runtime(api_client: TestClient) -> None:

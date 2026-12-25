@@ -151,7 +151,7 @@ double을 넘기면 설정과 무관하게 끈다. 저장소 `compose.yaml`의 a
 ## `/ready`
 
 `/health`는 그대로 생존 확인(고정 응답)이다. 새 `GET /ready`는 이 프로세스의 warmup 상태를
-돌려주며 DB를 읽지 않는다(DB 건강 검사가 아니다).
+돌려주며 DB를 읽지 않는다(DB 건강 검사가 아니다). DB까지 보는 확인은 `GET /readyz`다.
 
 | `warm` | 뜻 | HTTP |
 | --- | --- | --- |

@@ -59,7 +59,12 @@ from kortravelweather.sync_catalog import SCHEDULED_DATASETS
 
 from . import __version__
 from .access_log import install_log_redaction
-from .auth import SERVICE_READ_TOKEN_HEADER, SERVICE_READ_USAGE
+from .auth import (
+    ADMIN_TOKEN_HEADER,
+    LEGACY_ADMIN_TOKEN_HEADER,
+    SERVICE_READ_TOKEN_HEADER,
+    SERVICE_READ_USAGE,
+)
 from .ops_actions import ACTION_SPECS
 from .ops_bridge import ops_bridge_lifespan
 from .ops_live import OPS_PREFIX, OpsHttpError, install_ops_live, ops_problem
@@ -72,6 +77,7 @@ from .read_limits import (
     install_public_read_limits,
     public_read_deadline,
 )
+from .readiness import DependencyReadiness, DependencyReadinessOut
 from .response import Problem, request_id
 from .routers.admin_settings import settings_router as admin_settings_router
 from .routers.alert_events import router as alert_event_router
@@ -83,6 +89,9 @@ from .runtime_memory import freeze_startup_objects
 from .runtime_watch import RuntimeWatch
 
 logger = logging.getLogger(__name__)
+
+#: 관리 경로의 OpenAPI 인증 선언. 새 header와 옛 header 가운데 하나면 된다.
+ADMIN_SECURITY = [{"AdminProxySecret": []}, {"AdminToken": []}]
 
 #: 이보다 오래 걸린 요청은 ``slow_request`` 한 줄을 남긴다(ms).
 SLOW_REQUEST_MS = 1000
@@ -131,7 +140,7 @@ class RequestContextMiddleware:
         path = scope.get("path", "")
         public = path.startswith("/v1/weather/")
         trace = ReadTrace("public", "public") if public else None
-        # 점검(/health·/ready·/version·/metrics)과 문서는 세지 않는다.
+        # 점검(/health·/ready·/readyz·/version·/metrics)과 문서는 세지 않는다.
         counted = self.activity if path.startswith("/v1/") else None
         if counted is not None:
             counted.active += 1
@@ -465,6 +474,25 @@ def create_app(
             headers=headers,
         )
 
+    readiness = DependencyReadiness(runtime_repository, prewarm_state)
+
+    @api.get(
+        "/readyz",
+        tags=["system"],
+        response_model=DependencyReadinessOut,
+        responses={
+            503: {"model": DependencyReadinessOut, "description": "준비되지 않은 항목이 있음"},
+        },
+    )
+    async def readyz() -> JSONResponse:
+        """DB 연결과 시작 warmup을 함께 본다. 모두 준비됐으면 200, 아니면 503."""
+        body = await readiness.read()
+        return JSONResponse(
+            status_code=readiness_status_code(body.ready),
+            content=body.model_dump(mode="json"),
+            headers={"cache-control": "no-store"} | ({} if body.ready else {"retry-after": "1"}),
+        )
+
     @api.get("/version", tags=["system"])
     async def version() -> dict[str, str | None]:
         return {
@@ -624,11 +652,17 @@ class _WeatherAPI(FastAPI):
         components = schema.setdefault("components", {})
         schemas = components.setdefault("schemas", {})
         components["securitySchemes"] = {
+            "AdminProxySecret": {
+                "type": "apiKey",
+                "in": "header",
+                "name": ADMIN_TOKEN_HEADER,
+                "description": "관리자 API token (server-side only)",
+            },
             "AdminToken": {
                 "type": "apiKey",
                 "in": "header",
-                "name": "x-admin-token",
-                "description": "관리자 API token (server-side only)",
+                "name": LEGACY_ADMIN_TOKEN_HEADER,
+                "description": "`AdminProxySecret`의 옛 header 이름. 옮기는 동안 함께 받는다.",
             },
             "ServiceReadToken": {
                 "type": "apiKey",
@@ -660,7 +694,7 @@ class _WeatherAPI(FastAPI):
                     continue
                 responses = operation.setdefault("responses", {})
                 if path.startswith(f"{OPS_PREFIX}/"):
-                    operation["security"] = [{"AdminToken": []}]
+                    operation["security"] = ADMIN_SECURITY
                     descriptions = {"403": "Admin authentication required"}
                     if path != f"{OPS_PREFIX}/capabilities":
                         descriptions |= {
@@ -698,7 +732,7 @@ class _WeatherAPI(FastAPI):
                                 "schema": {"$ref": "#/components/schemas/Problem"},
                             }}
                 elif path.startswith(("/v1/admin/", "/v1/service/")):
-                    operation["security"] = [{"AdminToken": []}]
+                    operation["security"] = ADMIN_SECURITY
                     responses["401"] = problem_response("Admin authentication required")
                 if path.startswith("/v1/service/") and not detail_read and "503" in responses:
                     response = responses["503"]

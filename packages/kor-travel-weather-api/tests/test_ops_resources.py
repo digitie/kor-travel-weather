@@ -79,7 +79,7 @@ def test_only_metrics_admin_can_read_resources(settings, repository, monkeypatch
         assert "resources" not in caps["capabilities"]
     read.assert_not_awaited()
     operation = app.openapi()["paths"][PATH]["get"]
-    assert operation["security"] == [{"AdminToken": []}]
+    assert operation["security"] == [{"AdminProxySecret": []}, {"AdminToken": []}]
     assert not operation.get("parameters")
 
 

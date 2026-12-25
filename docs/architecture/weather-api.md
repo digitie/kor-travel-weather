@@ -23,6 +23,9 @@ and KMA advisories from that point.
 - `GET /ready` (API 시작 warmup 상태. 진행 중이면 503·`retry-after: 1`, 완료·생략·비활성이면
   200. DB를 읽지 않으며 DB 건강 검사가 아니다. 본문·공개 범위는
   [weather-api-prewarm.md](weather-api-prewarm.md))
+- `GET /readyz` (DB 연결과 시작 warmup을 함께 본다. 모두 준비됐으면 200, 아니면 503·`retry-after: 1`.
+  본문은 `status`, `ready`, `components[]`(`name`·`status`·`latency_ms`)이고 예외 원문은 담지 않는다.
+  배포 확인은 계속 `/ready`를 읽는다)
 - `GET /v1/weather/locations?search=&limit=&offset=` (항상 enabled만. 페이지 내용의 약한 `ETag`,
   `If-None-Match`가 맞으면 본문 없는 304)
 - `GET /v1/weather/markers?location_id=...&view=full|compact` (기본 full. compact는 같은 행의 지도
@@ -46,9 +49,10 @@ disabled location은 404로 숨긴다. forecast의 기본 응답은 current proj
 
 ### Admin
 
-`X-Admin-Token`이 설정된 환경에서는 constant-time 비교로 보호한다.
-OpenAPI의 `AdminToken` api-key security scheme(`x-admin-token`)로 생성 client가
-헤더를 주입할 수 있다.
+admin token이 설정된 환경에서는 constant-time 비교로 보호한다. header는
+`X-Kor-Travel-Weather-Admin-Proxy-Secret`(OpenAPI `AdminProxySecret`)이고, 옮기는 동안 옛 이름
+`X-Admin-Token`(`AdminToken`)도 받는다. 계정 이름도 `X-Kor-Travel-Weather-Actor`와 옛 이름
+`X-Weather-Admin-Actor`를 함께 받는다. 두 이름을 다 보냈는데 값이 다르면 거절한다.
 
 - `GET /v1/admin/locations`
 - `POST /v1/admin/locations`
@@ -129,7 +133,7 @@ ops `capabilities.actions`는 역할로 좁힌 동작만 보여 준다. 주소 �
 ## Base URL and authentication
 
 The public API is served under `/v1/weather` by `weather-api`. Public reads do
-not require a token. `/v1/admin/*` requires the `x-admin-token` header and is
+not require a token. `/v1/admin/*` requires the admin token header (see Admin) and is
 for catalog, provider credential, and run operations only.
 
 All timestamps are ISO-8601 with an explicit timezone. `target_at` is the
