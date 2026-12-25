@@ -3,6 +3,7 @@
 import type { AuthEventRow } from "@kor-travel/ui/settings";
 
 import { ApiError, type AdminSettings, type AuthEventRecord } from "@/lib/api";
+import { errorRequestId, failureText } from "@/lib/error-text";
 
 /** 외부 API 키 구역의 anchor. 데이터셋 화면이 이리로 보낸다. */
 export const PROVIDER_KEYS_ANCHOR = "provider-keys";
@@ -26,9 +27,14 @@ const PROVIDER_KEY_ERRORS: Record<string, string> = {
   PROVIDER_KEYS_UNAVAILABLE: "저장소에 연결하지 못했습니다. 잠시 후 다시 시도하세요.",
 };
 
-/** 아는 오류 코드만 문구로 바꾼다. 나머지는 null이라 공용 기본 문구가 나온다. */
+/**
+ * 아는 오류 코드는 정해 둔 문구로 바꾼다. 모르는 오류라도 요청 번호가 있으면 번호를 붙인 문구를 준다.
+ * 둘 다 아니면 null이라 공용 기본 문구가 나온다.
+ */
 export function providerKeyErrorMessage(error: unknown): string | null {
-  return error instanceof ApiError && error.code !== null ? PROVIDER_KEY_ERRORS[error.code] ?? null : null;
+  const known = error instanceof ApiError && error.code !== null ? PROVIDER_KEY_ERRORS[error.code] : undefined;
+  if (!known && !errorRequestId(error)) return null;
+  return failureText(known ?? "키를 바꾸지 못했습니다. 다시 시도해 주세요.", error);
 }
 
 const AUDIT_ACTIONS: Record<string, string> = {

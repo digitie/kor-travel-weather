@@ -788,9 +788,13 @@ export function getAuditEvents(limit = 50): Promise<ApiEnvelope<AuditEventRecord
   return request<AuditEventRecord[]>(`/v1/admin/audit-events?limit=${limit}`);
 }
 
+function connectionFailure(response: Response): ApiError {
+  return new ApiError(`API 연결 실패 (${response.status})`, response.status, null, readRequestId(null, response.headers));
+}
+
 export function getHealth(): Promise<{ status: string; service: string; version: string | null }> {
   return fetch("/api/weather/health", { cache: "no-store" }).then(async (response) => {
-    if (!response.ok) throw new Error(`API 연결 실패 (${response.status})`);
+    if (!response.ok) throw connectionFailure(response);
     return (await response.json()) as { status: string; service: string; version: string | null };
   });
 }
@@ -837,10 +841,10 @@ function isReadiness(body: unknown): body is ApiReadiness {
 export function getReadiness(): Promise<ApiReadiness> {
   return fetch("/api/weather/ready", { cache: "no-store" }).then(async (response) => {
     if (response.status !== 200 && response.status !== 503) {
-      throw new Error(`API 연결 실패 (${response.status})`);
+      throw connectionFailure(response);
     }
     const body: unknown = await response.json().catch(() => null);
-    if (!isReadiness(body)) throw new Error(`API 연결 실패 (${response.status})`);
+    if (!isReadiness(body)) throw connectionFailure(response);
     return body;
   });
 }

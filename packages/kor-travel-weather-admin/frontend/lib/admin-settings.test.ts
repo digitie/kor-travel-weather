@@ -32,6 +32,10 @@ describe("설정 API → 공용 설정 구역 어댑터", () => {
       expect(providerKeyErrorMessage(await failure({ detail: "원문", code: "OTHER" }, 500))).toBeNull();
       expect(providerKeyErrorMessage(await failure({ detail: "원문" }, 500))).toBeNull();
       expect(providerKeyErrorMessage(new Error("원문"))).toBeNull();
+      expect(providerKeyErrorMessage(await failure({ detail: "원문", code: "OTHER", request_id: "req-1" }, 500)))
+        .toBe("키를 바꾸지 못했습니다. 다시 시도해 주세요. (요청 번호 req-1)");
+      expect(providerKeyErrorMessage(await failure({ detail: "원문", code: "PROVIDER_KEYS_BUSY", request_id: "req-2" }, 409)))
+        .toBe("다른 요청이 키를 바꾸는 중입니다. 잠시 후 다시 시도하세요. (요청 번호 req-2)");
     } finally {
       vi.unstubAllGlobals();
     }

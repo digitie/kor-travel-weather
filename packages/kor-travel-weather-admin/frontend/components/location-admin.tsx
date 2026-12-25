@@ -168,7 +168,7 @@ export function LocationAdmin() {
             </Alert>
           ) : null}
           <div className="flex justify-end">
-            <Button disabled={isSubmitting} type="submit">
+            <Button loading={isSubmitting} type="submit">
               위치 추가
             </Button>
           </div>

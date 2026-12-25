@@ -7,6 +7,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 
+import { failureText } from "@/lib/error-text";
 import { fetchCalls, fetchInbound, fetchOutbound, loadWeatherCall } from "@/lib/ops-call-adapter";
 import { readOps } from "@/lib/ops-client";
 import { links, visibleLinks } from "@/lib/ops-links";
@@ -23,7 +24,7 @@ function Detail({ id, enabled }: Permissions & { id: string }) {
     retry: false,
   });
   if (call.isError || !call.data) return <OpsScreenFallback slot="weather-ops-call" loading={call.isPending}
-    error={call.isError ? "호출 정보를 읽지 못했습니다." : undefined} onRetry={() => { void call.refetch(); }} />;
+    error={call.isError ? failureText("호출 정보를 읽지 못했습니다.", call.error) : undefined} onRetry={() => { void call.refetch(); }} />;
   return <>
     <OpsSourcesStrip sources={call.data.sources} />
     <OutboundCallTable {...visibleLinks(enabled)} callHref={undefined} calls={[call.data.row]} />
@@ -50,7 +51,7 @@ function Calls({ enabled }: Permissions) {
       최근 24시간 동안 호출이 많은 상위 200개 대상을 집계합니다. 의존성은 대상명 순으로 최대 200개까지 표시합니다.
       {canReadRecords && " 인바운드 요청은 저장된 표본으로, 일반 조회 요청은 일부만 기록됩니다."}
     </p>
-    {dependencies.isError && <OpsScreenFallback slot="weather-ops-dependencies" error="의존성 상태를 읽지 못했습니다."
+    {dependencies.isError && <OpsScreenFallback slot="weather-ops-dependencies" error={failureText("의존성 상태를 읽지 못했습니다.", dependencies.error)}
       onRetry={() => { void dependencies.refetch(); }} />}
     {dependencies.data?.meta.sources?.some((source) => source.reason === "CALL_TARGET_LIMIT") &&
       <p role="note" className="text-sm text-kt-warning">의존성이 200개를 초과해 일부만 표시합니다.</p>}

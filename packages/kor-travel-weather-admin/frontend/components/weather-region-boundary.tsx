@@ -1,6 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { readRequestId, withRequestId } from "@kor-travel/ui/request-id";
+import { ErrorText } from "@kor-travel/ui/request-id-note";
+import { readBody } from "@/lib/http";
 import { useVWorldMap } from "./vworld-map-view";
 import { AdminBoundaryLayer } from "vworld-map-web";
 import { sdkLevel, type BoundaryRequest, type WeatherBoundary } from "@/lib/weather-boundary";
@@ -38,10 +41,13 @@ function SelectedBoundary({ request }: { request: BoundaryRequest }) {
     const params = new URLSearchParams({ lat: String(request.latitude), lon: String(request.longitude), level: request.level });
     void fetch(`/api/region-boundary?${params}`, { signal: controller.signal, cache: "no-store" })
       .then(async response => {
-        const result = await response.json();
+        const { data: result } = await readBody<{ data?: WeatherBoundary | null; detail?: string }>(response);
         if (controller.signal.aborted) return;
-        if (!response.ok || !result.data) { setMessage(result.detail ?? "행정 경계 자료가 없습니다."); return; }
-        value = result.data as WeatherBoundary;
+        if (!response.ok || !result?.data) {
+          setMessage(withRequestId(result?.detail ?? (response.ok && result ? "행정 경계 자료가 없습니다." : "행정 경계를 읽지 못했습니다."), readRequestId(result, response.headers)));
+          return;
+        }
+        value = result.data;
         setBoundary(value); setMessage(`${value.name} 경계`);
         const mobile = compact();
         if (manualMove) return;
@@ -64,6 +70,6 @@ function SelectedBoundary({ request }: { request: BoundaryRequest }) {
     {boundary && data && <AdminBoundaryLayer id="weather-boundary" level={sdkLevel[request.level]}
       data={data} selectedCode={boundary.code}
       selectedFillColor="rgba(37,99,235,0.20)" selectedLineWidth={3} />}
-    {message ? <span className="weather-boundary-status" role="status">{message}</span> : null}
+    {message ? <span className="weather-boundary-status" role="status"><ErrorText>{message}</ErrorText></span> : null}
   </>;
 }

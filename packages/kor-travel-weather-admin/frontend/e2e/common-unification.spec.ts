@@ -68,7 +68,7 @@ test("실패한 요청의 번호를 오류 문구 아래에 보인다", async ({
   await expect(note.getByRole("button")).toBeVisible();
 });
 
-test("상세의 예보 오류는 요청 번호를 문구와 나눠 한 번만 보인다", async ({ page }) => {
+test("상세의 예보 오류와 행정 경계 오류는 요청 번호를 문구와 나눠 보인다", async ({ page }) => {
   test.skip(!process.env.E2E_UI_PASSWORD);
   const requestId = "0198f7a2-4c1e-7b3a-9d25-6f0e8a1b2c3d";
   await page.route("**/api/weather/**", (route) => {
@@ -82,9 +82,16 @@ test("상세의 예보 오류는 요청 번호를 문구와 나눠 한 번만 �
       : path.endsWith("/markers") ? [{ location_id: location.location_id, latest: [], forecast: [], alerts: [] }] : [];
     return route.fulfill({ json: { data, meta: {} } });
   });
+  await page.route("**/api/region-boundary?*", (route) => route.fulfill({
+    status: 502,
+    json: { data: null, detail: "행정 경계 서버에 연결하지 못했습니다.", request_id: "0198f7a2-boundary" },
+  }));
   await login(page, "/weather");
   await page.getByRole("tab", { name: "목록", exact: true }).click();
   await page.locator(".location-list").getByRole("button", { name: /서울/ }).click();
+  const boundary = page.locator(".weather-boundary-status");
+  await expect(boundary).toContainText("0198f7a2-boundary");
+  await boundary.getByRole("button").click();
   const detail = page.getByRole("complementary", { name: "선택한 위치 상세" });
   await expect(detail.getByText("시험 오류", { exact: true })).toHaveCount(2);
   await expect(detail.getByText(requestId)).toHaveCount(1);
@@ -95,9 +102,12 @@ test("RHF·Zod 유효성 검사와 공통 위치 표·상태 변경", async ({ p
   test.skip(!process.env.E2E_UI_PASSWORD);
   let created: Record<string, unknown> | undefined;
   let enabled = true;
+  let posts = 0;
+  let release!: () => void;
+  const saving = new Promise<void>((resolve) => { release = resolve; });
   await page.route("**/api/weather/v1/admin/locations**", async (route) => {
     const request = route.request();
-    if (request.method() === "POST") created = request.postDataJSON();
+    if (request.method() === "POST") { posts += 1; created = request.postDataJSON(); await saving; }
     if (request.method() === "PATCH") enabled = request.postDataJSON().enabled;
     await route.fulfill({
       json: {
@@ -122,10 +132,19 @@ test("RHF·Zod 유효성 검사와 공통 위치 표·상태 변경", async ({ p
   await expect(page.locator(".location-create-form").getByRole("alert")).toContainText("유효한 좌표");
   expect(created).toBeUndefined();
   await page.getByLabel("위도", { exact: true }).fill("37.5");
-  await page.getByRole("button", { name: "위치 추가", exact: true }).click();
+  const add = page.locator(".location-create-form").getByRole("button");
+  await add.focus();
+  await add.press("Enter");
   await expect.poll(() => created?.latitude).toBe(37.5);
+  // 보내는 동안 단추가 초점을 지키고 다시 보내지 않는다.
+  await expect(add).toHaveAttribute("aria-busy", "true");
+  await expect(add).toBeFocused();
+  await add.press("Enter");
+  await page.getByLabel("이름", { exact: true }).press("Enter");
+  release();
   expect(created?.enabled).toBe(true);
   await expect(page.getByLabel("위치 ID", { exact: true })).toHaveValue("");
+  expect(posts).toBe(1);
 });
 
 test("Zustand 실행 확장과 공통 원본 표는 해당 행 바로 아래 표시된다", async ({

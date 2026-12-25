@@ -65,7 +65,7 @@ import {
   SourceMultiSelect,
   type SourceOption,
 } from "@/components/source-multi-select";
-import { errorText } from "@/lib/error-text";
+import { errorText, failureText } from "@/lib/error-text";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -515,7 +515,7 @@ function useSourceCatalog(
     ? sourceQuery.data.locations
     : null;
   const sourceError = needsSourceCatalog && sourceQuery.isError
-    ? "선택한 소스의 위치를 불러오지 못했습니다. 다시 선택해 주세요."
+    ? failureText("선택한 소스의 위치를 불러오지 못했습니다. 다시 선택해 주세요.", sourceQuery.error)
     : "";
   return {
     sourceLocations,
@@ -716,10 +716,8 @@ function useWeatherMapModel({
         setDatasetLabels(datasets);
         setProviderLabels(providers);
       })
-      .catch(() =>
-        setSourceListError(
-          "소스 목록을 불러오지 못했습니다. 페이지를 새로고침해 주세요.",
-        ),
+      .catch((reason: unknown) =>
+        setSourceListError(failureText("소스 목록을 불러오지 못했습니다. 페이지를 새로고침해 주세요.", reason)),
       );
   }, []);
 

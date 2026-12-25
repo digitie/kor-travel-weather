@@ -10,6 +10,10 @@
  *   최종 실패한 위치의 값은 일시 장애일 수 있어 남긴다.
  */
 
+import { withRequestId } from "@kor-travel/ui/request-id";
+
+import { errorRequestId } from "./error-text";
+
 export const MARKER_BATCH_SIZE = 60;
 export const MARKER_BATCH_CONCURRENCY = 2;
 /** 묶음 요청이 최종 실패한 위치의 첫 자동 재시도 대기(ms). 시도마다 두 배. */
@@ -20,7 +24,7 @@ export const MARKER_MISSING_RETRY_MS = 60_000;
 export const MARKER_RETRY_MAX_MS = 5 * 60_000;
 export const MARKER_PARTIAL_ERROR = "일부 위치의 날씨를 불러오지 못했습니다. 잠시 후 자동으로 다시 시도합니다.";
 
-type Failure = { attempts: number; until: number };
+type Failure = { attempts: number; until: number; requestId: string | null };
 
 export type MarkerQueueOptions<T extends { location_id: string }> = {
   fetchBatch: (ids: string[], signal: AbortSignal) => Promise<{ data: T[] }>;
@@ -59,9 +63,9 @@ export function createMarkerQueue<T extends { location_id: string }>(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timerAt = Infinity;
 
-  const fail = (id: string, missing: boolean) => {
+  const fail = (id: string, missing: boolean, requestId: string | null = null) => {
     const attempts = (failed.get(id)?.attempts ?? 0) + 1;
-    failed.set(id, { attempts, until: now() + markerRetryDelay(attempts, missing) });
+    failed.set(id, { attempts, until: now() + markerRetryDelay(attempts, missing), requestId });
   };
 
   const schedule = () => {
@@ -87,7 +91,10 @@ export function createMarkerQueue<T extends { location_id: string }>(
 
   const pump = () => {
     if (cancelled) return;
-    options.onError(ids.some((id) => failed.has(id)) ? MARKER_PARTIAL_ERROR : "");
+    const failures = ids.flatMap((id) => failed.get(id) ?? []);
+    options.onError(failures.length
+      ? withRequestId(MARKER_PARTIAL_ERROR, failures.find((failure) => failure.requestId)?.requestId)
+      : "");
     const current = now();
     while (active < MARKER_BATCH_CONCURRENCY) {
       const chunk: string[] = [];
@@ -120,8 +127,8 @@ export function createMarkerQueue<T extends { location_id: string }>(
           }
           options.onData(options.cache.current);
         })
-        .catch(() => {
-          if (!cancelled) chunk.forEach((id) => fail(id, false));
+        .catch((reason: unknown) => {
+          if (!cancelled) chunk.forEach((id) => fail(id, false, errorRequestId(reason)));
         })
         .finally(() => {
           chunk.forEach((id) => pending.delete(id));

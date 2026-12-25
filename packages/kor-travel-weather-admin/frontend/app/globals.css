@@ -568,13 +568,6 @@ h3 {
   color: var(--brand);
 }
 
-.table-wrap {
-  margin: 1rem;
-  overflow-x: auto;
-  border: 1px solid var(--surface-muted);
-  border-radius: var(--radius-panel);
-}
-
 table {
   width: 100%;
   border-collapse: collapse;
@@ -1155,6 +1148,7 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
 .weather-current-status { margin-top: 0; padding: 0.5rem 1rem; }
 
 .weather-boundary-status { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); max-width: 80%; padding: 4px 8px; border-radius: 6px; background: var(--card); color: var(--foreground); font-size: 0.75rem; pointer-events: none; z-index: 3; }
+.weather-boundary-status [data-slot="request-id-note"] { pointer-events: auto; }
 
 .weather-boundary-open[data-weather-boundary-compact="true"] .kt-map-stage-detail { flex: 0 1 auto; height: 42%; max-height: 42%; min-height: 58px; }
 
@@ -1404,14 +1398,6 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
   flex: 0 0 auto;
   color: var(--text-tertiary);
   font-size: 1.125rem;
-}
-
-.weather-table-wrap {
-  overflow-x: auto;
-}
-
-.weather-table-wrap table {
-  min-width: 44rem;
 }
 
 .location-create-form {
@@ -1941,9 +1927,6 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
 .panel-head {
     flex-direction: column;
     padding: 1rem 1rem 0;
-  }
-.table-wrap {
-    margin: 0.75rem;
   }
 .location-create-form,
   .api-form {

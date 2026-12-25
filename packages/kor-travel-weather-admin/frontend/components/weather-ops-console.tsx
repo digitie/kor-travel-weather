@@ -17,6 +17,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { AddressRefresh } from "@/components/address-refresh";
 import { AdminShell } from "@/components/admin-shell";
 import { WeatherDashboard } from "@/components/weather-dashboard";
+import { failureText } from "@/lib/error-text";
 import { useWeatherOpsCapabilities } from "@/lib/ops-menu";
 import { WeatherLogPanel } from "@/components/weather-log-panel";
 import { WeatherCalls, WeatherRequestSearch, WeatherTimeline } from "@/components/weather-ops-explorers";
@@ -73,7 +74,7 @@ function screenProps<T>(snapshot: ReturnType<typeof useSnapshot<T>>) {
   return {
     meta: snapshot.data?.meta,
     loading: snapshot.isPending,
-    error: snapshot.isError ? "운영 정보를 읽지 못했습니다." : undefined,
+    error: snapshot.isError ? failureText("운영 정보를 읽지 못했습니다.", snapshot.error) : undefined,
     onRetry: () => { void snapshot.refetch(); },
   };
 }
@@ -323,7 +324,7 @@ function SessionSnapshots({ children }: { children: ReactNode }) {
 
 export function WeatherOpsConsole({ route, websocketUrl }: { route: string[]; websocketUrl: string | null }) {
   const { query: capabilities, advertised } = useWeatherOpsCapabilities();
-  const { refetch } = capabilities;
+  const { refetch, error: capabilityError } = capabilities;
   const enabled = new Set(advertised?.capabilities);
   const [screen = "overview", detail] = route;
   const { capability, title, description } = screenInfo(screen, detail);
@@ -336,7 +337,7 @@ export function WeatherOpsConsole({ route, websocketUrl }: { route: string[]; we
     return scope;
   }, [refetch, scope]);
   const content = capabilities.data === null
-    ? <OpsScreenFallback slot="weather-ops" error="세션 또는 권한을 확인할 수 없습니다." onRetry={() => void refetch()} />
+    ? <OpsScreenFallback slot="weather-ops" error={failureText("세션 또는 권한을 확인할 수 없습니다.", capabilityError)} onRetry={() => void refetch()} />
     : !advertised ? <OpsScreenFallback {...screenProps(capabilities)} slot="weather-ops" />
     : allowed ? view(route, {
       enabled, live: { enabled: enabled.has("live"), topics: new Set(advertised.topics), url: websocketUrl },
