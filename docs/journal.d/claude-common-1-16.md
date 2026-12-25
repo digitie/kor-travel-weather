@@ -16,3 +16,5 @@
 - `/v1/service/weather/markers`가 `min_lon`·`min_lat`·`max_lon`·`max_lat`도 받는다. `bbox`는 그대로 받고, 함께 보내면 400이다. 접근 로그가 새 이름의 값도 가린다.
 - 지표 token 헤더와 문서 화면을 규약에 맞췄다.
 - 제목의 좁은 자간은 그대로 둔다. 자간 규칙은 라벨에만 적용한다.
+- 공용 핀을 Python 1.16.0(`5c0c9b51`)과 UI·tokens·toast 1.14.0으로, 정책 커밋을 `b021bf74`로 올렸다. 공용 쪽 DB 구조는 바뀌지 않아 새 migration이 없다. 명세에는 겹침 계산이 끝났는지 알리는 항목이 늘었다.
+- `app/colors.css`를 색 정의 파일로 선언했다. 배포한 migration 파일의 수정을 막는 검사를 켰다.
