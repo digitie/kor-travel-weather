@@ -12,11 +12,17 @@ from .export_heads import ExportHeads, ScopeDescriptor
 from .export_mid_anchor import mid_anchor_columns
 
 
-def declare_source_cohort(repository, *, run_id, provider, dataset_key, descriptors):
-    """사전 source plan과 실제 canonical target을 보존한다. caller가 오류를 격리한다."""
+def declare_source_cohort(
+    repository, *, run_id, provider, dataset_key, descriptors, rotation_runs=None,
+):
+    """사전 source plan과 실제 canonical target을 보존한다. caller가 오류를 격리한다.
+
+    ``rotation_runs``는 나눠 도는 위치 → 한 바퀴 회차 수다. 매 회차 받는 위치는 넣지 않는다.
+    """
     if not 1 <= len(descriptors) <= MAX_EXTERNAL_TARGETS:
         raise ExportArtifactError("선언 source 개수가 상한을 벗어났습니다.")
     scopes, ids, parts = [], set(), set()
+    rotation_runs = rotation_runs or {}
     for descriptor in descriptors:
         if descriptor.provider != provider or descriptor.dataset_key != dataset_key:
             raise ExportArtifactError("사전 source 집합의 provider/dataset이 다릅니다.")
@@ -65,6 +71,7 @@ def declare_source_cohort(repository, *, run_id, provider, dataset_key, descript
         targets = [{
             "location_id": key, "latitude": float(locations[key]["latitude"]),
             "longitude": float(locations[key]["longitude"]),
+            **({"rotation_runs": rotation_runs[key]} if key in rotation_runs else {}),
         } for key in sorted(ids)]
         statement = insert(table).values(
             provider=provider, dataset_key=dataset_key, run_id=run_id,

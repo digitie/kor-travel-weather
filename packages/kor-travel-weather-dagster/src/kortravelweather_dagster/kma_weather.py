@@ -1034,6 +1034,7 @@ def run_weather_sync(
     retries: int = 0,
     sync_run: Any | None = None,
     export_artifact_root: Path | None = None,
+    rotation_runs: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     """Own the event loop KmaClient/DataGoKrClient now require for the run.
 
@@ -1072,6 +1073,7 @@ def run_weather_sync(
             retries=retries,
             sync_run=sync_run,
             export_artifact_root=export_artifact_root,
+            rotation_runs=rotation_runs,
         )
     )
 
@@ -1096,6 +1098,7 @@ async def _run_weather_sync(
     retries: int = 0,
     sync_run: Any | None = None,
     export_artifact_root: Path | None = None,
+    rotation_runs: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     """두 격자까지 선행 요청하고 한 게시자가 제한된 배치로 저장한다."""
     async with AsyncExitStack() as clients:
@@ -1121,6 +1124,7 @@ async def _run_weather_sync(
             retries=retries,
             sync_run=sync_run,
             export_artifact_root=export_artifact_root,
+            rotation_runs=rotation_runs,
         )
 
 
@@ -1144,6 +1148,7 @@ async def _stage_and_publish_weather(
     retries: int = 0,
     sync_run: Any | None = None,
     export_artifact_root: Path | None = None,
+    rotation_runs: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     planned = set(base_datasets if base_datasets is not None else BASE_GRID_DATASETS)
     if not include_base:
@@ -1331,7 +1336,7 @@ async def _stage_and_publish_weather(
 
                 declare_kma_grid_cohort(
                     repository, run_id=run.run_id, dataset_key=next(iter(base_datasets)),
-                    grid_groups=grid_groups,
+                    grid_groups=grid_groups, rotation_runs=rotation_runs,
                 )
             except Exception:
                 # export metadata 불가용은 원래 격자 수집을 실패시키지 않는다.

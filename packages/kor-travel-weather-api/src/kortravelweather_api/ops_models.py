@@ -162,8 +162,12 @@ class OpsFailureDetail(_Model):
 
 
 class OpsDatasetLocations(_Model):
-    total: int = Field(ge=0, description="지금 값을 내는 지점 수")
-    delayed: int = Field(ge=0, description="그 가운데 제때 받지 못한 지점 수")
+    status: Literal["ok", "unknown"] = Field(description="unknown이면 읽지 못해 수가 모두 null이다")
+    total: int | None = Field(ge=0, description="수집하는 지점 수. 끊긴 지점도 센다")
+    delayed: int | None = Field(ge=0, description="제때 받지 못했지만 아직 값을 내는 지점 수")
+    lost: int | None = Field(
+        ge=0, description="만료해 값을 내지 않는 지점 수. 원천이 더는 주지 않는 지점은 세지 않는다",
+    )
 
 
 class OpsDataset(_Model):
@@ -177,7 +181,9 @@ class OpsDataset(_Model):
     allowed_actions: list[OpsAllowedAction] = Field(default_factory=list)
     locations: OpsDatasetLocations | None = Field(
         default=None,
-        description="지점마다 받은 시각으로 센 지연. 지점별 시각이 없거나 읽지 못하면 null(모름).",
+        description=(
+            "지점마다 받은 시각으로 센 지연. 지점별로 세지 않는 자료(특보, 측정소 목록)는 null."
+        ),
     )
 
 

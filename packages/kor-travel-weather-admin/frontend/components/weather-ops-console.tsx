@@ -179,6 +179,9 @@ function Datasets({ live }: ViewProps) {
   const wide = useMediaQuery("(min-width: 640px)");
   return <>
     <LiveState live={live} state={state} />
+    {wide && <p className="text-sm text-muted-foreground">
+      상태는 데이터셋을 마지막으로 수집한 시각으로, 지연 지점은 지점마다 받은 시각으로 판단합니다.
+    </p>}
     <DatasetFreshness {...screenProps(query)} items={query.data?.data.items.map(item => datasetView(item, wide)) ?? null} listSources={POSTGRES} />
   </>;
 }

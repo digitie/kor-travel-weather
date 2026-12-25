@@ -1180,12 +1180,14 @@ def test_datasets_count_delayed_locations(ops_client, repository, tmp_path, monk
     from datetime import timedelta
 
     from kortravelweather_api import ops_query
-    from sqlalchemy import update
+    from sqlalchemy import text, update
     from test_frozen_service_exports import _collect
 
     from kortravelweather.export_artifacts import ExportArtifactError
     from kortravelweather.export_heads import ExportHeads
     from kortravelweather.export_inventory import export_inventory_table
+    from kortravelweather.export_location_times import UNLOCATED_DATASETS
+    from kortravelweather.sync_catalog import SCHEDULED_DATASETS
 
     client = ops_client[0]
 
@@ -1199,19 +1201,37 @@ def test_datasets_count_delayed_locations(ops_client, repository, tmp_path, monk
     table = export_inventory_table(ExportHeads(repository).metadata)
     with repository.engine.begin() as connection:
         connection.execute(update(table).values(source_collected_at=datetime.now(UTC)))
+    def counts(total, delayed=0, lost=0):
+        return {"status": "ok", "total": total, "delayed": delayed, "lost": lost}
+
     before = locations()
     total = before["kma_ultra_short_nowcast"]["total"]
-    assert total > 0 and before["kma_ultra_short_nowcast"]["delayed"] == 0
-    # 승인이 없는 데이터셋은 0곳이 아니라 모름이다.
-    assert before["kma_short_forecast"] is None
+    assert total > 1 and before["kma_ultra_short_nowcast"] == counts(total)
+    assert before["kma_short_forecast"] == counts(0)
+    # 지점별로 세지 않는 자료는 모름이 아니라 해당 없음이다.
+    unlocated = {key for key, value in before.items() if value is None}
+    assert unlocated == UNLOCATED_DATASETS & before.keys() != set()
+    assert {entry.dataset for entry in SCHEDULED_DATASETS} >= UNLOCATED_DATASETS
     with repository.engine.begin() as connection:
         connection.execute(update(table).where(table.c.location_id == "a").values(
             source_collected_at=datetime.now(UTC) - timedelta(hours=9),
         ))
-    assert locations()["kma_ultra_short_nowcast"] == {"total": total, "delayed": 1}
+    assert locations()["kma_ultra_short_nowcast"] == counts(total, delayed=1)
+    # 하루 넘게 끊긴 지점은 전체 수에서 사라지지 않는다.
+    with repository.engine.begin() as connection:
+        connection.execute(update(table).where(table.c.location_id == "a").values(
+            source_collected_at=datetime.now(UTC) - timedelta(hours=30),
+        ))
+    assert locations()["kma_ultra_short_nowcast"] == counts(total, lost=1)
 
     def over_limit(*args, **kwargs):
         raise ExportArtifactError("sample")
 
-    monkeypatch.setattr(ops_query, "read_location_times", over_limit)
-    assert set(locations().values()) == {None}
+    def slow(connection, *args, **kwargs):
+        connection.execute(text("SELECT pg_sleep(3)"))
+
+    # 읽지 못해도 나머지 화면은 그대로 보이고, 0곳이 아니라 모름이다.
+    unknown = {"status": "unknown", "total": None, "delayed": None, "lost": None}
+    for failure in (over_limit, slow):
+        monkeypatch.setattr(ops_query, "read_location_times", failure)
+        assert locations() == {key: None if key in unlocated else unknown for key in before}

@@ -1405,6 +1405,7 @@
             "type": "string"
           },
           "max_age_seconds": {
+            "description": "이 묶음을 지연으로 보는 나이. 원천마다 상한이 달라, 가장 먼저 상한에 닿는 원천에 맞춘 값이다. 모르면 데이터셋의 고정 상한이다.",
             "title": "Max Age Seconds",
             "type": "integer"
           },
@@ -1916,6 +1917,19 @@
             "description": "이 위치의 측정소나 격자를 마지막으로 성공해 받은 시각. 모르면 null.",
             "title": "Collected At"
           },
+          "data_revision_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "받은 값의 기준 시각(관측·발표). 원천이 옛 값을 계속 주면 이 시각만 늙는다.",
+            "title": "Data Revision At"
+          },
           "dataset_key": {
             "anyOf": [
               {
@@ -1937,7 +1951,7 @@
                 "type": "null"
               }
             ],
-            "description": "이 원천을 지연으로 보는 나이. 모르면 null.",
+            "description": "이 원천을 지연으로 보는 나이. 두 시각 가운데 이른 쪽에 적용한다. 모르면 null.",
             "title": "Max Age Seconds"
           },
           "provider": {
@@ -1958,6 +1972,7 @@
           "provider",
           "dataset_key",
           "collected_at",
+          "data_revision_at",
           "max_age_seconds",
           "status"
         ],
@@ -5836,7 +5851,7 @@
                 "type": "null"
               }
             ],
-            "description": "지점마다 받은 시각으로 센 지연. 지점별 시각이 없거나 읽지 못하면 null(모름)."
+            "description": "지점마다 받은 시각으로 센 지연. 지점별로 세지 않는 자료(특보, 측정소 목록)는 null."
           },
           "policy": {
             "additionalProperties": true,
@@ -5870,21 +5885,59 @@
         "additionalProperties": false,
         "properties": {
           "delayed": {
-            "description": "그 가운데 제때 받지 못한 지점 수",
-            "minimum": 0.0,
-            "title": "Delayed",
-            "type": "integer"
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "제때 받지 못했지만 아직 값을 내는 지점 수",
+            "title": "Delayed"
+          },
+          "lost": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "만료해 값을 내지 않는 지점 수. 원천이 더는 주지 않는 지점은 세지 않는다",
+            "title": "Lost"
+          },
+          "status": {
+            "description": "unknown이면 읽지 못해 수가 모두 null이다",
+            "enum": [
+              "ok",
+              "unknown"
+            ],
+            "title": "Status",
+            "type": "string"
           },
           "total": {
-            "description": "지금 값을 내는 지점 수",
-            "minimum": 0.0,
-            "title": "Total",
-            "type": "integer"
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "수집하는 지점 수. 끊긴 지점도 센다",
+            "title": "Total"
           }
         },
         "required": [
+          "status",
           "total",
-          "delayed"
+          "delayed",
+          "lost"
         ],
         "title": "OpsDatasetLocations",
         "type": "object"

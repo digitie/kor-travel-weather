@@ -34,7 +34,7 @@ def test_writer_restarts_without_mixing_or_publishing_partial_pages(monkeypatch,
     monkeypatch.setattr(export_reader_factory, "build_export_reader", lambda *a, **kw: reader)
     asked = []
     monkeypatch.setattr(detail_builder, "location_sources",
-                        lambda *args: asked.append(args[-1]) or {"one": b"[]"})
+                        lambda *args: asked.append(args[3]) or ({"one": b"[]"}, None))
     first, second = _item("one", 1), _item("two", None)
     pages = iter([_page([_item("one", 99)], "old"), ExportSnapshotExpired(),
                   _page([first], status="stale"), ExportGuardTimeout(),

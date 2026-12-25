@@ -150,7 +150,11 @@ class DetailFreshness(BaseModel):
             "값의 가장 늦은 known_at(일별 요약은 사전 계산 checkpoint)부터."
         ),
     )
-    max_age_seconds: int
+    max_age_seconds: int = Field(description=(
+        "이 묶음을 지연으로 보는 나이. 원천마다 상한이 달라, 가장 먼저 상한에 닿는 "
+        "원천에 맞춘 값이다. "
+        "모르면 데이터셋의 고정 상한이다."
+    ))
     stale: bool = Field(description="age_seconds > max_age_seconds. stale이어도 값은 준다.")
     item_count: int | None = Field(description="Valkey 세대 항목 수. database는 null.")
 
@@ -163,7 +167,12 @@ class DetailSourceDelay(BaseModel):
     collected_at: AwareDatetime | None = Field(
         description="이 위치의 측정소나 격자를 마지막으로 성공해 받은 시각. 모르면 null.",
     )
-    max_age_seconds: int | None = Field(description="이 원천을 지연으로 보는 나이. 모르면 null.")
+    data_revision_at: AwareDatetime | None = Field(
+        description="받은 값의 기준 시각(관측·발표). 원천이 옛 값을 계속 주면 이 시각만 늙는다.",
+    )
+    max_age_seconds: int | None = Field(description=(
+        "이 원천을 지연으로 보는 나이. 두 시각 가운데 이른 쪽에 적용한다. 모르면 null."
+    ))
     status: DelayStatus
 
 
@@ -557,6 +566,8 @@ def _freshness(entry: _Dataset, now: datetime, value: Any = None) -> DetailFresh
         meta = entry.meta
         reference = meta.source_collected_at or meta.checked_at
         age = max(0, int((now - reference).total_seconds()))
+        if meta.max_age_seconds is not None and meta.source_collected_at is not None:
+            max_age = meta.max_age_seconds
         return DetailFreshness(
             dataset=dataset.name, served_from="valkey", generation=meta.generation,
             source_collected_at=meta.source_collected_at if dataset.reports_source_status else None,
@@ -596,13 +607,14 @@ def _delay(
         matched = [source for source in known if source.provider == provider]
         sources.extend(DetailSourceDelay(
             provider=provider, dataset_key=source.dataset_key, collected_at=source.collected_at,
+            data_revision_at=source.revised_at,
             max_age_seconds=int(source.max_age.total_seconds()),
             status="delayed" if source.delayed(now) else "ok",
         ) for source in matched)
         if not matched:
             sources.append(DetailSourceDelay(
-                provider=provider, dataset_key=None, collected_at=None, max_age_seconds=None,
-                status="unknown",
+                provider=provider, dataset_key=None, collected_at=None, data_revision_at=None,
+                max_age_seconds=None, status="unknown",
             ))
     statuses = {source.status for source in sources}
     status: DelayStatus = (

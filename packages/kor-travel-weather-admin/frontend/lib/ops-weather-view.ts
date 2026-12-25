@@ -138,15 +138,18 @@ export type WeatherDataset = Omit<OpsDatasetItem, "actual" | "policy" | "flags" 
     last_update_at: string | null;
     latest_status: string | null;
   };
-  /** 지점마다 받은 시각으로 센 지연. 셀 수 없으면 null이고, 이전 API에는 없다. */
-  locations?: { total: number; delayed: number } | null;
+  /** 지점마다 받은 시각으로 센 지연. 지점별로 세지 않는 자료는 null이고, 이전 API에는 없다. */
+  locations?: { status: "ok" | "unknown"; total: number | null; delayed: number | null; lost: number | null } | null;
 };
 
-/** "3 / 1,000곳". 좁은 폭에서 나뉘지 않게 붙임 공백을 쓴다. 셀 수 없으면 0곳으로 보이지 않게 "모름"이다. */
-export function delayedLocations({ locations }: Pick<WeatherDataset, "locations">): string {
-  return locations
-    ? locations.delayed.toLocaleString("ko-KR") + "\u00a0/\u00a0" + locations.total.toLocaleString("ko-KR") + "곳"
-    : "모름";
+/** "지연 3 · 끊김 100 / 1,000곳". 끊긴 곳이 없으면 뺀다. 세지 않는 자료는 null("—"), 읽지 못했으면 "모름"이다. */
+export function delayedLocations({ locations }: Pick<WeatherDataset, "locations">): string | null {
+  if (locations === null) return null;
+  if (locations === undefined || locations.total === null || locations.delayed === null || locations.lost === null) return "모름";
+  if (locations.total === 0) return "받은 곳 없음";
+  const count = (value: number) => value.toLocaleString("ko-KR");
+  const lost = locations.lost > 0 ? " · 끊김\u00a0" + count(locations.lost) : "";
+  return "지연\u00a0" + count(locations.delayed) + lost + "\u00a0/\u00a0" + count(locations.total) + "곳";
 }
 
 /** 공용 표는 앱이 더한 열을 상태 앞에 둔다. 좁은 폭에서는 상태가 가려지므로 넓을 때만 더한다. */

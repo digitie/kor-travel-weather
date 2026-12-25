@@ -227,6 +227,15 @@ def test_each_location_reports_its_own_delay(repository, tmp_path, store):
     assert late["status"] == "delayed"
     assert datetime.fromisoformat(late["sources"][0]["collected_at"]) == at.replace(microsecond=0)
 
+    # 방금 받았어도 원천이 옛 관측을 주었으면 늦은 것이다.
+    collected(timedelta(minutes=10))
+    with repository.engine.begin() as connection:
+        connection.execute(update(generations).values(
+            data_revision_at=datetime.now(UTC) - timedelta(hours=9),
+        ))
+    _write_state(repository, tmp_path, store)
+    assert delay(client)["status"] == "delayed"
+
     # 시각을 모르면(이전 세대·DB 경로) 정상이 아니라 모름이다.
     key = store.gen_key("current", again["current"]["generation"], "sources")
     assert store.client.delete(key) == 1
@@ -234,6 +243,55 @@ def test_each_location_reports_its_own_delay(repository, tmp_path, store):
         unknown = delay(reader)
         assert unknown["status"] == "unknown"
         assert [s["status"] for s in unknown["sources"]] == ["unknown"]
+
+
+# "c"만 매 회차 받으면 그 고정 상한이 먼저 닿는다.
+@pytest.mark.parametrize(("rotating", "hours"), [("", 6), ("ab", 6), ("abc", 9)])
+def test_bundle_freshness_follows_the_limits_of_its_sources(
+    repository, tmp_path, store, rotating, hours,
+):
+    _collect(repository, tmp_path)
+    _collect_forecast(repository, tmp_path, rotation_runs=dict.fromkeys(rotating, 8))
+    _write_state(repository, tmp_path, store)
+    data = _batch(_client(repository, tmp_path, store)).json()["data"]["items"][0]
+    freshness = data["forecasts"]["ultra_short"]["freshness"]
+    assert freshness["served_from"] == "valkey" and freshness["stale"] is False
+    # 현재값은 나눠 돌지 않아 늘 고정 상한이다.
+    assert freshness["max_age_seconds"] == hours * 3600
+    assert data["current"]["freshness"]["max_age_seconds"] == 3 * 3600
+
+
+def test_stopped_daily_summary_is_delayed_although_the_source_is_fresh(
+    repository, tmp_path, store,
+):
+    from datetime import UTC
+
+    from sqlalchemy import update
+
+    from kortravelweather.export_daily_store import daily_coverage_table, refresh_daily_summaries
+    from kortravelweather.export_database_artifacts import export_artifact_store
+    from kortravelweather.export_heads import ExportHeads
+    from kortravelweather.export_inventory import export_inventory_table
+
+    _collect(repository, tmp_path)
+    refresh_daily_summaries(repository, export_artifact_store(repository, tmp_path))
+    metadata = ExportHeads(repository).metadata
+    coverage, inventory = daily_coverage_table(metadata), export_inventory_table(metadata)
+
+    def delay(age):
+        now = datetime.now(UTC)
+        with repository.engine.begin() as connection:
+            connection.execute(update(inventory).values(source_collected_at=now))
+            connection.execute(update(coverage).values(source_collected_at=now - age))
+        _write_state(repository, tmp_path, store)
+        body = _batch(_client(repository, tmp_path, store), sections=["daily_summaries"]).json()
+        section = body["data"]["items"][0]["daily_summaries"]
+        assert section["status"] == "ok"
+        return section["delay"]["status"]
+
+    assert delay(timedelta(minutes=10)) == "ok"
+    # 승인은 방금이고 요약은 스무 시간 전에 멈췄다.
+    assert delay(timedelta(hours=20)) == "delayed"
 
 
 def test_lagging_writer_and_unreachable_valkey_fall_back_to_the_database(

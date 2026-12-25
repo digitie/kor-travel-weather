@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -16,11 +17,17 @@ from kortravelcommon.ops.redaction import redact_url
 from kortravelcommon.schedule_settings import read_settings
 from kortravelcommon.sync_freshness import FreshnessInputs, freshness_state, scheduled_datasets
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from kortravelweather.collection_catalog import applied_times, with_applied_crons
 from kortravelweather.export_artifacts import ExportArtifactError
-from kortravelweather.export_location_times import SourceTimes, read_location_times
+from kortravelweather.export_location_times import (
+    UNLOCATED_DATASETS,
+    LocationCounts,
+    SourceTimes,
+    read_location_times,
+)
 from kortravelweather.ops_telemetry import LEDGER
 from kortravelweather.repository import SCHEDULE_SETTINGS_TABLE, Base
 from kortravelweather.sync_catalog import SCHEDULED_DATASETS
@@ -31,10 +38,13 @@ from .response import request_id
 
 if TYPE_CHECKING:
     from fastapi import Request
+    from kortravelcommon.sync_freshness import ScheduledDataset
     from sqlalchemy import Connection
     from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
     from kortravelweather.settings import WeatherSettings
+
+logger = logging.getLogger(__name__)
 
 
 def ops_read_engine(database_url: str) -> AsyncEngine:
@@ -192,12 +202,35 @@ _OPS_STATES: dict[str, OpsDatasetState] = {
 
 def _location_times(
     sync: Connection, keys: set[tuple[str, str]], now: datetime,
-) -> dict[tuple[str, str], SourceTimes]:
+) -> dict[tuple[str, str], SourceTimes] | None:
+    """지점마다의 시각. 읽지 못하면 None(모름)이고 나머지 화면은 그대로 보인다."""
     try:
-        return read_location_times(sync, Base.metadata, keys, now=now)
-    except ExportArtifactError:
-        # 승인 행이 상한을 넘었다. 개수는 모름으로 두고 나머지 화면은 그대로 보인다.
-        return {}
+        with sync.begin_nested():
+            limit = sync.scalar(text("SELECT current_setting('statement_timeout')"))
+            sync.execute(text("SET LOCAL statement_timeout = '1s'"))
+            times = read_location_times(sync, Base.metadata, keys, now=now)
+            # savepoint를 끝내도 SET LOCAL은 남는다. 뒤 조회의 상한을 되돌린다.
+            sync.execute(
+                text("SELECT set_config('statement_timeout', :limit, true)"), {"limit": limit},
+            )
+            return times
+    except (ExportArtifactError, SQLAlchemyError) as exc:
+        logger.warning("ops_dataset_locations_unavailable reason=%s", type(exc).__name__)
+        return None
+
+
+def _dataset_locations(
+    entry: ScheduledDataset, times: dict[tuple[str, str], SourceTimes] | None, now: datetime,
+) -> OpsDatasetLocations | None:
+    if entry.dataset in UNLOCATED_DATASETS:
+        return None
+    if times is None:
+        return OpsDatasetLocations(status="unknown", total=None, delayed=None, lost=None)
+    located = times.get((entry.provider, entry.dataset))
+    counts = located.count(entry.dataset, now) if located else LocationCounts()
+    return OpsDatasetLocations(
+        status="ok", total=counts.total, delayed=counts.delayed, lost=counts.lost,
+    )
 
 
 async def datasets(
@@ -222,10 +255,9 @@ async def datasets(
         )
     }
     keys = {(entry.provider, entry.dataset) for entry in entries}
-    times = await conn.run_sync(_location_times, keys, now) if locations else {}
+    times = await conn.run_sync(_location_times, keys, now) if locations else None
     values = []
     for entry in entries:
-        located = times.get((entry.provider, entry.dataset))
         current = evidence[entry.dataset]
         skipped = bool(current["skipped_at"]) and (
             current["started_at"] is None or current["skipped_at"] > current["started_at"]
@@ -272,9 +304,7 @@ async def datasets(
                     "latest_status": status,
                     "skip_reason": current["reason"] if skipped else None,
                 },
-                locations=OpsDatasetLocations(
-                    total=len(located.collected_at), delayed=located.delayed(now),
-                ) if located else None,
+                locations=_dataset_locations(entry, times, now) if locations else None,
             )
         )
     return values

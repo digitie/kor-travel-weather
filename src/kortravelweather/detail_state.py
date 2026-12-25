@@ -56,9 +56,8 @@ class DetailDataset:
     ``max_age``는 원천 수집 시각 기준 신선도(응답의 ``stale``)다. ``max_lag``는 writer가 마지막으로
     이 세대를 확인한 시각(``checked_at``) 기준 상한이다 — 넘으면 writer가 멈춘 것으로 보고 API가
     DB에서 읽는다. KMA 격자는 여러 회차에 나눠 한 바퀴를 돌므로 정상으로 돌아도 원천 나이가 한
-    바퀴까지 늘어난다. 그래서 KMA가 드는 ``max_age``는 다섯 회차로 한 바퀴 도는 데까지(실황·초단기
-    6시간, 단기 18시간) 지연으로 보지 않는다. 회차 수에 꼭 맞춘 판정은 ``source_status``가 한다
-    (:func:`.export_inventory_selection.rotation_max_ages`).
+    바퀴까지 늘어난다. 그래서 writer는 원천마다의 상한에서 이 세대의 상한을 구해 meta에 담고
+    (:func:`.export_location_times.bundle_max_age`), ``max_age``는 그 값이 없을 때만 쓴다.
     """
 
     name: str
@@ -74,15 +73,15 @@ DATASET_LOCATIONS: Final = DetailDataset(
     reports_source_status=False,
 )
 DATASET_CURRENT: Final = DetailDataset(
-    "current", "current", max_age=timedelta(hours=6), max_lag=timedelta(hours=3),
+    "current", "current", max_age=timedelta(hours=3), max_lag=timedelta(hours=3),
 )
 DATASET_FORECASTS: Final[dict[str, DetailDataset]] = {
     "ultra_short": DetailDataset(
-        "forecast_ultra_short", "forecasts", max_age=timedelta(hours=6),
+        "forecast_ultra_short", "forecasts", max_age=timedelta(hours=3),
         max_lag=timedelta(hours=3), style="ultra_short",
     ),
     "short": DetailDataset(
-        "forecast_short", "forecasts", max_age=timedelta(hours=18),
+        "forecast_short", "forecasts", max_age=timedelta(hours=12),
         max_lag=timedelta(hours=3), style="short",
     ),
     "mid": DetailDataset(
@@ -327,15 +326,17 @@ class LocationSource:
     dataset_key: str
     collected_at: dt.datetime
     max_age: timedelta
+    #: 받은 값의 기준 시각(관측·발표). 원천이 옛 값을 계속 주면 이 시각만 늙는다.
+    revised_at: dt.datetime
 
     def delayed(self, now: dt.datetime) -> bool:
-        return now - self.collected_at > self.max_age
+        return now - min(self.collected_at, self.revised_at) > self.max_age
 
 
 def dump_location_sources(sources: Sequence[LocationSource]) -> bytes:
     return json.dumps([
         [s.provider, s.dataset_key, int(s.collected_at.timestamp()),
-         int(s.max_age.total_seconds())]
+         int(s.max_age.total_seconds()), int(s.revised_at.timestamp())]
         for s in sources
     ], separators=(",", ":")).encode()
 
@@ -347,8 +348,8 @@ def load_location_sources(raw: bytes | None) -> list[LocationSource] | None:
     try:
         return [LocationSource(
             str(provider), str(dataset), dt.datetime.fromtimestamp(int(at), dt.UTC),
-            timedelta(seconds=int(limit)),
-        ) for provider, dataset, at, limit in json.loads(raw)]
+            timedelta(seconds=int(limit)), dt.datetime.fromtimestamp(int(revised), dt.UTC),
+        ) for provider, dataset, at, limit, revised in json.loads(raw)]
     except (ValueError, TypeError, OverflowError, OSError):
         return None
 

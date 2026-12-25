@@ -32,7 +32,7 @@ import logging
 import secrets
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any, Final, Literal
 
@@ -95,6 +95,8 @@ class GenerationMeta:
     source_status: Literal["ok", "stale"]
     snapshot_ids: tuple[str, ...] = ()
     has_geo: bool = False
+    #: ``source_collected_at``의 나이가 넘으면 지연인 초. 모르면 None(데이터셋의 고정 상한).
+    max_age_seconds: int | None = None
 
     def dumps(self) -> str:
         raw = asdict(self)
@@ -117,6 +119,7 @@ class GenerationMeta:
             source_status="stale" if raw.get("source_status") == "stale" else "ok",
             snapshot_ids=tuple(raw.get("snapshot_ids") or ()),
             has_geo=bool(raw.get("has_geo")),
+            max_age_seconds=raw.get("max_age_seconds"),
         )
 
 
@@ -430,12 +433,13 @@ class DetailStateStore:
         source_collected_at: datetime | None, source_status: Literal["ok", "stale"],
         snapshot_ids: Sequence[str] = (),
         geo: Mapping[str, Mapping[str, tuple[float, float]]] | None = None,
-        sources: Mapping[str, bytes] | None = None,
+        sources: Mapping[str, bytes] | None = None, max_age: timedelta | None = None,
         allow_empty: bool = False,
     ) -> SwapResult:
         """새 세대를 쓰고 포인터를 교체한 뒤 옛 세대를 지운다. 값이 같으면 meta만 갱신한다.
 
         ``sources``는 위치별 원천 수집 시각이다. 값이 그대로여도 매번 바꾸고, 없으면 지운다(모름).
+        ``max_age``는 이 세대의 ``source_collected_at``에 적용할 상한이다. 모르면 고정 상한을 쓴다.
 
         ``geo``는 GEO 키 이름(:data:`GEO_PARTS`) → ``location_id → (lon, lat)``이다.
         """
@@ -453,6 +457,7 @@ class DetailStateStore:
                 dataset, items, source_collected_at=source_collected_at,
                 source_status=source_status, snapshot_ids=tuple(snapshot_ids), geo=geo or {},
                 sources=sources or {}, allow_empty=allow_empty,
+                max_age_seconds=None if max_age is None else int(max_age.total_seconds()),
             )
         finally:
             try:
@@ -471,7 +476,7 @@ class DetailStateStore:
         self, dataset: DetailDataset, items: Mapping[str, bytes], *,
         source_collected_at: datetime | None, source_status: Literal["ok", "stale"],
         snapshot_ids: tuple[str, ...], geo: Mapping[str, Mapping[str, tuple[float, float]]],
-        sources: Mapping[str, bytes], allow_empty: bool,
+        sources: Mapping[str, bytes], allow_empty: bool, max_age_seconds: int | None,
     ) -> SwapResult:
         name = dataset.name
         now = self.clock()
@@ -484,6 +489,7 @@ class DetailStateStore:
             touched = replace(
                 current, checked_at=now, source_collected_at=source_collected_at,
                 source_status=source_status, snapshot_ids=snapshot_ids,
+                max_age_seconds=max_age_seconds,
             )
             # 누락된 세대는 확인 시각만 연장하지 않고 아래의 정상 게시 경로로 복구한다.
             parts = ["meta"]
@@ -510,6 +516,7 @@ class DetailStateStore:
             loaded_at=now, checked_at=now, source_collected_at=source_collected_at,
             source_status=source_status, snapshot_ids=snapshot_ids,
             has_geo=self.gen_key(name, generation, "geo") in written,
+            max_age_seconds=max_age_seconds,
         )
         meta_key = self.gen_key(name, generation, "meta")
         try:

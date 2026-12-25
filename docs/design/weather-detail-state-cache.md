@@ -35,15 +35,15 @@ API `routers/service_weather.py`, Dagster `detail_state.py`.
 | 데이터셋 | 원천 | 값(위치 하나) | `max_age`(응답 stale) | `max_lag`(DB로 전환) |
 | --- | --- | --- | --- | --- |
 | `locations` | W1 | 이름·좌표·법정동/시도/시군구 + GEO | 8일 | 3시간 |
-| `current` | W2 | `(provider, metric)`당 최신 관측 | 6시간 | 3시간 |
-| `forecast_ultra_short` | W3 `ultra_short` | provider별 예보 묶음 | 6시간 | 3시간 |
-| `forecast_short` | W3 `short` | 〃 | 18시간 | 3시간 |
+| `current` | W2 | `(provider, metric)`당 최신 관측 | 3시간 | 3시간 |
+| `forecast_ultra_short` | W3 `ultra_short` | provider별 예보 묶음 | 3시간 | 3시간 |
+| `forecast_short` | W3 `short` | 〃 | 12시간 | 3시간 |
 | `forecast_mid` | W3 `mid` | 〃 | 36시간 | 3시간 |
 | `forecast_external` | W3 `external`(KHOA·외부 provider) | 〃 | 12시간 | 3시간 |
 | `daily_summaries` | W5 `days=14` | 최근 14일 × 아침/점심/저녁 | 6시간 | 3시간 |
 
-`max_age`는 원천 나이의 상한이다. KMA 격자는 여러 회차에 나눠 받으므로 다섯 회차로 한 바퀴 도는 데까지
-지연으로 보지 않는다. 회차 수에 맞춘 판정은 export의 `source_status`가 한다
+`max_age`는 원천 나이의 고정 상한이다. writer는 원천마다의 상한에서 그 세대의 상한을 구해 meta의
+`max_age_seconds`에 담고, 표의 값은 그것이 없을 때만 쓴다
 ([신선도 상한](../architecture/weather-api.md#순환-수집의-신선도-상한)). `max_lag`는 writer가 세대를 마지막으로 확인한 시각(`checked_at`)
 기준이다. 둘을 나눈 이유: KMA 격자의 원천 나이는 한 바퀴까지 늘어나지만, 그때 DB로 가도 같은 값이다. writer가 멈췄을 때만 DB로 간다. writer는 관측 묶음을 15·45분 간격, 예보를 매시 돌고 값이 같아도
 `checked_at`을 갱신하므로 3시간은 연속 여러 번 실패/누락을 뜻한다.
@@ -60,7 +60,7 @@ API `routers/service_weather.py`, Dagster `detail_state.py`.
 | `{p}:{ds}:current` | STRING(세대 id) | 없음 |
 | `{p}:{ds}:g:{gen}:meta` | STRING(JSON: count·digest·bytes·loaded_at·checked_at·source_collected_at·source_status·snapshot_ids·has_geo) | 쓰는 동안 3,600초, 교체 뒤 없음, 물러나면 120초 |
 | `{p}:{ds}:g:{gen}:items` | HASH(location_id → 값 JSON). 0건 세대에는 없다 | 〃 |
-| `{p}:{ds}:g:{gen}:sources` | HASH(location_id → 원천마다 [provider, dataset_key, 받은 시각, 상한 초]). 값과 digest에 넣지 않는다. 없으면 `delay`가 `unknown`이고, 값이 같아도 확인할 때마다 새로 쓴다 | 〃 |
+| `{p}:{ds}:g:{gen}:sources` | HASH(location_id → 원천마다 [provider, dataset_key, 받은 시각, 상한 초, 값의 기준 시각]). 값과 digest에 넣지 않는다. 없으면 `delay`가 `unknown`이고, 값이 같아도 확인할 때마다 새로 쓴다 | 〃 |
 | `{p}:locations:g:{gen}:geo` | GEO(좌표 있는 모든 location_id) | 〃 |
 | `{p}:locations:g:{gen}:geo_station` | GEO(측정소 location_id — 공개 /resolve 기준점 규칙) | 〃 |
 | `{p}:{ds}:lock` | STRING(writer token) | run 상한 1,200초 + 300초 = 1,500초 |
