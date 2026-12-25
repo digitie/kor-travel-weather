@@ -352,6 +352,10 @@ def test_expired_action_reads_as_unknown_without_changing_the_record(
     """끊긴 동작이 계속 "처리 중"으로 보이지 않는다. 읽기만 하고 기록은 그대로 둔다."""
     settings = live_settings.model_copy(update={"ops_telemetry_active": True})
     late, busy = f"late-{uuid4().hex[:8]}", f"busy-{uuid4().hex[:8]}"
+    rid = str(uuid4())
+    headers = {
+        **AUTH, "x-weather-admin-actor": "viewer-admin", "x-kor-travel-weather-roles": "admin",
+    }
     stored = text(
         "SELECT target_id,state,result FROM ops_console.ops_action WHERE target_id=ANY(:targets)"
     )
@@ -360,18 +364,37 @@ def test_expired_action_reads_as_unknown_without_changing_the_record(
             conn.execute(text("""
                 INSERT INTO ops_console.ops_action
                   (actor,action_id,action,target_kind,target_id,tier,request_fingerprint,
-                   state,lease_until,attempt_token)
+                   state,lease_until,attempt_token,request_id)
                 VALUES ('someone-else',gen_random_uuid(),'failure.ack','signature',:target,1,
-                        'fixture','in_progress',now()+CAST(:lease AS interval),gen_random_uuid())
-            """), {"target": target, "lease": lease})
+                        'fixture','in_progress',now()+CAST(:lease AS interval),gen_random_uuid(),
+                        :rid)
+            """), {"target": target, "lease": lease, "rid": rid})
         before = sorted(map(tuple, conn.execute(stored, {"targets": [late, busy]})))
     with TestClient(create_app(settings, repository)) as client:
-        overview = client.get(f"{OPS}/overview", headers={
-            **AUTH, "x-weather-admin-actor": "viewer-admin", "x-kor-travel-weather-roles": "admin",
-        }).json()["data"]
+
+        def read(path: str, **params: object):
+            response = client.get(f"{OPS}/{path}", headers=headers, params=params)
+            assert response.status_code == 200, response.text
+            return response.json()["data"]
+
+        overview = read("overview")
+        recent = read("logs", source="audit", minutes=15)["items"]
+        records = read("logs", source="audit")["items"]
+        timeline = read(f"timeline/{rid}")["items"]
     rows = {row["target_id"]: row for row in overview["recent_actions"]}
     assert (rows[late]["result"], rows[busy]["result"]) == ("unknown", None)
     assert (rows[late]["actor"], rows[late]["action_id"]) == ("someone-else", None)
+    # 로그 화면과 요청 추적도 운영 개요와 같게 읽는다.
+    mine = [row for row in recent if row["request_id"] == rid]
+    assert {(row["message"], row["detail"].get("result")) for row in mine} == {
+        ("failure.ack unknown", "unknown"), ("failure.ack", None),
+    }
+    assert {row["target_id"]: row["result"] for row in records if row["request_id"] == rid} == {
+        late: "unknown", busy: None,
+    }
+    assert sorted(row["summary"] for row in timeline if row["kind"] == "action") == [
+        "failure.ack in_progress", "failure.ack unknown",
+    ]
     with repository.engine.connect() as conn:
         assert sorted(map(tuple, conn.execute(stored, {"targets": [late, busy]}))) == before
 

@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from .ops_live import OpsHttpError
-from .ops_query import CALL_TARGET, REQUEST_ROUTE, ReadQuery
+from .ops_query import ACTION_RESULT_SQL, CALL_TARGET, REQUEST_ROUTE, ReadQuery
 from .ops_redaction import WeatherRedaction, first_line
 
 
@@ -58,10 +58,10 @@ _BRANCHES = {
     """,
     "audit": f"""
         SELECT created_at AS at, CAST(id AS text) AS pk, CAST(action_id AS text) AS display_id,
-               'INFO' AS level, concat_ws(' ',action,result) AS message,
+               'INFO' AS level, concat_ws(' ',action,{ACTION_RESULT_SQL}) AS message,
                NULL::text AS logger, action AS event, request_id, NULL::text AS run_id, actor,
                jsonb_strip_nulls(jsonb_build_object(
-                   'target_kind',target_kind,'result',result,'reason_code',reason_code
+                   'target_kind',target_kind,'result',{ACTION_RESULT_SQL},'reason_code',reason_code
                )) AS detail
         FROM ops_console.ops_action WHERE {ACTION_VISIBLE_SQL}
     """,
@@ -100,7 +100,7 @@ SELECT * FROM (
   ORDER BY at DESC, log_id DESC LIMIT 101)
  UNION ALL
  (SELECT created_at, 'action', action_id::text,
-         action || ' ' || COALESCE(result,state), NULL::text,
+         action || ' ' || COALESCE({ACTION_RESULT_SQL},state), NULL::text,
          NULL, NULL, NULL, NULL
   FROM ops_console.ops_action
   WHERE {ACTION_VISIBLE_SQL}
