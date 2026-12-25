@@ -23,7 +23,7 @@ from grpc_health.v1 import health_pb2, health_pb2_grpc
 
 ROOT = Path(__file__).resolve().parents[1]
 # common 고정 커밋. 백엔드 정책(check_versions)은 40자리 SHA 핀만 canonical tree로 인정한다.
-COMMON_COMMIT = "7f6f163744504348d6eaf96652534814764de77f"
+COMMON_COMMIT = "5c0c9b51655e06290fd283132fae2468b701a2de"
 ROOT_EXTRAS = "cron,ops,pg,prometheus,reverse-address,secrets,web"
 DAGSTER_EXTRAS = "dagster,grpc-health,ops,pg,prometheus,reverse-address,secrets,web"
 WORKER_EXTRAS = "dagster,grpc-health,ops,pg,reverse-address,secrets,web"

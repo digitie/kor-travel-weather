@@ -12,7 +12,7 @@ license = { text = "GPL-3.0-or-later" }
 authors = [{ name = "digitie" }]
 keywords = ["weather", "korea", "kma", "dagster", "fastapi", "data-source"]
 dependencies = [
-  "kor-travel-common[cron,ops,pg,prometheus,reverse-address,secrets,web] @ git+https://github.com/digitie/kor-travel-common.git@7f6f163744504348d6eaf96652534814764de77f#subdirectory=packages/py/kor-travel-common",
+  "kor-travel-common[cron,ops,pg,prometheus,reverse-address,secrets,web] @ git+https://github.com/digitie/kor-travel-common.git@5c0c9b51655e06290fd283132fae2468b701a2de#subdirectory=packages/py/kor-travel-common",
   "pydantic==2.14.4",
   "pydantic-settings==2.16.4",
   "sqlalchemy[asyncio]==2.1.10",
@@ -57,7 +57,7 @@ dev = [
 # version bump done together with the shared host, never a side effect.
 # dagster-graphql/-pipes/-shared follow from dagster's own ``==`` requirements.
 dagster = [
-  "kor-travel-common[dagster,grpc-health,ops,pg,prometheus,reverse-address,secrets,web] @ git+https://github.com/digitie/kor-travel-common.git@7f6f163744504348d6eaf96652534814764de77f#subdirectory=packages/py/kor-travel-common",
+  "kor-travel-common[dagster,grpc-health,ops,pg,prometheus,reverse-address,secrets,web] @ git+https://github.com/digitie/kor-travel-common.git@5c0c9b51655e06290fd283132fae2468b701a2de#subdirectory=packages/py/kor-travel-common",
   "dagster==1.13.35",
   "dagster-webserver==1.13.35",
   "croniter>=6,<7",

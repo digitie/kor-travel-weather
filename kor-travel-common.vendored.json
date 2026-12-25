@@ -1,6 +1,6 @@
 {
   "schema": "kor-travel-common.vendored.v1",
-  "common_commit": "7f6f163744504348d6eaf96652534814764de77f",
+  "common_commit": "5c0c9b51655e06290fd283132fae2468b701a2de",
   "copies": [
     {"path": "scripts/_common/build_inputs.py", "source": "packages/py/kor-travel-common/src/kortravelcommon/build_inputs.py", "sha256": "e02e6188e1e4768673a0861cec8990d028382ea6b335a183f0378fa5f8ba9795", "referenced_by": ["scripts/build-images.py"]}
   ]
