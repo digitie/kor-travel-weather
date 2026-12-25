@@ -22,7 +22,8 @@ behavior remain shared.
 
 ## Tokens
 
-`app/tokens.css` is the weather-owned token source. It preserves map's two
+`app/tokens.css` is the weather-owned token source and `app/colors.css` is the only
+file that holds raw colour values. The tokens preserve map's two
 shape radii (6px controls, 8px panels), 36px/30px controls, Pretendard-first
 Korean fallback with Geist for Latin/data, and hairline-only surfaces. The
 brand token is navy for weather while success, warning, and destructive tones

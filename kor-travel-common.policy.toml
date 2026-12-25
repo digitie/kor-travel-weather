@@ -14,7 +14,7 @@ lock = [
   ["uv", "uv.lock", "root"],
 ]
 palette = [
-  ["packages/kor-travel-weather-admin/frontend/app/globals.css", "both", "text-primary", "text-secondary", "surface-page"],
+  ["packages/kor-travel-weather-admin/frontend/app/colors.css", "both", "text-primary", "text-secondary", "surface-page"],
 ]
 ux = ["packages/kor-travel-weather-admin/frontend"]
 

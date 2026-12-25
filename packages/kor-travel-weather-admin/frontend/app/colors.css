@@ -1,0 +1,99 @@
+/* 이 앱의 색은 이 파일에서만 정한다. 다른 파일은 여기 변수나 공용 토큰을 쓴다. */
+:root {
+  --surface-page: oklch(97.8% 0.003 250);
+  --surface-subtle: oklch(96.7% 0.006 250);
+  --surface-muted: oklch(92.5% 0.01 250);
+  --card: oklch(99.2% 0.002 250);
+  --text-primary: oklch(30% 0.025 255);
+  --text-secondary: oklch(48% 0.04 255);
+  /* page 4.73:1 · subtle 4.58 · card 4.92. 56%는 page 4.35로 AA(4.5)에 못 미친다. */
+  --text-tertiary: oklch(54% 0.04 255);
+  /* 글자가 아닌 표시에만 쓴다. */
+  --text-disabled: oklch(79% 0.012 154);
+  --icon-default: oklch(54% 0.012 154);
+  /* 컨트롤 경계(WCAG 1.4.11). 네 표면 모두에서 3:1 이상이다. 장식 선은 --surface-muted를 쓴다. */
+  --control-line: oklch(61% 0.035 255);
+
+  --brand: oklch(47% 0.14 255);
+  --brand-hover: oklch(41% 0.15 255);
+  --brand-tint: oklch(95% 0.025 250);
+  --brand-foreground: oklch(99% 0.002 250);
+
+  /* 상태. 바탕과 제 옅은 색 위에서 글자로 AA를 지킨다. */
+  --success: oklch(46.9% 0.087 149);
+  --success-tint: oklch(95% 0.03 150);
+  --warning: oklch(50.9% 0.103 71);
+  --warning-tint: oklch(96% 0.035 80);
+  --info: oklch(50% 0.16 258);
+  --info-tint: oklch(95.5% 0.025 255);
+  --destructive: oklch(51.4% 0.167 27);
+  --destructive-tint: oklch(96% 0.03 25);
+
+  --focus: oklch(45% 0.09 169);
+  /* 투명도를 쓰는 색은 이것과 그림자뿐이다. */
+  --overlay: oklch(30% 0.006 157 / 0.45);
+
+  --shadow-card: 0 1px 3px oklch(30% 0.025 255 / 0.04);
+  --shadow-card-hover: 0 2px 4px oklch(30% 0.025 255 / 0.08);
+  --shadow-elevated: 0 4px 12px oklch(30% 0.025 255 / 0.1);
+  --shadow-modal: 0 8px 24px oklch(30% 0.025 255 / 0.14);
+
+  /* 지도 표시의 날씨 색과 그림자. 지도 위에 놓이므로 어두운 화면에서도 같다. */
+  --shadow-weather-marker: 0 2px 8px oklch(20% 0.04 255 / 0.32);
+  --shadow-weather-marker-raised: 0 3px 12px oklch(20% 0.04 255 / 0.42);
+  --weather-clear: #d98b20;
+  --weather-cloud: #526b90;
+  --weather-rain: #2563a8;
+  --weather-snow: #5f82a8;
+  --weather-alert: #b13b4a;
+  --weather-alert-badge: #8f2035;
+  --weather-alert-badge-foreground: #fff;
+  --weather-line-sunny: #ffa500;
+  --weather-line-cloudy: #808080;
+  --weather-line-rainy: #4169e1;
+  --weather-line-snowy: #add8e6;
+  --shadow-weather-marker-hover: 0 4px 8px rgb(0 0 0 / 30%);
+  --weather-cluster: #183b66;
+  --weather-cluster-medium: #244f7d;
+  --weather-cluster-large: #2d5f91;
+  --weather-cluster-foreground: #fff;
+  --weather-cluster-surface: #fff;
+  --shadow-weather-cluster: 0 2px 6px rgb(0 0 0 / 28%);
+  --shadow-weather-cluster-raised: 0 4px 10px rgb(0 0 0 / 35%);
+  --shadow-weather-menu: 0 6px 20px rgb(0 0 0 / 12%);
+}
+
+.dark {
+  --surface-page: oklch(19% 0.025 255);
+  --surface-subtle: oklch(24% 0.03 255);
+  --surface-muted: oklch(31% 0.04 255);
+  --card: oklch(23% 0.028 255);
+  --text-primary: oklch(93% 0.02 255);
+  --text-secondary: oklch(78% 0.025 255);
+  --text-tertiary: oklch(68% 0.03 255);
+  --text-disabled: oklch(52% 0.025 255);
+  --icon-default: oklch(70% 0.03 255);
+  --control-line: oklch(58% 0.035 255);
+
+  --brand: oklch(76% 0.13 250);
+  --brand-hover: oklch(81% 0.13 250);
+  --brand-tint: oklch(31% 0.06 250);
+  --brand-foreground: oklch(20% 0.04 250);
+
+  --success: oklch(75% 0.09 149);
+  --success-tint: oklch(28% 0.04 150);
+  --warning: oklch(77% 0.12 75);
+  --warning-tint: oklch(30% 0.045 80);
+  --info: oklch(75% 0.11 258);
+  --info-tint: oklch(30% 0.05 258);
+  --destructive: oklch(72% 0.14 27);
+  --destructive-tint: oklch(30% 0.06 27);
+
+  --focus: oklch(80% 0.12 250);
+  --overlay: oklch(10% 0.025 255 / 0.6);
+
+  --shadow-card: 0 1px 3px oklch(30% 0.025 255 / 0.04);
+  --shadow-card-hover: 0 2px 4px oklch(30% 0.025 255 / 0.08);
+  --shadow-elevated: 0 4px 12px oklch(10% 0.025 255 / 0.32);
+  --shadow-modal: 0 8px 24px oklch(10% 0.025 255 / 0.4);
+}
