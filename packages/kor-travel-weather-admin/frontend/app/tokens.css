@@ -61,6 +61,19 @@
   --focus: oklch(43% 0.13 255);
   --overlay: oklch(30% 0.025 255 / 0.45);
 
+  /* 지도 표시의 날씨 색과 그림자. 지도 위에 놓이므로 밝은 화면과 어두운 화면이 같다. */
+  --shadow-weather-marker: 0 2px 8px oklch(20% 0.04 255 / 0.32);
+  --shadow-weather-marker-raised: 0 3px 12px oklch(20% 0.04 255 / 0.42);
+  --weather-clear: #d98b20;
+  --weather-cloud: #526b90;
+  --weather-rain: #2563a8;
+  --weather-snow: #5f82a8;
+  --weather-alert: #b13b4a;
+  --weather-alert-badge: #8f2035;
+  --weather-alert-badge-foreground: #fff;
+  --shadow-weather-marker-hover: 0 4px 8px rgb(0 0 0 / 30%);
+  --shadow-weather-menu: 0 6px 20px rgb(0 0 0 / 12%);
+
   --background: var(--surface-page);
   --foreground: var(--text-primary);
   --popover: var(--card);
