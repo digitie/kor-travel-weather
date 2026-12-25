@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { forecastWindowEnd, forecastWindowStart, getAllPublicLocations, getPublicLocations, getLatest, getForecast, getMarkerSummaries, getReadiness, type ApiReadiness } from "./api";
+import { forecastWindowEnd, forecastWindowStart, getAdminIdentity, getAllPublicLocations, getPublicLocations, getLatest, getForecast, getMarkerSummaries, getReadiness, type ApiReadiness } from "./api";
 
 function respond(body: string, init: ResponseInit) {
   const fetchMock = vi.fn(async () => new Response(body, init));
@@ -35,6 +35,29 @@ describe("request error handling", () => {
       headers: { "content-type": "text/plain; charset=utf-8" },
     });
     await expect(getPublicLocations()).rejects.toThrow("Internal Server Error");
+  });
+
+  it.each([
+    ["응답 헤더", { "x-request-id": "req-header" }, { request_id: "req-body" }, "req-header"],
+    ["빈 헤더일 때 problem 본문", { "x-request-id": "" }, { request_id: "req-body" }, "req-body"],
+    ["번호가 없으면 null", {}, {}, null],
+  ])("오류에 요청 번호를 남긴다: %s", async (_name, headers, body, requestId) => {
+    respond(JSON.stringify({ detail: "찾을 수 없습니다.", code: "NOT_FOUND", ...body }), {
+      status: 404,
+      headers: { "content-type": "application/problem+json", ...headers },
+    });
+    const expected = { message: "찾을 수 없습니다.", status: 404, code: "NOT_FOUND", requestId };
+    await expect(getPublicLocations()).rejects.toMatchObject(expected);
+    await expect(getAdminIdentity()).rejects.toMatchObject(expected);
+  });
+
+  it("해석하지 못한 정상 응답과 글자로 온 오류에도 요청 번호를 남긴다", async () => {
+    respond("<html></html>", { status: 200, headers: { "x-request-id": "req-200" } });
+    await expect(getPublicLocations()).rejects.toMatchObject({
+      message: "응답을 해석하지 못했습니다 (200)", status: 200, code: null, requestId: "req-200",
+    });
+    respond("Internal Server Error", { status: 500, headers: { "x-request-id": "req-500" } });
+    await expect(getPublicLocations()).rejects.toMatchObject({ status: 500, requestId: "req-500" });
   });
 
   it("falls back to the status for a plain-text body too long to be a sentence", async () => {

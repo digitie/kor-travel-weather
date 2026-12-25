@@ -4,6 +4,7 @@ import {
 } from "@kor-travel/ui/ops";
 
 import { subscribeAdminLogout } from "@/lib/admin-auth-events";
+import { responseRequestId } from "@/lib/http";
 
 // 조회 거부는 현재 화면만 잠근다. 다른 탭에 로그아웃을 전파하지 않는다.
 const denied = createOpsSessionEvents("ktm:weather-ops-denied");
@@ -35,7 +36,7 @@ export function opsQuery(path: string, params: Params = {}) {
 
 async function get<T>(path: string, params?: Params, signal?: AbortSignal): Promise<OpsEnvelope<T>> {
   const response = await fetch(opsQuery("/api/ops" + path, params), { signal, cache: "no-store" });
-  if (!response.ok) throw Object.assign(new Error("운영 정보를 읽지 못했습니다."), { status: response.status });
+  if (!response.ok) throw Object.assign(new Error("운영 정보를 읽지 못했습니다."), { status: response.status, requestId: responseRequestId(response, { data: null }) });
   return response.json();
 }
 
@@ -51,7 +52,8 @@ const actions = createOpsActionAdapter({
     const response = await fetch("/api/ops" + path, init);
     if (isOpsAccessDenied(response)) invalidateOpsSession();
     if (!response.ok && ![400, 401, 403, 404, 409, 413, 415, 422].includes(response.status)) {
-      throw new Error("동작 결과를 확인하지 못했습니다.");
+      throw Object.assign(new Error("동작 결과를 확인하지 못했습니다."),
+        { requestId: responseRequestId(response, { data: null }) });
     }
     return response;
   },
@@ -74,7 +76,7 @@ export const checkOpsAction = (id: string) => actions.checkStatus(id).catch(acti
 export async function getOpsTicket(signal?: AbortSignal) {
   const response = await fetch("/api/ops/live/ticket", { method: "POST", cache: "no-store", signal });
   if (!signal?.aborted && isOpsAccessDenied(response)) denied.invalidate();
-  if (!response.ok) throw Object.assign(new Error("실시간 사용 권한을 확인하지 못했습니다."), { status: response.status });
+  if (!response.ok) throw Object.assign(new Error("실시간 사용 권한을 확인하지 못했습니다."), { status: response.status, requestId: responseRequestId(response, { data: null }) });
   const { ticket } = await response.json() as { ticket: string };
   return ticket;
 }

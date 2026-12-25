@@ -1,6 +1,6 @@
 import type { ProviderKeyItem } from "@kor-travel/ui/settings";
 import type { RegionalAlertEvents } from "@/lib/alert-event-types";
-import { failureMessage, readBody } from "@/lib/http";
+import { failureMessage, readBody, responseRequestId } from "@/lib/http";
 
 export type PageMeta = {
   limit: number;
@@ -240,21 +240,35 @@ function waitBeforeRetry(ms: number, signal?: AbortSignal): Promise<void> {
 
 type ApiPayload<T> = (ApiEnvelope<T> & { detail?: string }) | { detail?: string; code?: unknown };
 
-/** 서버가 거절한 요청. `code`는 problem 응답의 오류 코드이며 없으면 null이다. */
+/**
+ * 서버가 거절했거나 해석하지 못한 응답. `code`는 problem 응답의 오류 코드이며 없으면 null이다.
+ * `requestId`는 서버 기록에서 이 요청을 찾는 번호이며 응답에 없으면 null이다.
+ */
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string | null;
+  readonly requestId: string | null;
 
-  constructor(message: string, status: number, code: string | null) {
+  constructor(message: string, status: number, code: string | null, requestId: string | null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.requestId = requestId;
   }
 }
 
 function errorCode(data: object | null): string | null {
   return data && "code" in data && typeof data.code === "string" ? data.code : null;
+}
+
+function responseError(response: Response, body: { data: object | null; text: string }): ApiError {
+  return new ApiError(
+    failureMessage(response, body),
+    response.status,
+    errorCode(body.data),
+    responseRequestId(response, body),
+  );
 }
 
 /** 브라우저의 영어 전송 오류("Failed to fetch" 등)를 화면에 그대로 보이지 않는다. */
@@ -285,8 +299,10 @@ async function send<T>(
 }
 
 function unwrap<T>(response: Response, body: ApiBody<T>): ApiEnvelope<T> {
-  if (!response.ok) throw new ApiError(failureMessage(response, body), response.status, errorCode(body.data));
-  if (!body.data) throw new Error(`응답을 해석하지 못했습니다 (${response.status})`);
+  if (!response.ok) throw responseError(response, body);
+  if (!body.data) {
+    throw new ApiError(`응답을 해석하지 못했습니다 (${response.status})`, response.status, null, responseRequestId(response, body));
+  }
   return body.data as ApiEnvelope<T>;
 }
 
@@ -749,7 +765,7 @@ export type AdminIdentity = {
 
 export async function getAdminIdentity(): Promise<unknown> {
   const { response, body } = await exchange<AdminIdentity>("/v1/admin/me");
-  if (!response.ok) throw new Error(failureMessage(response, body));
+  if (!response.ok) throw responseError(response, body);
   // 2xx 형식 오류도 공용 역할 파서에 전달한다. undefined는 조회 대기용이다.
   return body.data && typeof body.data === "object" && "data" in body.data ? body.data.data ?? null : null;
 }
