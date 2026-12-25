@@ -176,3 +176,43 @@ test("줌 11에서 가까운 지점 카드와 묶음을 각각 클릭할 수 있
   await expect(coordinates).toContainText("z 14.0");
   await expect(cluster).toHaveCount(0);
 });
+
+const REGIONS = [["서울특별시", 37.56, 126.98], ["부산광역시", 35.18, 129.07], ["대구광역시", 35.87, 128.6], ["인천광역시", 37.46, 126.7], ["광주광역시", 35.16, 126.85], ["대전광역시", 36.35, 127.38], ["울산광역시", 35.54, 129.31], ["경기도", 37.3, 127.2], ["강원특별자치도", 37.8, 128.2], ["충청북도", 36.8, 127.7], ["충청남도", 36.5, 126.8], ["전북특별자치도", 35.8, 127.1], ["전라남도", 34.9, 126.9], ["경상북도", 36.4, 128.7], ["경상남도", 35.3, 128.3], ["제주특별자치도", 33.4, 126.5]] as const;
+for (const width of [390, 768, 1440]) test(`전국 지역 카드는 고른 카드와 가리킨 카드까지 서로 겹치지 않는다 ${width}px`, async ({ page }) => {
+  test.skip(!process.env.E2E_UI_PASSWORD, "전용 로컬 UI 암호 필요");
+  await page.setViewportSize({ width, height: 900 });
+  const stamp = new Date().toISOString();
+  const locations = REGIONS.map(([name, latitude, longitude], index) => ({ location_id: `region-${index}`, name, sido_name: name, sigungu_name: null, latitude, longitude, nx: null, ny: null, region_code: null, enabled: true, metadata: {} }));
+  const value = (location_id: string, metric_key: string, value_number: number | null, value_text: string | null, unit: string | null) => ({ value_id: `${location_id}-${metric_key}`, location_id, provider: "python-kma-api", dataset_key: "nowcast", weather_domain: "weather", forecast_style: "nowcast", metric_key, value_number, value_text, unit, target_at: stamp, collected_at: stamp, source_record_key: "fixture" });
+  await page.route("**/api/weather/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const data = path.endsWith("/locations") ? locations
+      : path.endsWith("/markers") ? locations.map(({ location_id }) => ({ location_id, latest: [value(location_id, "T1H", -10.5, null, "°C"), value(location_id, "SKY", null, "구름많음", null)], forecast: [], alerts: [], measurement_point: null })) : [];
+    return route.fulfill({ json: { data, meta: {} } });
+  });
+  await page.goto("/login?next=/weather");
+  await page.locator('input[name="username"]').fill("admin");
+  await page.locator('input[name="password"]').fill(process.env.E2E_UI_PASSWORD!);
+  await page.getByRole("button", { name: "로그인", exact: true }).click();
+  const shown = page.locator('.weather-region-marker:not([aria-hidden="true"]) .vworld-weather-marker-button');
+  await expect(shown.first()).toBeVisible({ timeout: 20_000 });
+  const coordinates = page.locator(".kt-map-coordinates");
+  await expect(coordinates).toContainText("z 7.2", { timeout: 20_000 });
+  await page.locator(".maplibregl-ctrl-zoom-out").click();
+  await expect(coordinates).toContainText("z 6.2");
+  await expect.poll(() => shown.count()).toBeGreaterThan(8);
+  const overlaps = () => shown.evaluateAll((cards) => {
+    const boxes = cards.map((card) => ({ name: card.getAttribute("aria-label"), box: card.getBoundingClientRect() }));
+    return boxes.flatMap((a, index) => boxes.slice(index + 1)
+      .filter((b) => a.box.left < b.box.right && b.box.left < a.box.right && a.box.top < b.box.bottom && b.box.top < a.box.bottom)
+      .map((b) => `${a.name} / ${b.name}`));
+  });
+  await expect(page.locator(".weather-region-marker.selected")).toHaveCount(1);
+  await expect.poll(overlaps).toEqual([]);
+  // 비켜난 카드를 가리켜도 카드가 옆으로 밀리거나 이웃을 덮지 않는다.
+  for (const card of await shown.all()) {
+    await card.hover();
+    await page.waitForTimeout(250);
+    expect(await overlaps()).toEqual([]);
+  }
+});
