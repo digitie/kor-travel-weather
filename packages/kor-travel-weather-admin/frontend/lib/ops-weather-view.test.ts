@@ -12,9 +12,9 @@ const delayed = (locations?: WeatherDataset["locations"]) => datasetView({ ...ro
 describe("데이터셋의 지연 지점", () => {
   it("전체 가운데 몇 곳이 늦었는지 보인다", () => {
     expect(delayed({ total: 1200, delayed: 3 })).toEqual([
-      { key: "delayed_locations", label: "지연 지점", value: "3 / 1,200곳" },
+      { key: "delayed_locations", label: "지연 지점", value: "3\u00a0/\u00a01,200곳" },
     ]);
-    expect(delayed({ total: 1200, delayed: 0 })?.[0]?.value).toBe("0 / 1,200곳");
+    expect(delayed({ total: 1200, delayed: 0 })?.[0]?.value).toBe("0\u00a0/\u00a01,200곳");
   });
 
   it("셀 수 없으면 0곳이 아니라 모름이다", () => {

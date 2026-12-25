@@ -142,10 +142,10 @@ export type WeatherDataset = Omit<OpsDatasetItem, "actual" | "policy" | "flags" 
   locations?: { total: number; delayed: number } | null;
 };
 
-/** "3 / 1,000곳". 셀 수 없으면 0곳으로 보이지 않게 "모름"이다. */
+/** "3 / 1,000곳". 좁은 폭에서 나뉘지 않게 붙임 공백을 쓴다. 셀 수 없으면 0곳으로 보이지 않게 "모름"이다. */
 export function delayedLocations({ locations }: Pick<WeatherDataset, "locations">): string {
   return locations
-    ? locations.delayed.toLocaleString("ko-KR") + " / " + locations.total.toLocaleString("ko-KR") + "곳"
+    ? locations.delayed.toLocaleString("ko-KR") + "\u00a0/\u00a0" + locations.total.toLocaleString("ko-KR") + "곳"
     : "모름";
 }
 
