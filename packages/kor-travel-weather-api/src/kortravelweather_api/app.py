@@ -325,6 +325,7 @@ def create_app(
             allow_credentials=False,
             allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
             allow_headers=["*"],
+            expose_headers=["ETag", "Retry-After", "X-Request-ID"],
         )
 
     # CORS 다음에 등록해 기존과 같이 가장 바깥(ServerErrorMiddleware 안쪽)에 둔다.
@@ -746,6 +747,9 @@ class _WeatherAPI(FastAPI):
                     operation_name in {"create", "patch", "put", "delete"}
                 ):
                     responses["409"] = problem_response("Resource conflict")
+        # 422는 모두 Problem으로 바꿨다. FastAPI가 넣은 기본 모델은 가리키는 곳이 없다.
+        for unused in ("HTTPValidationError", "ValidationError"):
+            schemas.pop(unused, None)
         self.openapi_schema = schema
         return schema
 

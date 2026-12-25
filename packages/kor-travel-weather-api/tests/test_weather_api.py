@@ -677,6 +677,26 @@ def test_openapi_error_contract_matches_problem_handler(api_client: TestClient) 
     ]
 
 
+def test_openapi_has_no_dangling_or_unused_schema(api_client: TestClient) -> None:
+    schema = api_client.get("/openapi.json").json()
+    used = set(re.findall(r"#/components/schemas/([^\"]+)", json.dumps(schema)))
+    assert used == set(schema["components"]["schemas"])
+
+
+def test_cors_exposes_the_request_id(weather_test_database_url: str) -> None:
+    origin = "https://weather.test"
+    settings = WeatherSettings(
+        environment="development", database_url=weather_test_database_url, cors_origins=[origin],
+    )
+    client = TestClient(create_app(settings, WeatherRepository(settings.database_url)))
+    response = client.get("/health", headers={"origin": origin})
+    exposed = response.headers["access-control-expose-headers"].split(", ")
+    assert sorted(exposed) == ["ETag", "Retry-After", "X-Request-ID"]
+    assert response.headers["x-request-id"]
+    other = client.get("/health", headers={"origin": "https://other.test"})
+    assert "access-control-allow-origin" not in other.headers
+
+
 def test_checked_in_openapi_matches_runtime(api_client: TestClient) -> None:
     checked_in = json.loads(
         Path(__file__).resolve().parents[1].joinpath("openapi.json").read_text()
