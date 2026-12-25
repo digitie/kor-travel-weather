@@ -9,6 +9,7 @@ import {
   type OpsGet, type OpsLiveSubscription, type OpsNavView, type OpsResources, type OpsStallEstimate,
 } from "@kor-travel/ui/ops";
 import { useOpsFailurePaging } from "@kor-travel/ui/ops-failure-paging";
+import { useMediaQuery } from "@kor-travel/ui/use-media-query";
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import dynamic from "next/dynamic";
 import Link from "next/link";
@@ -175,9 +176,10 @@ function Schedules({ live, grants, enabled }: ViewProps) {
 
 function Datasets({ live }: ViewProps) {
   const { query, state } = useLiveSnapshot<WeatherItems<Parameters<typeof datasetView>[0]>>("datasets", live, [{ topic: "x.weather.sync" }]);
+  const wide = useMediaQuery("(min-width: 640px)");
   return <>
     <LiveState live={live} state={state} />
-    <DatasetFreshness {...screenProps(query)} items={query.data?.data.items.map(datasetView) ?? null} listSources={POSTGRES} />
+    <DatasetFreshness {...screenProps(query)} items={query.data?.data.items.map(item => datasetView(item, wide)) ?? null} listSources={POSTGRES} />
   </>;
 }
 

@@ -149,10 +149,11 @@ export function delayedLocations({ locations }: Pick<WeatherDataset, "locations"
     : "모름";
 }
 
-export function datasetView({ locations, ...row }: WeatherDataset): OpsDatasetItem {
+/** 공용 표는 앱이 더한 열을 상태 앞에 둔다. 좁은 폭에서는 상태가 가려지므로 넓을 때만 더한다. */
+export function datasetView({ locations, ...row }: WeatherDataset, wide: boolean): OpsDatasetItem {
   return {
     ...row, policy: { ...row.policy, revision: 0 },
-    dimensions: [{ key: "delayed_locations", label: "지연 지점", value: delayedLocations({ locations }) }],
+    dimensions: wide ? [{ key: "delayed_locations", label: "지연 지점", value: delayedLocations({ locations }) }] : [],
     actual: { ...row.actual, observed_interval_p50_ms: null },
     flags: { cooldown: false, quarantined: false, quota_exhausted: false },
     cooldown_until: null, quota: null, completeness: null,
