@@ -150,6 +150,10 @@ def test_host_network_targets_and_valkey_survive_other_source_failures(
 ):
     settings.ops_prometheus_url = PROMETHEUS
     settings.valkey_url = SecretStr("redis://cache.test/0")
+    # 부분 장애에서도 남은 값이 보이는지를 본다.
+    # 시험 프로세스가 잠깐 멈춰도 시간 초과로 읽지 않게 한다.
+    monkeypatch.setattr(ops_resources, "VALKEY_MAX_SECONDS", 30)
+    settings.valkey_timeout_seconds = 10
     requests = []
     now = time()
 

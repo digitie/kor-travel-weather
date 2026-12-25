@@ -461,6 +461,7 @@ for (const event of ["active", "focus", "pageshow", "logout"]) {
     await login(page, "/settings");
     const current = page.locator('input[name="current"]');
     await current.fill("fixture-current");
+    const typed = await current.elementHandle();
     for (const name of ["next", "repeat"]) await page.locator(`input[name="${name}"]`).fill("fixture-replacement");
     await page.route("**/api/weather/v1/admin/me", route =>
       route.fulfill({ json: { data: { actor: "next", roles: ["viewer"] }, meta: {} } }));
@@ -488,6 +489,10 @@ for (const event of ["active", "focus", "pageshow", "logout"]) {
       }
     }, event);
     expect(writes).toEqual(event === "active" ? ["POST"] : []);
-    if (event !== "active") await expect(current).toHaveCount(0);
+    if (event === "active") return;
+    // 다시 확인한 뒤에는 새 계정의 빈 입력란이 나올 수 있다. 이전 계정이 적던 입력란은 버려져야 한다.
+    await expect.poll(() => typed!.evaluate((element) => element.isConnected)).toBe(false);
+    if (event === "logout") await expect(current).toHaveCount(0);
+    else await expect(current).toHaveValue("");
   });
 }
