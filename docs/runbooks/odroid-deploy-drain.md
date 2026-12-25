@@ -1,4 +1,4 @@
-# odroid 배포 drain — 5분 주기 특보를 멈추지 않는 2단계 절차
+# odroid 배포 때 일정을 멈추고 되살리는 순서 — 5분 주기 특보를 오래 멈추지 않는다
 
 odroid weather 배포(Manager `ktdctl service-release apply-core-candidate weather`)의 사전 pause·drain과 사후 restore 절차다.
 배포 담당(Codex)이 이 순서대로 한다. Manager factory는 이 상태를 **검사만** 한다(weather schedule·sensor 전부 STOPPED, 다른
@@ -45,81 +45,64 @@ docker update --cpu-shares 1024 kor-travel-weather-dagster-code-server-latest
 
 ## 2. 배포 순서
 
-도구는 transport 저장소의 `scripts/dagster-transport-quiesce.py`(표준 라이브러리만, 공용 webserver loopback GraphQL
-`127.0.0.1:11002`만 쓴다)를 `--location`으로 weather에 쓴다. transport 승인 clone의 것을 쓴다(2단계 명령이 있는 버전).
+공용 도구 `scripts/_common/dagster_quiesce.py`로 멈추고 되살린다. 표준 라이브러리만 쓴다(Python 3.11 이상). 옆의
+`dagster_deploy_runs.py`와 함께 서버의 배포 폴더로 옮긴다. 종료 코드별 할 일은 common의 `docs/runbooks/dagster-quiesce.md`에 있다.
+전에 쓰던 transport의 `scripts/dagster-transport-quiesce.py`와 함께 쓰지 않는다. 그 도구의 snapshot은 이 도구가 읽지 못하므로, 그
+도구로 멈춘 것이 있으면 그 도구로 먼저 되살린다.
 
 ```bash
-TSRC=<transport 승인 clone>   # pause-long·drain-long이 있는 main
-Q="python3 $TSRC/scripts/dagster-transport-quiesce.py --location kortravelweather_dagster.definitions --code-server kor-travel-weather-dagster-code-server-latest"
+set -o pipefail
 D=<배포 기록 디렉터리, NVMe·0700>
-S=$D/weather-quiesce-$(date -u +%Y%m%dT%H%M%SZ).json   # 배포마다 새 파일
-ls $D/weather-quiesce-*.json   # 앞선 배포가 남긴 snapshot이 있으면 그것으로 restore부터
+S=$D/weather-quiesce-<배포 이름>.json       # 배포마다 새 이름. /tmp는 쓰지 않는다
+q() { python3 <저장소>/scripts/_common/dagster_quiesce.py --location kortravelweather_dagster.definitions \
+        --code-server kor-travel-weather-dagster-code-server-latest "$@"; }
 
-# 0단계 — 이미지 빌드·적재와 멈춰도 바뀌지 않는 입력 준비는 여기서 끝낸다(아무것도 멈추지 않은 상태).
-# 0'. 다른 배포 도구와 겹치지 않는다(아래 §2.1). 스크립트도 snapshot·pause-long·pause에서 같은 검사로 거절한다.
+# 0. 이미지 빌드·적재와 멈춰도 바뀌지 않는 입력 준비를 끝낸다(아무것도 멈추지 않은 상태)
+ls $D/weather-quiesce-*.json                # 끝나지 않은 상태 파일이 있으면 그것으로 restore부터
 pgrep -af 'apply-when-ready|rollout\.py' && echo "중단: 다른 배포 도구가 돈다"
 systemctl list-units --no-legend --plain 'codex-*'      # 출력이 있으면 중단
-$Q status
-# 원래 STOPPED 세 개(2026-12-03 odroid 실측)를 정확히 준다 — 집합이 다르면 거절(앞선 pause 잔재 보호).
-$Q snapshot --out "$S" \
+q status
+
+# 1. 멈춘다. 긴 수집부터 비우고, 그동안 5분 주기 특보는 계속 돈다
+q pause --timeout 600 --long-first --state "$S" \
   --expect-stopped three_hourly_open_meteo_current_weather \
   --expect-stopped three_hourly_open_meteo_forecast_weather \
   --expect-stopped weather_native_incarnation_recovery
 
-# 1단계 — 긴 것만 멈추고 긴 run을 기다린다. 특보(*/5)·짧은 보존(*/10) 같은 15분 이하 주기는 계속 돈다.
-$Q pause-long --snapshot "$S"     # 출력의 "계속 도는 짧은 주기"에 regional alert schedule이 있는지 확인한다
-$Q drain-long --snapshot "$S"     # 기본 상한 3시간. 넘으면 종료 3 — 특보는 계속 돌고 있으니 다시 drain-long 하거나 restore로 접는다
+# 2. 0으로 끝났을 때만 증빙과 receipt를 만들고 교체한다. receipt의 instigators = $S의 "instigators"
+ktdctl service-release apply-core-candidate weather ... --dry-run
+q check --state "$S"                        # 교체 직전. 0이 아니면 교체하지 않는다
+ktdctl service-release apply-core-candidate weather ... --confirm
 
-# 2단계 — 나머지까지 멈추고 짧은 run을 비운다. 여기서부터 restore까지가 "모두 멈춘" 창이다.
-$Q pause --snapshot "$S"
-$Q drain --snapshot "$S" --timeout 600   # 넘으면 오래 기다리지 말고 restore 후 원인 확인
-$Q check --snapshot "$S"                 # Manager와 같은 조건(0 통과)
-
-# 3단계 — 도는 schedule·sensor 회차(tick)가 0인 것을 두 번 이어서 본 다음 state·schema 증빙과 receipt를 만든다(아래 "도는 회차").
-ktdctl service-release apply-core-candidate weather ... --dry-run   # 통과하면 바로 이어서 --confirm
-
-ktdctl service-release apply-core-candidate weather ... --confirm   # receipt의 instigators = $S의 "instigators"
-
-$Q restore --snapshot "$S"
-$Q status
+# 3. 성공이든 실패든 교체가 끝나면 되살린다. 배포를 접을 때도 같다
+q restore --state "$S"
+q status
 ```
 
-- `pause-long`이 1단계에 남기는 것(transport 스크립트가 자동으로 고른다 — 출력의 "계속 도는 짧은 주기"로 확인):
-  - schedule: `regional_alert_events_every_five_minutes`(`*/5`, 특보). 단기예보 행 정리(`short_forecast_retention_every_ten_minutes`)는
-    2026-12-11에 걷어냈다(ADR-110) — 남아 있는 배포라면 그 schedule도 여기 남는다.
-  - sensor: `weather_sync_recovery`(끼인 sync run 정산 — 특보 run이 끼면 이것이 푼다, 겨누는 job 없음),
-    `weather_native_incarnation_recovery`(설정돼 있으면, 겨누는 job 없음), `weather_export_publisher`(RUNNING이면; run을 내지 않아
-    drain에 영향 없음).
-  - 멈추는 것: `weather_infrastructure_retry`(켜져 있으면) — 특보 job과 함께 2시간 `kma_short_forecast_job` 등 긴 job 전부를 겨누므로
-    남기면 1단계 동안 긴 run 재시도를 다시 띄울 수 있다. 그동안 특보 run의 인프라 재시도는 없지만 다음 5분 tick이 최신 특보를 다시
-    읽는다. address refresh sensor도 멈춘다.
-  - `--keep NAME`으로 더 남길 수 있다(없는 이름·schedule/sensor 동명은 거절, STOPPED는 경고). 남긴 sensor가 긴 job run을 내면
-    `drain-long`은 그 run도 기다린다(run의 job으로 가른다).
-- `drain-long`은 짧은 job(지금 RUNNING인 schedule의 job)이 아닌 run — 1단계에서 멈춘 schedule의 run, 손으로 띄운 run, job을 모르는
-  run, 출처 불명 run — 을 기다린다.
-- **도는 회차:** `pause`는 새 회차만 막고 이미 시작한 schedule·sensor 회차는 끝까지 돈다. run을 내지 않는 회차는 `drain`과
-  `check`에도 보이지 않는다. 그 회차가 증빙을 만드는 사이에 Dagster state에 로그를 쓰면 state 지문이 달라져 apply가
-  `--dry-run`에서 "live schema/state가 승인 입력과 다릅니다"로 멈춘다. 그래서 다음 순서를 지킨다.
-  1. `pause`와 `drain`이 끝난 뒤, Dagster GraphQL의 `repositoriesOrError`에서 각 schedule·sensor의 최근 tick 세 개를 본다.
-  2. `STARTED`인 tick이 하나도 없는 것을 몇 초 간격으로 두 번 이어서 확인한다. 2분이 넘으면 `restore`하고 어느 회차인지 본다.
-     tick의 시작 시각도 함께 본다. 컨테이너가 죽어 `STARTED`로 남은 옛 tick이면 기다려도 끝나지 않는다.
-  3. 그 뒤에 state·schema 증빙을 만들고 `--dry-run`과 apply를 이어서 한다. 멈추기 전에 만든 증빙은 쓰지 않는다.
-- `--code-server`는 **필수**다(기본값은 transport 컨테이너라, 빠뜨리면 weather worker가 살아 있어도 drain이 통과할 수 있었다 —
-  이제 스크립트가 거절한다). snapshot이 code-server를 적어 두므로 다른 값으로 부른 drain·check·restore는 거절된다.
-- **종료 코드 2는 멈춤 신호다**(snapshot 뒤 instigator drift, 잘못된 `--keep`, code-server 불일치, GraphQL 오류). 다음 단계로
-  가지 말고 원인을 본 뒤 `restore`로 되돌린다. 종료 코드 3은 drain 상한 초과다.
-- `snapshot`이 STOPPED 집합 불일치로 거절하면(위 세 개 말고 STOPPED가 있거나 셋 중 하나가 RUNNING) 앞선 배포의 pause 잔재다 —
-  앞선 snapshot으로 `restore`부터 하거나 마지막 배포자와 확인한다. 이름을 늘려 우회하지 않는다.
-- `weather_export_publisher` sensor는 run을 내지 않으므로 1단계에도 기본으로 계속 돈다(export 발행 공백 없음).
-- **모두 멈춘 창 = 2단계 drain(짧은 run, 보통 1~3분) + 도는 회차 기다리기(최대 2분) + 증빙과 `--dry-run` + apply(Manager factory: 정지·state archive·weather DB dump·필요 시
-  migration·새 컨테이너 시작·health) + restore.** factory의 DB dump·migration이 이 창 안에 있으므로, 창을 더 줄이려면 그 시간을
-  따로 재서 기록한다(후속: Manager에 "dump를 pause 전에" 선택지를 요청할지 판단).
-- 짧은 주기는 공백 없이 다시 돈다: restore 뒤 첫 tick부터. Dagster는 STOPPED였던 동안의 tick을 따라잡지 않는다 — 놓친 특보
-  tick은 다음 5분 tick이 최신 특보를 읽어 메운다.
-- 실패 처리는 transport와 같다(transport `docs/runbooks/deployment.md` "Odroid 배포 전후 Transport pause·drain·restore"): apply가
-  `--confirm`까지 갔으면 성공이든 실패든 끝난 뒤 `restore`, 배포를 접을 때도 `restore`.
+- **`pause --timeout 600`을 쓴다.** 모두 멈춘 뒤 기다리는 시간의 상한이다. 기본값 1,800초는 5분 주기 특보를 멈춰 두기에 길다. 넘으면
+  도구가 멈춘 것을 되살리고 3으로 끝난다. 오래 도는 실행을 확인하고 나중에 다시 한다.
+- `--long-first`는 매시간 15분 이하 간격으로 도는 일정(`regional_alert_events_every_five_minutes`)과, 긴 작업을 띄우지 않는 감지기를
+  남기고 나머지를 먼저 멈춘다. 긴 수집은 최대 3시간 기다린다(`--long-timeout`). 이 시간은 위의 600초에 들지 않는다. 출력의 "계속 도는
+  것"에 특보 일정이 있는지 본다. 함께 돌게 둘 것이 더 있으면 `--keep`으로 적는다.
+- `weather_infrastructure_retry`는 긴 작업도 다시 띄우므로 먼저 멈춘다. 그동안 특보 실행의 인프라 재시도는 없지만 다음 5분 회차가
+  최신 특보를 다시 읽는다.
+- `pause`는 도는 실행, 코드 서버 안의 작업, 일정과 감지기의 도는 확인이 모두 없는 것을 30초 넘게 떨어진 두 번의 확인으로 보고 끝난다.
+  그래서 도는 회차가 증빙을 만드는 사이에 Dagster state를 바꿔 "live schema/state가 승인 입력과 다릅니다"로 멈추는 일을 막는다.
+  증빙은 `pause`가 0으로 끝난 뒤에 만든다. 멈추기 전에 만든 증빙은 쓰지 않는다.
+- 원래 꺼 둔 이름은 위의 셋이다. 다르다고 거절하면 앞 배포의 멈춤이 남은 것일 수 있다. 남은 상태 파일로 `restore`하거나 마지막
+  배포자와 확인한다. 이름을 늘려 넘기지 않는다.
+- **종료 코드 4는 꺼진 것이 남았거나 확인하지 못했다는 뜻이다.** 적힌 이름을 보고 원인을 고친 뒤 `restore`를 다시 부른다.
+  앞에서 `pause`가 성공했다면 `check`나 `restore`가 2로 끝나도 모두 꺼진 채다.
+- **모두 멈춘 창 = 짧은 실행 비우기(최대 10분) + 증빙과 `--dry-run` + 교체 + `restore`.** `restore`는 새 코드 서버의 목록을 읽었는지
+  확인한 뒤에 켜고, 켜진 채 남았는지 90초 넘게 본다. 접속이 끊겨도 되게 `tmux`에서 부른다.
+- 멈춘 동안 놓친 시각은 실행하지 않고 `restore`가 이름과 시각을 적는다. 특보는 다음 5분 회차가 최신 것을 읽어 메운다. 하루 두 번이나
+  세 시간마다 도는 수집이 적혀 있으면 그 작업을 손으로 한 번 실행할지 정한다.
+- 되살린 것은 "직접 켬"으로 남는다. 코드에서 기본값을 꺼짐으로 바꾼 버전을 배포할 때는 `--expect-lowered`에 그 이름을 적는다.
+  없어진 이름은 `--expect-removed`, 새 이름은 `--expect-added`에 적는다.
 
 ### 2.0 일정이 바뀐 버전의 첫 배포 (2026-12-23, `claude/schedule-cleanup`)
+
+이 절은 끝난 배포의 기록이다. 여기의 `snapshot`과 transport PR은 그때 쓴 옛 도구를 말한다.
 
 배포 전
 
@@ -230,13 +213,13 @@ $Q status
 
 ### 2.1 다른 배포 도구와 절대 함께 돌리지 않는다
 
-Codex의 `apply-when-ready.sh`·`rollout.py`(와 `codex-*` systemd unit)는 **자체 pause→drain→restore**를 한다. 이 2단계 절차와
+Codex의 `apply-when-ready.sh`·`rollout.py`(와 `codex-*` systemd unit)는 **자체 pause→drain→restore**를 한다. 이 절차와
 겹치면 한쪽이 다른 쪽의 pause를 "원래 상태"로 snapshot하거나(restore가 영영 켜지 않는다), 상대가 멈춘 것을 restore로
 되살린다(교체 중 run이 뜬다). 둘 중 하나만 쓴다.
 
 - 시작 전: `pgrep -af 'apply-when-ready|rollout\.py'`와 `systemctl list-units --no-legend --plain 'codex-*'`가 모두 비어야 한다.
-- quiesce 스크립트의 `snapshot`·`pause-long`·`pause`는 같은 검사를 하고 무엇이 있거나 확인할 수 없으면 거절한다(종료 2).
-  `drain`·`check`·`restore`는 막지 않는다 — 사고 중에도 되돌릴 수 있어야 한다.
+- 공용 도구는 다른 배포 도구가 도는지 보지 않는다. 위 두 명령을 사람이 먼저 확인한다. 같은 서버에서 같은 위치에 이 도구를 둘 띄우면
+  둘째는 거절된다.
 - 이 절차로 바꾼다면 Codex 도구의 대기 helper(예: 2026-12-03 `deploy-evidence/weather-wsl-a114e057-20261203/apply-when-ready.sh`)를
   먼저 끝내고(그 도구의 restore까지) 시작한다.
 
