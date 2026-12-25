@@ -16,6 +16,7 @@ function backend(options: { down?: boolean; events?: () => Promise<Response> } =
     const { pathname } = new URL(String(input));
     const body = JSON.parse(String(init.body));
     expect((init.headers as Record<string, string>)["x-admin-token"] ?? new Headers(init.headers).get("x-admin-token")).toBe("test-only-token");
+    expect(new Headers(init.headers).get("x-kor-travel-weather-admin-proxy-secret")).toBe("test-only-token");
     if (pathname === "/v1/admin/auth-events") {
       state.events.push(body);
       return options.events ? options.events() : Response.json({ data: {} }, { status: 201 });

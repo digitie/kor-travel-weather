@@ -122,7 +122,7 @@ it("Geo 없이 계정의 이름과 권한으로 좌표를 보내고 같은 표�
   } });
   expect(upstream.mock.calls[0][0].toString()).toBe("http://api.test/v1/admin/region-boundary?level=ri&lat=37&lon=127");
   expect(upstream.mock.calls[0][1]).toMatchObject({
-    headers: { "x-admin-token": "test-only", "x-weather-admin-actor": "kim", "x-kor-travel-weather-roles": "admin,operator" },
+    headers: { "x-admin-token": "test-only", "x-kor-travel-weather-admin-proxy-secret": "test-only", "x-weather-admin-actor": "kim", "x-kor-travel-weather-actor": "kim", "x-kor-travel-weather-roles": "admin,operator" },
     cache: "no-store", redirect: "error", signal: expect.any(AbortSignal),
   });
   expect((await GET(riRequest(127))).status).toBe(200);

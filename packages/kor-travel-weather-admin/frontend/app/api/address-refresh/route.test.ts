@@ -57,7 +57,8 @@ describe("주소 수동 갱신 BFF", () => {
       headers: { cookie: "weather_session=session" },
     }));
     expect(fetcher.mock.calls[0][1].headers).toMatchObject({
-      "x-weather-admin-actor": "kim", "x-kor-travel-weather-roles": "operator",
+      "x-admin-token": "t".repeat(16), "x-kor-travel-weather-admin-proxy-secret": "t".repeat(16),
+      "x-weather-admin-actor": "kim", "x-kor-travel-weather-actor": "kim", "x-kor-travel-weather-roles": "operator",
     });
   });
   it("서버가 고정한 자기 location의 주소 job만 force=true로 예약한다", async () => {

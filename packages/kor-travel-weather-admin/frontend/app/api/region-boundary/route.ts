@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+import { adminTokenHeaders } from "@/lib/admin-token-headers";
 import { adminHeaders, deniedResponse, routeAdmin } from "@/lib/route-session";
 import { checkedBoundary, sdkLevel, parseBoundary, regionLookup, type BoundaryLevel, type WeatherBoundary } from "@/lib/weather-boundary";
 
@@ -73,7 +74,7 @@ export async function GET(request: NextRequest) {
     }
     url.search = query.toString();
     const response = await fetch(url, {
-      headers: { "x-admin-token": token, ...identity },
+      headers: { ...adminTokenHeaders(token), ...identity },
       signal, redirect: "error", cache: "no-store",
     });
     if (!response.ok) throw new Error("upstream");

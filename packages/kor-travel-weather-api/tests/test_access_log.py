@@ -22,6 +22,7 @@ PLACE = ("37.566535", "126.977969")
 
 @pytest.mark.parametrize("name", [
     "lat", "lon", "lng", "latitude", "longitude", "x", "y", "bbox", "q", "query", "search",
+    "min_lon", "min_lat", "max_lon", "max_lat",
     "key", "token", "api_key", "apikey", "serviceKey", "service_token", "access_token",
     "LAT", "Longitude", "KEY", "Token", "l%61t", "%6Con", "to%6Ben", "%6B%65%79",
 ])
@@ -94,6 +95,7 @@ def test_the_shipped_server_writes_no_private_value(tmp_path, weather_test_datab
                     f"LAT={lat}&LON={lon}&TOKEN={SECRET}",
                     f"l%61t={lat}&%6Con={lon}&to%6Ben={SECRET}",
                     f"lat={lat};lon={lon};token={SECRET}",
+                    f"min_lon={lon}&min_lat={lat}&max_lon={lon}&max_lat={lat}",
                     f"bbox={lon},{lat},127.1,37.6&serviceKey={SECRET}&x={lon}&y={lat}&q={SECRET}",
                 ):
                     client.get(f"/v1/weather/nearby?{query}")
@@ -133,6 +135,6 @@ def test_the_shipped_server_writes_no_private_value(tmp_path, weather_test_datab
     text = output.read_text(encoding="utf-8")
     assert "/v1/weather/nearby?lat=[REDACTED]&lon=[REDACTED]&key=[REDACTED]&limit=3 " in text
     assert text.count("Traceback") >= 2 and "UndefinedTable" in text
-    assert text.count("/v1/weather/nearby?") == 6 and "/v1/ops/none?" in text
+    assert text.count("/v1/weather/nearby?") == 7 and "/v1/ops/none?" in text
     for value in (SECRET, *PLACE, "127.1,37.6"):
         assert value not in text

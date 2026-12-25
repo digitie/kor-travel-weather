@@ -4,10 +4,6 @@ import { isAllowedOrigin } from "@/lib/origin";
 import { adminAccounts, adminUsername } from "@/lib/password-rotation";
 import { adminSession } from "@/lib/session";
 
-/** 백엔드가 admin token과 함께만 믿는 계정 이름과 권한. 브라우저가 보낸 같은 이름의 header는 넘기지 않는다. */
-export const ADMIN_ACTOR_HEADER = "x-weather-admin-actor";
-export const ADMIN_ROLES_HEADER = "x-kor-travel-weather-roles";
-
 /** 통과하지 못한 이유와 HTTP 상태, 화면에 보일 문장. 코드는 공용 인증 처리기와 같다. */
 const DENIED = {
   AUTH_REQUIRED: [401, "관리자 UI 인증이 필요합니다."],
@@ -62,9 +58,16 @@ export async function routeAdmin(request: Request): Promise<SessionAdmin | Sessi
   return requestAdmin(request);
 }
 
-/** 백엔드로 보낼 계정 이름과 권한. */
+/**
+ * 백엔드로 보낼 계정 이름과 권한. 백엔드는 admin token과 함께 온 것만 믿는다. 브라우저가 보낸 같은 이름의 header는
+ * 넘기지 않는다. 이름은 새 header와 옛 header에 같은 값으로 보낸다(`adminTokenHeaders`와 같은 까닭).
+ */
 export function adminHeaders(admin: SessionAdmin): Record<string, string> {
-  return { [ADMIN_ACTOR_HEADER]: admin.actor, [ADMIN_ROLES_HEADER]: admin.roles.join(",") };
+  return {
+    "x-kor-travel-weather-actor": admin.actor,
+    "x-weather-admin-actor": admin.actor,
+    "x-kor-travel-weather-roles": admin.roles.join(","),
+  };
 }
 
 /** 통과하지 못한 요청의 응답. */

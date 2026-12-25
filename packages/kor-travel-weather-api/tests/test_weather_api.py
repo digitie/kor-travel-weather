@@ -1346,7 +1346,8 @@ def test_validation_and_prewarm_keep_public_contract() -> None:
     assert response.json()["code"] == "VALIDATION_ERROR"
     error = response.json()["errors"][0]
     assert error["loc"] == ["body", "0"]
-    assert set(error) == {"loc", "msg", "type"}
+    assert set(error) == {"field", "message", "loc", "msg", "type"}
+    assert error["field"] == "body.0" and error["message"] == error["msg"]
     assert "private-marker" not in response.text
 
     app.state.prewarm.status = "running"

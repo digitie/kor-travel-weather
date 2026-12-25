@@ -404,7 +404,7 @@ describe("서비스 API와 전용 경계 API의 브라우저 대리 호출 차�
       for (const method of ["GET", "HEAD", "POST", "PATCH", "PUT", "DELETE"] as const) {
         const handler = { GET, HEAD: GET, POST, PATCH, PUT, DELETE }[method];
         const incoming = new NextRequest("http://localhost/api/weather/v1/service/exports", {
-          method, headers: { "x-admin-token": "browser-token", authorization: "Bearer browser" },
+          method, headers: { "x-admin-token": "browser-token", "x-kor-travel-weather-admin-proxy-secret": "browser-token", authorization: "Bearer browser" },
         });
         const response = await handler(incoming, context([...path]));
         expect(response.status).toBe(404);
@@ -426,6 +426,7 @@ describe("서비스 API와 전용 경계 API의 브라우저 대리 호출 차�
       await response.text();
       expect(fetcher).toHaveBeenCalledTimes(1);
       expect(fetcher.mock.calls[0][1].headers.get("x-admin-token")).toBe("server-token");
+      expect(fetcher.mock.calls[0][1].headers.get("x-kor-travel-weather-admin-proxy-secret")).toBe("server-token");
       expect(fetcher.mock.calls[0][1].redirect).toBe("error");
       expect(String(fetcher.mock.calls[0][0])).toContain(path.join("/"));
     },
@@ -501,12 +502,13 @@ describe("관리자 역할 전달", () => {
     vi.stubGlobal("fetch", fetcher);
     const response = await GET(
       new NextRequest("http://localhost/api/weather/v1/admin/me", {
-        headers: { "x-kor-travel-weather-roles": "forged", "x-weather-admin-actor": "forged" },
+        headers: { "x-kor-travel-weather-roles": "forged", "x-weather-admin-actor": "forged", "x-kor-travel-weather-actor": "forged" },
       }),
       context(["v1", "admin", "me"]),
     );
     await response.text();
     expect(fetcher.mock.calls[0][1].headers.get("x-kor-travel-weather-roles")).toBe("admin,operator");
     expect(fetcher.mock.calls[0][1].headers.get("x-weather-admin-actor")).toBe("kim");
+    expect(fetcher.mock.calls[0][1].headers.get("x-kor-travel-weather-actor")).toBe("kim");
   });
 });

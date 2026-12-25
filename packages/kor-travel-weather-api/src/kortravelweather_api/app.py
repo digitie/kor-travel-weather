@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from time import perf_counter
+from typing import Any
 
 from anyio import CapacityLimiter, to_thread
 from fastapi import FastAPI, HTTPException, Request
@@ -13,7 +14,6 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse, Response
-from kortravelcommon.auth import constant_time_equal
 from kortravelcommon.health import liveness, readiness_status_code
 from kortravelcommon.ops.context import bind_call_context
 from kortravelcommon.ops.dagster_bridge import DagsterUnavailable
@@ -78,7 +78,7 @@ from .read_limits import (
     public_read_deadline,
 )
 from .readiness import DependencyReadiness, DependencyReadinessOut
-from .response import Problem, request_id
+from .response import Problem, ProblemError, request_id
 from .routers.admin_settings import settings_router as admin_settings_router
 from .routers.alert_events import router as alert_event_router
 from .routers.region_boundary import router as region_boundary_router
@@ -181,7 +181,7 @@ def _problem(
     detail: str,
     code: str,
     *,
-    errors: list[dict[str, object]] | None = None,
+    errors: Sequence[Mapping[str, Any]] = (),
 ) -> JSONResponse:
     request.state.ops_error_code = code
     body = Problem(
@@ -190,7 +190,7 @@ def _problem(
         detail=detail,
         code=code,
         request_id=request_id(request),
-        errors=errors or [],
+        errors=[ProblemError.from_validation(error) for error in errors],
     ).model_dump(mode="json")
     return JSONResponse(status_code=status, content=body, media_type="application/problem+json")
 
@@ -285,6 +285,9 @@ def create_app(
         version=__version__,
         description="Provider-independent Korean weather facts and forecasts.",
         lifespan=lifespan,
+        # 문서 화면은 개발에서만 연다. `/openapi.json`은 운영에서도 준다.
+        docs_url=None if runtime_settings.is_production else "/docs",
+        redoc_url=None if runtime_settings.is_production else "/redoc",
     )
     api.state.settings = runtime_settings
     api.state.repository = runtime_repository
@@ -506,30 +509,21 @@ def create_app(
     async def metrics(request: Request) -> Response:
         """Return aggregate Prometheus samples without catalog identifiers."""
         expected = runtime_settings.require_metrics_token()
-        if expected:
-            authorization = request.headers.getlist("authorization")
-            if len(authorization) > 1:
-                valid = False
-            elif authorization and authorization[0].lower().startswith("bearer "):
-                valid = matches_metrics_bearer(
-                    request,
-                    expected,
-                    min_length=METRICS_TOKEN_MIN_LENGTH if runtime_settings.is_production else 1,
-                )
-            else:
-                legacy = request.headers.getlist("x-metrics-token")
-                valid = len(legacy) == 1 and constant_time_equal(legacy[0], expected)
-            if not valid:
-                return Response(
-                    status_code=401,
-                    content="metrics authentication required\n",
-                    media_type="text/plain",
-                    headers={
-                        "cache-control": "no-store, private",
-                        "www-authenticate": "Bearer",
-                        "x-content-type-options": "nosniff",
-                    },
-                )
+        if expected and not matches_metrics_bearer(
+            request,
+            expected,
+            min_length=METRICS_TOKEN_MIN_LENGTH if runtime_settings.is_production else 1,
+        ):
+            return Response(
+                status_code=401,
+                content="metrics authentication required\n",
+                media_type="text/plain",
+                headers={
+                    "cache-control": "no-store, private",
+                    "www-authenticate": "Bearer",
+                    "x-content-type-options": "nosniff",
+                },
+            )
         forward_days = getattr(runtime_repository, "forward_partition_days", None)
         oldest_age = getattr(runtime_repository, "oldest_partition_age_days", None)
         forward_sample = b""
@@ -676,7 +670,9 @@ class _WeatherAPI(FastAPI):
                 ),
             },
         }
-        schemas["Problem"] = Problem.model_json_schema(ref_template="#/components/schemas/{model}")
+        problem = Problem.model_json_schema(ref_template="#/components/schemas/{model}")
+        schemas.update(problem.pop("$defs"))
+        schemas["Problem"] = problem
         add_marker_compact_schema(schema)
 
         def problem_response(description: str) -> dict[str, object]:
