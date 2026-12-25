@@ -1,5 +1,6 @@
 "use client";
 
+import { ErrorText } from "@kor-travel/ui/request-id-note";
 import { useCallback, useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -9,6 +10,7 @@ import { NULL_GLYPH } from "@kor-travel/ui/admin-format";
 
 import { CursorPager } from "@/components/pagination-bar";
 import { DataTable } from "@/components/ui/data-table";
+import { errorText } from "@/lib/error-text";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Field, FieldLabel } from "@/components/ui/field";
@@ -71,7 +73,7 @@ export function LocationAdmin() {
       setTotal(result.meta.page?.total ?? result.data.length);
       setLoadFailed(false);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "불러오기 실패");
+      setMessage(errorText(error, "불러오기 실패"));
       setLoadFailed(true);
     } finally {
       setLoading(false);
@@ -97,7 +99,7 @@ export function LocationAdmin() {
       setOffset(0);
       if (offset === 0) await refresh();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "생성 실패");
+      setMessage(errorText(error, "생성 실패"));
     }
   }
 
@@ -108,7 +110,7 @@ export function LocationAdmin() {
       });
       await refresh();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "상태 변경 실패");
+      setMessage(errorText(error, "상태 변경 실패"));
     }
   }
 
@@ -204,7 +206,7 @@ export function LocationAdmin() {
         </FilterBar>
         {message ? (
           <Alert variant="destructive">
-            <AlertDescription>{message}</AlertDescription>
+            <AlertDescription><ErrorText>{message}</ErrorText></AlertDescription>
           </Alert>
         ) : null}
         {loading ? (

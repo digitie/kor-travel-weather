@@ -1,6 +1,7 @@
 import type { ProviderKeyItem } from "@kor-travel/ui/settings";
 import type { RegionalAlertEvents } from "@/lib/alert-event-types";
-import { failureMessage, readBody, responseRequestId } from "@/lib/http";
+import { readRequestId } from "@kor-travel/ui/request-id";
+import { failureMessage, readBody } from "@/lib/http";
 
 export type PageMeta = {
   limit: number;
@@ -267,7 +268,7 @@ function responseError(response: Response, body: { data: object | null; text: st
     failureMessage(response, body),
     response.status,
     errorCode(body.data),
-    responseRequestId(response, body),
+    readRequestId(body.data, response.headers),
   );
 }
 
@@ -301,7 +302,7 @@ async function send<T>(
 function unwrap<T>(response: Response, body: ApiBody<T>): ApiEnvelope<T> {
   if (!response.ok) throw responseError(response, body);
   if (!body.data) {
-    throw new ApiError(`응답을 해석하지 못했습니다 (${response.status})`, response.status, null, responseRequestId(response, body));
+    throw new ApiError(`응답을 해석하지 못했습니다 (${response.status})`, response.status, null, readRequestId(body.data, response.headers));
   }
   return body.data as ApiEnvelope<T>;
 }

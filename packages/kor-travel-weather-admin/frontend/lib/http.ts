@@ -46,14 +46,3 @@ export function failureMessage(
 
   return `${fallback} (${response.status})`;
 }
-
-/**
- * 서버 기록에서 이 응답을 찾는 요청 번호. 중계가 넘긴 `x-request-id`를 먼저 쓰고, 없거나 비었으면
- * problem 본문의 `request_id`를 쓴다. 둘 다 없으면 null이다.
- */
-export function responseRequestId(response: Response, body: { data: unknown }): string | null {
-  const header = response.headers.get("x-request-id")?.trim();
-  if (header) return header;
-  const value = (body.data as { request_id?: unknown } | null)?.request_id;
-  return typeof value === "string" && value.trim() ? value.trim() : null;
-}

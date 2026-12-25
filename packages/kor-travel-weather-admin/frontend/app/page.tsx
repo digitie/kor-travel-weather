@@ -1,5 +1,6 @@
 "use client";
 
+import { ErrorText } from "@kor-travel/ui/request-id-note";
 import { ADMIN_HOME_MENU_LABEL } from "@kor-travel/ui/admin-menu";
 import { RefreshCwIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -129,7 +130,6 @@ export default function HomePage() {
     const state = summary[card];
     return state.status === "error" ? [`${CARD_LABELS[card]}: ${state.message}`] : [];
   });
-  const error = errors.length ? errors.join(" · ") : null;
   return (
     <AdminShell
       actions={
@@ -145,9 +145,9 @@ export default function HomePage() {
       title={ADMIN_HOME_MENU_LABEL}
     >
       <div className="space-y-6">
-        {error ? (
+        {errors.length ? (
           <Alert variant="destructive">
-            <AlertDescription>{error}</AlertDescription>
+            <AlertDescription className="grid gap-2">{errors.map((text) => <ErrorText key={text}>{text}</ErrorText>)}</AlertDescription>
           </Alert>
         ) : null}
         <Card aria-busy={loading || undefined} size="sm">

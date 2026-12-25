@@ -54,6 +54,20 @@ const location = {
   metadata: {},
 };
 
+test("실패한 요청의 번호를 오류 문구 아래에 보인다", async ({ page }) => {
+  test.skip(!process.env.E2E_UI_PASSWORD);
+  const requestId = "0198f7a2-4c1e-7b3a-9d25-6f0e8a1b2c3d";
+  await page.route("**/api/weather/v1/admin/providers", (route) => route.fulfill({
+    status: 503,
+    contentType: "application/problem+json",
+    json: { detail: "시험 오류", request_id: requestId },
+  }));
+  await login(page, "/datasets");
+  const note = page.getByRole("alert").locator('[data-slot="request-id-note"]');
+  await expect(note).toContainText(requestId);
+  await expect(note.getByRole("button")).toBeVisible();
+});
+
 test("RHF·Zod 유효성 검사와 공통 위치 표·상태 변경", async ({ page }) => {
   test.skip(!process.env.E2E_UI_PASSWORD);
   let created: Record<string, unknown> | undefined;

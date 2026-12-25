@@ -38,7 +38,8 @@ describe("request error handling", () => {
   });
 
   it.each([
-    ["응답 헤더", { "x-request-id": "req-header" }, { request_id: "req-body" }, "req-header"],
+    ["problem 본문이 먼저", { "x-request-id": "req-header" }, { request_id: "req-body" }, "req-body"],
+    ["본문에 없으면 응답 헤더", { "x-request-id": "req-header" }, {}, "req-header"],
     ["빈 헤더일 때 problem 본문", { "x-request-id": "" }, { request_id: "req-body" }, "req-body"],
     ["번호가 없으면 null", {}, {}, null],
   ])("오류에 요청 번호를 남긴다: %s", async (_name, headers, body, requestId) => {

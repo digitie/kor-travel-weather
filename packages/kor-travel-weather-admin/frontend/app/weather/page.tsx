@@ -1,5 +1,6 @@
 "use client";
 
+import { errorText } from "@/lib/error-text";
 import { AdminShell } from "@/components/admin-shell";
 import { WeatherMap } from "@/components/weather-map";
 import type { Location } from "@/lib/api";
@@ -16,7 +17,7 @@ export default function WeatherPage() {
   const loading = catalog.isPending;
   // 이미 받은 목록이 있으면 뒤 재확인 실패는 목록을 지우지 않는다.
   const error = catalog.isError && !catalog.data
-    ? catalog.error instanceof Error ? catalog.error.message : "위치를 불러오지 못했습니다."
+    ? errorText(catalog.error, "위치를 불러오지 못했습니다.")
     : null;
   const retry = () => {
     void catalog.refetch();

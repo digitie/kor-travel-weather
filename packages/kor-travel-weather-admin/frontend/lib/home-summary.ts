@@ -1,4 +1,5 @@
 import type { SyncRun } from "./api";
+import { errorText } from "./error-text";
 
 /** 홈 카드 하나의 상태. 카드마다 따로 끝나고 따로 실패한다. */
 export type CardState<T> =
@@ -19,7 +20,7 @@ export function loadingSummary(): HomeSummary {
 }
 
 function failure(reason: unknown): string {
-  return reason instanceof Error && reason.message ? reason.message : "상태를 불러오지 못했습니다.";
+  return errorText(reason, "상태를 불러오지 못했습니다.");
 }
 
 function startCard<K extends HomeCard>(

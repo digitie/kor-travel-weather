@@ -1,5 +1,7 @@
 "use client";
 
+import { splitRequestId } from "@kor-travel/ui/request-id";
+import { ErrorText, RequestIdNote } from "@kor-travel/ui/request-id-note";
 import {
   Bell,
   CalendarDays,
@@ -63,6 +65,7 @@ import {
   SourceMultiSelect,
   type SourceOption,
 } from "@/components/source-multi-select";
+import { errorText } from "@/lib/error-text";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -1051,11 +1054,7 @@ function useWeatherMapModel({
         })
         .catch((reason: unknown) => {
           if (!signal.aborted)
-            setMessage(
-              reason instanceof Error
-                ? reason.message
-                : "날씨를 불러오지 못했습니다.",
-            );
+            setMessage(errorText(reason, "날씨를 불러오지 못했습니다."));
         })
         .finally(() => {
           if (!signal.aborted) setLoading(false);
@@ -1087,11 +1086,7 @@ function useWeatherMapModel({
       })
       .catch((reason: unknown) => {
         if (!signal.aborted)
-          setForecastMessage(
-            reason instanceof Error
-              ? reason.message
-              : "예보를 불러오지 못했습니다.",
-          );
+          setForecastMessage(errorText(reason, "예보를 불러오지 못했습니다."));
       })
       .finally(() => {
         if (!signal.aborted) setForecastLoading(false);
@@ -1228,7 +1223,7 @@ function WeatherDataNotice({ model }: { model: WeatherMapModel }) {
       aria-live="polite"
     >
       {messages.map((text) => (
-        <span key={text}>{text}</span>
+        <ErrorText key={text}>{text}</ErrorText>
       ))}
       {catalogError && onRetryCatalog ? (
         <Button type="button" variant="outline" size="sm" onClick={onRetryCatalog}>
@@ -1393,6 +1388,7 @@ function WeatherCurrentInfo({ model }: { model: WeatherMapModel }) {
     isFresh,
   } = model;
   if (!selected) return null;
+  const notice = splitRequestId(message);
   return (
     <>
       {includesCurrentKind(kindFilter) ? (
@@ -1410,7 +1406,7 @@ function WeatherCurrentInfo({ model }: { model: WeatherMapModel }) {
       {loading ? <WeatherLoading label="날씨 조회 중…" /> : null}
       {message ? (
         <div role="status">
-          <EmptyState title={message} size="sm" />
+          <EmptyState title={notice.message} description={notice.requestId ? <RequestIdNote id={notice.requestId} /> : undefined} size="sm" />
         </div>
       ) : null}
       {selectedSummary?.alerts.length ? (

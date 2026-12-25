@@ -139,6 +139,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
       await page.goto(path);
       const topBar = page.locator('[data-slot="admin-shell-header"]');
       await expect(topBar.getByRole("heading", { level: 1 })).toHaveText(`날씨 - ${label}`);
+      await expect(page).toHaveTitle(`날씨 - ${label}`);
       await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
       // 앱 설명 워드마크("Weather Scraper")는 없다.
       await expect(page.getByText(/Weather Scraper/i)).toHaveCount(0);

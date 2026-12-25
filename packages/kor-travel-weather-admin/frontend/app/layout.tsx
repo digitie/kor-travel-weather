@@ -26,7 +26,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  // 탭 제목은 영역 이름만 둔다(페이지 제목 "날씨 - <페이지>"는 상단 바 h1).
+  // 관리 화면의 탭 제목은 공용 AdminShell이 "날씨 - <페이지>"로 맞춘다. 이 값은 로그인처럼 셸이 없는 화면에 쓴다.
   title: "날씨",
   description: "날씨 데이터 운영·수집 관리 화면",
 };

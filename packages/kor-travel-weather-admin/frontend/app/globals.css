@@ -1189,8 +1189,8 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
 @container weather-inspector (max-width: 16rem) {
   .kt-map-detail-header { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; row-gap: 0; }
   .kt-map-detail-heading, .inspector-heading { display: contents; }
-  /* 제어 행을 제목 상한에서 빼 확대 글자가 본문을 밀지 않게 하며 제목은 최소 32px를 둔다. */
-  .inspector-heading > div:first-child { grid-column: 1 / -1; grid-row: 2; max-height: max(32px, calc(3em - 32px)); overflow: auto; overscroll-behavior: contain; }
+  /* 좁으면 단추를 윗줄에, 제목을 아랫줄에 둔다. 머리글의 높이와 스크롤은 공용이 정한다. */
+  .inspector-heading > div:first-child { grid-column: 1 / -1; grid-row: 2; padding-inline-end: 0.5rem; }
   .inspector-title { align-items: flex-start; }
   .inspector-header-actions { grid-column: 1; grid-row: 1; justify-self: end; }
   .kt-map-detail-header > button { grid-row: 1; }
