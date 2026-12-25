@@ -36,7 +36,6 @@ const link = "text-kt-brand hover:underline focus-visible:outline-2 focus-visibl
 
 function ActionResult({ result }: { result: WeatherOverview["recent_actions"][number]["result"] }) {
   if (result === null) return <span className="font-semibold">처리 중</span>;
-  if (result === "unknown") return <span className="font-semibold">결과 미확정</span>;
   return <OpsStatusBadge domain="action_result" value={result} />;
 }
 

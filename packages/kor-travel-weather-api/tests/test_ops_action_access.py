@@ -14,7 +14,13 @@ from kortravelcommon.ops.live import Principal
 from kortravelweather_api import ops_live, ops_rest
 from kortravelweather_api.auth import ADMIN_ACTOR_HEADER
 from kortravelweather_api.ops_access import ACTION_SCOPES, ACTION_SPECS, ADMIN_ACTOR, action_access
-from kortravelweather_api.ops_actions import Decision, WeatherActionRequest, run_allowed, validate
+from kortravelweather_api.ops_actions import (
+    Decision,
+    WeatherActionRequest,
+    cancel_block,
+    run_allowed,
+    validate,
+)
 from kortravelweather_api.ops_views import catalog_job, failure_item, schedule_items
 
 from kortravelweather.settings import WeatherSettings
@@ -202,6 +208,12 @@ def test_target_lists_keep_domain_guards_and_filter_individual_actions():
         KEY[:8],
         "DAGSTER_PERMISSION_DENIED",
     )
+    # 외부 작업을 기다리며 멈춘 실행도 끝나지 않았으므로 취소할 수 있다.
+    suspended = {
+        "runId": KEY, "status": "SUSPENDED", "canTerminate": True, "hasTerminatePermission": True,
+    }
+    assert cancel_block(suspended, force=False) is None
+    assert cancel_block({**suspended, "status": "SUCCESS"}, force=False) == "RUN_NOT_ACTIVE"
     items = schedule_items(
         {
             "schedules": [{"name": "daily"}],
