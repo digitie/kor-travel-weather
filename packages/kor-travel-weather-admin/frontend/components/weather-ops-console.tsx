@@ -9,8 +9,9 @@ import {
   type OpsGet, type OpsLiveSubscription, type OpsNavView, type OpsResources, type OpsStallEstimate,
 } from "@kor-travel/ui/ops";
 import { useOpsFailurePaging } from "@kor-travel/ui/ops-failure-paging";
+import { RefreshButton } from "@kor-travel/ui/refresh-button";
 import { useMediaQuery } from "@kor-travel/ui/use-media-query";
-import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
@@ -28,8 +29,8 @@ import {
   checkOpsAction, opsHref, opsPath, opsQuery, readOps, submitOpsAction, subscribeOpsSession, weatherReaders,
 } from "@/lib/ops-client";
 import {
-  catalogView, datasetView, eventView, failureView, jobView, locationChecks, locationStateHelp, locationStateLabels, shrunkDatasets,
-  type WeatherOverview, runListItem, runView, scheduleView, type WeatherItems, weatherStatusRegistry,
+  catalogView, countingLocations, datasetView, eventView, failureView, jobView, locationChecks, locationCountText, locationStateHelp, locationStateLabels, shrunkDatasets,
+  type WeatherDatasets, type WeatherOverview, runListItem, runView, scheduleView, type WeatherItems, weatherStatusRegistry,
 } from "@/lib/ops-weather-view";
 
 const descriptions: Record<OpsNavView, string> = {
@@ -63,12 +64,12 @@ function detailLinks(enabled: ReadonlySet<string>) {
   };
 }
 
-function useSnapshot<T>(path: string) {
+function useSnapshot<T>(path: string, soon?: (data: T) => boolean) {
   return useQuery({
     queryKey: ["weather-ops", path],
     queryFn: ({ signal }) => readOps<T>(path, signal),
     retry: false,
-    refetchInterval: 30_000,
+    refetchInterval: ({ state }) => state.data && soon?.(state.data.data) ? 2_000 : 30_000,
   });
 }
 
@@ -103,8 +104,8 @@ function useWeatherLive<T>(path: string, query: ReturnType<typeof useSnapshot<T>
   });
 }
 
-function useLiveSnapshot<T>(path: string, live: WeatherLive, watches: Watch[]) {
-  const query = useSnapshot<T>(path);
+function useLiveSnapshot<T>(path: string, live: WeatherLive, watches: Watch[], soon?: (data: T) => boolean) {
+  const query = useSnapshot<T>(path, soon);
   return { query, state: useWeatherLive(path, query, live, watches) };
 }
 
@@ -176,7 +177,17 @@ function Schedules({ live, grants, enabled }: ViewProps) {
 }
 
 function Datasets({ live }: ViewProps) {
-  const { query, state } = useLiveSnapshot<WeatherItems<Parameters<typeof datasetView>[0]>>("datasets", live, [{ topic: "x.weather.sync" }]);
+  const { query, state } = useLiveSnapshot<WeatherDatasets>("datasets", live, [{ topic: "x.weather.sync" }], countingLocations);
+  const client = useQueryClient();
+  const recount = useMutation({
+    mutationFn: () => readOps<WeatherDatasets>(opsQuery("datasets", { refresh: true })),
+    onSuccess: async (snapshot) => {
+      // 먼저 떠난 조회가 앞서 센 값으로 덮지 않게 한다.
+      await client.cancelQueries({ queryKey: ["weather-ops", "datasets"], exact: true });
+      client.setQueryData(["weather-ops", "datasets"], snapshot);
+    },
+  });
+  const counted = query.data ? locationCountText(query.data.data) : null;
   const wide = useMediaQuery("(min-width: 640px)");
   const items = query.data?.data.items ?? [];
   const shrunk = shrunkDatasets(items);
@@ -186,6 +197,11 @@ function Datasets({ live }: ViewProps) {
     {wide && <p className="text-sm text-muted-foreground">
       상태는 데이터셋을 마지막으로 수집한 시각으로, 지연 지점은 지점마다 받은 시각으로 판단합니다. {locationStateHelp}
     </p>}
+    {counted && <div className="flex flex-wrap items-center gap-2 text-sm">
+      <p role="status">{counted}</p>
+      <RefreshButton busy={recount.isPending} onClick={() => recount.mutate()} />
+      {recount.isError && <p role="alert">{failureText("지점 수를 다시 세지 못했습니다.", recount.error)}</p>}
+    </div>}
     {shrunk.length > 0 && <Alert variant="warning">
       <AlertTitle>받은 지점이 크게 줄었습니다</AlertTitle>
       <AlertDescription>

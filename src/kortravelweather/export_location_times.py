@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
@@ -28,6 +28,7 @@ from .export_inventory_selection import (
     source_max_age,
 )
 from .export_snapshots import export_snapshot_tables
+from .models import KST
 
 #: 지점별 승인을 남기지 않는 수집. 특보는 구역으로, 측정소 목록은 한 묶음으로 받는다.
 UNLOCATED_DATASETS = frozenset({
@@ -151,7 +152,8 @@ def count_locations(
 ) -> LocationCounts:
     """``late``는 고정 상한을 넘었거나 최근 회차에 없던 지점이다. 나머지는 제때 받은 것이다.
 
-    ``missing``은 최근 응답이 있는 지점마다 필수 값이 결측인지다. 응답을 모르는 지점은 없다.
+    ``missing``은 최근 응답이 있는 지점마다 그 응답에 새 필수 값이 없는지다. 응답을
+    모르는 지점은 없다.
     """
     expiry = source_expiry(dataset)
     expired = {key: at for key, at in late.items() if now - at.collected_at > expiry}
@@ -246,7 +248,23 @@ FROM latest JOIN weather_source_records r USING (source_record_key)
 """)
 
 
-def _grid_is_missing(payload: Mapping) -> bool:
+#: 최근 실행을 새것부터. 같은 응답은 한 번만 저장하고 ``fetched_at``을 고치지 않으므로, 같은 응답을
+#: 되풀이하는 원천에서 "마지막으로 응답을 받은 때"는 그 응답을 인용한 마지막 실행이다.
+_RECENT_RUNS = text("""
+SELECT run_id, started_at FROM weather_sync_runs
+WHERE provider = :provider AND dataset_key = :dataset
+  AND started_at >= CAST(:since AS timestamptz)
+ORDER BY started_at DESC, run_id DESC
+""")
+_RUN_RESPONSES = text("""
+SELECT r.source_entity_id, r.payload
+FROM weather_sync_run_sources s JOIN weather_source_records r USING (source_record_key)
+WHERE s.run_id = :run_id AND r.source_entity_type = :type
+  AND r.source_entity_id = ANY(CAST(:entities AS text[]))
+""")
+
+
+def _grid_is_missing(payload: Mapping, _before: datetime) -> bool:
     from kma import is_missing
 
     from .export_heads import NOWCAST_REQUIRED_CATEGORIES
@@ -258,28 +276,72 @@ def _grid_is_missing(payload: Mapping) -> bool:
     return not given >= NOWCAST_REQUIRED_CATEGORIES
 
 
-def _station_is_missing(payload: Mapping) -> bool:
+def _measured_at(text_value: object) -> datetime | None:
+    """에어코리아 관측 시각(한국 시각). 자정은 앞날의 ``24:00``으로 온다."""
+    day, _, clock = str(text_value or "").strip().partition(" ")
+    try:
+        hour, minute = (int(part) for part in clock.split(":"))
+        return datetime.fromisoformat(day).replace(tzinfo=KST) + timedelta(
+            hours=hour, minutes=minute,
+        )
+    except ValueError:
+        return None
+
+
+def _station_is_missing(payload: Mapping, before: datetime) -> bool:
     measured = payload.get("measurement") or {}
-    return bool(measured) and all(
+    if not measured:
+        return False
+    if all(
         str(measured.get(key) or "-").strip() in {"", "-"}
         for key in ("pm10Value", "pm25Value", "o3Value", "no2Value", "so2Value", "coValue")
-    )
+    ):
+        return True
+    # 값이 있어도 만료한 관측을 그대로 되풀이하면 새 값을 주지 않는 것이다.
+    measured_at = _measured_at(measured.get("dataTime"))
+    return measured_at is not None and measured_at < before
 
 
-#: 응답은 오지만 값이 결측뿐일 수 있는 원천의 저장된 응답 종류와 판정.
+#: 응답은 오지만 새 값이 없을 수 있는 원천의 저장된 응답 종류와 판정. 판정에는 만료 경계도 준다.
 _MISSING_CHECKS = {
     "kma_ultra_short_nowcast": ("weather_response", _grid_is_missing),
     "airkorea_realtime_measurement": ("airkorea_station", _station_is_missing),
 }
 
 
+def _repeated_responses(
+    connection, provider: str, dataset: str, kind: str, asked: Collection[str],
+    now: datetime, before_statement: Callable[[], None],
+) -> Iterator[tuple[str, datetime, Mapping]]:
+    """위치마다 마지막으로 응답을 받은 실행의 시작 시각과 그 응답.
+
+    한 실행이 관측망 전체를 요청하므로 거의 다 마지막 실행에서 찾는다. 도는 중이거나 실패했거나 일부
+    묶음만 받은 실행에는 없을 수 있어, 거기 없던 위치는 앞선 실행에서 찾는다.
+    """
+    before_statement()
+    runs = connection.execute(_RECENT_RUNS, {
+        "provider": provider, "dataset": dataset, "since": now - RECENT_RESPONSES,
+    }).all()
+    waiting = set(asked)
+    for run_id, started_at in runs:
+        if not waiting:
+            return
+        before_statement()
+        for entity, payload in connection.execute(_RUN_RESPONSES, {
+            "run_id": run_id, "type": kind, "entities": sorted(waiting),
+        }).all():
+            waiting.discard(entity)
+            yield entity, started_at, payload
+
+
 def _missing_values(
     connection, provider: str, dataset: str, rows, now: datetime,
+    before_statement: Callable[[], None] = lambda: None,
 ) -> dict[str, bool]:
-    """만료했지만 응답은 최근에도 온 지점마다, 그 응답의 필수 값이 결측인지.
+    """만료했지만 응답은 최근에도 온 지점마다, 그 응답에 새 필수 값이 없는지.
 
     기상청은 일부 섬과 해안 격자에 실황을 만들지 않고 결측 표시만 준다. 에어코리아는 측정소가 통신
-    장애나 점검이면 값 없이 상태만 준다. 수집이 끊긴 것이 아니다.
+    장애나 점검이면 값 없이 상태만 주거나 마지막 관측을 되풀이한다. 수집이 끊긴 것이 아니다.
     """
     if dataset not in _MISSING_CHECKS:
         return {}
@@ -295,14 +357,23 @@ def _missing_values(
             asked.setdefault(f"grid:{row.nx}:{row.ny}", []).append(row)
     if not asked:
         return {}
+    entities = sorted(asked)[:MAX_MISSING_CHECKS]
+    if kind == "airkorea_station":
+        responses = _repeated_responses(
+            connection, provider, dataset, kind, entities, now, before_statement,
+        )
+    else:
+        # 격자 응답에는 발표 시각이 들어 있어 회차마다 새로 저장된다.
+        before_statement()
+        responses = connection.execute(_LAST_RESPONSES, {
+            "entities": entities, "provider": provider, "dataset": dataset,
+            "type": kind, "since": now - RECENT_RESPONSES,
+        })
     found: dict[str, bool] = {}
-    for entity, fetched_at, payload in connection.execute(_LAST_RESPONSES, {
-        "entities": sorted(asked)[:MAX_MISSING_CHECKS], "provider": provider, "dataset": dataset,
-        "type": kind, "since": now - RECENT_RESPONSES,
-    }):
-        empty = is_empty(payload)
+    for entity, responded_at, payload in responses:
+        empty = is_empty(payload, now - expiry)
         found |= {
-            row.location_id: empty for row in asked[entity] if fetched_at > row.collected_at
+            row.location_id: empty for row in asked[entity] if responded_at > row.collected_at
         }
     return found
 
@@ -362,8 +433,6 @@ def read_location_counts(
     for key, found in rows.items():
         dataset, rotation = key[1], rotations.get(key)
         late = [row for row in found if row.location_id is not None]
-        if late and dataset in _MISSING_CHECKS:
-            before_statement()
         counts[key] = count_locations(
             dataset, total=found[0].total, newest=found[0].newest, now=now,
             late={row.location_id: LocationTime(
@@ -372,7 +441,7 @@ def read_location_counts(
                 or source_max_age(dataset),
             ) for row in late},
             targets=targets.get(key), rotation=rotation,
-            missing=_missing_values(connection, *key, late, now),
+            missing=_missing_values(connection, *key, late, now, before_statement),
             names={row.location_id: row.name for row in late},
         )
     return counts

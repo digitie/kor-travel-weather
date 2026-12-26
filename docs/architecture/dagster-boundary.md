@@ -102,6 +102,12 @@ transaction당 한 번만 잡고(예전엔 fact마다 네 번 왕복), replay �
 primary-key 조회, current projection 갱신은 `INSERT ... ON CONFLICT DO UPDATE ... WHERE
 newer` 한 문장(1,000행씩)이다 — 비교·교체가 문장 안에서 행 단위로 원자적이다.
 
+**이미 넣은 특보는 다시 넣지 않는다.** 특보 목록은 사흘 치라 같은 발표가 매시 다시 온다. 발표마다 그
+원천의 fact가 이미 있는 위치를 먼저 읽고(`WeatherRepository.stored_source_locations`) 없는 위치에만 넣는다.
+원문이 바뀐 발표는 새 원천이라 모든 위치에, 앞 실행이 일부만 넣은 발표와 새로 생긴 위치는 빠진 만큼
+들어간다. 받은 원천은 넣을 위치가 없어도 실행에 연결하고, 실행의 성공 판정은 그대로다. 그 조회가 실패하면
+모두 다시 넣는다.
+
 **특보는 잡힌 location을 기다리지 않고 건너뛴다.** 2026-10-03 `kma_weather_alerts`는
 매시 run 대부분이 `location:airkorea-station-…` 하나의 lock timeout으로 실패했다(실패
 run 대부분이 약 125초 = 재시도 예산 20 × (3초 대기 + 3초 휴지)). 다른 job의 publish

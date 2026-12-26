@@ -5944,9 +5944,10 @@
             "title": "Shrunk"
           },
           "status": {
-            "description": "unknown이면 읽지 못해 수가 모두 null이다",
+            "description": "counting은 센 값이 없어 세는 중이고 unknown은 읽지 못한 것이다. 둘 다 수가 모두 null이다",
             "enum": [
               "ok",
+              "counting",
               "unknown"
             ],
             "title": "Status",
@@ -6000,6 +6001,18 @@
             },
             "title": "Items",
             "type": "array"
+          },
+          "locations_counted_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "지점 수를 마지막으로 세는 데 성공한 때. 경보 지표와 같은 표본이다. 센 적이 없으면 null",
+            "title": "Locations Counted At"
           }
         },
         "required": [
@@ -12837,6 +12850,17 @@
             },
             "description": "Requested resource unavailable or not found"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsProblem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Conflict"
+          },
           "422": {
             "content": {
               "application/problem+json": {
@@ -13572,6 +13596,20 @@
     "/v1/ops/datasets": {
       "get": {
         "operationId": "dataset_list_v1_ops_datasets_get",
+        "parameters": [
+          {
+            "description": "지점 수를 지금 다시 세고 기다린다. 없으면 경보 지표와 함께 쓰는 마지막 값을 준다",
+            "in": "query",
+            "name": "refresh",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "지점 수를 지금 다시 세고 기다린다. 없으면 경보 지표와 함께 쓰는 마지막 값을 준다",
+              "title": "Refresh",
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -16302,13 +16340,13 @@
             }
           },
           {
-            "description": "응답 모양. 기본 full은 WeatherMarkerOut(값 행 전체 필드)이다. compact는 같은 행을 지도 표시 필드만 담은 WeatherMarkerCompactOut으로 돌려준다(200 응답의 x-compact-schema). 행 선택·상한·순서는 둘이 같다.",
+            "description": "응답 모양. 기본 full은 WeatherMarkerOut(값 행 전체 필드)이다. compact는 같은 행을 지도 표시 필드만 담은 WeatherMarkerCompactOut으로 돌려준다(200 응답의 x-compact-schema). 행을 고르는 규칙은 둘이 같다. compact에 kind를 주면 현재값과 예보를 승인된 상세 상태에서 먼저 읽으므로 full보다 몇 분 늦은 값일 수 있다. 상세 상태를 쓰는 작업이 멈추면 최대 세 시간 전에 확인한 값까지 쓰고, 그 뒤로는 full과 같은 곳에서 읽는다. 관측 시각은 늘 원래 값이다.",
             "in": "query",
             "name": "view",
             "required": false,
             "schema": {
               "default": "full",
-              "description": "응답 모양. 기본 full은 WeatherMarkerOut(값 행 전체 필드)이다. compact는 같은 행을 지도 표시 필드만 담은 WeatherMarkerCompactOut으로 돌려준다(200 응답의 x-compact-schema). 행 선택·상한·순서는 둘이 같다.",
+              "description": "응답 모양. 기본 full은 WeatherMarkerOut(값 행 전체 필드)이다. compact는 같은 행을 지도 표시 필드만 담은 WeatherMarkerCompactOut으로 돌려준다(200 응답의 x-compact-schema). 행을 고르는 규칙은 둘이 같다. compact에 kind를 주면 현재값과 예보를 승인된 상세 상태에서 먼저 읽으므로 full보다 몇 분 늦은 값일 수 있다. 상세 상태를 쓰는 작업이 멈추면 최대 세 시간 전에 확인한 값까지 쓰고, 그 뒤로는 full과 같은 곳에서 읽는다. 관측 시각은 늘 원래 값이다.",
               "enum": [
                 "full",
                 "compact"
@@ -16530,6 +16568,7 @@
     },
     "/version": {
       "get": {
+        "description": "서비스 버전과 빌드한 커밋. ``commit``(앱 공통 이름)과 ``git_commit``은 같은 값이다.",
         "operationId": "version_version_get",
         "responses": {
           "200": {

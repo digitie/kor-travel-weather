@@ -24,8 +24,10 @@ def test_six_kind_alert_candidates_keep_order_without_batch_rechecks(
     now = datetime(2026, 10, 28, tzinfo=UTC)
     ids = [f"exists-{i}" for i in range(60)]
     for key in ids:
+        # 구역이 있는 위치만 후보 전체를 읽는다. 없는 위치는 표식 한 행만 읽는다.
         repo.upsert_location(WeatherLocation(location_id=key, name=key,
-                                            latitude=37, longitude=127))
+                                            latitude=37, longitude=127,
+                                            metadata={"kma_alert_area_codes": ["land-a"]}))
     repo.upsert_location(WeatherLocation(location_id="unrequested", name="범위 밖",
                                         latitude=37, longitude=127))
     for provider in ("other", "selected"):

@@ -130,31 +130,57 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 320, height: 568 }
     await expect(readout).toHaveText(camera);
     await page.getByRole("tab", { name: "목록", exact: true }).click();
     await page.locator(".location-list").getByRole("button", { name: /지도 작업면 시험 위치/ }).click();
-    const detail = page.getByRole("complementary", { name: "선택한 위치 상세" });
+    const detail = page.locator(".weather-inspector");
     await expect(detail).toBeVisible();
-    // 터치 기기의 상세 헤더 버튼은 map 공통 터치 기준(44px)을 따른다.
-    if (viewport.width !== 1440) for (const button of await detail.locator('[data-slot="map-detail-header"] button').all()) {
-      await expect(button).toHaveCSS("width", "44px");
-      await expect(button).toHaveCSS("height", "44px");
+    if (viewport.width < 1024) {
+      // 좁은 화면은 아래 시트이고, 휴대폰 가로에서는 왼쪽에 붙어 접힌 상태가 없다. 열자마자 특보와 기온이 보이고 버튼은 44px 터치 기준을 따른다.
+      const close = detail.getByRole("button", { name: "닫기", exact: true });
+      await expect(close).toHaveCSS("width", "44px");
+      await expect(close).toHaveCSS("height", "44px");
+      await expect(close).toBeInViewport({ ratio: 1 });
+      await expect(detail.getByText("호우주의보", { exact: true })).toBeInViewport({ ratio: 0.9 });
+      await expect(detail.locator(".weather-sheet-now:visible strong")).toHaveText("20°");
+      await expect(detail.locator(".weather-sheet-now:visible strong")).toBeInViewport({ ratio: 0.9 });
+      const current = detail.getByRole("region", { name: "현재 날씨", exact: true });
+      const side = viewport.height <= 480;
+      await expect(detail).toHaveAttribute("data-docked", String(side));
+      if (!side) {
+        await expect(current).toHaveCount(0);
+        await detail.getByRole("button", { name: "상세 크게 보기", exact: true }).click();
+      }
+      await current.getByText("20°", { exact: true }).scrollIntoViewIfNeeded();
+      await expect(current.getByText("20°", { exact: true })).toBeInViewport({ ratio: 0.9 });
+      if (!side) {
+        await detail.getByRole("button", { name: "상세 줄이기", exact: true }).click();
+        await expect(current).toHaveCount(0);
+      } else {
+        // 왼쪽 시트는 목록 탭을 덮으므로 닫고 고른다.
+        await close.click();
+        await expect(detail).toHaveCount(0);
+      }
+      await page.getByRole("tab", { name: "목록", exact: true }).click();
+      await page.locator(".location-list").getByRole("button").filter({ has: page.getByText("시험 위치 1", { exact: true }) }).click();
+      await expect(detail.getByRole("heading", { name: "시험 위치 1", exact: true })).toBeVisible();
+    } else {
+      await detail.getByRole("button", { name: "상세 닫기", exact: true }).scrollIntoViewIfNeeded();
+      await expect(detail.getByRole("button", { name: "상세 닫기", exact: true })).toBeInViewport();
+      await expect(detail.getByText("호우주의보 · 주의", { exact: true })).toBeVisible();
+      await expect(detail.getByRole("region", { name: "현재 날씨", exact: true }).getByText("20°", { exact: true })).toBeVisible();
+      for (const content of [detail.getByText("최신", { exact: true }), detail.getByText("호우주의보 · 주의", { exact: true }), detail.getByRole("region", { name: "현재 날씨", exact: true }).getByText("20°", { exact: true })]) {
+        await content.scrollIntoViewIfNeeded();
+        await expect(content).toBeInViewport({ ratio: 0.9 });
+      }
+      await detail.locator('[data-slot="map-detail-body"]').evaluate((element) => { element.scrollTop = 0; });
+      await detail.getByRole("button", { name: "상세 접기", exact: true }).click();
+      await expect(detail.locator('[data-slot="map-detail-body"]')).toBeHidden();
+      await detail.getByRole("button", { name: "상세 펼치기", exact: true }).click();
+      await expect(detail.locator('[data-slot="map-detail-body"]')).toBeVisible();
+      await detail.getByRole("button", { name: "상세 접기", exact: true }).click();
+      await page.getByRole("tab", { name: "목록", exact: true }).click();
+      await page.locator(".location-list").getByRole("button").filter({ has: page.getByText("시험 위치 1", { exact: true }) }).click();
+      await expect(detail.getByRole("heading", { name: "시험 위치 1", exact: true })).toBeVisible();
+      await expect(detail.locator('[data-slot="map-detail-body"]')).toBeVisible();
     }
-    await detail.getByRole("button", { name: "상세 닫기", exact: true }).scrollIntoViewIfNeeded();
-    await expect(detail.getByRole("button", { name: "상세 닫기", exact: true })).toBeInViewport();
-    await expect(detail.getByText("호우주의보 · 주의", { exact: true })).toBeVisible();
-    await expect(detail.getByRole("region", { name: "현재 날씨", exact: true }).getByText("20°", { exact: true })).toBeVisible();
-    for (const content of [detail.getByText("최신", { exact: true }), detail.getByText("호우주의보 · 주의", { exact: true }), detail.getByRole("region", { name: "현재 날씨", exact: true }).getByText("20°", { exact: true })]) {
-      await content.scrollIntoViewIfNeeded();
-      await expect(content).toBeInViewport({ ratio: 0.9 });
-    }
-    await detail.locator('[data-slot="map-detail-body"]').evaluate((element) => { element.scrollTop = 0; });
-    await detail.getByRole("button", { name: "상세 접기", exact: true }).click();
-    await expect(detail.locator('[data-slot="map-detail-body"]')).toBeHidden();
-    await detail.getByRole("button", { name: "상세 펼치기", exact: true }).click();
-    await expect(detail.locator('[data-slot="map-detail-body"]')).toBeVisible();
-    await detail.getByRole("button", { name: "상세 접기", exact: true }).click();
-    await page.getByRole("tab", { name: "목록", exact: true }).click();
-    await page.locator(".location-list").getByRole("button").filter({ has: page.getByText("시험 위치 1", { exact: true }) }).click();
-    await expect(detail.getByRole("heading", { name: "시험 위치 1", exact: true })).toBeVisible();
-    await expect(detail.locator('[data-slot="map-detail-body"]')).toBeVisible();
     await page.screenshot({ path: `test-results/weather-workspace-${testInfo.project.name}-${viewport.width}-${viewport.height}-detail.png`, fullPage: true });
     await detail.focus();
     await page.keyboard.press("Escape");
@@ -271,25 +297,21 @@ test.describe("작은 화면 글자 확대", () => {
     expect(Math.abs(expanded.canvas.height - expanded.stage.height)).toBeLessThanOrEqual(2);
     await page.getByRole("tab", { name: "목록", exact: true }).click();
     await page.locator(".location-list").getByRole("button", { name: /지도 작업면 시험 위치/ }).click();
-    const detail = page.getByRole("complementary", { name: "선택한 위치 상세" });
-    await expect(detail.getByRole("region", { name: "현재 날씨", exact: true }).getByText("20°", { exact: true })).toBeVisible();
-    const detailMetrics = await detail.evaluate((element) => Object.fromEntries(Object.entries({ detail: element, header: element.querySelector('[data-slot="map-detail-header"]')!, body: element.querySelector('[data-slot="map-detail-body"]')!, close: element.querySelector('button[aria-label="상세 닫기"]')!, freshness: element.querySelector(".weather-current-status")!, alert: Array.from(element.querySelectorAll('[role="status"]')).find((node) => node.textContent?.includes("기상특보"))!, temperature: element.querySelector(".weather-current-hero")!, zoomIn: document.querySelector(".maplibregl-ctrl-zoom-in")!, zoomOut: document.querySelector(".maplibregl-ctrl-zoom-out")! }).map(([name, node]) => {
-      const box = node.getBoundingClientRect();
-      return [name, { x: box.x, y: box.y, width: box.width, height: box.height, scrollHeight: node.scrollHeight, clientHeight: node.clientHeight }];
-    })));
-    await testInfo.attach("320px 글자200% 상세 접근 치수", { body: JSON.stringify(detailMetrics), contentType: "application/json" });
+    const detail = page.locator(".weather-inspector");
+    // 200자 이름과 글자 200%에서도 닫기와 기온이 접힌 시트의 첫 자리에 보인다.
+    await expect(detail.getByRole("button", { name: "닫기", exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(detail.locator(".weather-sheet-now:visible strong")).toHaveText("20°");
+    await expect(detail.locator(".weather-sheet-now:visible strong")).toBeInViewport({ ratio: 0.9 });
+    expect(await detail.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
     await page.screenshot({ path: `test-results/weather-workspace-${testInfo.project.name}-320-text200-detail.png`, fullPage: true });
-    await detail.getByRole("button", { name: "상세 닫기", exact: true }).scrollIntoViewIfNeeded();
-    await expect(detail.getByRole("button", { name: "상세 닫기", exact: true })).toBeInViewport({ ratio: 1 });
-    expect(detailMetrics.body.height).toBeGreaterThan(0);
-    expect(detailMetrics.detail.x + detailMetrics.detail.width).toBeLessThanOrEqual(detailMetrics.zoomIn.x);
-    expect([detailMetrics.zoomIn.width, detailMetrics.zoomIn.height]).toEqual([44, 44]);
-    for (const content of [detail.getByText("최신", { exact: true }), detail.getByText("호우주의보 · 주의", { exact: true }), detail.getByRole("region", { name: "현재 날씨", exact: true }).getByText("20°", { exact: true })]) {
+    await detail.getByRole("button", { name: "상세 크게 보기", exact: true }).click();
+    await expect(detail.getByRole("button", { name: "닫기", exact: true })).toBeInViewport({ ratio: 1 });
+    for (const content of [detail.getByText("호우주의보 · 주의", { exact: true }), detail.getByRole("region", { name: "현재 날씨", exact: true }).getByText("20°", { exact: true })]) {
       await content.scrollIntoViewIfNeeded();
       await expect(content).toBeInViewport({ ratio: 0.9 });
     }
     await page.screenshot({ path: `test-results/weather-workspace-${testInfo.project.name}-320-text200-temperature.png`, fullPage: true });
-    for (const name of ["날씨 새로고침", "지도에서 위치로 이동", "도움말: 위치·데이터 출처"]) {
+    for (const name of ["새로고침", "지도에서 보기", "도움말: 위치·데이터 출처"]) {
       await detail.getByRole("button", { name, exact: true }).scrollIntoViewIfNeeded();
       await expect(detail.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
     }
@@ -302,6 +324,9 @@ test.describe("작은 화면 글자 확대", () => {
     await expect(detail).toBeVisible();
     await expect(workspace).toHaveAttribute("data-expanded", "true");
     await detail.focus();
+    // Escape는 펼친 시트를 먼저 접고 다음에 닫는다. 확대한 지도는 그대로다.
+    await page.keyboard.press("Escape");
+    await expect(detail).toHaveAttribute("data-expanded", "false");
     await page.keyboard.press("Escape");
     await expect(detail).toHaveCount(0);
     await expect(workspace).toHaveAttribute("data-expanded", "true");
@@ -340,9 +365,9 @@ test.describe("초기 조회 상태", () => {
     await page.screenshot({ path: `test-results/weather-workspace-${testInfo.project.name}-375-source-error-list.png`, fullPage: true });
     expect(hit.hit).toBe(true);
     await first.click();
-    const detail = page.getByRole("complementary", { name: "선택한 위치 상세" });
+    const detail = page.locator(".weather-inspector");
     await expect(detail.getByRole("heading", { name: "지도 작업면 시험 위치", exact: true })).toBeVisible();
-    await detail.getByRole("button", { name: "상세 닫기", exact: true }).click();
+    await detail.getByRole("button", { name: "닫기", exact: true }).click();
     await page.getByRole("tab", { name: "목록", exact: true }).click();
     await expect(warning).toBeInViewport();
     await expect(first).toBeInViewport();
@@ -384,10 +409,10 @@ for (const width of [414, 768]) test.describe(`${width}px 중간 폭 스모크`,
     }
     await page.getByRole("tab", { name: "목록", exact: true }).click();
     await page.locator(".location-list").getByRole("button", { name: /지도 작업면 시험 위치/ }).click();
-    const detail = page.getByRole("complementary", { name: "선택한 위치 상세" });
-    await expect(detail.getByRole("button", { name: "상세 닫기", exact: true })).toBeInViewport();
+    const detail = page.locator(".weather-inspector");
+    await expect(detail.getByRole("button", { name: "닫기", exact: true })).toBeInViewport();
     await page.screenshot({ path: `test-results/weather-workspace-${testInfo.project.name}-${width}-smoke.png`, fullPage: true });
-    await detail.getByRole("button", { name: "상세 닫기", exact: true }).click();
+    await detail.getByRole("button", { name: "닫기", exact: true }).click();
     await expect(detail).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });

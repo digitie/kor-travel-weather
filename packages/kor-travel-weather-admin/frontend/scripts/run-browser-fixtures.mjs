@@ -106,7 +106,7 @@ try {
   const runner = start([
     "node_modules/@playwright/test/cli.js",
     "test",
-    ...(tileFixture ? ["map-tile-recovery.spec.ts"] : process.argv.length > 2 ? process.argv.slice(2) : ["accounts.spec.ts", "admin-shell.spec.ts", "admin-shell-ui.spec.ts", "common-unification.spec.ts", "shared-map-ui.spec.ts", "compact-map-ui.spec.ts", "map-workspace-ui.spec.ts", "map-call-budget.spec.ts", "ops-console.spec.ts", "ops-collections.spec.ts"]),
+    ...(tileFixture ? ["map-tile-recovery.spec.ts", "weather-sheet.spec.ts"] : process.argv.length > 2 ? process.argv.slice(2) : ["accounts.spec.ts", "admin-shell.spec.ts", "admin-shell-ui.spec.ts", "common-unification.spec.ts", "shared-map-ui.spec.ts", "compact-map-ui.spec.ts", "map-workspace-ui.spec.ts", "map-call-budget.spec.ts", "weather-sheet.spec.ts", "ops-console.spec.ts", "ops-collections.spec.ts"]),
     "--workers=1",
   ]);
   const [code] = await once(runner, "exit");

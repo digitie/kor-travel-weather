@@ -36,6 +36,7 @@
 @import "@kor-travel/ui/map-controls.css";
 @import "@kor-travel/ui/map-engine.css";
 @import "@kor-travel/ui/map-presentation.css";
+@import "@kor-travel/ui/detail-sheet.css";
 @import "@kor-travel/ui/ops-log-console.css";
 @import "@kor-travel/ui/ops-call-explorer.css";
 @source "../node_modules/@kor-travel/ui/dist";
@@ -383,6 +384,7 @@
      반대로 Skeleton은 콘텐츠 자리표시(장식)라 컴포넌트에서 `motion-reduce:animate-none`으로
      완전히 끈다 — 로딩 여부는 감싸는 영역의 `aria-busy`가 알린다. */
   [data-slot="button-spinner"] svg,
+  .weather-marker-dot-loading .vworld-weather-marker-button,
   .animate-spin {
     animation-duration: 1.6s !important;
     animation-iteration-count: infinite !important;
@@ -1151,8 +1153,6 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
 .weather-boundary-status [data-slot="request-id-note"] { pointer-events: auto; }
 /* 번호가 붙은 문구는 여러 줄이라 상세 카드가 아래 자리를 비운다. */
 .weather-region-stage:has(.weather-boundary-status [data-slot="request-id-note"]) .kt-map-stage-detail { max-height: calc(100% - var(--weather-boundary-status-height, 5rem)); }
-
-.weather-boundary-open[data-weather-boundary-compact="true"] .kt-map-stage-detail { flex: 0 1 auto; height: 42%; max-height: 42%; min-height: 58px; }
 
 .inspector-actions {
   display: flex;
@@ -2150,8 +2150,6 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
 
 :is(.weather-region-marker, .weather-point-marker) .vworld-weather-marker-button { translate:var(--weather-region-x, 0px) var(--weather-region-y, 0px); pointer-events:auto; }
 
-.weather-region-marker[data-region-overflow="true"] .vworld-weather-marker-button { visibility:hidden; pointer-events:none; }
-
 .weather-region-link, .weather-region-origin { position:absolute; left:50%; top:50%; pointer-events:none; }
 
 .weather-region-link { overflow:visible; color:var(--text-secondary); }
@@ -2492,3 +2490,57 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
     }
   }
 }
+
+/* 카드 대신 점. 받는 중·받지 못함·자료 없음과, 자리가 없거나 상세를 여는 동안 줄인 지역이다.
+   보이는 점은 작고 누르는 자리(::after)는 이웃 점과 겹치지 않는 만큼 넓힌다. */
+.weather-marker:is(.weather-marker-dot, [data-region-dot="true"]) .vworld-weather-marker-button { min-width:0; min-height:0; width:14px; height:14px; padding:0; border:2px solid var(--card); border-radius:50%; background:var(--brand); box-shadow:0 0 0 1.5px var(--text-secondary); translate:none; }
+.weather-marker:is(.weather-marker-dot, [data-region-dot="true"]) .vworld-weather-marker-button > * { display:none; }
+.weather-marker:is(.weather-marker-dot, [data-region-dot="true"]) .vworld-weather-marker-button::after { content:""; position:absolute; top:50%; left:50%; width:calc(var(--weather-dot-left, 12px) + var(--weather-dot-right, 12px)); height:calc(var(--weather-dot-top, 12px) + var(--weather-dot-bottom, 12px)); margin:calc(-1 * var(--weather-dot-top, 12px)) 0 0 calc(-1 * var(--weather-dot-left, 12px)); }
+.weather-marker:is(.weather-marker-dot, [data-region-dot="true"]) :is(.weather-region-link, .weather-region-origin) { display:none; }
+.weather-marker:is(.weather-marker-dot-loading, .weather-marker-dot-empty) .vworld-weather-marker-button { width:12px; height:12px; border-color:var(--text-secondary); background:var(--card); box-shadow:0 0 0 1px var(--card); }
+.weather-marker.weather-marker-dot-failed .vworld-weather-marker-button { background:var(--destructive); }
+.weather-marker.weather-marker-dot-loading .vworld-weather-marker-button { border-color:var(--brand) transparent transparent var(--brand); animation:spin 1s linear infinite; }
+/* 고른 곳은 카드로 두므로 받는 중이면 그림 자리에 같은 고리를 돌린다. */
+.weather-marker-loading-icon { border:3px solid; border-color:var(--brand) transparent transparent var(--brand); border-radius:50%; }
+/* 점은 카드 아래에 두고, 키보드로 고른 점만 위로 올린다. */
+.weather-marker:not(.weather-marker-dot, [data-region-dot="true"]) { z-index:1; }
+.weather-marker.selected { z-index:2; }
+.weather-marker:focus-within { z-index:3; }
+
+/* 좁은 화면의 상세 시트. 접힌 높이에 지금 날씨와 여섯 시간 예보가 모두 들어간다. */
+.weather-sheet { --kt-detail-peek:min(calc(14.75rem + env(safe-area-inset-bottom, 0px)), 55dvh); --kt-detail-z:20; pointer-events:auto; }
+.weather-sheet[data-docked="false"] .kt-detail-sheet-handle { margin-block-end:-0.5rem; }
+.weather-sheet[data-docked="false"] .kt-detail-sheet-header { padding-bottom:0.125rem; }
+.weather-sheet[data-expanded="true"] .kt-detail-sheet-title { max-height:4.5em; overflow-y:auto; overflow-wrap:anywhere; white-space:normal; }
+.weather-sheet-now { display:flex; flex:0 0 auto; align-items:center; gap:0.375rem; margin:0; color:var(--text-secondary); font-size:0.8125rem; }
+.weather-sheet-now > span:first-child:not(:last-child) { font-size:1.375rem; line-height:1; }
+.weather-sheet-now > strong { color:var(--text-primary); font-size:1.625rem; font-weight:700; line-height:1; letter-spacing:-0.03em; font-variant-numeric:tabular-nums; }
+.weather-sheet-now.weather-sheet-now-narrow { display:none; margin-bottom:0.375rem; }
+/* 글자를 키운 좁은 화면에서는 기온을 본문으로 내려 이름의 자리를 남긴다. */
+@container weather-inspector (width < 19.5rem) {
+  .weather-sheet-now.weather-sheet-now-wide { display:none; }
+  .weather-sheet-now.weather-sheet-now-narrow { display:flex; }
+}
+.weather-sheet-facts { display:flex; flex-wrap:wrap; gap:0.125rem 1rem; margin:0; font-size:0.8125rem; line-height:1.4; }
+.weather-sheet-facts > div { display:flex; gap:0.3125rem; white-space:nowrap; }
+.weather-sheet-facts dt { color:var(--text-secondary); }
+.weather-sheet-facts dd { margin:0; color:var(--text-primary); font-weight:600; font-variant-numeric:tabular-nums; }
+.weather-sheet-hours { display:grid; grid-template-columns:repeat(auto-fit,minmax(2.5rem,1fr)); row-gap:0.5rem; margin:0.625rem 0 0; padding:0.5rem 0 0; border-top:1px solid var(--border); list-style:none; }
+.weather-sheet-hours li { display:flex; flex-direction:column; align-items:center; gap:0.1875rem; min-width:0; font-size:0.875rem; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.weather-sheet-hours time { color:var(--text-secondary); font-size:0.75rem; }
+.weather-sheet-hours span { font-size:1.125rem; line-height:1.2; }
+.weather-sheet-time { margin:0.375rem 0 0; color:var(--text-secondary); font-size:0.75rem; line-height:1.4; }
+.weather-sheet-time strong { color:var(--text-primary); font-weight:600; }
+.weather-sheet-actions { display:flex; flex-wrap:wrap; align-items:center; gap:0.5rem; margin-block:0.5rem 0.75rem; }
+.weather-sheet .weather-day-panels { margin-block:0.25rem 0.5rem; }
+.weather-sheet .weather-detail-metrics dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,5.5rem),1fr)); gap:0.625rem 0.5rem; margin:0; }
+.weather-sheet .weather-detail-metrics dl > * { min-width:0; }
+@media (pointer: coarse) { .weather-sheet-actions button { min-width:44px; min-height:44px; } }
+/* 시트가 덮는 만큼 출처 단추와 안내를 올린다. 경계 이름은 시트의 제목과 겹치는 말이라 소리로만 남긴다. */
+.weather-region-stage :is(.maplibregl-ctrl-bottom-right, .maplibregl-ctrl-bottom-left, .weather-boundary-status) { margin-bottom:var(--weather-sheet-covered, 0px); }
+.weather-region-stage:has(.weather-sheet) .weather-boundary-status[data-ready="true"] { clip-path:inset(50%); }
+/* 시트가 열린 동안 그 높이만큼 더 내려 볼 수 있게 한다. 글자를 키워 지도가 시트에 다 가려도 스크롤하면 보인다. */
+body:has(.weather-sheet[data-docked="false"]) { padding-bottom:min(14.75rem, 55dvh); }
+/* 휴대폰 가로: 시트를 왼쪽에 세로로 붙여 오른쪽에 지도를 남긴다. */
+.weather-sheet[data-docked="true"] { position:fixed; inset:3.5rem auto 0 0; width:min(22rem, 48vw); padding-left:env(safe-area-inset-left, 0px); border-top-width:1px; border-top-right-radius:var(--kt-radius-panel); }
+.weather-region-stage .weather-boundary-status { margin-left:calc(var(--weather-sheet-covered-left, 0px) / 2); max-width:calc(80% - var(--weather-sheet-covered-left, 0px)); }

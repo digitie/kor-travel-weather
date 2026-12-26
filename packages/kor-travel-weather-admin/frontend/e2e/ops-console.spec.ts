@@ -419,6 +419,44 @@ test("지연 지점 열은 640px부터 보이고 좁은 폭에서는 상태가 �
   await expect(page.getByText("지연 지점은 지점마다 받은 시각으로 판단합니다")).toBeVisible();
 });
 
+test("지점 수를 센 때를 보이고, 세는 중이면 곧 다시 읽고, 새로고침으로 다시 센다", async ({ page }) => {
+  await page.route("**/api/ops/capabilities", (route) => route.fulfill({
+    json: envelope({ capabilities: ["overview", "datasets"], topics: [], actions: [] }),
+  }));
+  const asked: string[] = [];
+  let release = () => {};
+  const body = (status: string, delayed: number | null, at: string | null) => envelope({ items: [{
+    dataset_key: "kma_short_forecast", label: "단기예보", state: "fresh", consecutive_failures: 0,
+    allowed_actions: [], flags: { partial: false, skipped: false },
+    locations: { status, total: delayed === null ? null : 1200, delayed, lost: delayed === null ? null : 0, unsupplied: 0, received: null, shrunk: null, groups: [] },
+    policy: { expected_interval_ms: 3_600_000, sla_ms: 10_800_000 },
+    actual: { last_success_at: STAMP, last_update_at: STAMP, last_attempt_at: STAMP, latest_status: "success" },
+  }], locations_counted_at: at });
+  await page.route((url) => url.pathname.endsWith("/api/ops/datasets"), async (route) => {
+    const search = new URL(route.request().url()).search;
+    asked.push(search);
+    if (search === "?refresh=true") {
+      await new Promise<void>((resolve) => { release = resolve; });
+      return route.fulfill({ json: body("ok", 7, "2026-12-26T14:09:00+09:00") });
+    }
+    return route.fulfill({ json: asked.length === 1 ? body("counting", null, null) : body("ok", 3, "2026-12-26T14:05:00+09:00") });
+  });
+  await login(page, "/admin/ops/datasets");
+  await expect(page.getByText("지점 수를 세는 중입니다.")).toBeVisible();
+  // 세는 동안에도 나머지 표는 보인다.
+  await expect(page.getByText("단기예보").first()).toBeVisible();
+  await expect(page.getByText(/지점 수는 .*14:05.*에 센 값입니다/)).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText(/지연\s3/)).toBeVisible();
+  const refresh = page.locator('[data-slot="refresh-button"]');
+  await refresh.click();
+  await expect(refresh).toHaveAttribute("data-busy", "true");
+  await expect(page.getByText(/지연\s3/)).toBeVisible();
+  release();
+  await expect(page.getByText(/지점 수는 .*14:09.*에 센 값입니다/)).toBeVisible();
+  await expect(page.getByText(/지연\s7/)).toBeVisible();
+  expect(asked.filter((search) => search === "?refresh=true")).toHaveLength(1);
+});
+
 test("resources retries a failed read and keeps healthy sources visible on mobile", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 812 });
   await page.route("**/api/ops/capabilities", (route) => route.fulfill({

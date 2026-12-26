@@ -3,6 +3,7 @@
 import re
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from alembic.config import Config
 from kortravelcommon.outbound_rate import rate_state_ddl
 from kortravelcommon.schedule_settings import ScheduleSetting, check_change
@@ -17,7 +18,7 @@ from kortravelweather.collection_catalog import (
     since_applied,
     with_applied_crons,
 )
-from kortravelweather.repository import Base
+from kortravelweather.repository import Base, WeatherRepository
 from kortravelweather.settings import WeatherSettings, get_settings
 
 NAME = "three_hourly_open_meteo_current_weather"
@@ -230,3 +231,68 @@ def test_scheduled_datasets_have_distinct_korean_names():
     assert all(re.search("[가-힣]", name) for name in names.values()), names
     assert names["python-krforest-api", "krforest_mountain_weather"] == "산악기상관측"
     assert names["openweathermap", "openweathermap_forecast"] == "OpenWeatherMap 예보"
+
+
+@pytest.mark.parametrize(("name", "table", "column", "before"), [
+    ("ix_weather_current_values_alert_other", "weather_current_values", "location_id",
+     "0069_inventory_revision"),
+    ("ix_weather_sync_runs_dataset_started", "weather_sync_runs", "provider",
+     "0070_other_alert_index"),
+])
+def test_read_index_migrations_build_the_model_index(
+    monkeypatch, weather_test_database_url, name, table, column, before,
+):
+    """0070·0071의 색인이 ORM과 같고, 끊긴 빌드가 남긴 INVALID 색인도 다시 짓는다."""
+    monkeypatch.setenv("KOR_TRAVEL_WEATHER_DATABASE_URL", weather_test_database_url)
+    get_settings.cache_clear()
+    engine = create_engine(weather_test_database_url)
+    config = Config("alembic.ini")
+
+    def shape():
+        with engine.connect() as connection:
+            return connection.execute(text(
+                "SELECT pg_get_indexdef(indexrelid), indisvalid FROM pg_index"
+                " WHERE indexrelid = to_regclass(:name)"
+            ), {"name": name}).one_or_none()
+
+    def reset():
+        with engine.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
+            connection.exec_driver_sql("DROP SCHEMA public CASCADE")
+            connection.exec_driver_sql("CREATE SCHEMA public")
+
+    try:
+        reset()
+        repository = WeatherRepository(weather_test_database_url)
+        repository.create_schema()
+        repository.engine.dispose()
+        model = shape()
+        assert model is not None and model.indisvalid
+        reset()
+        command.upgrade(config, "head")
+        assert shape() == model
+        # 미리 지어 둔 온전한 색인은 다시 짓지 않는다.
+        with engine.begin() as connection:
+            built = connection.scalar(text("SELECT to_regclass(:name)::oid"), {"name": name})
+            connection.execute(
+                text("UPDATE alembic_version SET version_num = :before"), {"before": before},
+            )
+        command.upgrade(config, "head")
+        with engine.connect() as connection:
+            assert connection.scalar(
+                text("SELECT to_regclass(:name)::oid"), {"name": name},
+            ) == built
+        command.downgrade(config, before)
+        assert shape() is None
+        with engine.begin() as connection:
+            connection.exec_driver_sql(
+                f"CREATE INDEX {name} ON {table} ({column})"
+            )
+            connection.execute(text(
+                "UPDATE pg_index SET indisvalid = false WHERE indexrelid = to_regclass(:name)"
+            ), {"name": name})
+        command.upgrade(config, "head")
+        assert shape() == model
+    finally:
+        engine.dispose()
+        get_settings.cache_clear()

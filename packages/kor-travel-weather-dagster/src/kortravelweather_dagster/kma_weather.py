@@ -1353,6 +1353,8 @@ async def _stage_and_publish_weather(
         #: Values the grid/mid responses yielded, before fan-out to locations.
         values_accepted = 0
         alert_locations_seen: set[str] = set()
+        #: 이번에 넣을 발표가 있던 위치. 이미 다 들어간 위치는 게시에 성공한 것으로 세지 않는다.
+        alert_locations_pending: set[str] = set()
         alert_locations_published: set[str] = set()
         alert_skipped_locations: set[str] = set()
         heartbeat = getattr(repository, "heartbeat_sync_run", None)
@@ -1851,6 +1853,7 @@ async def _stage_and_publish_weather(
             mid_requests_fetched = mid_result["requests_fetched"]
         alert_groups = 0
         alert_rows_total = 0
+        alert_values_stored = 0
         if include_alerts:
             if data_client is None:
                 raise ValueError("특보에는 DataGoKrClient가 필요합니다.")
@@ -1914,19 +1917,16 @@ async def _stage_and_publish_weather(
                 response_rows_total += len(warning_items)
                 # One source row per notice keeps the immutable fact identity
                 # unique even when several notices share the same issue time.
+                entity_id = f"kma-alert:{station}"
+                notices: list[tuple[Any, WeatherValue, dict[str, Any]]] = []
                 for item in warning_items:
-                    if len(alert_sources) >= KMA_STAGE_SOURCES:
-                        await flush_alert_batch()
-                    entity_id = f"kma-alert:{station}"
                     template = weather_warning_to_weather_values(
                         [item], location_id=entity_id, known_at=alert_to, check_schema=False
                     )
                     if not template:
                         continue
-                    source_key = template[0].source_record_key
-                    raw = _json_row(item)
-                    source = {
-                        "source_record_key": source_key,
+                    notices.append((item, template[0], {
+                        "source_record_key": template[0].source_record_key,
                         "provider": KMA_PROVIDER_NAME,
                         "dataset_key": "kma_weather_alerts",
                         "source_entity_type": "weather_response",
@@ -1934,27 +1934,40 @@ async def _stage_and_publish_weather(
                         "payload": {
                             "dataset_key": "kma_weather_alerts",
                             "location_id": entity_id,
-                            "rows": [raw],
+                            "rows": [_json_row(item)],
                             "response_metadata": {},
                         },
                         "fetched_at": alert_to,
                         "run_id": run.run_id,
-                    }
+                    }))
+                # 목록은 사흘 치라 같은 발표가 매시 다시 온다. 발표마다 아직 없는 위치만 넣는다.
+                # 원문이 바뀐 발표, 앞 실행이 일부만 넣은 발표, 새로 생긴 위치는 여기서 남는다.
+                stored = await _stored_alert_locations(
+                    repository, [source for _, _, source in notices]
+                )
+                for item, notice, source in notices:
+                    if len(alert_sources) >= KMA_STAGE_SOURCES:
+                        await flush_alert_batch()
+                    # 넣을 위치가 없어도 이번 실행이 받은 원천으로 남긴다(``uncited_sources``).
                     alert_sources.append(source)
+                    present = stored.get(str(source["source_record_key"]), frozenset())
                     for target in station_targets:
                         if not _warning_matches_target(item, target):
                             continue
+                        location_id = target.location.location_id
+                        alert_locations_seen.add(location_id)
+                        if location_id in present:
+                            alert_values_stored += 1
+                            continue
+                        alert_locations_pending.add(location_id)
                         if normalized_values_total >= max_values:
                             raise ValueError("normalized fact 수가 상한을 초과했습니다.")
                         if not alert_sources:
                             alert_sources.append(source)
                         alert_values.append(
-                            template[0].model_copy(
-                                update={"location_id": target.location.location_id}
-                            )
+                            notice.model_copy(update={"location_id": location_id})
                         )
                         normalized_values_total += 1
-                        alert_locations_seen.add(target.location.location_id)
                         if len(alert_values) >= KMA_STAGE_VALUES:
                             await flush_alert_batch()
                 keep_alive()
@@ -1986,7 +1999,7 @@ async def _stage_and_publish_weather(
         # Alerts skip a location another writer holds (``_publish_alerts``):
         # the next hourly run fetches the same notices, so a held location
         # costs one tick of freshness instead of the whole run.  The run fails
-        # only when no alert location could be published.
+        # only when none of the locations with a notice left to add could be published.
         grid_publications = chunk_publications(
             sources,
             values,
@@ -2012,11 +2025,12 @@ async def _stage_and_publish_weather(
             )
             alert_note = _alert_skip_note(alerts_skipped)
             skip_note = f"{alert_note}; {skip_note}" if skip_note else alert_note
-            if not alert_locations_published and alert_locations >= ALERT_PARTIAL_MIN_SKIPPED:
+            pending = len(alert_locations_pending)
+            if not alert_locations_published and pending >= ALERT_PARTIAL_MIN_SKIPPED:
                 # The note leads the error so the starvation check reads this
                 # run's skips back like any other's.
                 raise RuntimeError(
-                    f"{skip_note}; 특보 location {alert_locations}곳 모두 publish하지 못했습니다."
+                    f"{skip_note}; 특보 location {pending}곳 모두 publish하지 못했습니다."
                 )
             logger.warning(
                 "kma_weather_alerts: %d/%d locations skipped on lock contention, "
@@ -2138,6 +2152,7 @@ async def _stage_and_publish_weather(
             "mid_groups_fetched": len(mid_groups),
             "requests_fetched": base_requests_fetched + mid_requests_fetched + alert_groups,
             "alerts_fetched": alert_rows_total,
+            "alert_values_already_stored": alert_values_stored,
             "values_loaded": loaded,
             "alert_locations_skipped": len(alerts_skipped),
             "alert_locations_skipped_sample": alerts_skipped[:ALERT_SKIP_LOG_IDS],
@@ -2191,6 +2206,20 @@ def _alert_skips_in(note: str | None) -> set[str]:
     if match is None:
         return set()
     return {unquote(location) for location in match.group(2).split(",") if location}
+
+
+async def _stored_alert_locations(
+    repository: Any, sources: Sequence[Mapping[str, Any]],
+) -> Mapping[str, frozenset[str]]:
+    """발표마다 이미 넣은 위치. 읽지 못하면 비어 있고, 그때는 예전처럼 모두 다시 넣는다."""
+    read = getattr(repository, "stored_source_locations", None)
+    if not callable(read) or not sources:
+        return {}
+    try:
+        return await asyncio.to_thread(read, sources)
+    except SQLAlchemyError as exc:
+        logger.warning("kma_alert_stored_locations_unavailable error=%s", type(exc).__name__)
+        return {}
 
 
 async def _publish_alerts(
