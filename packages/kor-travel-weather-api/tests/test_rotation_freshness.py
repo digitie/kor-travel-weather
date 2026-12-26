@@ -21,11 +21,12 @@ from kortravelweather.export_location_times import (
     LocationCounts,
     LocationTime,
     SourceTimes,
+    _measured_at,
     bundle_max_age,
     count_locations,
     read_location_counts,
 )
-from kortravelweather.models import WeatherLocation
+from kortravelweather.models import KST, WeatherLocation
 
 URL = "/v1/service/exports/forecasts?style=ultra_short"
 DATASET = "kma_ultra_short_forecast"
@@ -315,19 +316,50 @@ def test_a_grid_whose_responses_are_all_missing_is_unsupplied(repository, value,
         assert read_location_counts(connection, metadata, {source}, now=now) == {source: counts}
 
 
-@pytest.mark.parametrize(("value", "counts"), [
-    ("-", LocationCounts(1, unsupplied=1, received=1)),
-    # 값이 하나라도 오면 우리 쪽에서 끊긴 것이다.
-    ("21", LocationCounts(2, lost=1, received=1)),
+_EMPTY = {
+    "pm10Value": "-", "pm25Value": "-", "o3Value": "-", "o3Flag": "통신장애",
+    "no2Value": "-", "so2Value": None, "coValue": "-", "dataTime": None,
+}
+_UNSUPPLIED = LocationCounts(1, unsupplied=1, received=1)
+_LOST = LocationCounts(2, lost=1, received=1)
+
+
+def _kst(age: float) -> str:
+    return (datetime.now(UTC) - age * HOUR).astimezone(KST).strftime("%Y-%m-%d %H:00")
+
+
+@pytest.mark.parametrize(("measured", "stored", "responses", "counts"), [
+    # 새로 저장된 빈 응답.
+    ({}, 1, (1,), _UNSUPPLIED),
+    # 같은 빈 응답이 8시간 넘게 이어진다. 저장된 시각은 처음 받은 때에 머문다.
+    ({}, 20, (20, 10, 1), _UNSUPPLIED),
+    # 오래전에 저장된 것과 똑같은 빈 응답이 다시 온다.
+    ({}, 24 * 70, (24 * 70, 1), _UNSUPPLIED),
+    # 마지막 실행의 묶음 하나가 실패해도 그 앞 실행의 응답을 본다.
+    ({}, 20, (3,), _UNSUPPLIED),
+    # 응답이 정말로 끊겼다. 앞서 빈 응답을 받았더라도 최근 실행에 없으면 끊김이다.
+    ({}, 1, (), _LOST),
+    ({}, 20, (20, 10), _LOST),
+    # 새 값이 오는데 승인하지 못했으면 우리 쪽에서 끊긴 것이다.
+    ({"o3Value": "21", "dataTime": lambda: _kst(1)}, 1, (1,), _LOST),
+    # 관측 시각을 읽지 못하면 원천 탓으로 넘기지 않는다.
+    ({"o3Value": "21", "dataTime": "?"}, 1, (1,), _LOST),
+    # 만료한 관측을 값까지 그대로 되풀이한다.
+    ({"o3Value": "21", "dataTime": lambda: _kst(31)}, 29, (29, 10, 1), _UNSUPPLIED),
 ])
-def test_a_station_without_any_value_is_unsupplied(repository, value, counts):
-    """에어코리아는 통신 장애인 측정소를 값 없이 준다."""
-    from kortravelweather.repository import SourceRecordRow
+def test_a_silent_station_is_judged_by_its_last_response(
+    repository, measured, stored, responses, counts,
+):
+    """에어코리아는 통신 장애인 측정소를 값 없이 준다. 같은 응답은 한 번만 저장된다."""
+    from kortravelweather.repository import SourceRecordRow, SyncRunRow, SyncRunSourceRow
 
     metadata = ExportHeads(repository).metadata
     source = ("python-airkorea-api", "airkorea_realtime_measurement")
     now = datetime.now(UTC)
     table = export_inventory_table(metadata)
+    payload = _EMPTY | {
+        key: value() if callable(value) else value for key, value in measured.items()
+    }
     for key, nx in (("quiet", 60), ("live", 61)):
         repository.create_location(_target(key, nx).location)
     with repository.engine.begin() as connection:
@@ -338,19 +370,35 @@ def test_a_station_without_any_value_is_unsupplied(repository, value, counts):
                 generation_id=key, source_scope="s" * 64, latitude=37.5, longitude=127,
                 source_collected_at=now - age * HOUR, published_at=now,
             ))
-        connection.execute(insert(SourceRecordRow).values(
-            source_record_key="r", provider=source[0], dataset_key=source[1],
-            source_entity_type="airkorea_station", source_entity_id="quiet",
-            raw_payload_hash="0" * 64, fetched_at=now - HOUR, imported_at=now,
-            payload={"measurement": {
-                "pm10Value": "-", "pm25Value": "-", "o3Value": value, "o3Flag": "통신장애",
-                "no2Value": "-", "so2Value": None, "coValue": "-",
-            }},
-        ))
+        for key, age, body in (("quiet", stored, payload), ("live", 1, {"pm10Value": "9"})):
+            connection.execute(insert(SourceRecordRow).values(
+                source_record_key=key, provider=source[0], dataset_key=source[1],
+                source_entity_type="airkorea_station", source_entity_id=key,
+                raw_payload_hash="0" * 64, fetched_at=now - age * HOUR, imported_at=now,
+                payload={"measurement": body},
+            ))
+        for age in {*responses, 1}:
+            connection.execute(insert(SyncRunRow).values(
+                run_id=f"run-{age}", provider=source[0], dataset_key=source[1], status="success",
+                started_at=now - age * HOUR,
+            ))
+            for key in ("live", *(("quiet",) if age in responses else ())):
+                connection.execute(insert(SyncRunSourceRow).values(
+                    run_id=f"run-{age}", source_record_key=key, recorded_at=now - age * HOUR,
+                ))
     with repository.engine.connect() as connection:
         found = read_location_counts(connection, metadata, {source}, now=now)[source]
     assert found == counts
     assert found.groups[0].locations[0][:2] == ("quiet", repository.get_location("quiet").name)
+
+
+@pytest.mark.parametrize(("value", "expected"), [
+    ("2026-12-25 16:00", datetime(2026, 12, 25, 7, tzinfo=UTC)),
+    ("2026-12-25 24:00", datetime(2026, 12, 25, 15, tzinfo=UTC)),
+    ("2026-12-25", None), ("-", None), (None, None),
+])
+def test_the_measured_hour_is_read_as_korean_time(value, expected):
+    assert _measured_at(value) == expected
 
 
 def test_counting_stops_when_its_whole_budget_is_spent(repository, monkeypatch):
