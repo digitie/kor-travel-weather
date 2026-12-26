@@ -1353,6 +1353,8 @@ async def _stage_and_publish_weather(
         #: Values the grid/mid responses yielded, before fan-out to locations.
         values_accepted = 0
         alert_locations_seen: set[str] = set()
+        #: 이번에 넣을 발표가 있던 위치. 이미 다 들어간 위치는 게시에 성공한 것으로 세지 않는다.
+        alert_locations_pending: set[str] = set()
         alert_locations_published: set[str] = set()
         alert_skipped_locations: set[str] = set()
         heartbeat = getattr(repository, "heartbeat_sync_run", None)
@@ -1955,9 +1957,9 @@ async def _stage_and_publish_weather(
                         location_id = target.location.location_id
                         alert_locations_seen.add(location_id)
                         if location_id in present:
-                            alert_locations_published.add(location_id)
                             alert_values_stored += 1
                             continue
+                        alert_locations_pending.add(location_id)
                         if normalized_values_total >= max_values:
                             raise ValueError("normalized fact 수가 상한을 초과했습니다.")
                         if not alert_sources:
@@ -1997,7 +1999,7 @@ async def _stage_and_publish_weather(
         # Alerts skip a location another writer holds (``_publish_alerts``):
         # the next hourly run fetches the same notices, so a held location
         # costs one tick of freshness instead of the whole run.  The run fails
-        # only when no alert location could be published.
+        # only when none of the locations with a notice left to add could be published.
         grid_publications = chunk_publications(
             sources,
             values,
@@ -2023,11 +2025,12 @@ async def _stage_and_publish_weather(
             )
             alert_note = _alert_skip_note(alerts_skipped)
             skip_note = f"{alert_note}; {skip_note}" if skip_note else alert_note
-            if not alert_locations_published and alert_locations >= ALERT_PARTIAL_MIN_SKIPPED:
+            pending = len(alert_locations_pending)
+            if not alert_locations_published and pending >= ALERT_PARTIAL_MIN_SKIPPED:
                 # The note leads the error so the starvation check reads this
                 # run's skips back like any other's.
                 raise RuntimeError(
-                    f"{skip_note}; 특보 location {alert_locations}곳 모두 publish하지 못했습니다."
+                    f"{skip_note}; 특보 location {pending}곳 모두 publish하지 못했습니다."
                 )
             logger.warning(
                 "kma_weather_alerts: %d/%d locations skipped on lock contention, "

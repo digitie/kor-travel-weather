@@ -310,14 +310,13 @@ _MISSING_CHECKS = {
 
 
 def _repeated_responses(
-    connection, provider: str, dataset: str, kind: str, asked: Mapping[str, datetime],
+    connection, provider: str, dataset: str, kind: str, asked: Collection[str],
     now: datetime, before_statement: Callable[[], None],
 ) -> Iterator[tuple[str, datetime, Mapping]]:
-    """위치마다 마지막으로 응답을 받은 실행의 시작 시각과 그 응답. ``asked``는 마지막 정상 시각이다.
+    """위치마다 마지막으로 응답을 받은 실행의 시작 시각과 그 응답.
 
-    한 실행이 관측망 전체를 요청하므로 거의 다 마지막 실행에서 찾는다. 거기 없던 위치만 앞선
-    실행에서 찾는다. 오래(``UNSUPPLIED_AFTER``) 받지 못한 위치는 응답이 없어도 판정이
-    같아 더 찾지 않는다.
+    한 실행이 관측망 전체를 요청하므로 거의 다 마지막 실행에서 찾는다. 도는 중이거나 실패했거나 일부
+    묶음만 받은 실행에는 없을 수 있어, 거기 없던 위치는 앞선 실행에서 찾는다.
     """
     before_statement()
     runs = connection.execute(_RECENT_RUNS, {
@@ -333,10 +332,6 @@ def _repeated_responses(
         }).all():
             waiting.discard(entity)
             yield entity, started_at, payload
-        waiting = {
-            entity for entity in waiting
-            if now - asked[entity] <= UNSUPPLIED_AFTER * source_expiry(dataset)
-        }
 
 
 def _missing_values(
@@ -365,9 +360,7 @@ def _missing_values(
     entities = sorted(asked)[:MAX_MISSING_CHECKS]
     if kind == "airkorea_station":
         responses = _repeated_responses(
-            connection, provider, dataset, kind,
-            {entity: max(row.collected_at for row in asked[entity]) for entity in entities},
-            now, before_statement,
+            connection, provider, dataset, kind, entities, now, before_statement,
         )
     else:
         # 격자 응답에는 발표 시각이 들어 있어 회차마다 새로 저장된다.

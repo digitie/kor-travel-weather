@@ -1083,7 +1083,9 @@ async def marker_summaries(
             "응답 모양. 기본 full은 WeatherMarkerOut(값 행 전체 필드)이다. compact는 같은 행을 "
             "지도 표시 필드만 담은 WeatherMarkerCompactOut으로 돌려준다(200 응답의 "
             "x-compact-schema). 행을 고르는 규칙은 둘이 같다. compact에 kind를 주면 현재값과 "
-            "예보를 승인된 상세 상태에서 먼저 읽으므로 full보다 몇 분 늦은 값일 수 있다."
+            "예보를 승인된 상세 상태에서 먼저 읽으므로 full보다 몇 분 늦은 값일 수 있다. "
+            "상세 상태를 쓰는 작업이 멈추면 최대 세 시간 전에 확인한 값까지 쓰고, 그 뒤로는 full과 "
+            "같은 곳에서 읽는다. 관측 시각은 늘 원래 값이다."
         ),
     )] = "full",
 ) -> Response:

@@ -209,3 +209,29 @@ def test_an_unreadable_lookup_republishes_everything(repo, monkeypatch) -> None:
     result = _sync(repo, monkeypatch, 1, [_notice(1)])
     assert result["status"] == "success" and result["alert_values_already_stored"] == 0
     assert [len(found) for found in _facts(repo).values()] == [5]
+
+
+def _held(*, source_records, values):
+    """모든 위치를 다른 수집이 잡고 있다."""
+    return 0, sorted({value.location_id for value in values})
+
+
+@pytest.mark.parametrize("kind", [_ReplayEverything, WeatherRepository])
+def test_a_new_notice_that_reaches_no_location_fails_the_run(url, monkeypatch, kind) -> None:
+    """앞서 넣은 발표가 있다고 새 발표를 게시한 것으로 세지 않는다."""
+    repository = kind(url)
+    try:
+        _clear(repository)
+        _sync(repository, monkeypatch, 0, [_notice(1)])
+        monkeypatch.setattr(repository, "ingest_skip_locked", _held)
+        with pytest.raises(RuntimeError, match="5곳 모두 publish하지 못했습니다"):
+            _sync(repository, monkeypatch, 1, [_notice(1), _notice(2)])
+    finally:
+        repository.engine.dispose()
+
+
+def test_one_held_new_location_does_not_fail_the_run(repo, monkeypatch) -> None:
+    _sync(repo, monkeypatch, 0, [_notice(1)], 5)
+    monkeypatch.setattr(repo, "ingest_skip_locked", _held)
+    result = _sync(repo, monkeypatch, 1, [_notice(1)], 6)
+    assert result["status"] == "success" and result["alert_locations_skipped"] == 1
