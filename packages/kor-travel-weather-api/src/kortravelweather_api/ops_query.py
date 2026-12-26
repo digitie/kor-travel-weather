@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -16,22 +17,34 @@ from kortravelcommon.ops.redaction import redact_url
 from kortravelcommon.schedule_settings import read_settings
 from kortravelcommon.sync_freshness import FreshnessInputs, freshness_state, scheduled_datasets
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from kortravelweather.collection_catalog import applied_times, with_applied_crons
+from kortravelweather.export_artifacts import ExportArtifactError
+from kortravelweather.export_location_times import (
+    UNLOCATED_DATASETS,
+    LocationCounts,
+    SourceTimes,
+    read_location_times,
+)
 from kortravelweather.ops_telemetry import LEDGER
-from kortravelweather.repository import SCHEDULE_SETTINGS_TABLE
+from kortravelweather.repository import SCHEDULE_SETTINGS_TABLE, Base
 from kortravelweather.sync_catalog import SCHEDULED_DATASETS
 
 from .ops_live import OpsHttpError
-from .ops_models import OpsDataset
+from .ops_models import OpsDataset, OpsDatasetLocations
 from .response import request_id
 
 if TYPE_CHECKING:
     from fastapi import Request
+    from kortravelcommon.sync_freshness import ScheduledDataset
+    from sqlalchemy import Connection
     from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
     from kortravelweather.settings import WeatherSettings
+
+logger = logging.getLogger(__name__)
 
 
 def ops_read_engine(database_url: str) -> AsyncEngine:
@@ -187,7 +200,43 @@ _OPS_STATES: dict[str, OpsDatasetState] = {
 }
 
 
-async def datasets(conn: AsyncConnection, settings: WeatherSettings) -> list[OpsDataset]:
+def _location_times(
+    sync: Connection, keys: set[tuple[str, str]], now: datetime,
+) -> dict[tuple[str, str], SourceTimes] | None:
+    """지점마다의 시각. 읽지 못하면 None(모름)이고 나머지 화면은 그대로 보인다."""
+    try:
+        with sync.begin_nested():
+            limit = sync.scalar(text("SELECT current_setting('statement_timeout')"))
+            sync.execute(text("SET LOCAL statement_timeout = '1s'"))
+            times = read_location_times(sync, Base.metadata, keys, now=now)
+            # savepoint를 끝내도 SET LOCAL은 남는다. 뒤 조회의 상한을 되돌린다.
+            sync.execute(
+                text("SELECT set_config('statement_timeout', :limit, true)"), {"limit": limit},
+            )
+            return times
+    except (ExportArtifactError, SQLAlchemyError) as exc:
+        logger.warning("ops_dataset_locations_unavailable reason=%s", type(exc).__name__)
+        return None
+
+
+def _dataset_locations(
+    entry: ScheduledDataset, times: dict[tuple[str, str], SourceTimes] | None, now: datetime,
+) -> OpsDatasetLocations | None:
+    if entry.dataset in UNLOCATED_DATASETS:
+        return None
+    if times is None:
+        return OpsDatasetLocations(status="unknown", total=None, delayed=None, lost=None)
+    located = times.get((entry.provider, entry.dataset))
+    counts = located.count(entry.dataset, now) if located else LocationCounts()
+    return OpsDatasetLocations(
+        status="ok", total=counts.total, delayed=counts.delayed, lost=counts.lost,
+    )
+
+
+async def datasets(
+    conn: AsyncConnection, settings: WeatherSettings, *, locations: bool = False,
+) -> list[OpsDataset]:
+    """``locations``일 때만 지점별 지연을 센다(승인표를 읽으므로 개요에서는 세지 않는다)."""
     now = datetime.now(UTC)
     saved = await conn.run_sync(lambda sync: read_settings(sync, SCHEDULE_SETTINGS_TABLE))
     applied = applied_times(saved)
@@ -205,6 +254,8 @@ async def datasets(conn: AsyncConnection, settings: WeatherSettings) -> list[Ops
             },
         )
     }
+    keys = {(entry.provider, entry.dataset) for entry in entries}
+    times = await conn.run_sync(_location_times, keys, now) if locations else None
     values = []
     for entry in entries:
         current = evidence[entry.dataset]
@@ -253,6 +304,7 @@ async def datasets(conn: AsyncConnection, settings: WeatherSettings) -> list[Ops
                     "latest_status": status,
                     "skip_reason": current["reason"] if skipped else None,
                 },
+                locations=_dataset_locations(entry, times, now) if locations else None,
             )
         )
     return values

@@ -385,6 +385,33 @@ test("resources requires the capability even on direct navigation", async ({ pag
   expect(reads).toBe(0);
 });
 
+test("지연 지점 열은 640px부터 보이고 좁은 폭에서는 상태가 온전히 보인다", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 812 });
+  await page.route("**/api/ops/capabilities", (route) => route.fulfill({
+    json: envelope({ capabilities: ["overview", "datasets"], topics: [], actions: [] }),
+  }));
+  await page.route("**/api/ops/datasets", (route) => route.fulfill({ json: envelope({ items: [{
+    dataset_key: "kma_ultra_short_nowcast", label: "kma_ultra_short_nowcast", state: "stale", consecutive_failures: 0,
+    allowed_actions: [], flags: { partial: false, skipped: false }, locations: { status: "ok", total: 1200, delayed: 3, lost: 100 },
+    policy: { expected_interval_ms: 3_600_000, sla_ms: 10_800_000 },
+    actual: { last_success_at: STAMP, last_update_at: STAMP, last_attempt_at: STAMP, latest_status: "success" },
+  }] }) }));
+  await login(page, "/admin/ops/datasets");
+  const table = page.locator('[data-slot="dataset-freshness-table"]');
+  const column = table.getByRole("columnheader", { name: "지연 지점" });
+  const status = table.getByText("SLA 초과", { exact: true });
+  await expect(status).toBeInViewport({ ratio: 1 });
+  await expect(column).toHaveCount(0);
+  await page.setViewportSize({ width: 639, height: 812 });
+  await expect(status).toBeInViewport({ ratio: 1 });
+  await expect(column).toHaveCount(0);
+  await page.setViewportSize({ width: 640, height: 812 });
+  await expect(column).toHaveCount(1);
+  await expect(status).toBeInViewport({ ratio: 1 });
+  await expect(table.getByText(/^지연\s3 · 끊김\s100\s\/\s1,200곳$/)).toBeVisible();
+  await expect(page.getByText("지연 지점은 지점마다 받은 시각으로 판단합니다")).toBeVisible();
+});
+
 test("resources retries a failed read and keeps healthy sources visible on mobile", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 812 });
   await page.route("**/api/ops/capabilities", (route) => route.fulfill({

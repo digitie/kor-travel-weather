@@ -661,6 +661,7 @@ class FrozenCurrentExports:
                 "source_collected_at": item.source_collected_at,
                 "data_revision_at": item.data_revision_at,
                 "published_at": item.published_at,
+                "max_age": item.max_age,
             } for item in selection.scopes}
             return (
                 [item.descriptor for item in selection.scopes], heads, selected,
@@ -790,6 +791,8 @@ class FrozenCurrentExports:
 
     def _freeze_plan(self):
         """선택 RR(읽기 전용)에서 manifest·digest·상태 판정을 계산한다. DB에 쓰지 않는다."""
+        from .export_inventory_selection import scope_limit
+
         self.__dict__.pop("_freeze_selection", None)
         self.__dict__.pop("_freeze_status", None)
         # 상태 판정 수명은 RR 시작 전 시각부터 센다(보수적).
@@ -847,6 +850,7 @@ class FrozenCurrentExports:
                             "dataset_key": descriptor.dataset_key,
                             "source_collected_at": head["source_collected_at"].isoformat(),
                             "data_revision_at": head["data_revision_at"].isoformat(),
+                            **scope_limit(head["max_age"]),
                         } if self.source_inventory else {}),
                     }
                 )
@@ -1640,13 +1644,13 @@ class FrozenCurrentExports:
             or now - frozen["data_revision_at"] > SOURCE_MAX_AGE
         )
         if self.source_inventory:
-            from .export_inventory_selection import source_max_age
+            from .export_inventory_selection import scope_max_age
 
             stale = frozen.get("_source_unconfirmed", False) or manifest["unconfirmed_sources"]
             from .export_inventory_selection import counts_for_freshness
 
             stale |= any(
-                now - datetime.fromisoformat(scope[key]) > source_max_age(scope["dataset_key"])
+                now - datetime.fromisoformat(scope[key]) > scope_max_age(scope)
                 for scope in manifest["scopes"]
                 if counts_for_freshness(
                     datetime.fromisoformat(scope["source_collected_at"]), now,

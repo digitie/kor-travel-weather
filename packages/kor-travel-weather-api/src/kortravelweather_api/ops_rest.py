@@ -412,7 +412,7 @@ def install_catalog(router: APIRouter, ops: WeatherOpsRest) -> None:
     async def dataset_list(request: Request) -> dict[str, Any]:
         query = ops.query(request)
         async with query.snapshot(ops.engine) as conn:
-            data = await datasets(conn, ops.settings)
+            data = await datasets(conn, ops.settings, locations=True)
         return query.response(OpsDatasets(items=data))
 
 

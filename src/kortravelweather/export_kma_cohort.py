@@ -4,7 +4,7 @@ from .export_heads import ScopeDescriptor
 from .export_source_cohorts import declare_source_cohort
 
 
-def declare_kma_grid_cohort(repository, *, run_id, dataset_key, grid_groups):
+def declare_kma_grid_cohort(repository, *, run_id, dataset_key, grid_groups, rotation_runs=None):
     style = {
         "kma_ultra_short_nowcast": "nowcast",
         "kma_ultra_short_forecast": "ultra_short",
@@ -20,5 +20,5 @@ def declare_kma_grid_cohort(repository, *, run_id, dataset_key, grid_groups):
     ) for (nx, ny), targets in sorted(grid_groups.items())]
     return declare_source_cohort(
         repository, run_id=run_id, provider="python-kma-api", dataset_key=dataset_key,
-        descriptors=descriptors,
+        descriptors=descriptors, rotation_runs=rotation_runs,
     )

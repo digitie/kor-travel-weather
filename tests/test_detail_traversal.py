@@ -32,6 +32,9 @@ def test_writer_restarts_without_mixing_or_publishing_partial_pages(monkeypatch,
     repository, store = Mock(), Mock()
     reader = Mock()
     monkeypatch.setattr(export_reader_factory, "build_export_reader", lambda *a, **kw: reader)
+    asked = []
+    monkeypatch.setattr(detail_builder, "location_sources",
+                        lambda *args: asked.append(args[3]) or ({"one": b"[]"}, None))
     first, second = _item("one", 1), _item("two", None)
     pages = iter([_page([_item("one", 99)], "old"), ExportSnapshotExpired(),
                   _page([first], status="stale"), ExportGuardTimeout(),
@@ -58,6 +61,9 @@ def test_writer_restarts_without_mixing_or_publishing_partial_pages(monkeypatch,
     store.write_generation.assert_called_once()
     assert store.write_generation.call_args.args == (dataset, expected)
     assert store.write_generation.call_args.kwargs["snapshot_ids"] == ("new",)
+    # 폐기한 순회가 아니라 값을 읽은 snapshot의 시각을 함께 쓴다.
+    assert asked == [("new",)]
+    assert store.write_generation.call_args.kwargs["sources"] == {"one": b"[]"}
     assert report["source_status"] == "stale"
     assert (report["pages"], report["rows"], report["duplicates"]) == (2, 3, 1)
     assert (report["input_bytes"], report["input_refs"]) == (500, 5)

@@ -42,9 +42,10 @@ API `routers/service_weather.py`, Dagster `detail_state.py`.
 | `forecast_external` | W3 `external`(KHOA·외부 provider) | 〃 | 12시간 | 3시간 |
 | `daily_summaries` | W5 `days=14` | 최근 14일 × 아침/점심/저녁 | 6시간 | 3시간 |
 
-`max_age`는 Map(ADR-114 W4)과 같다. `max_lag`는 writer가 세대를 마지막으로 확인한 시각(`checked_at`)
-기준이다. 둘을 나눈 이유: KMA 격자는 4시간 남짓에 한 바퀴 돌아 원천 나이는 늘 3시간을 넘을 수
-있지만, 그때 DB로 가도 같은 값이다. writer가 멈췄을 때만 DB로 간다. writer는 관측 묶음을 15·45분 간격, 예보를 매시 돌고 값이 같아도
+`max_age`는 원천 나이의 고정 상한이다. writer는 원천마다의 상한에서 그 세대의 상한을 구해 meta의
+`max_age_seconds`에 담고, 표의 값은 그것이 없을 때만 쓴다
+([신선도 상한](../architecture/weather-api.md#순환-수집의-신선도-상한)). `max_lag`는 writer가 세대를 마지막으로 확인한 시각(`checked_at`)
+기준이다. 둘을 나눈 이유: KMA 격자의 원천 나이는 한 바퀴까지 늘어나지만, 그때 DB로 가도 같은 값이다. writer가 멈췄을 때만 DB로 간다. writer는 관측 묶음을 15·45분 간격, 예보를 매시 돌고 값이 같아도
 `checked_at`을 갱신하므로 3시간은 연속 여러 번 실패/누락을 뜻한다.
 
 예보 시각 자르기(지금·`forecast_from` 이전, `forecast_to` 이후)와 세 구간 요약의 `partial`·전날 비교는
@@ -59,6 +60,7 @@ API `routers/service_weather.py`, Dagster `detail_state.py`.
 | `{p}:{ds}:current` | STRING(세대 id) | 없음 |
 | `{p}:{ds}:g:{gen}:meta` | STRING(JSON: count·digest·bytes·loaded_at·checked_at·source_collected_at·source_status·snapshot_ids·has_geo) | 쓰는 동안 3,600초, 교체 뒤 없음, 물러나면 120초 |
 | `{p}:{ds}:g:{gen}:items` | HASH(location_id → 값 JSON). 0건 세대에는 없다 | 〃 |
+| `{p}:{ds}:g:{gen}:sources` | HASH(location_id → 원천마다 [provider, dataset_key, 받은 시각, 상한 초, 값의 기준 시각]). 값과 digest에 넣지 않는다. 없으면 `delay`가 `unknown`이고, 값이 같아도 확인할 때마다 새로 쓴다 | 〃 |
 | `{p}:locations:g:{gen}:geo` | GEO(좌표 있는 모든 location_id) | 〃 |
 | `{p}:locations:g:{gen}:geo_station` | GEO(측정소 location_id — 공개 /resolve 기준점 규칙) | 〃 |
 | `{p}:{ds}:lock` | STRING(writer token) | run 상한 1,200초 + 300초 = 1,500초 |
@@ -151,7 +153,8 @@ W3가 "provider별 승인 발표 하나"인 것과 달리 위치×style×provide
 DB 경로도 provider 범위는 export와 같다: `KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS`를 `select_export_sources`와
 같은 규칙(W2 `CURRENT`·W3 `FORECASTS` 표 ∩ 활성 provider)으로 적용한다. 신선도는 이 위치 값의 가장 늦은
 `known_at`(일별 요약은 사전 계산 checkpoint의 원천 수집 시각)으로 `age_seconds`·`stale`을 계산하고, 값이
-없어 시각을 알 수 없으면 `freshness=null`이다.
+없어 시각을 알 수 없으면 `freshness=null`이다. 지점마다의 `delay`는 DB 경로에서
+`unknown`이다. DB의 지금 projection은 값마다 받은 시각을 담지 않는다.
 
 ## 7. 인증
 

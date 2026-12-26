@@ -21,7 +21,7 @@ from .export_capacity import (
 )
 from .export_database_artifacts import MAX_ARTIFACT_READ_BYTES
 from .export_heads import ScopeDescriptor, _digest
-from .export_inventory_selection import catalog_source_projection
+from .export_inventory_selection import catalog_source_projection, scope_limit
 from .export_read_window import ArtifactReadWindow, forecast_candidates
 from .export_snapshots import (
     MAX_PAGE_ARTIFACTS,
@@ -257,6 +257,7 @@ class FrozenForecastExports(FrozenCurrentExports):
                         "published_at": head.created_at.isoformat(),
                         "source_collected_at": head.source_collected_at.isoformat(),
                         "data_revision_at": head.data_revision_at.isoformat(),
+                        **scope_limit(getattr(head, "max_age", None)),
                     }
                 )
                 budget.add_bounded_record(scopes[-1], MAX_MANIFEST_BYTES)
@@ -703,11 +704,11 @@ class FrozenForecastExports(FrozenCurrentExports):
     @measured_stage("metadata")
     def _inventory_forecast_health(self, manifest, frozen, now):
         from .export_artifacts import ExportArtifactError, ExportGuardTimeout
-        from .export_inventory_selection import counts_for_freshness, source_max_age
+        from .export_inventory_selection import counts_for_freshness, scope_max_age
 
         stale = bool(manifest.get("unconfirmed_sources"))
         stale |= any(
-            now - datetime.fromisoformat(scope[key]) > source_max_age(scope["dataset_key"])
+            now - datetime.fromisoformat(scope[key]) > scope_max_age(scope)
             for scope in manifest["scopes"]
             if counts_for_freshness(
                 datetime.fromisoformat(scope["source_collected_at"]), now,

@@ -138,10 +138,25 @@ export type WeatherDataset = Omit<OpsDatasetItem, "actual" | "policy" | "flags" 
     last_update_at: string | null;
     latest_status: string | null;
   };
+  /** 지점마다 받은 시각으로 센 지연. 지점별로 세지 않는 자료는 null이고, 이전 API에는 없다. */
+  locations?: { status: "ok" | "unknown"; total: number | null; delayed: number | null; lost: number | null } | null;
 };
-export function datasetView(row: WeatherDataset): OpsDatasetItem {
+
+/** "지연 3 · 끊김 100 / 1,000곳". 끊긴 곳이 없으면 뺀다. 세지 않는 자료는 null("—"), 읽지 못했으면 "모름"이다. */
+export function delayedLocations({ locations }: Pick<WeatherDataset, "locations">): string | null {
+  if (locations === null) return null;
+  if (locations === undefined || locations.total === null || locations.delayed === null || locations.lost === null) return "모름";
+  if (locations.total === 0) return "받은 곳 없음";
+  const count = (value: number) => value.toLocaleString("ko-KR");
+  const lost = locations.lost > 0 ? " · 끊김\u00a0" + count(locations.lost) : "";
+  return "지연\u00a0" + count(locations.delayed) + lost + "\u00a0/\u00a0" + count(locations.total) + "곳";
+}
+
+/** 공용 표는 앱이 더한 열을 상태 앞에 둔다. 좁은 폭에서는 상태가 가려지므로 넓을 때만 더한다. */
+export function datasetView({ locations, ...row }: WeatherDataset, wide: boolean): OpsDatasetItem {
   return {
     ...row, policy: { ...row.policy, revision: 0 },
+    dimensions: wide ? [{ key: "delayed_locations", label: "지연 지점", value: delayedLocations({ locations }) }] : [],
     actual: { ...row.actual, observed_interval_p50_ms: null },
     flags: { cooldown: false, quarantined: false, quota_exhausted: false },
     cooldown_until: null, quota: null, completeness: null,

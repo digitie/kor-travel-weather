@@ -37,6 +37,7 @@ from kortravelcommon.scheduling import staggered_cron
 from kortravelcommon.secrets import SecretCipher
 from sqlalchemy import text
 
+from kortravelweather.export_inventory_selection import rotation_outlives_expiry
 from kortravelweather.metrics import start_metrics_server
 from kortravelweather.models import kst_now
 from kortravelweather.ops_telemetry import purge_operational_telemetry
@@ -313,6 +314,13 @@ class StationFill:
     grids_total: int
     rotation_slot: int = 0
     rotation_runs: int | None = 1
+    #: 나눠 도는 측정소. 직접 지정한 격자와 거기 함께 오는 측정소는 매 회차 받으므로 없다.
+    rotating_ids: frozenset[str] = frozenset()
+
+    def cycle_runs(self) -> dict[str, int]:
+        """나눠 도는 위치 → 한 바퀴 회차 수. 한 회차에 다 받으면 비어 있다."""
+        runs = self.rotation_runs or 0
+        return dict.fromkeys(self.rotating_ids, runs) if runs > 1 else {}
 
     def coverage_line(self) -> str:
         return (
@@ -397,12 +405,11 @@ def _station_grid_fill(
         take = min(budget, len(ordered))
         start = (rotation_slot * take) % len(ordered)
         chosen = [ordered[(start + index) % len(ordered)] for index in range(take)]
-    filled = [
-        *on_covered,
-        *(station for picked in chosen for station in by_grid[cells[picked.location_id][0]]),
+    rotating = [
+        station for picked in chosen for station in by_grid[cells[picked.location_id][0]]
     ]
     return StationFill(
-        filled,
+        [*on_covered, *rotating],
         grids_filled=len(chosen),
         grids_shared=covered_station_grids,
         stations_total=len(stations),
@@ -410,6 +417,7 @@ def _station_grid_fill(
         rotation_slot=rotation_slot,
         rotation_runs=((len(by_grid) + budget - 1) // budget if budget > 0
                        else None if by_grid else 0),
+        rotating_ids=frozenset(station.location.location_id for station in rotating),
     )
 
 
@@ -508,6 +516,12 @@ def _make_kma_dataset_asset(
                     "station rotation: slot %s, full sweep needs %s consecutive successful slots",
                     fill.rotation_slot, fill.rotation_runs,
                 )
+                if rotation_outlives_expiry(dataset_key, fill.rotation_runs):
+                    context.log.warning(
+                        "한 바퀴가 승인 만료 전에 끝나지 않습니다. 정상으로 돌아도 지연이나 "
+                        "끊김으로 보이는 격자가 생깁니다. KMA_STATION_FILL_MAX_GRIDS를 늘리거나 "
+                        "지점을 줄이세요."
+                    )
         if include_mid and not any(target.has_mid for target in targets):
             # Mid-forecast regions are configuration (env TARGETS or admin
             # metadata); stations carry none.  An unconfigured source is
@@ -573,7 +587,10 @@ def _make_kma_dataset_asset(
                 retries=0,
                 sync_run=run,
                 **(
-                    {"export_artifact_root": settings.service_export_artifact_root}
+                    {
+                        "export_artifact_root": settings.service_export_artifact_root,
+                        "rotation_runs": fill.cycle_runs() if fill is not None else None,
+                    }
                     if (
                         settings.service_exports_enabled and settings.service_export_artifact_root
                         and include_base != include_mid

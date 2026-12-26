@@ -253,6 +253,48 @@ def test_late_short_forecast_root_and_retry_use_the_scheduled_slot(scheduled_hou
     assert _kma_rotation_slot(context, key) == 123
 
 
+@pytest.mark.parametrize(("explicit", "budget", "outlives"), [
+    (0, 40, False), (2, 40, False), (20, 25, True), (10, 5, True), (0, 120, False),
+])
+def test_declared_cycle_matches_the_simulated_rotation(explicit, budget, outlives) -> None:
+    """실제 선택을 60회차 돌린다. 정상 나이가 상한을 넘는 것은 만료보다 긴 한 바퀴뿐이다."""
+    from kortravelweather.export_inventory_selection import (
+        CohortRotation,
+        rotation_outlives_expiry,
+        source_max_age,
+    )
+
+    dataset, interval = "kma_short_forecast", timedelta(hours=3)
+    named = [WeatherLocation(location_id=f"named-{i}", name="지정", latitude=38.3,
+                             longitude=126.4 + i * 0.15) for i in range(explicit)]
+    catalog = [*named, *_station_catalog(rows=20, columns=12)]
+    seen, oldest = {}, {}
+    for slot in range(60):
+        targets, fill = _fill(catalog, rotation_slot=slot, max_grids_per_run=300,
+                              kma_station_fill_max_grids=budget)
+        cycles = fill.cycle_runs()
+        for key in _ids(targets):
+            if key in seen:
+                oldest[key] = max(oldest.get(key, timedelta()), (slot - seen[key]) * interval)
+            seen[key] = slot
+    assert seen.keys() == {row.location_id for row in catalog}
+    rotation = CohortRotation.of([
+        {"location_id": key, **({"rotation_runs": cycles[key]} if key in cycles else {})}
+        for key in _ids(targets)
+    ])
+    assert rotation_outlives_expiry(dataset, fill.rotation_runs) is outlives
+    for key, age in oldest.items():
+        limit = rotation.max_age(dataset, key)
+        if key.startswith("named-"):
+            # 매 회차 받는 격자는 순환을 기다리지 않으므로 빠지면 바로 드러난다.
+            assert limit is None and age == interval
+        else:
+            limit = limit or source_max_age(dataset)
+            assert outlives or age <= limit
+            # 한 차례를 놓치면 다음 차례가 오기 전에 상한을 넘는다.
+            assert rotation.runs == 1 or 2 * age > limit
+
+
 def test_station_fill_never_pushes_the_total_past_the_run_ceiling() -> None:
     explicit = [
         WeatherLocation(location_id="seoul", name="서울", latitude=37.5665, longitude=126.978),

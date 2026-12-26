@@ -90,6 +90,68 @@ def source_max_age(dataset):
     return timedelta(hours=3)
 
 
+#: 격자를 나눠 도는 원천의 정규 수집 간격. 한 회차가 전체 격자의 일부만 받으므로, 정상으로 돌아도
+#: 승인 나이는 한 바퀴(간격 × 회차 수)까지 늘어난다.
+ROTATING_DATASETS = {
+    "kma_ultra_short_nowcast": timedelta(hours=1),
+    "kma_ultra_short_forecast": timedelta(hours=1),
+    "kma_short_forecast": timedelta(hours=3),
+}
+
+
+def rotation_max_age(dataset, runs):
+    """``runs`` 회차로 한 바퀴 도는 격자의 신선도 상한. 고정 상한보다 길 때만 준다(아니면 None).
+
+    한 바퀴에 한 간격을 더한다. 더한 간격 안에 그 회차의 수집과 보충 회차가 끝나므로, 그때까지 새로
+    받지 못한 격자는 자기 차례를 놓친 것이다. 만료보다는 한 간격 이상 짧게 둔다. 만료와 같으면
+    지연으로 보일 틈이 없이 사라진다.
+    """
+    interval = ROTATING_DATASETS.get(dataset)
+    if interval is None or runs <= 1:
+        return None
+    limit = min((runs + 1) * interval, source_expiry(dataset) - interval)
+    return limit if limit > source_max_age(dataset) else None
+
+
+def rotation_outlives_expiry(dataset, runs):
+    """한 바퀴가 만료 전에 끝나지 않는가. 그러면 정상으로 돌아도 값이 사라지는 격자가 생긴다."""
+    return bool(runs) and (runs + 1) * ROTATING_DATASETS[dataset] > (
+        source_expiry(dataset) - ROTATING_DATASETS[dataset]
+    )
+
+
+@dataclass(frozen=True)
+class CohortRotation:
+    """최근 회차가 선언한 순환. 회차 수는 수집기가 센 값이고 여기서 다시 계산하지 않는다."""
+
+    #: 나눠 도는 격자가 한 바퀴 도는 회차 수. 나눠 돌지 않거나 예전 선언이면 1이다.
+    runs: int
+    #: 매 회차 받는 위치. 고정 상한으로 본다.
+    every_run: frozenset[str]
+
+    @classmethod
+    def of(cls, targets):
+        return cls(
+            max((int(target.get("rotation_runs") or 1) for target in targets), default=1),
+            frozenset(t["location_id"] for t in targets if not t.get("rotation_runs")),
+        )
+
+    def max_age(self, dataset, location_id):
+        """이 위치의 순환 상한. 최근 회차에 없는 위치는 차례를 기다리는 격자다."""
+        return None if location_id in self.every_run else rotation_max_age(dataset, self.runs)
+
+
+def scope_limit(max_age):
+    """manifest scope에 고정할 순환 상한. 고정 상한이면 넣지 않아 예전 digest를 유지한다."""
+    return {} if max_age is None else {"max_age_seconds": int(max_age.total_seconds())}
+
+
+def scope_max_age(scope):
+    """고정 manifest의 scope를 만들 때의 상한. 없으면(순환 아님·예전 snapshot) 고정 상한이다."""
+    seconds = scope.get("max_age_seconds")
+    return source_max_age(scope["dataset_key"]) if seconds is None else timedelta(seconds=seconds)
+
+
 #: 승인 만료 = max(하한, 배수 × 신선도 상한). 신선도 상한을 넘으면 stale, 만료를 넘으면 그 원천이
 #: 더 이상 그 위치를 내지 않는 것으로 보고 export에서 뺀다(2026-11-03: 응답에서 빠진 지점의 6일 전
 #: 값이 "현재값"으로 나가며 전체 meta를 10-26으로 끌어내렸다). KMA 회전 slot은 수 시간 안에
@@ -177,6 +239,8 @@ class ApprovedScope:
     source_collected_at: datetime
     data_revision_at: datetime
     published_at: datetime
+    #: 나눠 도는 격자의 신선도 상한. 고정 상한을 쓰면 None이다.
+    max_age: timedelta | None = None
 
 
 @dataclass(frozen=True)
@@ -515,6 +579,26 @@ def approved_source_selection(
         sources.add(key[:2])
     if expected - optional - ever:
         raise ExportArtifactError("필수 provider/dataset의 최초 승인 위치가 없습니다.")
+    cohorts = external_cohort_table(metadata)
+    declarations = {
+        (row["provider"], row["dataset_key"]): row for row in connection.execute(select(
+            cohorts, runs.c.status.label("native_status"),
+        ).outerjoin(runs, runs.c.run_id == cohorts.c.run_id).where(
+            tuple_(cohorts.c.provider, cohorts.c.dataset_key).in_(expected),
+        )).mappings()
+    }
+    rotations = {
+        source: CohortRotation.of(row["targets"])
+        for source, row in declarations.items() if source[1] in ROTATING_DATASETS
+    }
+
+    def rotating_age(row):
+        rotation = rotations.get((row["provider"], row["dataset_key"]))
+        return rotation and rotation.max_age(row["dataset_key"], row["location_id"])
+
+    def max_age(row):
+        return rotating_age(row) or source_max_age(row["dataset_key"])
+
     # 신선도 창 밖(만료 전) 승인은 값으로는 내지만 건강도·미확인 판정에서는 뺀다.
     health_rows = [
         r for r in valid.values()
@@ -530,8 +614,8 @@ def approved_source_selection(
             if r["location_id"] in health_keys
         } - fresh_sources)
     ) or any(
-        now - row["source_collected_at"] > source_max_age(row["dataset_key"])
-        or now - row["data_revision_at"] > source_max_age(row["dataset_key"])
+        now - row["source_collected_at"] > max_age(row)
+        or now - row["data_revision_at"] > max_age(row)
         for row in health_rows
     )
     namespaces = {row["namespace"] for row in health_rows}
@@ -555,14 +639,6 @@ def approved_source_selection(
         or not epoch_matches
         for _, _, _, attempt, generation, native_status, epoch_matches in active
     )
-    cohorts = external_cohort_table(metadata)
-    declarations = {
-        (row["provider"], row["dataset_key"]): row for row in connection.execute(select(
-            cohorts, runs.c.status.label("native_status"),
-        ).outerjoin(runs, runs.c.run_id == cohorts.c.run_id).where(
-            tuple_(cohorts.c.provider, cohorts.c.dataset_key).in_(expected),
-        )).mappings()
-    }
     # cohort 대조에만 run_id가 필요하다. attempt 이력이 정리됐으면 미확인으로 본다.
     run_ids = {row[1]: row[2] for row in active}
     needed = sorted({
@@ -635,6 +711,8 @@ def approved_source_selection(
         scopes.append(ApprovedScope(
             descriptor, sample["generation_id"], ids, sample["source_collected_at"],
             sample["data_revision_at"], sample["generation_published_at"],
+            # scope는 격자 하나다. 매 회차 받는 위치가 하나라도 있으면 그 격자는 매 회차 받는다.
+            None if None in (ages := [rotating_age(row) for row in items]) else min(ages),
         ))
     if not scopes or len(scopes) > MAX_SOURCE_SCOPES:
         raise ExportArtifactError("승인 source vector가 비었거나 상한을 넘었습니다.")
@@ -648,8 +726,8 @@ def approved_source_selection(
             for boundary in (
                 row["source_collected_at"] + source_expiry(row["dataset_key"]),
                 row["source_collected_at"] + freshness_window(row["dataset_key"]),
-                row["source_collected_at"] + source_max_age(row["dataset_key"]),
-                row["data_revision_at"] + source_max_age(row["dataset_key"]),
+                row["source_collected_at"] + max_age(row),
+                row["data_revision_at"] + max_age(row),
             )
             if boundary >= now
         ), default=None)

@@ -245,7 +245,7 @@ def _client(repository, tmp_path, *, providers=None, enabled=True):
 
 def _collect_forecast(
     repository, root, *, targets=None, wait=None, run_scope=None, no_data_nx=None,
-    expect="success", publish=True,
+    expect="success", publish=True, rotation_runs=None,
 ):
     from kma.time_utils import parse_kma_datetime
     from kortravelweather_dagster.kma_weather import KMA_ULTRA_SHORT_FORECAST
@@ -323,6 +323,7 @@ def _collect_forecast(
         targets=targets,
         base_datasets=frozenset({KMA_ULTRA_SHORT_FORECAST}),
         export_artifact_root=root,
+        rotation_runs=rotation_runs,
         sync_run=(
             repository.start_sync_run(provider="python-kma-api", dataset_key=run_scope)
             if run_scope

@@ -301,7 +301,7 @@ class DailySummaryExports(FrozenCurrentExports):
         unconfirmed = selection.unconfirmed or bool(missing) or any(
             coverage[key]["generation_id"] != scope.generation_id
             or now - coverage[key]["source_collected_at"]
-            > source_max_age(scope.descriptor.dataset_key)
+            > (scope.max_age or source_max_age(scope.descriptor.dataset_key))
             for key, scope in expected.items()
             if counts_for_freshness(
                 scope.source_collected_at, now, dataset=scope.descriptor.dataset_key,

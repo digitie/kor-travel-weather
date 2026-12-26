@@ -14,10 +14,13 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
+
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from .detail_state import (
     DAILY_SUMMARY_DAYS,
@@ -30,6 +33,8 @@ from .detail_state import (
     DetailDataset,
     ForecastGrouper,
     ForecastStyle,
+    LocationSource,
+    dump_location_sources,
     earliest_or_none,
     is_station,
     location_state,
@@ -288,6 +293,46 @@ def build_dataset_items(
     return _encode(grouper.states()), None, grouper.duplicates
 
 
+def location_sources(
+    repository: Any, settings: Any, dataset: DetailDataset, snapshot_ids: Sequence[str],
+    source_collected_at: datetime | None,
+) -> tuple[dict[str, bytes], timedelta | None]:
+    """값을 읽은 snapshot의 위치별 원천 시각과, 묶음의 ``source_collected_at``에 적용할 상한.
+
+    읽지 못하면 모름(빈 값과 None)이고 값 게시는 막지 않는다. 일별 요약 snapshot에는 위치별 시각이
+    없어 요약을 계산한 원천의 시각을 읽는다. 승인 시각을 쓰면 요약이 멈춰도 정상으로 보인다.
+    """
+    from .export_artifacts import ExportArtifactError
+    from .export_location_times import bundle_max_age, read_location_times, read_snapshot_times
+    from .export_source_registry import select_export_sources
+    from .repository import Base
+
+    if dataset is DATASET_LOCATIONS:
+        return {}, None
+    try:
+        with repository.engine.connect() as connection, connection.begin():
+            connection.execute(text("SET LOCAL statement_timeout = '5s'"))
+            if dataset is DATASET_DAILY:
+                times = read_location_times(connection, Base.metadata, select_export_sources(
+                    settings.enabled_providers, resource=dataset.resource,
+                ).expected, daily=True)
+                max_age = None
+            else:
+                times = read_snapshot_times(connection, Base.metadata, snapshot_ids)
+                max_age = bundle_max_age(times.values(), source_collected_at)
+    except (ExportArtifactError, SQLAlchemyError) as exc:
+        logger.warning("weather_detail_sources_unavailable dataset=%s reason=%s",
+                       dataset.name, type(exc).__name__)
+        return {}, None
+    found: dict[str, list[LocationSource]] = {}
+    for (provider, dataset_key), source in sorted(times.items()):
+        for location_id, at in source.locations.items():
+            found.setdefault(location_id, []).append(LocationSource(
+                provider, dataset_key, at.collected_at, at.max_age, at.revised_at,
+            ))
+    return {key: dump_location_sources(sources) for key, sources in found.items()}, max_age
+
+
 def refresh_dataset(
     repository: Any, settings: Any, store: DetailStateStore, dataset: DetailDataset,
     *, sleep: Callable[[float], None] = time.sleep,
@@ -316,13 +361,16 @@ def refresh_dataset(
         geo, duplicates = None, traversal.forecasts.duplicates
     else:
         values, geo, duplicates = build_dataset_items(dataset, traversal.items, stations=stations)
+    sources, max_age = location_sources(
+        repository, settings, dataset, traversal.snapshot_ids, traversal.source_collected_at,
+    )
     encoded = time.monotonic()
     result = store.write_generation(
         dataset, values,
         source_collected_at=traversal.source_collected_at,
         source_status="stale" if traversal.source_status == "stale" else "ok",
         snapshot_ids=traversal.snapshot_ids,
-        geo=geo,
+        geo=geo, sources=sources, max_age=max_age,
         # 외부 예보처럼 활성 provider가 없으면 정상 0건일 수 있다. 나머지는 빈 집합이 기존 세대를
         # 지우지 않게 한다.
         allow_empty=dataset.style == "external",

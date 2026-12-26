@@ -15,6 +15,7 @@ Valkey가 없거나 늦으면 API는 DB(:mod:`kortravelweather.detail_fallback`)
 from __future__ import annotations
 
 import datetime as dt
+import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -54,8 +55,9 @@ class DetailDataset:
 
     ``max_age``는 원천 수집 시각 기준 신선도(응답의 ``stale``)다. ``max_lag``는 writer가 마지막으로
     이 세대를 확인한 시각(``checked_at``) 기준 상한이다 — 넘으면 writer가 멈춘 것으로 보고 API가
-    DB에서 읽는다. 둘은 다르다: KMA 격자는 4시간 남짓에 한 바퀴 돌아 원천 나이는 늘 3시간을
-    넘을 수 있지만, 그 값은 DB에 가도 같다.
+    DB에서 읽는다. KMA 격자는 여러 회차에 나눠 한 바퀴를 돌므로 정상으로 돌아도 원천 나이가 한
+    바퀴까지 늘어난다. 그래서 writer는 원천마다의 상한에서 이 세대의 상한을 구해 meta에 담고
+    (:func:`.export_location_times.bundle_max_age`), ``max_age``는 그 값이 없을 때만 쓴다.
     """
 
     name: str
@@ -311,6 +313,45 @@ class DailyGrouper:
             )
             for location_id, slots in self._slots.items()
         }
+
+
+# -- 지점마다의 원천 시각 ---------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class LocationSource:
+    """한 위치가 쓰는 원천 하나를 마지막으로 받은 시각과 신선도 상한."""
+
+    provider: str
+    dataset_key: str
+    collected_at: dt.datetime
+    max_age: timedelta
+    #: 받은 값의 기준 시각(관측·발표). 원천이 옛 값을 계속 주면 이 시각만 늙는다.
+    revised_at: dt.datetime
+
+    def delayed(self, now: dt.datetime) -> bool:
+        return now - min(self.collected_at, self.revised_at) > self.max_age
+
+
+def dump_location_sources(sources: Sequence[LocationSource]) -> bytes:
+    return json.dumps([
+        [s.provider, s.dataset_key, int(s.collected_at.timestamp()),
+         int(s.max_age.total_seconds()), int(s.revised_at.timestamp())]
+        for s in sources
+    ], separators=(",", ":")).encode()
+
+
+def load_location_sources(raw: bytes | None) -> list[LocationSource] | None:
+    """없거나 읽을 수 없으면 ``None``(모름). 정상으로 꾸미지 않는다."""
+    if raw is None:
+        return None
+    try:
+        return [LocationSource(
+            str(provider), str(dataset), dt.datetime.fromtimestamp(int(at), dt.UTC),
+            timedelta(seconds=int(limit)), dt.datetime.fromtimestamp(int(revised), dt.UTC),
+        ) for provider, dataset, at, limit, revised in json.loads(raw)]
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
 
 
 # -- 읽는 시각의 규칙 -----------------------------------------------------------
