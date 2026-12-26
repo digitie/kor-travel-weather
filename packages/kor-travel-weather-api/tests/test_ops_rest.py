@@ -15,6 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 from kortravelweather_api import ops_graphql
 from kortravelweather_api.app import create_app
+from kortravelweather_api.location_sample import LocationSampler
 from kortravelweather_api.ops_dagster import LOCATION, REPOSITORY
 from sqlalchemy import text
 
@@ -1037,7 +1038,7 @@ def scoped_client(monkeypatch):
         DagsterUnavailable, weather_app.exception_handlers[DagsterUnavailable]
     )
     ops_live.install_ops_live(app, settings)
-    ops = ops_rest.install_ops_rest(app, settings)
+    ops = ops_rest.install_ops_rest(app, settings, LocationSampler(lambda _: {}, []))
     execute = AsyncMock()
     monkeypatch.setattr(ops.dagster, "execute", execute)
     monkeypatch.setattr(ops, "watermark", AsyncMock())

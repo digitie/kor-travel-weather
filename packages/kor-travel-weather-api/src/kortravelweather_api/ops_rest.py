@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kortravelweather.settings import WeatherSettings
 
-from .location_sample import LocationSample, LocationSampler
+from .location_sample import LocationSampler
 from .ops_actions import WeatherActions, install_actions, run_allowed
 from .ops_collections import WeatherCollections
 from .ops_dagster import LOCATION
@@ -161,7 +161,7 @@ async def _jobs(
 
 class WeatherOpsRest:
     def __init__(
-        self, settings: WeatherSettings, locations: LocationSampler | None = None,
+        self, settings: WeatherSettings, locations: LocationSampler,
     ) -> None:
         self.settings = settings
         self.locations = locations
@@ -420,12 +420,9 @@ def install_catalog(router: APIRouter, ops: WeatherOpsRest) -> None:
         ))] = False,
     ) -> dict[str, Any]:
         query = ops.query(request)
-        if ops.locations is None:
-            counted = LocationSample("unknown")
-        elif refresh:
-            counted = await ops.locations.fresh(force=True)
-        else:
-            counted = ops.locations.screen()
+        counted = (
+            await ops.locations.fresh(force=True) if refresh else ops.locations.screen()
+        )
         async with query.snapshot(ops.engine) as conn:
             data = await datasets(conn, ops.settings, locations=counted)
         return query.response(OpsDatasets(items=data, locations_counted_at=counted.counted_at))
@@ -775,7 +772,7 @@ def install_failures(router: APIRouter, ops: WeatherOpsRest) -> None:
 
 
 def install_ops_rest(
-    app: FastAPI, settings: WeatherSettings, locations: LocationSampler | None = None,
+    app: FastAPI, settings: WeatherSettings, locations: LocationSampler,
 ) -> WeatherOpsRest:
     ops = WeatherOpsRest(settings, locations)
 

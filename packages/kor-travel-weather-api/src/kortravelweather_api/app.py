@@ -320,10 +320,10 @@ def create_app(
     api.state.service_weather_db_limiter = CapacityLimiter(2)
     # 수집 버퍼는 하나만 만들고 대기는 일반 API의 worker 슬롯을 쓰지 않는다.
     metrics_limiter = CapacityLimiter(1)
-    count_locations = getattr(runtime_repository, "location_counts", None)
     locations = LocationSampler(
-        count_locations, [(entry.provider, entry.dataset) for entry in scheduled],
-    ) if callable(count_locations) else None
+        lambda pairs: runtime_repository.location_counts(pairs),
+        [(entry.provider, entry.dataset) for entry in scheduled],
+    )
     if not runtime_settings.is_production:
         runtime_repository.create_schema()
 
@@ -589,7 +589,7 @@ def create_app(
 
             forward_sample += await collect_scrape_group(read_sync, on_error=sync_error) or b""
 
-        if locations is not None:
+        if callable(getattr(runtime_repository, "location_counts", None)):
             # 실패하면 앞의 표본을 이어 내지 않는다. 표본이 없다는 경보가 말한다.
             sample = await locations.fresh()
             if sample.counts is not None:
