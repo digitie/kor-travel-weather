@@ -217,7 +217,8 @@ def test_cancel_and_change_release_are_preserved_as_different_observations(repo)
 def test_expired_event_and_unreferenced_source_are_collected_after_31_days(repo, monkeypatch):
     from kortravelweather import alert_event_store as module
 
-    publish(repo, [source([raw_row()])])
+    # 해제로 끝난 이력만 31일 뒤 정리할 수 있다.
+    publish(repo, [source([raw_row(command="2", endTime="202611051400")])])
     future = kst_now() + timedelta(days=32)
     monkeypatch.setattr(module, "kst_now", lambda: future)
     with repo._session_factory.begin() as session:

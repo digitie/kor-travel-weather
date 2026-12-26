@@ -1,53 +1,24 @@
-"""공식 구역 코드·상위 관계·전체 행정구역 안내·Juso를 대조한다. 원본은 수정하지 않는다."""
+"""기상청 261125 지점표를 260601 CSV와 대조해 현재 구역을 만든다.
+
+--previous는 de41f33f의 src/kortravelweather/reference/alert_areas.json이다.
+--registry는 15000415 첨부 ZIP 안의 특보구역코드안내(261125).xlsx다.
+새 지점표에는 REG_UP이 없다. 이전에 확인한 동일 구역의 관계만 유지한다.
+"""
 
 from __future__ import annotations
 
 import argparse
 import csv
 import hashlib
-import io
 import json
 import re
 import xml.etree.ElementTree as ET
 import zipfile
-from collections import defaultdict
 from datetime import datetime
-from html.parser import HTMLParser
 from pathlib import Path
 
-
-class GuideRows(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.rows = []
-        self.cells = None
-        self.cell = None
-
-    def finish(self):
-        if self.cell is not None:
-            self.cells.append(re.sub(r"\s+", " ", "".join(self.cell)).strip())
-            self.cell = None
-
-    def handle_starttag(self, tag, attrs):
-        if tag == "tr":
-            self.cells = []
-        if tag in {"td", "th"} and self.cells is not None:
-            self.finish()
-            self.cell = []
-        if tag == "br" and self.cell is not None:
-            self.cell.append(" ")
-
-    def handle_endtag(self, tag):
-        if tag in {"td", "th"} and self.cells is not None:
-            self.finish()
-        if tag == "tr" and self.cells is not None:
-            self.finish()
-            self.rows.append(self.cells)
-            self.cells = None
-
-    def handle_data(self, data):
-        if self.cell is not None:
-            self.cell.append(data)
+PREVIOUS_SHA = "cb0ebb337af7dda227ae7d347cecae43ed963e2a599da85b486bbcd507400657"
+REGISTRY_SHA = "ae83ed379516c20b2385fed8bb0aef14c39a59392269aee644057986493a3eaa"
 
 
 def digest(path):
@@ -56,192 +27,150 @@ def digest(path):
 
 
 def registry_rows(path):
-    ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
     with zipfile.ZipFile(path) as archive:
         shared = [
-            "".join(cell.itertext())
-            for cell in ET.fromstring(archive.read("xl/sharedStrings.xml")).findall("m:si", ns)
+            "".join(cell.itertext()) for cell in ET.fromstring(archive.read("xl/sharedStrings.xml"))
         ]
-        rows = []
-        for row in ET.fromstring(archive.read("xl/worksheets/sheet2.xml")).findall(".//m:row", ns):
-            fields = {}
-            for cell in row.findall("m:c", ns):
-                value = cell.find("m:v", ns)
-                raw = "" if value is None else value.text
-                fields[re.sub("[0-9]", "", cell.get("r"))] = (
-                    shared[int(raw)] if cell.get("t") == "s" else raw
-                )
-            rows.append(fields)
-    assert [rows[0].get(k) for k in "ABCDE"] == [
-        "# REG_ID",
-        "TM_ST",
-        "TM_ED",
-        "REG_SP",
-        "REG_UP",
-    ]
-    return {row["A"]: row for row in rows[1:] if row.get("A")}
+        sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    rows = []
+    for row in sheet.findall(".//{*}row"):
+        fields = {}
+        for cell in row.findall("{*}c"):
+            raw = cell.findtext("{*}v")
+            fields[cell.attrib["r"][0]] = shared[int(raw)] if cell.get("t") == "s" else raw
+        rows.append(tuple(fields.get(k) for k in "BCDE"))
+    if rows[1] != (
+        "areaCode",
+        "특보구역 명",
+        "지점 시작일(YYYYMMDDHH00)",
+        "지점 종료일(YYYYMMDDHH00)",
+    ):
+        raise ValueError("지점표 열 변경")
+    records = {}
+    for code, name, start, end in rows[2:]:
+        if not re.fullmatch(r"[LS][0-9]{7}", code) or not name or code in records:
+            raise ValueError(f"잘못되거나 중복된 구역 {code}")
+        if datetime.strptime(start, "%Y%m%d%H%M") >= datetime.strptime(end, "%Y%m%d%H%M"):
+            raise ValueError(f"잘못된 유효기간 {code}")
+        records[code] = (name, start, end)
+    return records
 
 
-def juso_administration(path):
-    provinces = defaultdict(set)
-    districts = defaultdict(set)
-    suffixes = defaultdict(set)
-    with zipfile.ZipFile(path) as archive:
-        for name in archive.namelist():
-            if not name.lower().endswith(".txt"):
-                continue
-            with archive.open(name) as source:
-                for line in io.TextIOWrapper(source, encoding="cp949"):
-                    row = line.rstrip("\r\n").split("|")
-                    if len(row) < 5 or not re.fullmatch("[0-9]{10}", row[1]):
-                        continue
-                    provinces[row[1][:2]].add(row[2])
-                    districts[row[1][:5]].add((row[2], row[3]))
-                    suffixes[row[1][:5]].add(row[1][5:])
-    return (
-        {k: next(iter(v)) for k, v in provinces.items() if len(v) == 1},
-        {k: next(iter(v)) for k, v in districts.items() if len(v) == 1},
-        {k: ",".join(sorted(v)) for k, v in sorted(suffixes.items())},
-    )
-
-
-def build(registry, zones, guide, juso, verified_at):
-    if verified_at.tzinfo is None:
-        raise ValueError("verified-at은 timezone-aware여야 합니다.")
+def build(registry, zones, previous):
+    if digest(previous) != PREVIOUS_SHA or digest(registry) != REGISTRY_SHA:
+        raise ValueError("이전 대응표 또는 지점표 판 변경. 차이를 먼저 검토하세요.")
+    base = json.loads(previous.read_text(encoding="utf-8"))
+    if digest(zones) != base["sources"]["zones"]["sha256"]:
+        raise ValueError("구역 CSV 판 변경")
+    old = {item["area_code"]: item for item in base["areas"]}
+    with zones.open(encoding="cp949", newline="") as source:
+        csv_names = {row["코드"]: row["특보구역 명"] for row in csv.DictReader(source)}
+    if csv_names != {key: item["area_name"] for key, item in old.items()}:
+        raise ValueError("이전 대응표와 CSV 불일치")
     records = registry_rows(registry)
-    provinces, districts, suffixes = juso_administration(juso)
-    province_codes = {name: code for code, name in provinces.items()}
-    parser = GuideRows()
-    parser.feed(guide.read_text())
-    by_name = defaultdict(set)
-    for row in parser.rows:
-        if len(row) == 3:
-            by_name[row[1]].add(row[2])
-
-    # 공식 상위 코드의 행정구역명 또는 같은 안내의 시도 전체 이름만 별칭으로 연결한다.
-    aliases = dict(province_codes)
-    registry_names = defaultdict(set)
-    for row in records.values():
-        registry_names[row.get("F")].add(row.get("G"))
-    for row in records.values():
-        # 광주시/광주광역시처럼 중복된 약칭은 상위 코드 탐색을 가로채지 않는다.
-        if len(registry_names[row.get("F")]) != 1:
+    unchanged = {
+        code
+        for code, (name, start, end) in records.items()
+        if code in old
+        and csv_names[code] == name
+        and old[code]["code_valid_from"] == start
+        and old[code]["code_valid_until"] == end
+    }
+    areas = []
+    for code, (name, start, end) in records.items():
+        area = dict(
+            area_code=code,
+            area_name=name,
+            scope_status="unknown",
+            bjd_prefixes=[],
+        )
+        if code in unchanged:
+            prior = old[code]
+            parent = prior.get("parent_code")
+            if parent in unchanged or (parent == "L1000000" and parent in records):
+                area["parent_code"] = parent
+                area["scope_status"] = prior["scope_status"]
+                area["bjd_prefixes"] = prior["bjd_prefixes"]
+        area.update(code_valid_from=start, code_valid_until=end)
+        areas.append(area)
+    # 구 지점표의 등록 종료일은 그대로 두고, 대응의 효력만 통합 시점에 닫는다.
+    # 새 지점의 REG_UP이나 법정동을 구 지점에서 추정하지 않는다.
+    change_at = records["L1180000"][1]
+    history = []
+    for code, prior in old.items():
+        if code in records or prior["scope_status"] != "verified":
             continue
-        canonical = province_codes.get(row.get("G"))
-        if canonical:
-            aliases[row["F"]] = canonical
-        for coverage in by_name[row.get("F")]:
-            if coverage in province_codes:
-                aliases.setdefault(row["F"], province_codes[coverage])
-
-    def province_for(code):
-        seen = set()
-        while code in records and code not in seen:
-            seen.add(code)
-            row = records[code]
-            province = province_codes.get(row.get("G")) or aliases.get(row.get("F"))
-            if province:
-                return province
-            code = row["E"]
-        return None
-
-    def resolve(coverage, province):
-        # 명시된 다른 시도 안내는 동명이역이다.
-        if coverage in province_codes:
-            return ("other", []) if province_codes[coverage] != province else ("ok", [province])
-        for alias, code in sorted(aliases.items(), key=lambda item: -len(item[0])):
-            if coverage.startswith(alias + " "):
-                if code != province:
-                    return "other", []
-                coverage = coverage[len(alias) + 1 :]
-                break
-            if coverage.startswith(alias + "(") and code != province:
-                return "other", []
-        parts = coverage.split(".")
-        if not all(re.fullmatch("[가-힣]+[시군구]", part) for part in parts):
-            return "unknown", []
-        selected = []
-        for part in parts:
-            matches = [
-                (key, item)
-                for key, item in districts.items()
-                if item[1] == part or item[1].startswith(part + " ")
-            ]
-            local = [key for key, item in matches if key.startswith(province)]
-            if not local:
-                return ("other" if matches else "unknown"), []
-            selected.extend(local)
-        return "ok", sorted(set(selected))
-
-    result = []
-    for zone in csv.DictReader(zones.read_text(encoding="cp949").splitlines()):
-        code, name = zone["코드"], zone["특보구역 명"]
-        row = records.get(code)
-        entry = {
-            "area_code": code,
-            "area_name": name,
-            "scope_status": "unknown",
-            "bjd_prefixes": [],
-            "guide_coverage": [],
-        }
-        if row and row["F"] == name:
-            entry.update(parent_code=row["E"], code_valid_from=row["B"], code_valid_until=row["C"])
-            province = province_for(code)
-            outcomes = (
-                [(coverage, *resolve(coverage, province)) for coverage in sorted(by_name[name])]
-                if province and code.startswith("L")
-                else []
-            )
-            relevant = [item for item in outcomes if item[1] != "other"]
-            scopes = {tuple(item[2]) for item in relevant if item[1] == "ok"}
-            if relevant and all(item[1] == "ok" for item in relevant) and len(scopes) == 1:
-                entry.update(
-                    scope_status="verified",
-                    bjd_prefixes=list(next(iter(scopes))),
-                    guide_coverage=[item[0] for item in relevant],
+        if not all(p[:2] in {"29", "46"} for p in prior["bjd_prefixes"]):
+            raise ValueError(f"별도의 종료 근거가 필요한 구역 {code}")
+        history.append(
+            {
+                key: prior[key]
+                for key in (
+                    "area_code",
+                    "area_name",
+                    "scope_status",
+                    "bjd_prefixes",
+                    "parent_code",
+                    "code_valid_from",
+                    "code_valid_until",
                 )
-        result.append(entry)
+            }
+        )
     return {
-        "version": "official-260601-juso-202605-v1",
-        "namespace": "kr_bjd",
-        "mapping_valid_from": verified_at.isoformat(),
-        "mapping_valid_until": None,
+        "version": "official-261125-juso-202605-v2",
+        "namespace": base["namespace"],
+        # 기존에 확인한 관계만 이어받으므로 최초 확인일을 앞으로 옮기지 않는다.
+        "mapping_valid_from": base["mapping_valid_from"],
+        "mapping_valid_until": base["mapping_valid_until"],
         "sources": {
             "registry": {
-                "sha256": digest(registry),
-                "url": "https://www.data.go.kr/data/15000415/openapi.do",
+                "sha256": REGISTRY_SHA,
+                "url": base["sources"]["registry"]["url"],
+                "credit": "기상청 기상특보 조회서비스 특보구역코드안내(261125), "
+                "공공누리 제1유형, 제3자 권리 포함",
             },
             "zones": {
-                "sha256": digest(zones),
-                "url": "https://www.data.go.kr/data/15043573/fileData.do",
+                **base["sources"]["zones"],
+                "credit": "기상청 기상특보구역정보(20260601), 공공누리 제0유형",
             },
-            "guide": {
-                "sha256": digest(guide),
-                "url": "https://www.weather.go.kr/w/forecast/guide/wrn-area.do",
+            "previous": {
+                "version": base["version"],
+                "sha256": PREVIOUS_SHA,
+                "fields": ["parent_code", "scope_status", "bjd_prefixes"],
+                "registry_sha256": base["sources"]["registry"]["sha256"],
             },
-            "juso": {
-                "file": juso.name,
-                "sha256": digest(juso),
-                "url": "https://business.juso.go.kr/addrlink/elctrnMapProvd/geoDBDwldList.do",
-            },
+            "juso": base["sources"]["juso"],
         },
-        "known_province_codes": sorted(provinces),
-        "known_district_codes": sorted(districts),
-        "known_bjd_suffixes": suffixes,
-        "areas": result,
+        "changes": {
+            "added": sorted(records.keys() - old.keys()),
+            "removed": sorted(old.keys() - records.keys()),
+            "changed": sorted((records.keys() & old.keys()) - unchanged),
+        },
+        "known_province_codes": base["known_province_codes"],
+        "known_district_codes": base["known_district_codes"],
+        "known_bjd_suffixes": base["known_bjd_suffixes"],
+        "areas": areas,
+        "historical": {
+            "mapping_valid_until_kst": change_at,
+            "cutover_area_code": "L1180000",
+            "areas": history,
+        },
     }
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("registry", "zones", "guide", "juso", "output"):
+    for name in ("registry", "zones", "previous", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
-    parser.add_argument("--verified-at", type=datetime.fromisoformat, required=True)
     args = parser.parse_args()
-    document = build(args.registry, args.zones, args.guide, args.juso, args.verified_at)
-    args.output.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n")
+    document = build(args.registry, args.zones, args.previous)
+    args.output.write_text(
+        json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
     print(
         len(document["areas"]),
         "구역, verified",
         sum(row["scope_status"] == "verified" for row in document["areas"]),
     )
+    for change, codes in document["changes"].items():
+        print(change, len(codes), *codes)

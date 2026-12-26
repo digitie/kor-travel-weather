@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from .alert_area_mapping import area_mapping, candidate_areas, known_bjd, scope_at
@@ -18,6 +18,12 @@ from .alert_events import (
     AlertEvent,
     normalize_alert,
 )
+from .alert_state_store import (
+    lock_alert_states,
+    project_alert_states,
+    purge_expired_observations,
+)
+from .alert_state_store import rebuild_alert_states as rebuild_alert_states
 from .metrics import observe_sync_finished
 from .models import SyncRun, kst_now
 from .repository import (
@@ -68,6 +74,7 @@ def publish_alert_events(
                 raise ValueError("ALERT_RUN_OWNERSHIP_LOST")
             if (run.provider, run.dataset_key) != (ALERT_PROVIDER, ALERT_DATASET):
                 raise ValueError("ALERT_RUN_SCOPE")
+            lock_alert_states(session)
             aliases = {}
             canonical_sources = set()
             for record in source_records:
@@ -117,6 +124,10 @@ def publish_alert_events(
                     )
             session.add_all(new)
             session.flush()
+            project_alert_states(session, {(row.area_code, row.event["warn_var"]) for row in new})
+            from .location_alert_areas import refresh_location_alert_areas
+
+            refresh_location_alert_areas(session)
             run.status = "success"
             run.finished_at = kst_now()
             run.requests_fetched = requests_fetched
@@ -136,15 +147,9 @@ def publish_alert_events(
 
 
 def purge_alert_events(session: Session, *, cutoff: datetime) -> int:
-    cutoff = min(cutoff, kst_now() - timedelta(days=ALERT_RETENTION_DAYS))
-    return int(
-        session.execute(
-            delete(WeatherAlertEventRow).where(
-                WeatherAlertEventRow.first_seen_at < cutoff,
-            )
-        ).rowcount
-        or 0
-    )
+    now = kst_now()
+    cutoff = min(cutoff, now - timedelta(days=ALERT_RETENTION_DAYS))
+    return purge_expired_observations(session, cutoff, now)
 
 
 def read_alert_events(
@@ -152,12 +157,13 @@ def read_alert_events(
     *,
     bjd_code: str,
     since: datetime,
+    include_partial: bool = False,
 ) -> dict[str, Any]:
     now = kst_now()
     retained_since = now - timedelta(days=ALERT_RETENTION_DAYS)
     if since.tzinfo is None or not retained_since <= since <= now:
         raise ValueError("ALERT_HISTORY_WINDOW")
-    codes = candidate_areas(bjd_code)
+    codes = candidate_areas(bjd_code, include_partial=include_partial)
     with repo._session_factory() as session:
         runs = list(
             session.scalars(
@@ -220,7 +226,7 @@ def read_alert_events(
         unverified_scope_count = 0
         for row in rows[:ALERT_QUERY_LIMIT]:
             event = AlertEvent.model_validate(row.event)
-            scope = scope_at(row.area_code, event.issued_at)
+            scope = scope_at(row.area_code, event.issued_at, include_partial=include_partial)
             if scope is None:
                 unverified_scope_count += 1
                 continue
@@ -230,7 +236,9 @@ def read_alert_events(
                     "area_name": scope["area_name"],
                     "first_seen_at": row.first_seen_at,
                     "source_record_key": row.source_record_key,
-                    "scope_status": "verified",
+                    "scope_status": scope["scope_status"],
+                    **({"scope": "partial" if scope["scope_status"] == "partial" else "exact"}
+                       if include_partial else {}),
                     "bjd_prefixes": scope["bjd_prefixes"],
                 }
             )
