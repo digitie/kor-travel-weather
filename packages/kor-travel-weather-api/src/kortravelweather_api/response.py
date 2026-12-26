@@ -10,6 +10,7 @@ from uuid import uuid4
 from fastapi import Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from kortravelweather.alert_projection import AlertContext
 from kortravelweather.models import kst_now
 
 
@@ -46,6 +47,7 @@ class Meta(BaseModel):
     page: PageMeta | None = None
     bundle: BundleMeta | None = None
     alert_scope_unverified: bool = False
+    alert_context: AlertContext | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Envelope[ResponseData](BaseModel):

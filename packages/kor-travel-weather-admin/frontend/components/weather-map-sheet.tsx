@@ -12,7 +12,8 @@ import {
   DetailSheetTitle,
 } from "@kor-travel/ui/detail-sheet";
 
-import { Badge } from "@/components/ui/badge";
+import { WeatherNotices } from "./weather-notices";
+import type { WeatherNotice } from "@/lib/weather-alerts";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { WeatherValue } from "@/lib/api";
@@ -32,7 +33,8 @@ export type WeatherSheetProps = {
   /** 현재 날씨·예보를 받지 못한 까닭. 있으면 그 자리에 보인다. */
   failure: ReactNode;
   forecastFailure: ReactNode;
-  alert: string | null;
+  notices: WeatherNotice[];
+  omittedAlerts: number;
   collectedAt: Date | null;
   fresh: boolean;
   condition: (rows: WeatherValue[]) => Condition;
@@ -195,7 +197,7 @@ export function WeatherSheet(model: WeatherSheetProps) {
       </DetailSheetHeader>
       <DetailSheetBody>
         <Now model={model} className="weather-sheet-now-narrow" />
-        {model.alert ? <Badge variant="warning" className="mb-1.5">{model.alert}</Badge> : null}
+        <WeatherNotices notices={model.notices} full={full} omitted={model.omittedAlerts} />
         {model.failure}
         <Facts values={model.values} forecast={model.forecast} />
         {full ? null : <Hours model={model} />}

@@ -5208,7 +5208,8 @@ class WeatherRepository:
             return result
 
     def timeline_many(
-        self, location_ids: Sequence[str], *, limit_per_location: int = 500
+        self, location_ids: Sequence[str], *, limit_per_location: int = 500,
+        exclude_alerts: bool = False,
     ) -> dict[str, list[WeatherValue]]:
         """Return current projections for forecast/alert bundle queries in one SQL read.
 
@@ -5223,6 +5224,7 @@ class WeatherRepository:
                 session,
                 location_ids,
                 limit_per_location=limit_per_location,
+                exclude_alerts=exclude_alerts,
                 prefer_current=False,
             )
 

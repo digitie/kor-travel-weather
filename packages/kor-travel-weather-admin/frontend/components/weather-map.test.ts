@@ -5,6 +5,7 @@ import ts from "typescript";
 import { createElement, useEffect } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { weatherNotices } from "../lib/weather-alerts";
 import { weatherRepresentatives, weatherSelectionLoading } from "../lib/weather-regions";
 import { boundaryForSelection } from "../lib/weather-boundary";
 import { WeatherMarkerLabel, VWorldWeatherClusters } from "./vworld-map-view";
@@ -304,7 +305,7 @@ describe("마커 모델 참조 보존", () => {
     const render = new Function(
       "regionLevel", "regional", "useMemo", "mapLocations", "selectedId", "summaries", "setSelectedId",
       "markerState", "markerTemperature", "markerCondition", "setDetailOpen", "requestAnimationFrame", "detailRef",
-      "markerBoundaryLevel", "setBoundaryRequest", "setDetailCollapsed", "unavailable", "wide", "detailOpen", "missingDot", "DOT_LABELS",
+      "markerBoundaryLevel", "setBoundaryRequest", "setDetailCollapsed", "unavailable", "wide", "detailOpen", "missingDot", "DOT_LABELS", "weatherNotices", "kindFilter",
       ts.transpileModule("return " + markerMemo.getText(tree), {
         compilerOptions: { target: ts.ScriptTarget.ES2022 },
       }).outputText,
@@ -332,7 +333,7 @@ describe("마커 모델 참조 보존", () => {
       () => ({ kind: "clear", label: "맑음" }),
       (summary: { temperature?: number } | undefined) => summary?.temperature ?? null,
       (kind: string) => kind, vi.fn(), vi.fn(), { current: null },
-      "sigungu", boundary, collapse, states, !narrowOpen, narrowOpen, missingDot, DOT_LABELS,
+      "sigungu", boundary, collapse, states, !narrowOpen, narrowOpen, missingDot, DOT_LABELS, weatherNotices, undefined,
     ) as Array<{
       id: string; selected: boolean; dot: string | null; ariaLabel: string; temperature: number | null;
       lngLat: number[]; title: string; onClick: () => void;

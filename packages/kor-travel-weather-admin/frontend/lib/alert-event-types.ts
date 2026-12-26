@@ -20,7 +20,8 @@ export type RegionalAlertEvent = {
   normalization_version: string;
   first_seen_at: string;
   source_record_key: string;
-  scope_status: "verified";
+  scope_status: "verified" | "partial";
+  scope?: "exact" | "partial" | null;
   bjd_prefixes: string[];
 };
 

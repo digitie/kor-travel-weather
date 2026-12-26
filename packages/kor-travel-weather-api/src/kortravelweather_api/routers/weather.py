@@ -17,6 +17,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
 
+from kortravelweather.alert_events import ALERT_PROVIDER
+from kortravelweather.alert_projection import AlertContext, AlertProjection, read_alerts
 from kortravelweather.alerts import (
     KMA_ALERT_PROVIDERS,
     active_alert_values,
@@ -154,7 +156,17 @@ class RegionLocationsOut(BaseModel):
     items: list[RegionLocationOut] = Field(default_factory=list)
 
 
-class WeatherValueOut(BaseModel):
+class AlertFields(BaseModel):
+    area_code: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    area_name: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    event_id: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    scope: Literal["exact", "partial"] | None = Field(default=None, exclude_if=lambda v: v is None)
+    alert_state: Literal[
+        "active", "scheduled", "needs_review", "expiry_unconfirmed",
+    ] | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
+class WeatherValueOut(AlertFields):
     model_config = ConfigDict(extra="forbid")
 
     value_id: str
@@ -191,6 +203,7 @@ class NearbyOut(LocationOut):
     forecast: list[WeatherValueOut] = Field(default_factory=list)
     alerts: list[WeatherValueOut] = Field(default_factory=list)
     alert_scope_unverified: bool = False
+    alert_context: AlertContext | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class MeasurementPointOut(BaseModel):
@@ -227,6 +240,7 @@ class ResolvedWeatherOut(BaseModel):
     forecast: list[WeatherValueOut] = Field(default_factory=list)
     alerts: list[WeatherValueOut] = Field(default_factory=list)
     alert_scope_unverified: bool = False
+    alert_context: AlertContext | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class WeatherMarkerOut(BaseModel):
@@ -240,6 +254,7 @@ class WeatherMarkerOut(BaseModel):
     forecast: list[WeatherValueOut] = Field(default_factory=list)
     alerts: list[WeatherValueOut] = Field(default_factory=list)
     alert_scope_unverified: bool = False
+    alert_context: AlertContext | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class WeatherMarkerValueOut(BaseModel):
@@ -258,7 +273,7 @@ class WeatherMarkerValueOut(BaseModel):
     target_at: datetime
 
 
-class WeatherMarkerAlertOut(BaseModel):
+class WeatherMarkerAlertOut(AlertFields):
     """``view=compact`` 마커의 특보 행. 배지 수와 특보 이름·등급 표시에 쓰는 필드만 담는다."""
 
     model_config = ConfigDict(extra="forbid")
@@ -267,6 +282,9 @@ class WeatherMarkerAlertOut(BaseModel):
     metric_name: str | None = None
     value_text: str | None = None
     severity: str | None = None
+    issued_at: datetime | None = Field(default=None, exclude_if=lambda v: v is None)
+    valid_from: datetime | None = Field(default=None, exclude_if=lambda v: v is None)
+    valid_until: datetime | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class WeatherMarkerCompactOut(BaseModel):
@@ -280,6 +298,7 @@ class WeatherMarkerCompactOut(BaseModel):
     forecast: list[WeatherMarkerValueOut] = Field(default_factory=list)
     alerts: list[WeatherMarkerAlertOut] = Field(default_factory=list)
     alert_scope_unverified: bool = False
+    alert_context: AlertContext | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class SourceRecordSummary(BaseModel):
@@ -533,6 +552,72 @@ def _unverified_alert_scope(rows: list[WeatherValue], location: WeatherLocation)
     )
 
 
+def _area_alerts(
+    repo: WeatherRepository, ids: list[str], include_partial: bool, *,
+    providers: list[str] | None = None, kinds: list[WeatherKind] | None = None,
+    limit: int | None = None, same_point: bool = True,
+) -> dict[str, AlertProjection] | None:
+    if not isinstance(repo, WeatherRepository):
+        return None
+    if kinds is not None and "alert" not in kinds:
+        return {}
+    now = kst_now()
+    regional_limit = min(limit, 3) if limit is not None else 3
+    areas = read_alerts(
+        repo, ids, include_partial=include_partial, now=now, limit=regional_limit,
+    )
+    if areas is None:
+        return None
+    # 지역 발표로 대체하는 대상은 KMA뿐이다. 다른 제공처는 0070의 부분 색인으로
+    # 위치 묶음 전체를 한 번에 읽고 기존 해제·만료 판정을 적용한다.
+    others: dict[str, list[WeatherValue]] = {}
+    if providers is None or set(providers) - KMA_ALERT_PROVIDERS:
+        others = repo.alert_values_many(ids, providers=providers, exclude_kma=True, now=now)
+    for key, projection in areas.items():
+        context = projection.context
+        items = projection.items
+        count = context.total_count
+        if not same_point:
+            # 인근 관측소의 주소를 요청 좌표의 주소로 간주하지 않는다.
+            context = context.model_copy(update={"mapping_status": "unknown"})
+        if not same_point or (providers is not None and ALERT_PROVIDER not in providers):
+            items, count = [], 0
+        other = active_alert_values(others.get(key, []), now=now)
+        count += len(other)
+        combined = [*items, *(value_out(row).model_dump() for row in other)]
+        # 구버전은 잘림 표시를 모른다. 기존 위치별 타 제공처 특보를 함께 보존한다.
+        rows = combined[:regional_limit if include_partial else limit]
+        context = context.model_copy(update={
+            "total_count": count, "truncated": count > len(rows),
+        })
+        if not include_partial:
+            for item in rows:
+                for field in AlertFields.model_fields:
+                    item.pop(field, None)
+        areas[key] = AlertProjection(context, rows, extended=include_partial)
+    return areas
+
+
+def _apply_alerts(
+    target: NearbyOut | ResolvedWeatherOut | WeatherMarkerOut | WeatherMarkerCompactOut,
+    projection: AlertProjection | None,
+) -> None:
+    if projection is None:
+        return
+    target.alert_context = projection.public_context
+    target.alert_scope_unverified = projection.unverified
+    if isinstance(target, WeatherMarkerCompactOut):
+        keys = set(WeatherMarkerAlertOut.model_fields)
+        if not projection.extended:
+            keys -= {"issued_at", "valid_from", "valid_until"}
+        target.alerts = [
+            WeatherMarkerAlertOut(**{k: v for k, v in item.items() if k in keys})
+            for item in projection.items
+        ]
+    else:
+        target.alerts = [WeatherValueOut(**item) for item in projection.items]
+
+
 def _weather_bundle(
     location: WeatherLocation,
     distance_km: float,
@@ -670,6 +755,9 @@ async def latest(
     providers: ProviderFilter = None,
     kinds: KindFilter = None,
     limit: int = Query(default=100, ge=1, le=1000),
+    include_partial: bool = Query(
+        False, description="일부 지역과 발효 예정·확인 필요 상태도 구분해 포함한다.",
+    ),
 ) -> Response:
     public = PublicRequest.of(request)
 
@@ -678,13 +766,15 @@ async def latest(
             location = repo.get_location(location_id)
             if location is None or not location.enabled:
                 raise _not_found()
+            areas = _area_alerts(
+                repo, [location_id], include_partial, providers=providers, kinds=kinds, limit=limit,
+            )
             rows = repo.latest_values(
                 location_id, limit=limit,
+                **({"exclude_alerts": True} if areas is not None else {}),
                 **_provider_kwargs(providers), **_kind_kwargs(kinds),
             )
-        # ``latest_values`` includes alert facts for the location.  Apply the
-        # same active-alert projection used by markers/resolve so a named latest
-        # request cannot resurrect a released or stale notice.
+        # 구역별 읽기가 없을 때만 기존 행을 같은 활성 판정에 통과시킨다.
         scope_unverified = _unverified_alert_scope(rows, location)
         current_rows, forecast_rows, alert_rows = _split_weather_values(rows, location)
         rows = [*current_rows, *forecast_rows, *alert_rows]
@@ -692,6 +782,13 @@ async def latest(
         meta = public.meta(
             limit=limit, returned=len(rows), alert_scope_unverified=scope_unverified,
         )
+        if areas and (projection := areas.get(location_id)):
+            alerts = [WeatherValueOut(**item) for item in projection.items]
+            data = data[:limit - len(alerts)] + alerts
+            meta = public.meta(
+                limit=limit, returned=len(data), alert_scope_unverified=projection.unverified,
+            )
+            meta.alert_context = projection.public_context
         return render(public, WeatherValueListResponse, data, meta)
 
     return await respond(build)
@@ -751,12 +848,17 @@ async def nearby(
     lon: float = Query(ge=124, le=132),
     radius_km: float = Query(default=25, gt=0, le=500),
     limit: int = Query(default=20, ge=1, le=100),
+    include_partial: bool = Query(
+        False, description="일부 지역과 발효 예정·확인 필요 상태도 구분해 포함한다.",
+    ),
 ) -> Response:
     public = PublicRequest.of(request)
 
     def build() -> Rendered:
         with read_scope(repo):
-            reads = _nearby_reads(repo, lat, lon, radius_km=radius_km, limit=limit)
+            reads = _nearby_reads(
+                repo, lat, lon, include_partial=include_partial, radius_km=radius_km, limit=limit,
+            )
         return _nearby_render(public, reads, limit=limit)
 
     return await respond(build)
@@ -770,14 +872,17 @@ class _NearbyReads:
     alerts: dict[str, list[WeatherValue]]
     dedicated_alerts: bool
     bundle: BundleMeta
+    areas: dict[str, AlertProjection] | None = None
 
 
 def _nearby_reads(
     repo: WeatherRepository, lat: float, lon: float, *, radius_km: float, limit: int,
+    include_partial: bool = False,
 ) -> _NearbyReads:
     """``/nearby``의 DB 읽기. 변환은 :func:`_nearby_render`가 연결을 돌려준 뒤에 한다."""
     rows = repo.nearest_locations(lat, lon, radius_km=radius_km, limit=limit)
     location_ids = [location.location_id for location, _ in rows]
+    areas = _area_alerts(repo, location_ids, include_partial)
     latest_per_location = _per_location_rows(
         len(location_ids),
         budget=_NEARBY_LATEST_BUDGET,
@@ -792,7 +897,10 @@ def _nearby_reads(
     )
     latest_many = getattr(repo, "latest_values_many", None)
     if callable(latest_many):
-        latest_by_location = latest_many(location_ids, limit_per_location=latest_per_location)
+        latest_by_location = latest_many(
+            location_ids, limit_per_location=latest_per_location,
+            **({"exclude_alerts": True} if areas is not None else {}),
+        )
     else:
         # 묶음 읽기가 없는 repository double은 위치마다 최근값 20행을 읽는다(예전과 같다).
         latest_by_location = {
@@ -816,7 +924,7 @@ def _nearby_reads(
     alert_many = getattr(repo, "alert_values_many", None)
     # Warnings are read on their own budget. Sharing the current-value cap drops
     # them as soon as enough observations arrive after the announcement.
-    if callable(alert_many):
+    if areas is None and callable(alert_many):
         alert_by_location = alert_many(
             location_ids, limit_per_location=_NEARBY_ALERT_PER_LOCATION,
             locations={location.location_id: location for location, _ in rows},
@@ -826,6 +934,7 @@ def _nearby_reads(
         alert_by_location = {}
         dedicated_alerts_available = False
     return _NearbyReads(
+        areas=areas,
         rows=rows,
         latest=latest_by_location,
         forecast=forecast_by_location,
@@ -876,6 +985,8 @@ def _nearby_render(public: PublicRequest, reads: _NearbyReads, *, limit: int) ->
                 ),
             )
         )
+        if reads.areas:
+            _apply_alerts(data[-1], reads.areas.get(location.location_id))
     meta = public.meta(limit=limit, returned=len(data), bundle=reads.bundle)
     return render(public, NearbyListResponse, data, meta)
 
@@ -887,13 +998,18 @@ async def resolve_weather(
     lat: float = Query(ge=33, le=43),
     lon: float = Query(ge=124, le=132),
     radius_km: float = Query(default=100, gt=0, le=500),
+    include_partial: bool = Query(
+        False, description="일부 지역과 발효 예정·확인 필요 상태도 구분해 포함한다.",
+    ),
 ) -> Response:
     """Resolve a coordinate to one nearest anchor and all source projections."""
     public = PublicRequest.of(request)
 
     def build() -> Rendered:
         with read_scope(repo):
-            reads = _resolve_reads(repo, lat, lon, radius_km=radius_km)
+            reads = _resolve_reads(
+                repo, lat, lon, include_partial=include_partial, radius_km=radius_km,
+            )
         return render(public, ResolvedWeatherResponse, _resolve_out(reads, lat, lon), public.meta())
 
     return await respond(build)
@@ -955,16 +1071,23 @@ class _ResolveReads:
     timeline_rows: list[WeatherValue]
     alert_rows: list[WeatherValue]
     dedicated_alerts: bool
+    projection: AlertProjection | None = None
 
 
 def _resolve_reads(
     repo: WeatherRepository, lat: float, lon: float, *, radius_km: float,
+    include_partial: bool = False,
 ) -> _ResolveReads:
     """``/resolve``의 DB 읽기. 변환은 :func:`_resolve_out`이 연결을 돌려준 뒤에 한다."""
     resolved = _resolve_anchor(repo, lat, lon, radius_km=radius_km)
     if resolved is None:
         raise HTTPException(status_code=404, detail="요청 좌표 주변에 위치가 없습니다.")
     (location, distance), candidates = resolved
+    areas = _area_alerts(
+        repo, [location.location_id], include_partial,
+        same_point=(round(lat, 6), round(lon, 6)) == (location.latitude, location.longitude),
+    )
+    projection = areas.get(location.location_id) if areas else None
     source_rows = [(location, distance), *candidates]
     source_ids = [candidate.location_id for candidate, _ in source_rows]
     latest_many = getattr(repo, "latest_values_many", None)
@@ -973,7 +1096,10 @@ def _resolve_reads(
     alert_rows: list[WeatherValue] = []
     dedicated_alerts_available = False
     if callable(latest_many) and callable(timeline_many):
-        latest_by_location = latest_many(source_ids, limit_per_location=500)
+        latest_by_location = latest_many(
+            source_ids, limit_per_location=500,
+            **({"exclude_alerts": True} if areas is not None else {}),
+        )
         latest_rows = [
             value
             for candidate_id in source_ids
@@ -987,14 +1113,15 @@ def _resolve_reads(
         # documented full-history bundle for a point, so making it future-only
         # would drop the recent observations its consumers render.
         forecast_by_location = timeline_many(
-            source_ids, limit_per_location=_RESOLVE_FORECAST_PER_LOCATION
+            source_ids, limit_per_location=_RESOLVE_FORECAST_PER_LOCATION,
+            **({"exclude_alerts": True} if areas is not None else {}),
         )
         timeline_rows = [
             value
             for candidate_id in source_ids
             for value in forecast_by_location.get(candidate_id, [])
         ]
-        if callable(alert_many):
+        if areas is None and callable(alert_many):
             # Warnings would otherwise compete with the forecast horizon for
             # the same cap, so /resolve could answer alerts=[] while /markers
             # shows a badge for the same coordinate.
@@ -1016,6 +1143,7 @@ def _resolve_reads(
                 repo.timeline(candidate_id, limit=2000, include_revisions=False)
             )
     return _ResolveReads(
+        projection=projection,
         location=location,
         distance=distance,
         source_rows=source_rows,
@@ -1047,7 +1175,7 @@ def _resolve_out(reads: _ResolveReads, lat: float, lon: float) -> ResolvedWeathe
     else:
         alert_values = timeline_alerts
     point = measurement_point_out(location, distance_km=distance)
-    return ResolvedWeatherOut(
+    result = ResolvedWeatherOut(
         requested=CoordinateRequestOut(latitude=lat, longitude=lon),
         location=location_out(location),
         distance_km=distance,
@@ -1069,6 +1197,8 @@ def _resolve_out(reads: _ResolveReads, lat: float, lon: float) -> ResolvedWeathe
             )
         ],
     )
+    _apply_alerts(result, reads.projection)
+    return result
 
 
 @router.get("/markers", response_model=WeatherMarkerListResponse)
@@ -1088,6 +1218,9 @@ async def marker_summaries(
             "같은 곳에서 읽는다. 관측 시각은 늘 원래 값이다."
         ),
     )] = "full",
+    include_partial: bool = Query(
+        False, description="일부 지역과 발효 예정·확인 필요 상태도 구분해 포함한다.",
+    ),
 ) -> Response:
     """Return current/alert marker state for a bounded visible-location batch."""
     public = PublicRequest.of(request)
@@ -1112,7 +1245,7 @@ async def marker_summaries(
             raise HTTPException(status_code=499, detail="요청이 취소되었습니다.")
         return await respond(partial(
             _marker_summaries, public, repo, location_ids or [],
-            providers=providers, kinds=kinds, view=view,
+            providers=providers, kinds=kinds, view=view, include_partial=include_partial,
             store=getattr(request.app.state, "detail_store", None),
         ))
     finally:
@@ -1127,6 +1260,7 @@ def _marker_summaries(
     providers: list[str] | None = None,
     kinds: list[WeatherKind] | None = None,
     view: MarkerView = "full",
+    include_partial: bool = False,
     store: DetailStateStore | None = None,
 ) -> Rendered:
     """입장이 허용된 마커 배치만 조회·변환한다(worker thread)."""
@@ -1139,10 +1273,13 @@ def _marker_summaries(
     if view == "compact" and kinds is not None and store is not None:
         return _summary_markers(
             public, repo, store, by_id, valid_ids, providers=providers, kinds=kinds,
+            include_partial=include_partial,
         )
     with read_scope(repo):
+        areas = _area_alerts(repo, valid_ids, include_partial, providers=providers, kinds=kinds)
         latest_by_location, alert_by_location = _marker_values(
             repo, by_id, valid_ids, providers=providers, kinds=kinds,
+            exclude_alerts=areas is not None,
         )
     data: list[WeatherMarkerOut] = []
     compact: list[WeatherMarkerCompactOut] = []
@@ -1176,6 +1313,8 @@ def _marker_summaries(
                     alert_scope_unverified=unverified,
                 )
             )
+            if areas:
+                _apply_alerts(compact[-1], areas.get(location_id))
             continue
         data.append(
             WeatherMarkerOut(
@@ -1187,6 +1326,8 @@ def _marker_summaries(
                 alert_scope_unverified=unverified,
             )
         )
+        if areas:
+            _apply_alerts(data[-1], areas.get(location_id))
     if view == "compact":
         meta = public.meta(limit=len(valid_ids), returned=len(compact))
         return render(public, WeatherMarkerCompactListResponse, compact, meta)
@@ -1215,6 +1356,7 @@ def _summary_markers(
     valid_ids: list[str],
     *,
     providers: list[str] | None,
+    include_partial: bool = False,
     kinds: list[WeatherKind],
 ) -> Rendered:
     """현재값·예보를 승인된 상세 상태에서 읽고, 거기서 못 고른 위치와 특보만 DB에서 읽는다."""
@@ -1237,10 +1379,11 @@ def _summary_markers(
     groups = sum(map(bool, (current_kinds, forecast_kinds, alert_kinds))) or 1
     rows: dict[str, list[WeatherValue]] = {location_id: [] for location_id in valid_ids}
     with read_scope(repo):
+        areas = _area_alerts(repo, valid_ids, include_partial, providers=providers, kinds=kinds)
         for group, ids in (
             (current_kinds, summary.current_missing),
             (forecast_kinds, summary.forecast_missing),
-            (alert_kinds, valid_ids),
+            (alert_kinds, valid_ids if areas is None else []),
         ):
             if not group or not ids:
                 continue
@@ -1264,6 +1407,8 @@ def _summary_markers(
             alerts=[marker_alert_out(row) for row in alerts],
             alert_scope_unverified=_unverified_alert_scope(rows[location_id], location),
         ))
+        if areas:
+            _apply_alerts(data[-1], areas.get(location_id))
     meta = public.meta(limit=len(valid_ids), returned=len(data))
     return render(public, WeatherMarkerCompactListResponse, data, meta)
 
@@ -1314,6 +1459,7 @@ def _marker_values(
     by_id: dict[str, WeatherLocation],
     valid_ids: list[str],
     *,
+    exclude_alerts: bool = False,
     providers: list[str] | None,
     kinds: list[WeatherKind] | None,
 ) -> tuple[dict[str, list[WeatherValue]], dict[str, list[WeatherValue]]]:
@@ -1332,6 +1478,7 @@ def _marker_values(
         )
         marker_by_location = marker_many(
             valid_ids, limit_per_location=80,
+            **({"exclude_alerts": True} if exclude_alerts else {}),
             **_provider_kwargs(providers), **_kind_kwargs(kinds), **same_catalog,
         )
         return marker_by_location, marker_by_location

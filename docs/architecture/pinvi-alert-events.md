@@ -26,6 +26,34 @@ namespace는 kr_bjd다. WeatherLocation.region_code의 예보구역 코드나 �
 
 매핑 재생성은 scripts/build_alert_area_mapping.py에 이전 대응표와 공식 CSV, 지점표를 전달한다. 입력 판이 달라지면 구역 차이를 다시 검토한다. 원본 파일은 읽기만 하고 저장소에 넣지 않는다. 패키지는 변환된 reference JSON만 포함한다.
 
+## 위치별 현재 상태와 부분 일치 선택 (#437)
+
+기본값은 `include_partial=false`다. `GET /v1/weather/alert-events`는 이때
+`scope_status=verified`인 관측만 기존 모양으로 돌려준다. `include_partial=true`로
+조회하면 확인된 일부 구역의 관측도 포함한다. 이 경우 `scope_status=partial`이고
+행마다 `scope=exact|partial`을 더한다. 응답 전체의 `mapping_coverage=partial`은
+전국 대응표의 한계를 뜻한다. 개별 행의 범위와 구분한다. 두 모드 모두 공식 발표 시각에
+유효한 대응만 인정한다. 해제 알림은 이력에 있는 명시적 해제 발표에서만 만든다.
+
+현재 상태는 `/v1/weather/markers`(full·compact), `/v1/weather/locations/{location_id}/latest`,
+`/v1/weather/nearby`, `/v1/weather/resolve`의 쿼리와
+`POST /v1/service/weather/locations/batch`의 요청 본문에서 같은 옵션을 받는다.
+서비스 상세는 `sections`에 `alerts`를 넣는다. 기본 소비자는 정확히 일치하는 발효 중인
+지역 발표를 기존 행 모양으로 받는다. KMA 외 제공처의 위치별 특보는 별도로 읽는다.
+지역 발표 수집을 시작한 뒤에는 구역별 상태가 비어 있어도 기존 복제 특보를 쓰지 않는다.
+
+관리자는 명시적으로 선택한다. 확장 응답의 구역별 행은 `area_code`, `area_name`, `scope`,
+`event_id`, `issued_at`, `valid_from`, `valid_until`, `alert_state`를 사용한다.
+`active`만 발효 중이며 `scheduled`는 발효 예정, `needs_review`는 확인 필요,
+`expiry_unconfirmed`는 해제 확인 못 함이다. `alert_context`는 위치별 객체에 둔다.
+latest는 `meta`, 서비스 상세는 `alerts` 안에 둔다. `mapping_status=unknown`,
+`collection_status=delayed|unavailable`인 빈 목록으로 특보가 없다고 단정하지 않는다.
+확장 응답은 최대 세 행이며 `truncated`와 `total_count`로 생략 여부를 표시한다.
+해상 특보는 확인하지 않는다. PinVi와 Telegram은 일부 지역임을 명시할 수 있게 될 때까지 기본값을 쓴다.
+
+OpenAPI의 기본 200 응답과 `x-compact-schema`는 기존 소비자가 사용한다.
+선택 응답은 200의 `x-include-partial-schema`와 `x-compact-include-partial-schema`를 따른다.
+
 ## 조회와 최신성
 
 bjd_code는 필수다. since는 timezone-aware 최초 관측 시각 기준이며 기본 최근3일, 최대31일 이내다. 발표 시각만으로 영구 cursor를 전진하면 늦게 관측된 정정·취소를 놓칠 수 있으므로 구간을 겹쳐 조회하고 안정적인 ID로 중복을 막는다.
@@ -39,14 +67,6 @@ bjd_code는 필수다. since는 timezone-aware 최초 관측 시각 기준이며
 - retained_since는 지원 보존 경계이며 history_available_since는 실제 성공 이력이 시작된 시각이다. DB가 그 이전부터 수집했다는 뜻이 아니다.
 
 공개 DTO는 원천 payload·요청 URL·credential·운영 오류 원문을 내보내지 않는다. source_record_key는 원천 추적용 식별자다.
-
-## 위치별 표시와 이전 소비자
-
-발표 이력과 지도에 표시하는 상태는 구분한다. 지도·상세의 기본값은 `include_partial=false`다. 부분 일치와 확인이 필요한 발표는 기본 발효 목록에 넣지 않는다. 일부 지역임을 화면에 명시할 수 있는 소비자만 요청에 `include_partial=true`를 넣는다. 상세 일괄 요청은 본문, GET 요청은 쿼리 매개변수로 받는다. PinVi와 Telegram은 별도 채택 전까지 기본값을 쓴다.
-
-- `scope`는 위치와 구역의 관계다. `exact`는 해당 위치를 포함하며 `partial`은 그 지점 자체가 범위에 드는지 알 수 없다.
-- `alert_state`는 발효, 예정, 확인 필요, 해제 확인 불가를 구별한다. 마지막 발표로부터 7일을 지난 상태를 발효 중이라고 단정하지 않는다.
-- `alert_context`의 구역 대응, 수집 상태, 해상 확인 여부는 서로 독립적이다. 수집이 늦거나 실패하면 빈 배열로 해제나 특보 없음을 추정하지 않는다. 목록을 줄인 경우 `truncated`와 `total_count`를 함께 확인한다.
 
 ## 수집과 보존
 

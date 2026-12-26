@@ -69,7 +69,8 @@ import {
   type SourceOption,
 } from "@/components/source-multi-select";
 import { errorText, failureText } from "@/lib/error-text";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { weatherNotices } from "@/lib/weather-alerts";
+import { WeatherNotices } from "./weather-notices";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -866,10 +867,13 @@ function useWeatherMapModel({
         .map((location) => {
           const summary = summaries[location.location_id];
           const state = markerState(summary);
+          const notices = weatherNotices(summary, location, kindFilter);
+          const notice = notices[0];
+          const count = summary?.alert_context?.total_count ?? summary?.alerts.length ?? 0;
           const isSelected = location.location_id === selectedId;
           const missing = missingDot(summary, unavailable[location.location_id]);
           // 고른 곳은 카드로 두고, 시트를 연 동안 다른 지역은 점으로 줄여 지도를 비운다.
-          const dot = isSelected && detailOpen ? null : missing ?? (!wide && detailOpen ? "reduced" as const : null);
+          const dot = isSelected && detailOpen ? null : !wide && detailOpen ? "reduced" as const : notice ? null : missing;
           const region = regionLevel
             ? regional.find((r) => r.location.location_id === location.location_id)?.label
             : undefined;
@@ -878,11 +882,12 @@ function useWeatherMapModel({
             lngLat: [location.longitude, location.latitude] as [number, number],
             temperature: markerTemperature(summary),
             condition: markerCondition(state.kind),
-            alertCount: summary?.alerts.length ?? 0,
+            alertCount: notice && count > 1 ? count : 0,
+            notice,
             selected: isSelected,
             dot,
-            status: isSelected && detailOpen ? missing : null,
-            ariaLabel: `${location.name}: ${missing ? DOT_LABELS[missing] : state.label} 날씨 보기`,
+            status: dot ? null : missing,
+            ariaLabel: `${location.name}: ${missing ? DOT_LABELS[missing] : state.label} 날씨 보기${notice ? ` · ${notice.title} ${notice.status} ${notice.issued}` : ""}`,
             regionLabel: regionLevel
               ? region === undefined ? location.name
                 : regionLevel === "sigungu" ? region.slice(region.indexOf(" ") + 1) : region
@@ -909,6 +914,7 @@ function useWeatherMapModel({
       regionLevel,
       regional,
       markerBoundaryLevel,
+      kindFilter,
     ],
   );
   useEffect(() => {
@@ -1477,6 +1483,10 @@ function FailureState({ text }: { text: string }) {
   return <EmptyState title={message} description={requestId ? <RequestIdNote id={requestId} /> : undefined} size="sm" />;
 }
 
+function omittedAlerts(summary?: WeatherMarkerCompact) {
+  return summary?.alert_context?.truncated ? summary.alert_context.total_count - summary.alerts.length : 0;
+}
+
 function WeatherCurrentInfo({ model, sheet = false }: { model: WeatherMapModel; sheet?: boolean }) {
   const {
     values,
@@ -1512,19 +1522,8 @@ function WeatherCurrentInfo({ model, sheet = false }: { model: WeatherMapModel; 
           <FailureState text={message} />
         </div>
       ) : null}
-      {selectedSummary?.alerts.length ? (
-        <Alert role="status">
-          <AlertTitle>기상특보</AlertTitle>
-          <AlertDescription>
-            {selectedSummary.alerts.slice(0, 3).map((alert) => (
-              <span className="block" key={alert.value_id}>
-                {alert.value_text ?? alert.metric_name ?? "특보"} ·{" "}
-                {alert.severity ?? "주의"}
-              </span>
-            ))}
-          </AlertDescription>
-        </Alert>
-      ) : null}
+      {!sheet && <WeatherNotices notices={weatherNotices(selectedSummary, selected, kindFilter)}
+        omitted={omittedAlerts(selectedSummary)} />}
       {!loading ? (
         <>
           <WeatherDetails
@@ -1572,7 +1571,7 @@ function WeatherForecastSection({ model }: { model: WeatherMapModel }) {
 function WeatherSheetInspector({ model }: { model: WeatherMapModel }) {
   const { selected, selectedSummary, values, forecast, map } = model;
   if (!selected) return null;
-  const alerts = selectedSummary?.alerts ?? [];
+
   return (
     <WeatherSheet
       id={selected.location_id}
@@ -1584,7 +1583,8 @@ function WeatherSheetInspector({ model }: { model: WeatherMapModel }) {
       forecastLoading={model.forecastLoading}
       failure={model.message ? <div role="status"><FailureState text={model.message} /></div> : null}
       forecastFailure={model.forecastMessage ? <div role="status"><FailureState text={model.forecastMessage} /></div> : null}
-      alert={alerts.length ? `${alerts[0].value_text ?? alerts[0].metric_name ?? "특보"}${alerts.length > 1 ? ` 외 ${alerts.length - 1}건` : ""}` : null}
+      notices={weatherNotices(selectedSummary, selected, model.kindFilter)}
+      omittedAlerts={omittedAlerts(selectedSummary)}
       collectedAt={model.latestCollectedAt}
       fresh={model.isFresh}
       condition={(rows) => {

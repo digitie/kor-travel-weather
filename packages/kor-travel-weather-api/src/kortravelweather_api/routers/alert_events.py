@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from kortravelweather.alert_events import AlertEvent
 from kortravelweather.models import kst_now
@@ -20,7 +20,8 @@ router = APIRouter(prefix="/v1/weather", tags=["weather"])
 class ScopedAlertEventOut(AlertEvent):
     first_seen_at: datetime
     source_record_key: str
-    scope_status: Literal["verified"]
+    scope_status: Literal["verified", "partial"]
+    scope: Literal["exact", "partial"] | None = Field(default=None, exclude_if=lambda v: v is None)
     bjd_prefixes: list[str]
 
 
@@ -56,7 +57,8 @@ AlertEventsResponse = Envelope[AlertEventsOut]
     summary="공식 기상특보 발표 관측 조회",
     description=(
         "BJD namespace의 시도/시군구/검증된 개별 코드로 전체 행정구역 교집합을 조회한다. "
-        "확인 전 과거 매핑·산지·일부/제외 구역은 추정하지 않는다. 관측 부재는 해제가 아니다. "
+        "기본은 검증된 구역만, include_partial=true일 때 일부 지역을 구분해 포함한다."
+        " 관측 부재는 해제가 아니다. "
         "since는 최초 관측 시각 기준이며 31일 이내다. 이벤트의 회차 연결은 미확정이다."
     ),
 )
@@ -68,6 +70,7 @@ async def alert_events(
         Query(pattern=r"^(?:[0-9]{2}|[0-9]{5}|[0-9]{10})$", max_length=10),
     ],
     since: datetime | None = None,
+    include_partial: bool = False,
 ) -> Response:
     public = PublicRequest.of(request)
     since = since if since is not None else kst_now() - timedelta(days=3)
@@ -75,7 +78,9 @@ async def alert_events(
     def build() -> Rendered:
         # 조회·검증·직렬화를 worker thread에서 끝낸다(호출 검토 B3).
         try:
-            data = repo.read_alert_events(bjd_code=bjd_code, since=since)
+            data = repo.read_alert_events(
+                bjd_code=bjd_code, since=since, include_partial=include_partial,
+            )
         except ValueError as exc:
             if str(exc) != "ALERT_HISTORY_WINDOW":
                 raise

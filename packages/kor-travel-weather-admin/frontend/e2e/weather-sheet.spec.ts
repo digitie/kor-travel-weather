@@ -18,8 +18,26 @@ function weather(location_id: string) {
   return { latest, forecast };
 }
 
+type AlertCase = "exact" | "partial" | "late" | "unconfirmed" | "marine";
+
+function alertData(scenario?: AlertCase) {
+  if (!scenario) return { alerts: [] };
+  const alerts = scenario === "marine" ? [] : [{
+    value_id: "fixture-alert", value_text: "강풍주의보", metric_name: "강풍", severity: "주의보",
+    scope: scenario === "partial" ? "partial" : "exact",
+    issued_at: "2026-12-26T08:00:00Z",
+    alert_state: scenario === "unconfirmed" ? "expiry_unconfirmed" : "active",
+  }];
+  return { alerts, alert_context: {
+    mapping_status: scenario === "partial" ? "partial" : "exact",
+    collection_status: scenario === "late" ? "delayed" : "fresh",
+    last_success_at: "2026-12-26T08:00:00Z", evaluated_at: "2026-12-26T08:20:00Z",
+    marine_coverage: "not_checked", total_count: alerts.length, truncated: false,
+  } };
+}
+
 type Markers = "ready" | "pending" | "failed";
-async function open(page: Page, size: { width: number; height: number }, options: { names?: string; blank?: string; missing?: string; boundary?: "failed"; now?: "missing"; sigungu?: string } = {}) {
+async function open(page: Page, size: { width: number; height: number }, options: { alert?: AlertCase; names?: string; blank?: string; missing?: string; boundary?: "failed"; now?: "missing"; sigungu?: string } = {}) {
   test.skip(!process.env.E2E_UI_PASSWORD, "전용 로컬 UI 암호 필요");
   await page.setViewportSize(size);
   await page.route("**/req/wmts/1.0.0/layout-tile-fixture-only/**", (route) => route.fulfill({ contentType: "image/png", body: readFileSync("e2e/fixtures/vworld-tile.png"), headers: { "access-control-allow-origin": "*" } }));
@@ -31,7 +49,7 @@ async function open(page: Page, size: { width: number; height: number }, options
       if (state.markers === "pending") await new Promise<void>((resolve) => { state.release = resolve; });
       if (state.markers === "failed") return route.fulfill({ status: 422, json: { detail: "시험 실패" } });
       return route.fulfill({ json: { data: url.searchParams.getAll("location_id").filter((id) => id !== options.missing).map((id) => ({
-        location_id: id, ...(id === options.blank ? { latest: [], forecast: [] } : weather(id)), alerts: [], measurement_point: null })), meta: {} } });
+        location_id: id, ...(id === options.blank ? { latest: [], forecast: [] } : weather(id)), ...alertData(id === "region-0" ? options.alert : undefined), measurement_point: null })), meta: {} } });
     }
     const id = url.pathname.split("/").at(-2)!;
     if (url.pathname.endsWith("/admin/me")) return route.fulfill({ json: { data: { actor: "admin", roles: ["viewer", "operator", "admin"] }, meta: {} } });
@@ -364,4 +382,34 @@ test("1440px은 지금처럼 지도 위 카드로 열고 다른 지역 카드를
   await expect(detail.getByRole("region", { name: "현재 날씨", exact: true })).toContainText("구름");
   await expect(sheet(page)).toHaveCount(0);
   await expect(page.locator(".weather-marker-dot-reduced")).toHaveCount(0);
+});
+
+for (const [scenario, label, width] of [
+  ["exact", "발효", 1440],
+  ["partial", "일부 지역 발효", 390],
+  ["late", "늦음", 360],
+  ["unconfirmed", "해제 확인 못 함", 320],
+  ["marine", "해상 특보는 확인하지 않음", 390],
+] as const) test(`특보 카드와 상세에 ${label} 표시 · ${width}px`, async ({ page }) => {
+  const name = scenario === "marine" ? "시험해수욕장" : "서울특별시";
+  await open(page, { width, height: width === 320 ? 640 : 844 }, {
+    alert: scenario, names: scenario === "marine" ? name : undefined,
+  });
+  await login(page);
+  const chip = page.locator(".weather-region-marker .weather-alert-chip").first();
+  await expect(chip).toContainText(label);
+  if (scenario !== "marine") await expect(chip).toContainText("12.26 17:00");
+  await chip.locator("..").press("Enter");
+  const detail = page.getByRole("region", { name: "기상특보", exact: true });
+  await expect(detail).toContainText(label);
+  if (scenario !== "marine") await expect(detail).toContainText("기상청 발표 · 12.26 17:00");
+  if (width === 320) await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+  if (width < 1024) await sheet(page).getByRole("button", { name: "상세 크게 보기" }).click();
+  if (scenario === "partial") await expect(detail).toContainText("이 지점이 포함되는지는 확인되지 않았습니다");
+  if (scenario === "late") await expect(detail).toContainText("마지막 수집");
+  if (scenario === "unconfirmed") await expect(detail).not.toContainText("발효 중입니다");
+  if (scenario === "marine") await expect(detail).toContainText("육상 특보만");
+  await expect(detail).toBeVisible();
+  await expect.poll(() => detail.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });

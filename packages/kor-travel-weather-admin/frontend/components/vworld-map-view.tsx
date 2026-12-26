@@ -6,6 +6,7 @@
 // (`new maplibregl.Map(...)`, `new maplibregl.Marker(...)`) and a type
 // (`maplibregl.ErrorEvent`, `maplibregl.IControl`), which named imports alone
 // could not do without renaming every call site.
+import { WeatherAlertChip } from "./weather-notices";
 import * as maplibregl from "maplibre-gl";
 import type {
   Map as MapLibreMap,
@@ -140,6 +141,7 @@ export type VWorldWeatherMarkerProps = Omit<VWorldMarkerProps, "children"> & {
   regionLabel?: string;
   condition: WeatherCondition;
   alertCount?: number;
+  notice?: WeatherClusterMarker["notice"];
   regionKey?: string;
   dot?: WeatherMarkerDot | null;
   status?: WeatherMarkerStatus | null;
@@ -184,6 +186,7 @@ export function VWorldWeatherMarker({
   temperature,
   condition,
   alertCount = 0,
+  notice,
   regionLabel,
   regionKey,
   dot,
@@ -208,6 +211,7 @@ export function VWorldWeatherMarker({
         title={markerProps.title}
         type="button"
       >
+        {notice && !dot && <WeatherAlertChip notice={notice} />}
         <WeatherMarkerLabel temperature={temperature} condition={condition} alertCount={alertCount} regionLabel={regionLabel} status={status} />
       </button>
     </VWorldMarker>
@@ -266,6 +270,21 @@ function createWeatherClusterPointElement(
   copy.append(temperature);
   if (marker.condition === "unknown" && !marker.status) copy.append(label);
   button.append(icon, copy);
+  if (marker.notice && !marker.dot) {
+    const chip = document.createElement("span");
+    chip.className = "weather-alert-chip";
+    chip.dataset.tone = marker.notice.tone;
+    const label = document.createElement("span");
+    label.textContent = marker.notice.status || marker.notice.title;
+    if (marker.notice.issued) {
+      const issued = document.createElement("span");
+      issued.className = "weather-issued";
+      issued.textContent = marker.notice.issued + " 발표";
+      label.append(issued);
+    }
+    chip.append(label);
+    button.append(chip);
+  }
   if ((marker.alertCount ?? 0) > 0) {
     const badge = document.createElement("span");
     badge.className = "weather-marker-badge";
@@ -299,6 +318,7 @@ function weatherClusterMarkerKey(marker: WeatherClusterMarker): string {
     marker.temperature,
     marker.condition,
     marker.alertCount ?? 0,
+    marker.notice?.tone ?? "",
     marker.selected === true,
     marker.dot ?? "",
     marker.status ?? "",

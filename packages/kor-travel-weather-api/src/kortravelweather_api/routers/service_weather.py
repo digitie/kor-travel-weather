@@ -36,6 +36,7 @@ from kortravelcommon.feature.markers import WEATHER_LOCATION, WeatherFeatureFiel
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
+from kortravelweather.alert_projection import AlertContext
 from kortravelweather.detail_fallback import (
     daily_progress_at,
     fallback_current,
@@ -76,6 +77,7 @@ from ..read_limits import PublicReadTimeout, public_read_deadline
 from ..response import Problem, request_id
 from .weather import (
     WeatherValueOut,
+    _area_alerts,
     _split_weather_values,
     _unverified_alert_scope,
     value_out,
@@ -254,6 +256,7 @@ class DetailAlertSection(BaseModel):
 
     status: Literal["ok", "unavailable"]
     served_from: Literal["database"] = "database"
+    alert_context: AlertContext | None = Field(default=None, exclude_if=lambda v: v is None)
     alert_scope_unverified: bool = Field(
         description="행정구역 근거를 확인하지 못한 특보가 있어 빈 목록을 해제로 읽으면 안 된다.",
     )
@@ -321,6 +324,7 @@ class DetailBatchRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    include_partial: bool = False
     location_ids: list[LocationIdItem] = Field(min_length=1, max_length=MAX_BATCH)
     sections: list[Section] | None = Field(
         default=None, min_length=1,
@@ -749,7 +753,7 @@ def _etag(data: dict[str, Any]) -> str:
         if isinstance(value, dict):
             database = value.get("served_from") == "database"
             return {k: strip(v) for k, v in value.items()
-                    if k not in {"age_seconds", "writer_lag_seconds"}
+                    if k not in {"age_seconds", "writer_lag_seconds", "evaluated_at"}
                     and not (database and k == "loaded_at")}
         if isinstance(value, list):
             return [strip(v) for v in value]
@@ -896,6 +900,7 @@ def _bundle(
 
 def _alerts(
     repository: Any, ids: Sequence[str], *, timeout: float,
+    include_partial: bool = False,
 ) -> dict[str, DetailAlertSection]:
     """요청 위치의 지금 유효한 특보(``/markers``·``/resolve``와 같은 투영). 캐시하지 않는다."""
     from kortravelweather.read_scope import shared_read
@@ -906,6 +911,16 @@ def _alerts(
                 row.location_id: row
                 for row in repository.get_locations_by_ids(list(ids), enabled_only=True)
             }
+            areas = _area_alerts(repository, list(locations), include_partial)
+            if areas is not None:
+                return {
+                    key: DetailAlertSection(
+                        status="ok", alert_scope_unverified=projection.unverified,
+                        alert_context=projection.public_context,
+                        items=[WeatherValueOut(**item) for item in projection.items],
+                    )
+                    for key, projection in areas.items()
+                }
             rows = repository.alert_values_many(
                 list(locations), limit_per_location=ALERT_ROWS_PER_LOCATION,
                 locations=locations,
@@ -966,6 +981,7 @@ async def detail_batch(request: Request, body: DetailBatchRequest) -> Response:
         found = [i for i in ids if isinstance(locations_entry.values.get(i), DetailLocation)]
         alerts = await _run(request, lambda: _alerts(
             repository, found, timeout=settings.public_read_timeout_seconds,
+            include_partial=body.include_partial,
         ), db=True)
 
     def build() -> Response:

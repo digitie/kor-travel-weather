@@ -98,6 +98,70 @@
         "title": "AdminIdentity",
         "type": "object"
       },
+      "AlertContext": {
+        "additionalProperties": false,
+        "properties": {
+          "collection_status": {
+            "enum": [
+              "fresh",
+              "delayed",
+              "unavailable"
+            ],
+            "title": "Collection Status",
+            "type": "string"
+          },
+          "evaluated_at": {
+            "format": "date-time",
+            "title": "Evaluated At",
+            "type": "string"
+          },
+          "last_success_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Success At"
+          },
+          "mapping_status": {
+            "enum": [
+              "exact",
+              "partial",
+              "unknown"
+            ],
+            "title": "Mapping Status",
+            "type": "string"
+          },
+          "marine_coverage": {
+            "const": "not_checked",
+            "default": "not_checked",
+            "title": "Marine Coverage",
+            "type": "string"
+          },
+          "total_count": {
+            "title": "Total Count",
+            "type": "integer"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mapping_status",
+          "collection_status",
+          "last_success_at",
+          "evaluated_at",
+          "total_count",
+          "truncated"
+        ],
+        "title": "AlertContext",
+        "type": "object"
+      },
       "AlertEventsOut": {
         "additionalProperties": false,
         "properties": {
@@ -239,6 +303,1469 @@
           "events"
         ],
         "title": "AlertEventsOut",
+        "type": "object"
+      },
+      "AreaAlertEventsOut": {
+        "additionalProperties": false,
+        "properties": {
+          "absence_is_clear": {
+            "const": false,
+            "title": "Absence Is Clear",
+            "type": "boolean"
+          },
+          "bjd_code": {
+            "title": "Bjd Code",
+            "type": "string"
+          },
+          "collection_status": {
+            "title": "Collection Status",
+            "type": "string"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/AreaScopedAlertEventOut"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "events_complete": {
+            "title": "Events Complete",
+            "type": "boolean"
+          },
+          "fresh": {
+            "title": "Fresh",
+            "type": "boolean"
+          },
+          "history_available_since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "History Available Since"
+          },
+          "last_attempt_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Attempt At"
+          },
+          "last_error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error Code"
+          },
+          "last_success_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Success At"
+          },
+          "mapping_coverage": {
+            "const": "partial",
+            "title": "Mapping Coverage",
+            "type": "string"
+          },
+          "mapping_valid_from": {
+            "format": "date-time",
+            "title": "Mapping Valid From",
+            "type": "string"
+          },
+          "mapping_version": {
+            "title": "Mapping Version",
+            "type": "string"
+          },
+          "namespace": {
+            "const": "kr_bjd",
+            "title": "Namespace",
+            "type": "string"
+          },
+          "queried_since": {
+            "format": "date-time",
+            "title": "Queried Since",
+            "type": "string"
+          },
+          "region_status": {
+            "enum": [
+              "known",
+              "unknown"
+            ],
+            "title": "Region Status",
+            "type": "string"
+          },
+          "retained_since": {
+            "format": "date-time",
+            "title": "Retained Since",
+            "type": "string"
+          },
+          "unverified_scope_count": {
+            "title": "Unverified Scope Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "namespace",
+          "bjd_code",
+          "region_status",
+          "mapping_version",
+          "mapping_valid_from",
+          "mapping_coverage",
+          "unverified_scope_count",
+          "collection_status",
+          "last_attempt_at",
+          "last_success_at",
+          "last_error_code",
+          "fresh",
+          "events_complete",
+          "retained_since",
+          "history_available_since",
+          "queried_since",
+          "absence_is_clear",
+          "events"
+        ],
+        "title": "AreaAlertEventsOut",
+        "type": "object"
+      },
+      "AreaDetailAlertSection": {
+        "additionalProperties": false,
+        "properties": {
+          "alert_context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AlertContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "alert_scope_unverified": {
+            "description": "행정구역 근거를 확인하지 못한 특보가 있어 빈 목록을 해제로 읽으면 안 된다.",
+            "title": "Alert Scope Unverified",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "이 위치에 지금 유효한 특보(/markers와 같은 투영).",
+            "items": {
+              "$ref": "#/components/schemas/AreaWeatherValueOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "served_from": {
+            "const": "database",
+            "default": "database",
+            "title": "Served From",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "alert_scope_unverified",
+          "items"
+        ],
+        "title": "AreaDetailAlertSection",
+        "type": "object"
+      },
+      "AreaDetailBatchData": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "요청 순서(중복 없음). 없는 id는 missing.",
+            "items": {
+              "$ref": "#/components/schemas/AreaDetailBundle"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "missing": {
+            "description": "활성 위치에 없는 id(요청 순서).",
+            "items": {
+              "$ref": "#/components/schemas/DetailBatchMissing"
+            },
+            "title": "Missing",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items",
+          "missing"
+        ],
+        "title": "AreaDetailBatchData",
+        "type": "object"
+      },
+      "AreaDetailBatchResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/AreaDetailBatchData"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/DetailMeta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "AreaDetailBatchResponse",
+        "type": "object"
+      },
+      "AreaDetailBundle": {
+        "additionalProperties": false,
+        "properties": {
+          "alerts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AreaDetailAlertSection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "sections에 alerts가 있을 때만."
+          },
+          "current": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DetailCurrentSection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "sections에 없으면 null."
+          },
+          "daily_summaries": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DetailDailySection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "sections에 없으면 null."
+          },
+          "forecasts": {
+            "$ref": "#/components/schemas/DetailForecastSections",
+            "description": "forecast_styles에 든 style만 채운다."
+          },
+          "location": {
+            "$ref": "#/components/schemas/DetailLocationOut"
+          },
+          "location_freshness": {
+            "$ref": "#/components/schemas/DetailFreshness"
+          }
+        },
+        "required": [
+          "location",
+          "location_freshness",
+          "current",
+          "forecasts",
+          "daily_summaries"
+        ],
+        "title": "AreaDetailBundle",
+        "type": "object"
+      },
+      "AreaEnvelope_AlertEventsOut_": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/AreaAlertEventsOut"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/AreaMeta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "AreaEnvelope_AlertEventsOut_",
+        "type": "object"
+      },
+      "AreaEnvelope_ResolvedWeatherOut_": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/AreaResolvedWeatherOut"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/AreaMeta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "AreaEnvelope_ResolvedWeatherOut_",
+        "type": "object"
+      },
+      "AreaEnvelope_list_NearbyOut__": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/AreaNearbyOut"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/AreaMeta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "AreaEnvelope_list_NearbyOut__",
+        "type": "object"
+      },
+      "AreaEnvelope_list_WeatherMarkerCompactOut__": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/AreaWeatherMarkerCompactOut"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/AreaMeta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "AreaEnvelope_list_WeatherMarkerCompactOut__",
+        "type": "object"
+      },
+      "AreaEnvelope_list_WeatherMarkerOut__": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/AreaWeatherMarkerOut"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/AreaMeta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "AreaEnvelope_list_WeatherMarkerOut__",
+        "type": "object"
+      },
+      "AreaEnvelope_list_WeatherValueOut__": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/AreaWeatherValueOut"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/AreaMeta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "AreaEnvelope_list_WeatherValueOut__",
+        "type": "object"
+      },
+      "AreaMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "alert_context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AlertContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "alert_scope_unverified": {
+            "default": false,
+            "title": "Alert Scope Unverified",
+            "type": "boolean"
+          },
+          "bundle": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BundleMeta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "duration_ms": {
+            "title": "Duration Ms",
+            "type": "integer"
+          },
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PageMeta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "generated_at",
+          "duration_ms"
+        ],
+        "title": "AreaMeta",
+        "type": "object"
+      },
+      "AreaNearbyOut": {
+        "additionalProperties": false,
+        "properties": {
+          "alert_context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AlertContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "alert_scope_unverified": {
+            "default": false,
+            "title": "Alert Scope Unverified",
+            "type": "boolean"
+          },
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/AreaWeatherValueOut"
+            },
+            "title": "Alerts",
+            "type": "array"
+          },
+          "distance_km": {
+            "title": "Distance Km",
+            "type": "number"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "forecast": {
+            "items": {
+              "$ref": "#/components/schemas/AreaWeatherValueOut"
+            },
+            "title": "Forecast",
+            "type": "array"
+          },
+          "latest": {
+            "items": {
+              "$ref": "#/components/schemas/AreaWeatherValueOut"
+            },
+            "title": "Latest",
+            "type": "array"
+          },
+          "latitude": {
+            "title": "Latitude",
+            "type": "number"
+          },
+          "location_id": {
+            "title": "Location Id",
+            "type": "string"
+          },
+          "longitude": {
+            "title": "Longitude",
+            "type": "number"
+          },
+          "measurement_point": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MeasurementPointOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "title": "Metadata",
+            "type": "object"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "nx": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nx"
+          },
+          "ny": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ny"
+          },
+          "region_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region Code"
+          },
+          "sido_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sido Name"
+          },
+          "sigungu_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sigungu Name"
+          }
+        },
+        "required": [
+          "location_id",
+          "name",
+          "latitude",
+          "longitude",
+          "enabled",
+          "distance_km"
+        ],
+        "title": "AreaNearbyOut",
+        "type": "object"
+      },
+      "AreaResolvedWeatherOut": {
+        "additionalProperties": false,
+        "properties": {
+          "alert_context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AlertContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "alert_scope_unverified": {
+            "default": false,
+            "title": "Alert Scope Unverified",
+            "type": "boolean"
+          },
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/AreaWeatherValueOut"
+            },
+            "title": "Alerts",
+            "type": "array"
+          },
+          "distance_km": {
+            "title": "Distance Km",
+            "type": "number"
+          },
+          "forecast": {
+            "items": {
+              "$ref": "#/components/schemas/AreaWeatherValueOut"
+            },
+            "title": "Forecast",
+            "type": "array"
+          },
+          "latest": {
+            "items": {
+              "$ref": "#/components/schemas/AreaWeatherValueOut"
+            },
+            "title": "Latest",
+            "type": "array"
+          },
+          "location": {
+            "$ref": "#/components/schemas/LocationOut"
+          },
+          "measurement_point": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MeasurementPointOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requested": {
+            "$ref": "#/components/schemas/CoordinateRequestOut"
+          },
+          "source_locations": {
+            "items": {
+              "$ref": "#/components/schemas/LocationOut"
+            },
+            "title": "Source Locations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "requested",
+          "location",
+          "distance_km"
+        ],
+        "title": "AreaResolvedWeatherOut",
+        "type": "object"
+      },
+      "AreaScopedAlertEventOut": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "issued",
+              "released",
+              "extended",
+              "corrected",
+              "changed_issue",
+              "changed_release",
+              "cancelled",
+              "unknown"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "all_ends_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "All Ends At"
+          },
+          "announcement_id": {
+            "title": "Announcement Id",
+            "type": "string"
+          },
+          "area_code": {
+            "title": "Area Code",
+            "type": "string"
+          },
+          "area_name": {
+            "title": "Area Name",
+            "type": "string"
+          },
+          "bjd_prefixes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Bjd Prefixes",
+            "type": "array"
+          },
+          "cancel": {
+            "title": "Cancel",
+            "type": "string"
+          },
+          "command": {
+            "title": "Command",
+            "type": "string"
+          },
+          "correlation_status": {
+            "const": "unresolved",
+            "default": "unresolved",
+            "title": "Correlation Status",
+            "type": "string"
+          },
+          "ends_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends At"
+          },
+          "event_id": {
+            "title": "Event Id",
+            "type": "string"
+          },
+          "first_seen_at": {
+            "format": "date-time",
+            "title": "First Seen At",
+            "type": "string"
+          },
+          "issued_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Issued At"
+          },
+          "normalization_version": {
+            "default": "datagokr-pwncd-260601-v1",
+            "title": "Normalization Version",
+            "type": "string"
+          },
+          "occurrence_id": {
+            "title": "Occurrence Id",
+            "type": "null"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "enum": [
+                  "exact",
+                  "partial"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "scope_status": {
+            "enum": [
+              "verified",
+              "partial"
+            ],
+            "title": "Scope Status",
+            "type": "string"
+          },
+          "source_record_key": {
+            "title": "Source Record Key",
+            "type": "string"
+          },
+          "starts_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Starts At"
+          },
+          "stress_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stress Name"
+          },
+          "warn_stress": {
+            "title": "Warn Stress",
+            "type": "string"
+          },
+          "warn_var": {
+            "title": "Warn Var",
+            "type": "string"
+          },
+          "warning_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warning Name"
+          }
+        },
+        "required": [
+          "event_id",
+          "announcement_id",
+          "area_code",
+          "area_name",
+          "warn_var",
+          "warning_name",
+          "warn_stress",
+          "stress_name",
+          "command",
+          "cancel",
+          "action",
+          "issued_at",
+          "starts_at",
+          "ends_at",
+          "all_ends_at",
+          "first_seen_at",
+          "source_record_key",
+          "scope_status",
+          "bjd_prefixes"
+        ],
+        "title": "AreaScopedAlertEventOut",
+        "type": "object"
+      },
+      "AreaWeatherMarkerAlertOut": {
+        "additionalProperties": false,
+        "description": "``view=compact`` 마커의 특보 행. 배지 수와 특보 이름·등급 표시에 쓰는 필드만 담는다.",
+        "properties": {
+          "alert_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "active",
+                  "scheduled",
+                  "needs_review",
+                  "expiry_unconfirmed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Alert State"
+          },
+          "area_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Area Code"
+          },
+          "area_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Area Name"
+          },
+          "event_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Event Id"
+          },
+          "issued_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Issued At"
+          },
+          "metric_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Metric Name"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "enum": [
+                  "exact",
+                  "partial"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Scope"
+          },
+          "severity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Severity"
+          },
+          "valid_from": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Valid From"
+          },
+          "valid_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Valid Until"
+          },
+          "value_id": {
+            "title": "Value Id",
+            "type": "string"
+          },
+          "value_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Value Text"
+          }
+        },
+        "required": [
+          "value_id"
+        ],
+        "title": "AreaWeatherMarkerAlertOut",
+        "type": "object"
+      },
+      "AreaWeatherMarkerCompactOut": {
+        "additionalProperties": false,
+        "description": "``GET /v1/weather/markers?view=compact`` 항목. 기본(``view=full``) 계약은 바꾸지 않는다.",
+        "properties": {
+          "alert_context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AlertContext"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "alert_scope_unverified": {
+            "default": false,
+            "title": "Alert Scope Unverified",
+            "type": "boolean"
+          },
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/AreaWeatherMarkerAlertOut"
+            },
+            "title": "Alerts",
+            "type": "array"
+          },
+          "forecast": {
+            "items": {
+              "$ref": "#/components/schemas/WeatherMarkerValueOut"
+            },
+            "title": "Forecast",
+            "type": "array"
+          },
+          "latest": {
+            "items": {
+              "$ref": "#/components/schemas/WeatherMarkerValueOut"
+            },
+            "title": "Latest",
+            "type": "array"
+          },
+          "location_id": {
+            "title": "Location Id",
+            "type": "string"
+          },
+          "measurement_point": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MeasurementPointOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "location_id"
+        ],
+        "title": "AreaWeatherMarkerCompactOut",
+        "type": "object"
+      },
+      "AreaWeatherMarkerOut": {
+        "additionalProperties": false,
+        "description": "Bounded marker projection used by the map without full nearby payloads.",
+        "properties": {
+          "alert_context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AlertContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "alert_scope_unverified": {
+            "default": false,
+            "title": "Alert Scope Unverified",
+            "type": "boolean"
+          },
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/AreaWeatherValueOut"
+            },
+            "title": "Alerts",
+            "type": "array"
+          },
+          "forecast": {
+            "items": {
+              "$ref": "#/components/schemas/AreaWeatherValueOut"
+            },
+            "title": "Forecast",
+            "type": "array"
+          },
+          "latest": {
+            "items": {
+              "$ref": "#/components/schemas/AreaWeatherValueOut"
+            },
+            "title": "Latest",
+            "type": "array"
+          },
+          "location_id": {
+            "title": "Location Id",
+            "type": "string"
+          },
+          "measurement_point": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MeasurementPointOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "location_id"
+        ],
+        "title": "AreaWeatherMarkerOut",
+        "type": "object"
+      },
+      "AreaWeatherValueOut": {
+        "additionalProperties": false,
+        "properties": {
+          "alert_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "active",
+                  "scheduled",
+                  "needs_review",
+                  "expiry_unconfirmed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alert State"
+          },
+          "area_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Area Code"
+          },
+          "area_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Area Name"
+          },
+          "collected_at": {
+            "format": "date-time",
+            "title": "Collected At",
+            "type": "string"
+          },
+          "dataset_key": {
+            "title": "Dataset Key",
+            "type": "string"
+          },
+          "event_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event Id"
+          },
+          "forecast_style": {
+            "title": "Forecast Style",
+            "type": "string"
+          },
+          "issued_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Issued At"
+          },
+          "known_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Known At"
+          },
+          "location_id": {
+            "title": "Location Id",
+            "type": "string"
+          },
+          "metric_key": {
+            "title": "Metric Key",
+            "type": "string"
+          },
+          "metric_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metric Name"
+          },
+          "normalization_version": {
+            "title": "Normalization Version",
+            "type": "string"
+          },
+          "observed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed At"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "enum": [
+                  "exact",
+                  "partial"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "severity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Severity"
+          },
+          "source_metric_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Metric Key"
+          },
+          "source_metric_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Metric Name"
+          },
+          "source_record_key": {
+            "title": "Source Record Key",
+            "type": "string"
+          },
+          "target_at": {
+            "format": "date-time",
+            "title": "Target At",
+            "type": "string"
+          },
+          "timeline_bucket": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timeline Bucket"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "valid_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid At"
+          },
+          "valid_from": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid From"
+          },
+          "valid_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid Until"
+          },
+          "value_id": {
+            "title": "Value Id",
+            "type": "string"
+          },
+          "value_number": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value Number"
+          },
+          "value_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value Text"
+          },
+          "weather_domain": {
+            "title": "Weather Domain",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value_id",
+          "location_id",
+          "provider",
+          "dataset_key",
+          "weather_domain",
+          "forecast_style",
+          "metric_key",
+          "target_at",
+          "normalization_version",
+          "collected_at",
+          "source_record_key"
+        ],
+        "title": "AreaWeatherValueOut",
         "type": "object"
       },
       "AuditEventRecord": {
@@ -730,6 +2257,11 @@
             ],
             "description": "예보 target_at 상한(지금부터 15일 이내).",
             "title": "Forecast To"
+          },
+          "include_partial": {
+            "default": false,
+            "title": "Include Partial",
+            "type": "boolean"
           },
           "location_ids": {
             "items": {
@@ -15200,7 +16732,10 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "x-include-partial-schema": {
+              "$ref": "#/components/schemas/AreaDetailBatchResponse"
+            }
           },
           "401": {
             "content": {
@@ -15683,7 +17218,7 @@
     },
     "/v1/weather/alert-events": {
       "get": {
-        "description": "BJD namespace의 시도/시군구/검증된 개별 코드로 전체 행정구역 교집합을 조회한다. 확인 전 과거 매핑·산지·일부/제외 구역은 추정하지 않는다. 관측 부재는 해제가 아니다. since는 최초 관측 시각 기준이며 31일 이내다. 이벤트의 회차 연결은 미확정이다.",
+        "description": "BJD namespace의 시도/시군구/검증된 개별 코드로 전체 행정구역 교집합을 조회한다. 기본은 검증된 구역만, include_partial=true일 때 일부 지역을 구분해 포함한다. 관측 부재는 해제가 아니다. since는 최초 관측 시각 기준이며 31일 이내다. 이벤트의 회차 연결은 미확정이다.",
         "operationId": "alert_events_v1_weather_alert_events_get",
         "parameters": [
           {
@@ -15713,6 +17248,16 @@
               ],
               "title": "Since"
             }
+          },
+          {
+            "in": "query",
+            "name": "include_partial",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Partial",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -15724,7 +17269,10 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "x-include-partial-schema": {
+              "$ref": "#/components/schemas/AreaEnvelope_AlertEventsOut_"
+            }
           },
           "422": {
             "content": {
@@ -16226,6 +17774,18 @@
               "title": "Limit",
               "type": "integer"
             }
+          },
+          {
+            "description": "일부 지역과 발효 예정·확인 필요 상태도 구분해 포함한다.",
+            "in": "query",
+            "name": "include_partial",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "일부 지역과 발효 예정·확인 필요 상태도 구분해 포함한다.",
+              "title": "Include Partial",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -16237,7 +17797,10 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "x-include-partial-schema": {
+              "$ref": "#/components/schemas/AreaEnvelope_list_WeatherValueOut__"
+            }
           },
           "404": {
             "content": {
@@ -16354,6 +17917,18 @@
               "title": "View",
               "type": "string"
             }
+          },
+          {
+            "description": "일부 지역과 발효 예정·확인 필요 상태도 구분해 포함한다.",
+            "in": "query",
+            "name": "include_partial",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "일부 지역과 발효 예정·확인 필요 상태도 구분해 포함한다.",
+              "title": "Include Partial",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -16366,8 +17941,14 @@
               }
             },
             "description": "Successful Response",
+            "x-compact-include-partial-schema": {
+              "$ref": "#/components/schemas/AreaEnvelope_list_WeatherMarkerCompactOut__"
+            },
             "x-compact-schema": {
               "$ref": "#/components/schemas/Envelope_list_WeatherMarkerCompactOut__"
+            },
+            "x-include-partial-schema": {
+              "$ref": "#/components/schemas/AreaEnvelope_list_WeatherMarkerOut__"
             }
           },
           "422": {
@@ -16436,6 +18017,18 @@
               "title": "Limit",
               "type": "integer"
             }
+          },
+          {
+            "description": "일부 지역과 발효 예정·확인 필요 상태도 구분해 포함한다.",
+            "in": "query",
+            "name": "include_partial",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "일부 지역과 발효 예정·확인 필요 상태도 구분해 포함한다.",
+              "title": "Include Partial",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -16447,7 +18040,10 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "x-include-partial-schema": {
+              "$ref": "#/components/schemas/AreaEnvelope_list_NearbyOut__"
+            }
           },
           "422": {
             "content": {
@@ -16536,6 +18132,18 @@
               "title": "Radius Km",
               "type": "number"
             }
+          },
+          {
+            "description": "일부 지역과 발효 예정·확인 필요 상태도 구분해 포함한다.",
+            "in": "query",
+            "name": "include_partial",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "일부 지역과 발효 예정·확인 필요 상태도 구분해 포함한다.",
+              "title": "Include Partial",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -16547,7 +18155,10 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "x-include-partial-schema": {
+              "$ref": "#/components/schemas/AreaEnvelope_ResolvedWeatherOut_"
+            }
           },
           "422": {
             "content": {
