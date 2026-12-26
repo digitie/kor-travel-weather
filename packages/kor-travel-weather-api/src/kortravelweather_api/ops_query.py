@@ -17,19 +17,13 @@ from kortravelcommon.ops.redaction import redact_url
 from kortravelcommon.schedule_settings import read_settings
 from kortravelcommon.sync_freshness import FreshnessInputs, freshness_state, scheduled_datasets
 from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from kortravelweather.collection_catalog import applied_times, with_applied_crons
-from kortravelweather.export_artifacts import ExportArtifactError
-from kortravelweather.export_location_times import (
-    UNLOCATED_DATASETS,
-    LocationCounts,
-    read_location_counts,
-)
+from kortravelweather.export_location_times import UNLOCATED_DATASETS, LocationCounts
 from kortravelweather.ops_telemetry import LEDGER
 from kortravelweather.providers.catalog import dataset_label
-from kortravelweather.repository import SCHEDULE_SETTINGS_TABLE, Base
+from kortravelweather.repository import SCHEDULE_SETTINGS_TABLE
 from kortravelweather.sync_catalog import SCHEDULED_DATASETS
 
 from .ops_live import OpsHttpError
@@ -39,10 +33,11 @@ from .response import request_id
 if TYPE_CHECKING:
     from fastapi import Request
     from kortravelcommon.sync_freshness import ScheduledDataset
-    from sqlalchemy import Connection
     from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
     from kortravelweather.settings import WeatherSettings
+
+    from .location_sample import LocationSample
 
 logger = logging.getLogger(__name__)
 
@@ -200,36 +195,17 @@ _OPS_STATES: dict[str, OpsDatasetState] = {
 }
 
 
-def _location_counts(
-    sync: Connection, keys: set[tuple[str, str]], now: datetime,
-) -> dict[tuple[str, str], LocationCounts] | None:
-    """원천마다의 지점 수. 읽지 못하면 None(모름)이고 나머지 화면은 그대로 보인다."""
-    try:
-        with sync.begin_nested():
-            limit = sync.scalar(text("SELECT current_setting('statement_timeout')"))
-            sync.execute(text("SET LOCAL statement_timeout = '1s'"))
-            counts = read_location_counts(sync, Base.metadata, keys, now=now)
-            # savepoint를 끝내도 SET LOCAL은 남는다. 뒤 조회의 상한을 되돌린다.
-            sync.execute(
-                text("SELECT set_config('statement_timeout', :limit, true)"), {"limit": limit},
-            )
-            return counts
-    except (ExportArtifactError, SQLAlchemyError) as exc:
-        logger.warning("ops_dataset_locations_unavailable reason=%s", type(exc).__name__)
-        return None
-
-
 def _dataset_locations(
-    entry: ScheduledDataset, counts: dict[tuple[str, str], LocationCounts] | None,
+    entry: ScheduledDataset, sample: LocationSample,
 ) -> OpsDatasetLocations | None:
     if entry.dataset in UNLOCATED_DATASETS:
         return None
-    if counts is None:
+    if sample.counts is None:
         return OpsDatasetLocations(
-            status="unknown", total=None, delayed=None, lost=None,
-            unsupplied=None, received=None, shrunk=None,
+            status="counting" if sample.status == "counting" else "unknown",
+            total=None, delayed=None, lost=None, unsupplied=None, received=None, shrunk=None,
         )
-    found = counts.get((entry.provider, entry.dataset)) or LocationCounts()
+    found = sample.counts.get((entry.provider, entry.dataset)) or LocationCounts()
     return OpsDatasetLocations(
         status="ok", total=found.total, delayed=found.delayed, lost=found.lost,
         unsupplied=found.unsupplied, received=found.received, shrunk=found.shrunk,
@@ -244,9 +220,9 @@ def _dataset_locations(
 
 
 async def datasets(
-    conn: AsyncConnection, settings: WeatherSettings, *, locations: bool = False,
+    conn: AsyncConnection, settings: WeatherSettings, *, locations: LocationSample | None = None,
 ) -> list[OpsDataset]:
-    """``locations``일 때만 지점별 지연을 센다(승인표를 읽으므로 개요에서는 세지 않는다)."""
+    """``locations``는 경보 지표와 함께 쓰는 지점 수 표본이다. 개요에는 싣지 않는다."""
     now = datetime.now(UTC)
     saved = await conn.run_sync(lambda sync: read_settings(sync, SCHEDULE_SETTINGS_TABLE))
     applied = applied_times(saved)
@@ -264,8 +240,6 @@ async def datasets(
             },
         )
     }
-    keys = {(entry.provider, entry.dataset) for entry in entries}
-    counts = await conn.run_sync(_location_counts, keys, now) if locations else None
     values = []
     for entry in entries:
         current = evidence[entry.dataset]
@@ -314,7 +288,7 @@ async def datasets(
                     "latest_status": status,
                     "skip_reason": current["reason"] if skipped else None,
                 },
-                locations=_dataset_locations(entry, counts) if locations else None,
+                locations=_dataset_locations(entry, locations) if locations else None,
             )
         )
     return values

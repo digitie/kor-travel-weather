@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kortravelweather.settings import WeatherSettings
 
+from .location_sample import LocationSampler
 from .ops_actions import WeatherActions, install_actions, run_allowed
 from .ops_collections import WeatherCollections
 from .ops_dagster import LOCATION
@@ -159,8 +160,11 @@ async def _jobs(
 
 
 class WeatherOpsRest:
-    def __init__(self, settings: WeatherSettings) -> None:
+    def __init__(
+        self, settings: WeatherSettings, locations: LocationSampler,
+    ) -> None:
         self.settings = settings
+        self.locations = locations
         self.engine = ops_read_engine(settings.database_url)
         self.client = httpx.AsyncClient(follow_redirects=False, trust_env=False)
         self.resources = WeatherResources(settings, self.engine)
@@ -409,11 +413,19 @@ def install_catalog(router: APIRouter, ops: WeatherOpsRest) -> None:
         return query.response(OpsSchedules(items=schedule_items(repo or {}, access)))
 
     @router.get("/datasets", response_model=OpsEnvelope[OpsDatasets])
-    async def dataset_list(request: Request) -> dict[str, Any]:
+    async def dataset_list(
+        request: Request,
+        refresh: Annotated[bool, Query(description=(
+            "지점 수를 지금 다시 세고 기다린다. 없으면 경보 지표와 함께 쓰는 마지막 값을 준다"
+        ))] = False,
+    ) -> dict[str, Any]:
         query = ops.query(request)
+        counted = (
+            await ops.locations.fresh(force=True) if refresh else ops.locations.screen()
+        )
         async with query.snapshot(ops.engine) as conn:
-            data = await datasets(conn, ops.settings, locations=True)
-        return query.response(OpsDatasets(items=data))
+            data = await datasets(conn, ops.settings, locations=counted)
+        return query.response(OpsDatasets(items=data, locations_counted_at=counted.counted_at))
 
 
 def _time_filter(value: datetime | None) -> float | None:
@@ -759,8 +771,10 @@ def install_failures(router: APIRouter, ops: WeatherOpsRest) -> None:
         )
 
 
-def install_ops_rest(app: FastAPI, settings: WeatherSettings) -> WeatherOpsRest:
-    ops = WeatherOpsRest(settings)
+def install_ops_rest(
+    app: FastAPI, settings: WeatherSettings, locations: LocationSampler,
+) -> WeatherOpsRest:
+    ops = WeatherOpsRest(settings, locations)
 
     async def no_cache(response: Response) -> None:
         response.headers["Cache-Control"] = "no-store"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -16,10 +17,23 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
 
-from kortravelweather.alerts import active_alert_values, alert_location_scope
+from kortravelweather.alerts import (
+    KMA_ALERT_PROVIDERS,
+    active_alert_values,
+    alert_location_scope,
+)
+from kortravelweather.detail_markers import (
+    CURRENT_KINDS,
+    FORECAST_KINDS,
+    MarkerPick,
+    marker_datasets,
+    summarize_markers,
+)
+from kortravelweather.detail_store import DatasetRead, DetailStateStore, DetailStoreError
 from kortravelweather.export_conditional import matches_etag
 from kortravelweather.models import SyncRun, WeatherKind, WeatherLocation, WeatherValue, kst_now
 from kortravelweather.providers import PROVIDER_CATALOG, catalog_dicts
+from kortravelweather.providers.kma import KMA_METRIC_NAMES
 from kortravelweather.repository import (
     WeatherRepository,
 )
@@ -38,6 +52,8 @@ from ..public_response import (
 from ..read_limits import PublicReadBusy
 from ..response import BundleMeta, Envelope, envelope
 from ..roles import require_operator, require_viewer
+
+logger = logging.getLogger(__name__)
 
 ProviderFilter = Annotated[
     list[Annotated[str, Field(min_length=1, max_length=120)]] | None,
@@ -801,7 +817,10 @@ def _nearby_reads(
     # Warnings are read on their own budget. Sharing the current-value cap drops
     # them as soon as enough observations arrive after the announcement.
     if callable(alert_many):
-        alert_by_location = alert_many(location_ids, limit_per_location=_NEARBY_ALERT_PER_LOCATION)
+        alert_by_location = alert_many(
+            location_ids, limit_per_location=_NEARBY_ALERT_PER_LOCATION,
+            locations={location.location_id: location for location, _ in rows},
+        )
         dedicated_alerts_available = True
     else:
         alert_by_location = {}
@@ -1063,7 +1082,10 @@ async def marker_summaries(
         description=(
             "응답 모양. 기본 full은 WeatherMarkerOut(값 행 전체 필드)이다. compact는 같은 행을 "
             "지도 표시 필드만 담은 WeatherMarkerCompactOut으로 돌려준다(200 응답의 "
-            "x-compact-schema). 행 선택·상한·순서는 둘이 같다."
+            "x-compact-schema). 행을 고르는 규칙은 둘이 같다. compact에 kind를 주면 현재값과 "
+            "예보를 승인된 상세 상태에서 먼저 읽으므로 full보다 몇 분 늦은 값일 수 있다. "
+            "상세 상태를 쓰는 작업이 멈추면 최대 세 시간 전에 확인한 값까지 쓰고, 그 뒤로는 full과 "
+            "같은 곳에서 읽는다. 관측 시각은 늘 원래 값이다."
         ),
     )] = "full",
 ) -> Response:
@@ -1091,6 +1113,7 @@ async def marker_summaries(
         return await respond(partial(
             _marker_summaries, public, repo, location_ids or [],
             providers=providers, kinds=kinds, view=view,
+            store=getattr(request.app.state, "detail_store", None),
         ))
     finally:
         limiter.release()
@@ -1104,6 +1127,7 @@ def _marker_summaries(
     providers: list[str] | None = None,
     kinds: list[WeatherKind] | None = None,
     view: MarkerView = "full",
+    store: DetailStateStore | None = None,
 ) -> Rendered:
     """입장이 허용된 마커 배치만 조회·변환한다(worker thread)."""
     unique_ids = list(dict.fromkeys(requested_ids))
@@ -1112,6 +1136,10 @@ def _marker_summaries(
     # quiet 창(``_DETACHED_DROP_HOT_TABLES``)을 줄인다. projection 읽기는 위치를 다시 읽지
     # 않는다(``locations=by_id``).
     by_id, valid_ids = _marker_locations(repo, unique_ids)
+    if view == "compact" and kinds is not None and store is not None:
+        return _summary_markers(
+            public, repo, store, by_id, valid_ids, providers=providers, kinds=kinds,
+        )
     with read_scope(repo):
         latest_by_location, alert_by_location = _marker_values(
             repo, by_id, valid_ids, providers=providers, kinds=kinds,
@@ -1164,6 +1192,80 @@ def _marker_summaries(
         return render(public, WeatherMarkerCompactListResponse, compact, meta)
     meta = public.meta(limit=len(valid_ids), returned=len(data))
     return render(public, WeatherMarkerListResponse, data, meta)
+
+
+def _marker_pick_out(pick: MarkerPick) -> WeatherMarkerValueOut:
+    number = pick.value if isinstance(pick.value, float | int) else None
+    return WeatherMarkerValueOut(
+        provider=pick.provider, metric_key=pick.metric_key,
+        metric_name=(
+            KMA_METRIC_NAMES.get(pick.metric_key)
+            if pick.provider in KMA_ALERT_PROVIDERS else None
+        ),
+        value_number=number, value_text=None if number is not None else str(pick.value),
+        target_at=pick.target_at,
+    )
+
+
+def _summary_markers(
+    public: PublicRequest,
+    repo: WeatherRepository,
+    store: DetailStateStore,
+    by_id: dict[str, WeatherLocation],
+    valid_ids: list[str],
+    *,
+    providers: list[str] | None,
+    kinds: list[WeatherKind],
+) -> Rendered:
+    """현재값·예보를 승인된 상세 상태에서 읽고, 거기서 못 고른 위치와 특보만 DB에서 읽는다."""
+    now = kst_now()
+    datasets = marker_datasets(kinds)
+    reads: dict[str, DatasetRead] = {}
+    if datasets and valid_ids:
+        try:
+            reads = {
+                read.dataset: read
+                for read in store.read_many([(d.name, valid_ids) for d in datasets])
+            }
+        except DetailStoreError as exc:
+            logger.warning("weather_marker_summary_unavailable reason=%s", exc.failure_kind)
+    summary = summarize_markers(valid_ids, reads, kinds=kinds, providers=providers, now=now)
+    current_kinds: list[WeatherKind] = [k for k in kinds if k in CURRENT_KINDS]
+    forecast_kinds: list[WeatherKind] = [k for k in kinds if k in FORECAST_KINDS]
+    alert_kinds: list[WeatherKind] = [k for k in kinds if k == "alert"]
+    # 종류를 함께 물을 때와 같은 행 예산(위치당 80행을 묶음 수로 나눈 값)을 준다.
+    groups = sum(map(bool, (current_kinds, forecast_kinds, alert_kinds))) or 1
+    rows: dict[str, list[WeatherValue]] = {location_id: [] for location_id in valid_ids}
+    with read_scope(repo):
+        for group, ids in (
+            (current_kinds, summary.current_missing),
+            (forecast_kinds, summary.forecast_missing),
+            (alert_kinds, valid_ids),
+        ):
+            if not group or not ids:
+                continue
+            found = repo.marker_values_many(
+                ids, limit_per_location=80 // groups, now=now, kinds=group,
+                locations=by_id, **_provider_kwargs(providers),
+            )
+            for location_id, values in found.items():
+                rows[location_id].extend(values)
+    data = []
+    for location_id in valid_ids:
+        location = by_id[location_id]
+        latest, forecast, alerts = _split_weather_values(rows[location_id], location)
+        data.append(WeatherMarkerCompactOut(
+            location_id=location_id,
+            measurement_point=measurement_point_out(location, distance_km=0.0),
+            latest=[_marker_pick_out(pick) for pick in summary.current.get(location_id, [])]
+            or [marker_value_out(row) for row in latest],
+            forecast=[_marker_pick_out(pick) for pick in summary.forecast.get(location_id, [])]
+            or [marker_value_out(row) for row in forecast],
+            alerts=[marker_alert_out(row) for row in alerts],
+            alert_scope_unverified=_unverified_alert_scope(rows[location_id], location),
+        ))
+    meta = public.meta(limit=len(valid_ids), returned=len(data))
+    return render(public, WeatherMarkerCompactListResponse, data, meta)
 
 
 #: ``view=compact`` 응답 envelope의 OpenAPI component 이름(FastAPI 이름 규칙과 같다).

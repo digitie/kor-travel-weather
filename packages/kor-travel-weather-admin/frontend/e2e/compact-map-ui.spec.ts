@@ -47,15 +47,19 @@ for (const width of [375, 1440]) test.describe(`${width}px 입력 환경`, () =>
 
   await page.getByRole("tab", { name: "목록", exact: true }).click();
   await page.locator(".location-list").getByRole("button", { name: /날씨 상세 시험 위치/ }).click();
-  const detail = page.getByRole("complementary", { name: "선택한 위치 상세" });
+  const detail = page.locator(".weather-inspector");
   await expect(detail).toBeVisible();
+  const narrow = width === 375;
+  if (narrow) await detail.getByRole("button", { name: "상세 크게 보기", exact: true }).click();
+  const refresh = detail.getByRole("button", { name: narrow ? "새로고침" : "날씨 새로고침", exact: true });
+  const collected = detail.locator(narrow ? ".weather-sheet-time" : ".inspector-freshness");
   await expect(detail.getByRole("region", { name: "현재 날씨", exact: true }).getByText("20°", { exact: true })).toBeVisible();
-  await expect(detail.getByText("오래됨", { exact: true })).toBeVisible();
-  await expect(detail.locator(".inspector-freshness")).toContainText("수집");
+  await expect(detail.getByText(narrow ? "오래된 자료 ·" : "오래됨", { exact: true })).toBeVisible();
+  await expect(collected).toContainText("수집");
   await expect(detail.getByText("기상특보", { exact: true })).toBeVisible();
   await expect(detail.getByText("호우주의보 · 주의", { exact: true })).toBeVisible();
   await expect(detail.locator(".weather-source-details summary")).toHaveText("측정 자료 32개 · 출처 보기");
-  await expect(detail.locator(".inspector-heading")).not.toContainText(location.location_id);
+  await expect(detail.locator(narrow ? ".kt-detail-sheet-header" : ".inspector-heading")).not.toContainText(location.location_id);
   await expect(page.getByText(sourceKey, { exact: true })).toHaveCount(0);
 
   for (const theme of ["light", "dark"]) {
@@ -89,7 +93,7 @@ for (const width of [375, 1440]) test.describe(`${width}px 입력 환경`, () =>
       const local = ["card", "surface-subtle", "text-primary", "text-secondary", "brand", "brand-tint", "focus", "warning", "destructive"];
       const colors = names.map((name, index) => [color(`--kt-${name}`), color(`--${local[index]}`)]);
       const matches = names.map((name, index) => color(`--kt-${name}`) === color(`--${local[index]}`));
-      const popupEl = document.querySelector<HTMLElement>('[role="dialog"]')!;
+      const popupEl = document.querySelector<HTMLElement>('[role="dialog"]:not([data-slot="detail-sheet"])')!;
       const popupBackground = getComputedStyle(popupEl).backgroundColor;
       const expectedPopup = color("--popover");
       const popupOverflow = getComputedStyle(popupEl).overflowY;
@@ -113,14 +117,17 @@ for (const width of [375, 1440]) test.describe(`${width}px 입력 환경`, () =>
     await page.screenshot({ path: `test-results/weather-compact-${testInfo.project.name}-${width}-${theme}.png`, fullPage: true });
   }
   await page.route("**/api/weather/**/latest?**", (route) => route.fulfill({ json: { data: [], meta: {} } }));
-  await detail.getByRole("button", { name: "날씨 새로고침", exact: true }).click();
+  await refresh.click();
   await expect(detail.getByText("아직 수집된 최신 값이 없습니다.", { exact: true })).toBeVisible();
-  await expect(detail.locator(".inspector-freshness")).toContainText("수집 시각 없음");
+  if (narrow) await expect(collected).toHaveCount(0);
+  else await expect(collected).toContainText("수집 시각 없음");
   await page.unroute("**/api/weather/**/latest?**");
   await page.route("**/api/weather/**/latest?**", (route) => route.fulfill({ status: 503, json: { detail: "시험 자료 조회 실패" } }));
-  await detail.getByRole("button", { name: "날씨 새로고침", exact: true }).click();
+  await refresh.click();
   await expect(detail.getByText("시험 자료 조회 실패", { exact: true })).toBeVisible();
   await detail.focus();
+  // 펼친 시트는 한 번에 접고 다음에 닫는다.
+  if (narrow) await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   await expect(detail).toHaveCount(0);
   if (width === 375) await expect(page.getByRole("button", { name: /^지도 필터/ })).toBeFocused();

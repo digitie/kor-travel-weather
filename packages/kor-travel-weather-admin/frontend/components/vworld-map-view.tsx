@@ -37,6 +37,8 @@ import {
   type WeatherClusterData,
   type WeatherClusterMarker,
   type WeatherCondition,
+  type WeatherMarkerDot,
+  type WeatherMarkerStatus,
 } from "@/lib/weather-clusters";
 
 import "maplibre-gl/dist/maplibre-gl.css";
@@ -139,6 +141,8 @@ export type VWorldWeatherMarkerProps = Omit<VWorldMarkerProps, "children"> & {
   condition: WeatherCondition;
   alertCount?: number;
   regionKey?: string;
+  dot?: WeatherMarkerDot | null;
+  status?: WeatherMarkerStatus | null;
 };
 
 // 지역 대표와 개별 지점 모두 아이콘만 공용 크기로 맞추고 기온·특보는 그대로 표시한다.
@@ -148,12 +152,24 @@ const weatherIconStyle = {
   fontSize: `${MAP_MARKERS.placeIconSize}px`,
 };
 
-export function WeatherMarkerLabel({ temperature, condition, alertCount = 0, regionLabel }: Pick<VWorldWeatherMarkerProps, "temperature" | "condition" | "alertCount" | "regionLabel">) {
+/** 점 표시의 클래스. 모양은 globals.css가 정한다. */
+const dotClass = (dot: WeatherMarkerDot | null | undefined) => dot ? ` weather-marker-dot weather-marker-dot-${dot}` : "";
+
+const STATUS_CARD: Record<WeatherMarkerStatus, { icon: string; label: string }> = {
+  loading: { icon: "", label: "받는 중" },
+  failed: { icon: "!", label: "받지 못함" },
+  empty: { icon: "–", label: "자료 없음" },
+};
+const iconClass = (status: WeatherMarkerStatus | null | undefined) =>
+  `vworld-weather-marker-icon${status === "loading" ? " weather-marker-loading-icon animate-spin" : ""}`;
+
+export function WeatherMarkerLabel({ temperature, condition, alertCount = 0, regionLabel, status }: Pick<VWorldWeatherMarkerProps, "temperature" | "condition" | "alertCount" | "regionLabel" | "status">) {
   return <>
-    <span aria-hidden="true" className="vworld-weather-marker-icon" style={weatherIconStyle}>{weatherConditionIcon(condition)}</span>
+    <span aria-hidden="true" className={iconClass(status)} style={weatherIconStyle}>{status ? STATUS_CARD[status].icon : weatherConditionIcon(condition)}</span>
     <span className="vworld-weather-marker-copy">{regionLabel ? <small title={regionLabel}>{abbreviateWeatherRegionName(regionLabel)}</small> : null}
-      <strong>{temperature === null ? "—" : `${Math.round(temperature)}°`}</strong>
-      <small>{weatherConditionLabel(condition)}</small>
+      <strong>{status ? STATUS_CARD[status].label : temperature === null ? "—" : `${Math.round(temperature)}°`}</strong>
+      {/* 그림이 뜻을 전하므로 글자는 그림이 없을 때만 적는다. */}
+      {condition === "unknown" && !status ? <small>{weatherConditionLabel(condition)}</small> : null}
     </span>
     {alertCount > 0 ? <span aria-label={`특보 ${alertCount}건`} className="weather-marker-badge">{alertCount}</span> : null}
   </>;
@@ -170,6 +186,8 @@ export function VWorldWeatherMarker({
   alertCount = 0,
   regionLabel,
   regionKey,
+  dot,
+  status,
   ...markerProps
 }: VWorldWeatherMarkerProps) {
   return (
@@ -180,7 +198,7 @@ export function VWorldWeatherMarker({
       // can still opt into `anchor="bottom"` when providing a pointed
       // marker shape.
       anchor={markerProps.anchor ?? "center"}
-      className={`weather-marker vworld-weather-marker weather-marker-${condition}${regionKey ? " weather-region-marker" : ""}${markerProps.selected ? " selected" : ""}`}
+      className={`weather-marker vworld-weather-marker weather-marker-${condition}${regionKey ? " weather-region-marker" : ""}${dotClass(dot)}${markerProps.selected ? " selected" : ""}`}
     >
       {regionKey ? <><svg className="weather-region-link" aria-hidden="true" width="1" height="1"><line x1="0" y1="0" x2="0" y2="0" /></svg><span className="weather-region-origin" aria-hidden="true" /></> : null}
       <button
@@ -190,7 +208,7 @@ export function VWorldWeatherMarker({
         title={markerProps.title}
         type="button"
       >
-        <WeatherMarkerLabel temperature={temperature} condition={condition} alertCount={alertCount} regionLabel={regionLabel} />
+        <WeatherMarkerLabel temperature={temperature} condition={condition} alertCount={alertCount} regionLabel={regionLabel} status={status} />
       </button>
     </VWorldMarker>
   );
@@ -227,7 +245,7 @@ function createWeatherClusterPointElement(
   // wrapper and button classes to one element would let the wrapper's reset
   // styles hide the weather chip.
   const element = document.createElement("div");
-  element.className = `weather-marker vworld-weather-marker weather-point-marker weather-marker-${marker.condition}${marker.selected ? " selected" : ""}`;
+  element.className = `weather-marker vworld-weather-marker weather-point-marker weather-marker-${marker.condition}${dotClass(marker.dot)}${marker.selected ? " selected" : ""}`;
   const button = document.createElement("button");
   button.type = "button";
   button.className = "vworld-weather-marker-button";
@@ -235,17 +253,18 @@ function createWeatherClusterPointElement(
   button.setAttribute("aria-pressed", String(marker.selected === true));
   if (marker.title) button.title = marker.title;
   const icon = document.createElement("span");
-  icon.className = "vworld-weather-marker-icon";
+  icon.className = iconClass(marker.status);
   Object.assign(icon.style, weatherIconStyle);
   icon.setAttribute("aria-hidden", "true");
-  icon.textContent = weatherConditionIcon(marker.condition);
+  icon.textContent = marker.status ? STATUS_CARD[marker.status].icon : weatherConditionIcon(marker.condition);
   const copy = document.createElement("span");
   copy.className = "vworld-weather-marker-copy";
   const temperature = document.createElement("strong");
-  temperature.textContent = marker.temperature === null ? "—" : `${Math.round(marker.temperature)}°`;
+  temperature.textContent = marker.status ? STATUS_CARD[marker.status].label : marker.temperature === null ? "—" : `${Math.round(marker.temperature)}°`;
   const label = document.createElement("small");
   label.textContent = weatherConditionLabel(marker.condition);
-  copy.append(temperature, label);
+  copy.append(temperature);
+  if (marker.condition === "unknown" && !marker.status) copy.append(label);
   button.append(icon, copy);
   if ((marker.alertCount ?? 0) > 0) {
     const badge = document.createElement("span");
@@ -281,6 +300,8 @@ function weatherClusterMarkerKey(marker: WeatherClusterMarker): string {
     marker.condition,
     marker.alertCount ?? 0,
     marker.selected === true,
+    marker.dot ?? "",
+    marker.status ?? "",
     marker.ariaLabel,
     marker.title ?? "",
   ].join("|");

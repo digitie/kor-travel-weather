@@ -232,11 +232,64 @@ def test_uncoded_location_does_not_widen_kma_reads(api_client: TestClient) -> No
     assert response.status_code == 200, response.text
     item = response.json()["data"][0]
     assert item["alerts"] == [] and item["alert_scope_unverified"] is True
-    kma_widen = [
+    kma = [
         statement for statement, parameters in statements
         if "active_alert_candidates" in statement and "NOT IN" not in statement.upper()
     ]
-    assert len(kma_widen) == 1  # 첫 후보 조회뿐, KMA를 포함한 넓은 재조회는 없다
+    assert len(kma) == 1  # 표식 조회 하나뿐, KMA를 포함한 넓은 재조회는 없다
+    # 130건이 있어도 fact는 표식 한 행만 읽는다. 구역 판정용 payload 조회도 없다.
+    facts = [
+        parameters["current_value_ids"] for statement, parameters in statements
+        if "current_fact_keys" in statement
+    ]
+    assert [len(found) for found in facts] == [1]
+    assert not any("scope_fact_keys" in statement for statement, _ in statements)
+
+
+def _other_alert(key: str, at: datetime) -> WeatherValue:
+    return WeatherValue(
+        location_id=key, provider="other-provider", dataset_key="other_weather_alerts",
+        weather_domain="weather_alert", forecast_style=ForecastStyle.OBSERVED,
+        metric_key="ALERT", target_at=at, value_text="폭염경보", payload={"stn_id": "x"},
+        source_record_key=f"other-src-{key}",
+    )
+
+
+def test_dedicated_alert_read_keeps_scope_and_reads_one_mark(api_client: TestClient) -> None:
+    """``/nearby``와 서비스 상세의 특보 조회도 위치를 받으면 같은 규칙으로 거른다.
+
+    구역이 있는 위치, 없는 위치, 특보가 없는 위치를 한 번에 묻는다.
+    """
+    repo = api_client.app.state.repository
+    now = _crowd_location(repo, "d-coded", coded=True)
+    _crowd_location(repo, "d-uncoded", coded=False)
+    _crowd_location(repo, "d-quiet", coded=False)
+    repo.record_source(
+        source_record_key="other-src-d-uncoded", provider="other-provider",
+        dataset_key="other_weather_alerts", source_entity_type="weather_response",
+        source_entity_id="d-uncoded", payload={"rows": []},
+    )
+    repo.upsert_values([
+        *(_alert("d-coded", i, f"sea-{i}", now, f"풍랑주의보{i} 발표") for i in range(30)),
+        _alert("d-coded", 40, "land-a", now, "한파주의보 발표"),
+        *(_alert("d-uncoded", i, f"sea-{i}", now, f"풍랑주의보{i} 발표") for i in range(30)),
+        _other_alert("d-uncoded", now - timedelta(minutes=50)),
+    ])
+    ids = ["d-coded", "d-uncoded", "d-quiet"]
+    locations = {row.location_id: row for row in repo.get_locations_by_ids(ids)}
+    rows = repo.alert_values_many(ids, limit_per_location=20, now=now, locations=locations)
+    assert [row.value_text for row in rows["d-coded"]] == ["한파주의보 발표"]
+    assert sorted(row.provider for row in rows["d-uncoded"]) == ["other-provider", "python-kma-api"]
+    assert rows["d-quiet"] == []
+
+    response = api_client.get("/v1/weather/nearby?lat=37.5&lon=127&limit=10")
+    assert response.status_code == 200, response.text
+    items = {item["location_id"]: item for item in response.json()["data"]}
+    assert [a["value_text"] for a in items["d-coded"]["alerts"]] == ["한파주의보 발표"]
+    assert items["d-coded"]["alert_scope_unverified"] is False
+    assert [a["value_text"] for a in items["d-uncoded"]["alerts"]] == ["폭염경보"]
+    assert items["d-uncoded"]["alert_scope_unverified"] is True
+    assert items["d-quiet"]["alert_scope_unverified"] is False
 
 
 def test_kindless_markers_scope_alerts_before_the_budget(api_client: TestClient) -> None:

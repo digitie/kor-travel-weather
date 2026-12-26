@@ -215,6 +215,8 @@ def _read_page(
         )
         reader.if_none_match = ""
         reader.revalidate_first_page = resource == "forecasts" and cursor is None
+        if resource == "forecasts":
+            reader.keep_current_hour = True
         reader.selection_min_remaining = None if cursor is None else 30.0
         trace = ReadTrace(resource, "cursor" if cursor else "first")
         started = time.monotonic()

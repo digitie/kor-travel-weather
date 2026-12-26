@@ -29,7 +29,8 @@ and KMA advisories from that point.
 - `GET /v1/weather/locations?search=&limit=&offset=` (항상 enabled만. 페이지 내용의 약한 `ETag`,
   `If-None-Match`가 맞으면 본문 없는 304)
 - `GET /v1/weather/markers?location_id=...&view=full|compact` (기본 full. compact는 같은 행의 지도
-  표시 필드만, [weather-admin-map-calls.md](weather-admin-map-calls.md))
+  표시 필드만, [weather-admin-map-calls.md](weather-admin-map-calls.md). compact에 `kind`를 주면 현재값과 예보를
+  승인된 상세 상태에서 먼저 읽고, 없거나 오래된 위치만 DB로 읽는다)
 - `GET /v1/weather/locations/{location_id}`
 - `GET /v1/weather/locations/{location_id}/latest?limit=`
 - `GET /v1/weather/locations/{location_id}/forecast?from=&to=&dataset_key=&metric_key=&history=&limit=`

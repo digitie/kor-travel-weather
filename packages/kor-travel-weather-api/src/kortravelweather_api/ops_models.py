@@ -177,7 +177,9 @@ class OpsLocationGroup(_Model):
 
 
 class OpsDatasetLocations(_Model):
-    status: Literal["ok", "unknown"] = Field(description="unknown이면 읽지 못해 수가 모두 null이다")
+    status: Literal["ok", "counting", "unknown"] = Field(description=(
+        "counting은 센 값이 없어 세는 중이고 unknown은 읽지 못한 것이다. 둘 다 수가 모두 null이다"
+    ))
     total: int | None = Field(ge=0, description="수집하는 지점 수. 끊긴 지점도 센다")
     delayed: int | None = Field(ge=0, description="제때 받지 못했지만 아직 값을 내는 지점 수")
     lost: int | None = Field(
@@ -217,6 +219,9 @@ class OpsDataset(_Model):
 
 class OpsDatasets(_Model):
     items: list[OpsDataset]
+    locations_counted_at: Instant | None = Field(default=None, description=(
+        "지점 수를 마지막으로 세는 데 성공한 때. 경보 지표와 같은 표본이다. 센 적이 없으면 null"
+    ))
 
 
 class OpsAction(_Model):

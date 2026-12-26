@@ -13,6 +13,7 @@ from kortravelcommon.ops.action_store import ActionBegin, ActionStore
 from kortravelcommon.ops.live import Principal
 from kortravelweather_api import ops_live, ops_rest
 from kortravelweather_api.auth import ADMIN_ACTOR_HEADER
+from kortravelweather_api.location_sample import LocationSampler
 from kortravelweather_api.ops_access import ACTION_SCOPES, ACTION_SPECS, ADMIN_ACTOR, action_access
 from kortravelweather_api.ops_actions import (
     Decision,
@@ -70,8 +71,8 @@ def api(monkeypatch):
     service.collections = None
     rest = MagicMock(actions=service)
     rest.collections.console.readers.return_value = {}
-    monkeypatch.setattr(ops_rest, "WeatherOpsRest", lambda _: rest)
-    ops_rest.install_ops_rest(app, settings)
+    monkeypatch.setattr(ops_rest, "WeatherOpsRest", lambda *_: rest)
+    ops_rest.install_ops_rest(app, settings, LocationSampler(lambda _: {}, []))
     with TestClient(app, headers=AUTH) as client:
         yield client, service
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { datasetView, locationChecks, shrunkDatasets, type WeatherDataset } from "./ops-weather-view";
+import { countingLocations, datasetView, locationChecks, locationCountText, shrunkDatasets, type WeatherDataset } from "./ops-weather-view";
 
 const row: WeatherDataset = {
   dataset_key: "sample", label: "sample", state: "fresh", consecutive_failures: 0, allowed_actions: [],
@@ -48,6 +48,21 @@ describe("데이터셋의 지연 지점", () => {
     expect(delayed(null)?.[0]?.value).toBeNull();
     expect(delayed({ status: "unknown", total: null, delayed: null, lost: null })?.[0]?.value).toBe("모름");
     expect(delayed()?.[0]?.value).toBe("모름");
+  });
+
+  it("지점 수를 언제 셌는지 보이고, 세지 못한 것을 정상으로 보이지 않는다", () => {
+    const empty = { total: null, delayed: null, lost: null };
+    const at = (status: "ok" | "counting" | "unknown", counted: string | null) => ({
+      items: [{ ...row, locations: null }, { ...row, locations: { ...empty, status } }], locations_counted_at: counted,
+    });
+    const stamp = "2026-12-26T14:05:12+09:00";
+    expect(locationCountText(at("ok", stamp))).toMatch(/^지점 수는 .*14:05.*에 센 값입니다\.$/);
+    expect(locationCountText(at("counting", null))).toBe("지점 수를 세는 중입니다.");
+    expect(locationCountText(at("unknown", null))).toBe("지점 수를 세지 못했습니다.");
+    expect(locationCountText(at("unknown", stamp))).toMatch(/^지점 수를 세지 못했습니다\. 마지막으로 센 때는 .*14:05/);
+    expect(locationCountText({ items: [row] })).toBeNull();
+    expect([at("counting", null), at("ok", stamp), at("unknown", null)].map(countingLocations)).toEqual([true, false, false]);
+    expect(delayed({ ...empty, status: "counting" })?.[0]?.value).toBe("세는 중");
   });
 
   it("좁은 폭에서는 상태를 가리지 않게 열을 더하지 않는다", () => {
