@@ -49,7 +49,9 @@ API `routers/service_weather.py`, Dagster `detail_state.py`.
 `checked_at`을 갱신하므로 3시간은 연속 여러 번 실패/누락을 뜻한다.
 
 예보 시각 자르기(지금·`forecast_from` 이전, `forecast_to` 이후)와 세 구간 요약의 `partial`·전날 비교는
-**읽을 때** 계산한다(Map W5·W7과 같은 규칙). 저장 값에는 export가 준 그대로 둔다.
+**읽을 때** 계산한다(Map W5·W7과 같은 규칙). 저장 값에는 export가 준 그대로 둔다. 다만 writer가 읽는
+예보에는 이미 시작한 이번 정각도 들어 있다(HTTP export는 지금보다 뒤의 예보만 준다). 지도가 지금 시간의
+하늘 상태를 그 값에서 읽는다.
 
 ## 3. 키와 세대 교체
 
@@ -166,6 +168,9 @@ admin 표면처럼 열어 둔다(로컬 UI·시험).
 
 ## 8. 하지 않은 것·후속
 
+- 관리 지도의 마커(`/v1/weather/markers?view=compact&kind=…`)도 현재값과 예보를 이 묶음에서 먼저 읽는다
+  (`detail_markers.py`). 묶음이 없거나 읽지 못하거나 writer가 늦으면 전부, 고른 관측이 신선도 상한보다
+  오래됐거나 고를 값이 없는 위치는 그 위치만 DB로 읽는다. 관측 시각은 묶음에 담긴 원래 시각이다.
 - 특보는 캐시하지 않는다(`sections`에 `alerts`를 넣을 때만 DB에서, `/markers`와 같은 투영). 상세
   팝업 하나에 위치 몇 곳이라 index 읽기로 충분하다고 봤다. 운영 지연을 보고 데이터셋으로 올릴지 정한다.
 - 수집 승격마다 즉시 쓰는 이벤트 구동(sensor)은 하지 않았다. 관측 묶음은 Map W2(`weather_state_current`

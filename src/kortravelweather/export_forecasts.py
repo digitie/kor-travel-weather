@@ -59,6 +59,10 @@ def _freshness(heads, now):
     }
 
 class FrozenForecastExports(FrozenCurrentExports):
+    #: 이미 시작한 이번 정각의 예보도 싣는다. 상세 상태 writer만 켠다. 지도가 지금 시간의 하늘
+    #: 상태를 이 값에서 읽는다. HTTP export의 응답은 지금보다 뒤의 예보뿐인 채로 둔다.
+    keep_current_hour = False
+
     STYLE_DATASETS = {
         "ultra_short": "kma_ultra_short_forecast",
         "short": "kma_short_forecast",
@@ -580,6 +584,11 @@ class FrozenForecastExports(FrozenCurrentExports):
                     self._expired_omitted = True
                     state["p"] += 1
                     continue
+                if self.keep_current_hour:
+                    hour = now.replace(minute=0, second=0, microsecond=0)
+                    future = [
+                        p for p in points if datetime.fromisoformat(p["target_at"]) >= hour
+                    ]
                 targets = sorted({p["target_at"] for p in future})
                 # metric마다 같은 point 목록을 반복 순회하지 않는다. 같은 target/metric의
                 # 마지막 값 우선과 누락 target의 null, metric 정렬은 기존 출력과 같다.
