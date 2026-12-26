@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 
 // 좁은 화면의 날씨 시트와 지역 점을 fixture로 확인한다. 운영 API·실제 타일은 쓰지 않는다.
+// 배경지도 단추는 지도 키가 있어야 나오므로 타일 fixture 서버에서도 같은 시험을 돌린다.
 const REGIONS = [["서울특별시", 37.56, 126.98], ["인천광역시", 37.46, 126.7], ["강원특별자치도", 37.8, 128.2], ["경기도", 37.1, 127.3], ["충청북도", 36.8, 127.7], ["전북특별자치도", 35.8, 127.1], ["경상북도", 36.4, 128.7]] as const;
 const locations = REGIONS.map(([name, latitude, longitude], index) => ({ location_id: `region-${index}`, name, sido_name: name, sigungu_name: null, latitude, longitude, nx: null, ny: null, region_code: null, enabled: true, metadata: {} }));
 
@@ -20,6 +22,7 @@ type Markers = "ready" | "pending" | "failed";
 async function open(page: Page, size: { width: number; height: number }, options: { names?: string; blank?: string; missing?: string } = {}) {
   test.skip(!process.env.E2E_UI_PASSWORD, "전용 로컬 UI 암호 필요");
   await page.setViewportSize(size);
+  await page.route("**/req/wmts/1.0.0/layout-tile-fixture-only/**", (route) => route.fulfill({ contentType: "image/png", body: readFileSync("e2e/fixtures/vworld-tile.png"), headers: { "access-control-allow-origin": "*" } }));
   const state = { markers: "ready" as Markers, release: () => {} };
   const rows = locations.map((row) => ({ ...row, name: options.names ?? row.name }));
   await page.route("**/api/weather/**", async (route) => {
@@ -83,11 +86,36 @@ test("고른 경계와 지도 출처가 접힌 시트에 가리지 않는다", a
   await marker(page, "서울특별시").getByRole("button").click();
   await expect(page.locator(".weather-boundary-status")).toHaveText("시험 경계 경계");
   const top = (await sheet(page).boundingBox())!.y;
-  // 경계의 가운데(고른 곳)가 시트 위에 남은 지도의 가운데에 온다.
-  await expect.poll(async () => {
-    const [stage, card] = await Promise.all([page.locator(".weather-region-stage").boundingBox(), marker(page, "서울특별시").boundingBox()]);
-    return Math.abs(card!.y - (stage!.y + top) / 2);
-  }).toBeLessThan(40);
+  const stage = (await page.locator(".weather-region-stage").boundingBox())!;
+  const picker = page.locator("[data-slot=basemap-picker]");
+  await expect(picker).toHaveCount(process.env.E2E_TILE_FIXTURE ? 1 : 0);
+  const ceiling = process.env.E2E_TILE_FIXTURE ? await picker.boundingBox().then((box) => box!.y + box!.height) : stage.y;
+  const side = (await page.locator(".maplibregl-ctrl-top-right").boundingBox())!.x;
+  // 그려진 경계선(#2563eb)의 화면 범위가 지도 단추, 확대 단추, 시트와 겹치지 않는다.
+  const outline = async () => {
+    const image = (await page.screenshot({ clip: { x: stage.x, y: stage.y, width: stage.width, height: top - stage.y } })).toString("base64");
+    return page.evaluate(async ({ image, x, y }) => {
+      const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${image}`)).blob());
+      const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
+      context.drawImage(bitmap, 0, 0);
+      const { data } = context.getImageData(0, 0, bitmap.width, bitmap.height);
+      const box = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+      for (let index = 0; index < data.length; index += 4) {
+        if (Math.abs(data[index] - 37) + Math.abs(data[index + 1] - 99) + Math.abs(data[index + 2] - 235) > 24) continue;
+        const column = x + (index / 4) % bitmap.width, row = y + Math.floor(index / 4 / bitmap.width);
+        box.left = Math.min(box.left, column); box.right = Math.max(box.right, column);
+        box.top = Math.min(box.top, row); box.bottom = Math.max(box.bottom, row);
+      }
+      return box;
+    }, { image, x: stage.x, y: stage.y });
+  };
+  await expect(async () => {
+    const box = await outline();
+    expect(box.bottom - box.top).toBeGreaterThan(60);
+    expect(box.top).toBeGreaterThan(ceiling);
+    expect(box.right).toBeLessThan(side);
+    expect(box.bottom).toBeLessThan(top - 5);
+  }).toPass({ timeout: 10_000 });
   const credit = await page.locator(".maplibregl-ctrl-bottom-right").boundingBox();
   expect(credit!.y + credit!.height).toBeLessThanOrEqual(top);
 });

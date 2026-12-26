@@ -24,6 +24,16 @@ function measureStatus(status: HTMLSpanElement | null) {
   return () => { observer.disconnect(); stage.style.removeProperty("--weather-boundary-status-height"); };
 }
 
+/** 접힌 시트가 있을 때 경계를 둘 자리. 지도 단추 아래와 확대 단추 왼쪽이며, 너무 좁아지면 시트만 피한다. */
+function sheetPadding(stage: Element | null, bounds: DOMRect, covered: number) {
+  const picker = stage?.querySelector("[data-slot=basemap-picker]")?.getBoundingClientRect();
+  const zoom = stage?.querySelector(".maplibregl-ctrl-top-right")?.getBoundingClientRect();
+  const top = picker?.height ? picker.bottom - bounds.top + 10 : 14;
+  const right = zoom?.width ? bounds.right - zoom.left + 10 : 28;
+  const roomy = bounds.height - covered - 14 - top >= 80 && bounds.width - 28 - right >= 120;
+  return { top: roomy ? top : 14, right: roomy ? right : 28, bottom: covered + 14, left: 28 };
+}
+
 function SelectedBoundary({ request }: { request: BoundaryRequest }) {
   const map = useVWorldMap();
   const [boundary, setBoundary] = useState<WeatherBoundary | null>(null);
@@ -59,7 +69,7 @@ function SelectedBoundary({ request }: { request: BoundaryRequest }) {
         if (covered && height - covered < 100) return;
         const detail = stage?.querySelector(".kt-map-detail")?.getBoundingClientRect();
         map.fitBounds([[value.bbox[0], value.bbox[1]], [value.bbox[2], value.bbox[3]]], {
-          padding: covered ? { top: 14, left: 28, right: 28, bottom: covered + 14 }
+          padding: covered ? sheetPadding(stage, bounds, covered)
             : { top: 56, left: 28, right: Math.min(width - 120, Math.max(28, detail ? bounds.right - detail.left + 12 : Math.min(480, width * 0.45))), bottom: 40 },
           maxZoom: 16, duration: 500,
         });
