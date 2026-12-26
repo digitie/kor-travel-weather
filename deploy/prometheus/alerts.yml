@@ -150,7 +150,7 @@ groups:
       # 상태로는 보이지 않는다. ktw_collection_locations(API, 승인표에서 최대 60초마다)의
       # received는 제때 받은 지점(한 응답에 다 주는 원천은 최근 회차에 있던 지점)이고 expected는 받은
       # 적이 있는 켜진 지점 모두다. 비율과 하한은 운영 화면의 shrunk 판정과 같다(시험이 대조한다).
-      # 원천이 관측소를 없앤 것이면 그 위치를 끄면 풀린다.
+      # 대응은 docs/runbooks/location-alerts.md. 원천이 관측소를 없앤 것이면 그 위치를 끄면 풀린다.
       - alert: KorTravelWeatherLocationsShrunk
         expr: |
           max by (provider, dataset) (ktw_collection_locations{job="kor-travel-weather-api",state="received"})
@@ -162,10 +162,11 @@ groups:
           severity: warning
         annotations:
           summary: "A weather source supplies far fewer locations than it used to"
-          description: "{{ $labels.provider }}/{{ $labels.dataset }} supplied only {{ $value }} locations in time, under 70% of the locations it has supplied before, for an hour. Runs may still be succeeding. Compare the source response with weather_source_records."
+          description: "{{ $labels.provider }}/{{ $labels.dataset }} supplied only {{ $value }} locations in time, under 70% of the locations it has supplied before, for an hour. Runs may still be succeeding. The operations console datasets screen lists the locations. Follow docs/runbooks/location-alerts.md."
 
       # 일부 지점만 만료했다. 원천이 더는 주지 않거나 결측만 주는 지점(unsupplied)과 차례를 기다리는
-      # 격자는 lost가 아니다.
+      # 격자는 lost가 아니다. 까닭을 가리지 못한 지점도 다른 지점이 오는데 사흘을 넘기면 unsupplied로
+      # 옮겨 가므로, 한두 곳 때문에 끝없이 울리지 않는다. 화면에는 계속 남는다.
       - alert: KorTravelWeatherLocationsLost
         expr: |
           max by (provider, dataset) (ktw_collection_locations{job="kor-travel-weather-api",state="lost"}) > 0
@@ -175,7 +176,7 @@ groups:
           severity: warning
         annotations:
           summary: "Some weather locations have expired while still being collected"
-          description: "{{ $value }} locations of {{ $labels.provider }}/{{ $labels.dataset }} have not been collected within the source expiry and serve no value. Check the grids or stations in the operations console datasets screen and the export attempts."
+          description: "{{ $value }} locations of {{ $labels.provider }}/{{ $labels.dataset }} have not been collected within the source expiry and serve no value. The operations console datasets screen lists the locations. Follow docs/runbooks/location-alerts.md; if the source removed a station, disable that location."
 
       - alert: KorTravelWeatherLocationsUnknown
         expr: |

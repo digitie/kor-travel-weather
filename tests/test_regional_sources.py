@@ -897,12 +897,25 @@ def test_a_failed_mountain_mark_is_reported_beside_the_others() -> None:
     })
     assert [r.obs_id for r in fetched.records] == ["M001"]
     assert fetched.failures == (("202609100900", timeout),)
-    assert asked == _RECENT
+    # 실패한 시각만 그 자리에서 한 번 더 묻는다.
+    assert asked == [_RECENT[0], *_RECENT]
+
+
+def test_a_mountain_mark_that_recovers_leaves_no_failure() -> None:
+    answers = iter([TimeoutError("late"), [_at(0)]])
+
+    class Once(dict):
+        def get(self, key, default=None):
+            return next(answers) if key == "202609100900" else default
+
+    fetched, asked = _fetch_marks(Once())
+    assert (len(fetched.records), fetched.requests, fetched.failures) == (1, 4, ())
+    assert asked == [_RECENT[0], *_RECENT]
 
 
 @pytest.mark.parametrize("error,asked", [
     # 값이 하나도 없으면 더 거슬러 가지 않고 실패다.
-    (TimeoutError("late"), 3),
+    (TimeoutError("late"), 4),
     # 인증과 형식 변경은 다른 시각의 값이 있어도 숨기지 않는다.
     (ForestAuthError("key"), 1), (ForestSchemaDriftError("shape", missing_fields={}), 1),
 ])

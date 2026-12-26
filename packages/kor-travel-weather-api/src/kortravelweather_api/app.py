@@ -322,7 +322,7 @@ def create_app(
     api.state.service_weather_db_limiter = CapacityLimiter(2)
     # 수집 버퍼는 하나만 만들고 대기는 일반 API의 worker 슬롯을 쓰지 않는다.
     metrics_limiter = CapacityLimiter(1)
-    locations_sample: tuple[float, bytes | None] = (0.0, None)
+    locations_sample: tuple[float, bytes] | None = None
     if not runtime_settings.is_production:
         runtime_repository.create_schema()
 
@@ -592,16 +592,19 @@ def create_app(
 
             async def read_locations() -> bytes:
                 nonlocal locations_sample
-                read_at, sample = locations_sample
-                if sample is None or monotonic() - read_at > LOCATIONS_SAMPLE_SECONDS:
-                    # 실패하면 앞의 표본을 이어 내지 않는다. 표본이 없다는 경보가 말한다.
-                    locations_sample = (0.0, None)
+                if (
+                    locations_sample is None
+                    or monotonic() - locations_sample[0] > LOCATIONS_SAMPLE_SECONDS
+                ):
+                    # 실패하면 앞의 표본을 이어 내지 않는다. 표본이 없다는 경보가 말한다. DB가 느린
+                    # 동안 되풀이해 읽지 않게, 다시 읽는 간격은 실패해도 같다.
+                    locations_sample = (monotonic(), b"")
                     sample = collection_locations_exposition(await run_in_threadpool(
                         location_counts,
                         [(entry.provider, entry.dataset) for entry in scheduled],
                     ))
                     locations_sample = (monotonic(), sample)
-                return sample
+                return locations_sample[1]
 
             def locations_error() -> None:
                 observe_metric_error("collection_locations")

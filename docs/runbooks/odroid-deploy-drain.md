@@ -223,9 +223,13 @@ q status
 
 ### 2.0.4 승인표에 기준 시각을 더하는 배포(`0069_inventory_revision`)
 
-- migration을 먼저 적용하고 API와 code server를 바꾼다. 새 API는 이 열이 없으면 지점 수를 읽지 못한다. 잠금을 5초 안에
+- 수집을 멈춘 상태에서 migration을 적용하고, 이어서 API와 code server를 바꾼다. 그 사이에 이전 code server가 승인을 쓰면 새로
+  받은 시각 옆에 앞 세대의 기준 시각이 남는다. 새 API는 이 열이 없으면 지점 수를 읽지 못한다. 잠금을 5초 안에
   얻지 못하면 아무것도 바꾸지 않고 실패한다. 다시 실행하면 된다.
-- 되돌리기: 이전 이미지는 열이 있는 DB에서도 그대로 뜨고 읽고 쓴다. 다만 그 이미지의 `alembic upgrade head`는 `0069`를
+- 되돌리기의 첫 단계는 관리 저장소의 새 규칙 세 개(`KorTravelWeatherLocationsShrunk`, `KorTravelWeatherLocationsLost`,
+  `KorTravelWeatherLocationsUnknown`)를 끄는 것이다. 이전 이미지에는 지표 `ktw_collection_locations`가 없어, 켠 채로
+  되돌리면 30분 뒤 `KorTravelWeatherLocationsUnknown`이 울리고 나머지 둘은 판정하지 못한다.
+- 이전 이미지는 열이 있는 DB에서도 그대로 뜨고 읽고 쓴다. 다만 그 이미지의 `alembic upgrade head`는 `0069`를
   몰라 실패한다. migration 단계를 빼고 API·code server만 재생성한다. 그 뒤 **새 이미지로**
   `alembic downgrade 0068_outbound_rate`를 실행한다. 내리지 않고 다시 올리면 그사이 이전 이미지가 쓴 승인에 앞
   세대의 기준 시각이 남아, 다음 수집 때까지 지연으로 보일 수 있다.

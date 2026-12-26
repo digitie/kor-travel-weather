@@ -131,6 +131,10 @@ export function failureView(row: WeatherFailure): OpsFailureSignature {
   return { ...row, upstream: null, reason: row.reason ?? "" };
 }
 
+export type WeatherLocationGroup = {
+  state: "lost" | "delayed" | "dropped" | "unsupplied"; count: number;
+  locations: { location_id: string; name: string; collected_at: string | null }[];
+};
 export type WeatherDataset = Omit<OpsDatasetItem, "actual" | "policy" | "flags" | "cooldown_until" | "quota" | "completeness"> & {
   policy: Omit<OpsDatasetItem["policy"], "revision">;
   flags: { partial: boolean; skipped: boolean };
@@ -143,19 +147,36 @@ export type WeatherDataset = Omit<OpsDatasetItem, "actual" | "policy" | "flags" 
     status: "ok" | "unknown"; total: number | null; delayed: number | null; lost: number | null;
     /** 아래 셋은 이전 API에는 없다. 없거나 null이면 모름이다. */
     unsupplied?: number | null; received?: number | null; shrunk?: boolean | null;
+    groups?: WeatherLocationGroup[];
   } | null;
 };
 
 const count = (value: number) => value.toLocaleString("ko-KR");
 
-/** "지연 3 · 끊김 100 / 1,000곳 · 원천 없음 5". 끊긴 곳과 원천이 주지 않는 곳은 있을 때만 붙인다. 세지 않는 자료는 null("—"), 읽지 못했으면 "모름"이다. */
+/** "지연 3 · 끊김 100 / 1,000곳 · 원천 미제공 5". 크게 줄었으면 지금 받은 수도 붙인다. 끊긴 곳과 원천이 주지 않는 곳은 있을 때만 붙인다. 세지 않는 자료는 null("—"), 읽지 못했으면 "모름"이다. */
 export function delayedLocations({ locations }: Pick<WeatherDataset, "locations">): string | null {
   if (locations === null) return null;
   if (locations === undefined || locations.total === null || locations.delayed === null || locations.lost === null) return "모름";
-  const unsupplied = locations.unsupplied ? " · 원천\u00a0없음\u00a0" + count(locations.unsupplied) : "";
+  const unsupplied = locations.unsupplied ? " · 원천\u00a0미제공\u00a0" + count(locations.unsupplied) : "";
   if (locations.total === 0) return "받은 곳 없음" + unsupplied;
   const lost = locations.lost > 0 ? " · 끊김\u00a0" + count(locations.lost) : "";
-  return "지연\u00a0" + count(locations.delayed) + lost + "\u00a0/\u00a0" + count(locations.total) + "곳" + unsupplied;
+  return "지연\u00a0" + count(locations.delayed) + lost + "\u00a0/\u00a0" + count(locations.total) + "곳" + unsupplied
+    + (locations.shrunk && locations.received != null ? " · 지금\u00a0받은\u00a0곳\u00a0" + count(locations.received) : "");
+}
+
+export const locationStateLabels: Record<WeatherLocationGroup["state"], string> = {
+  lost: "끊김", delayed: "지연", dropped: "최근 회차에 없음", unsupplied: "원천 미제공",
+};
+/** 세 낱말의 뜻. 표를 읽는 사람이 다른 문서를 찾지 않게 한 줄로 적는다. */
+export const locationStateHelp =
+  "지연은 늦었지만 값이 있는 곳, 끊김은 만료해 값이 없는 곳, 원천 미제공은 원천이 주지 않거나 결측만 주는 곳과 사흘 넘게 받지 못한 곳입니다.";
+
+/** 제때 받지 못한 지점이 있는 데이터셋. */
+export function locationChecks(items: readonly WeatherDataset[]) {
+  return items.flatMap(({ dataset_key, label, locations }) => locations?.groups?.length ? [{
+    key: dataset_key, label, groups: locations.groups,
+    summary: locations.groups.map(({ state, count: n }) => locationStateLabels[state] + "\u00a0" + count(n)).join(" · "),
+  }] : []);
 }
 
 /** 실행은 성공했어도 받은 지점이 크게 줄어든 데이터셋. 폭과 상관없이 표 위에 알린다. */
@@ -163,7 +184,7 @@ export function shrunkDatasets(items: readonly Pick<WeatherDataset, "label" | "l
   return items.flatMap(({ label, locations }) => {
     if (!locations?.shrunk || locations.total === null || locations.received == null) return [];
     const expected = locations.total + (locations.unsupplied ?? 0);
-    return [`${label}: ${count(expected)}곳 가운데 ${count(locations.received)}곳`];
+    return [`${label}: 받은 적 있는 ${count(expected)}곳 가운데 지금 ${count(locations.received)}곳`];
   });
 }
 

@@ -167,6 +167,8 @@ _RECENT_MARKS = 3
 #: a time.  It is bounded: an outage must not turn one run into a long series of
 #: empty requests.
 _MAX_LOOKBACK_STEPS = 12
+#: 한 시각의 일시 오류를 그 자리에서 한 번 더 시도하기 전에 쉬는 시간.
+_MARK_RETRY_SECONDS = 2.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,6 +242,14 @@ async def _fetch_mountain_weather(
                 client, stamp=stamp, max_records=max_records, page_size=page_size
             )
             requests += sent
+            if error is not None and getattr(error, "failure_kind", None) != "rate_limit":
+                # 다른 시각이 성공하면 run도 성공이라 뒤의 재시도가 돌지 않는다.
+                await asyncio.sleep(_MARK_RETRY_SECONDS)
+                again, sent, error = await _fetch_one_mark(
+                    client, stamp=stamp, max_records=max_records, page_size=page_size
+                )
+                collected = [*collected, *again]
+                requests += sent
             if error is not None:
                 failures.append((stamp, error))
             for record in collected:

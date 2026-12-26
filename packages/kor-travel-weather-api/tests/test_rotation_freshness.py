@@ -40,8 +40,10 @@ NOW = datetime(2026, 12, 26, 3, tzinfo=UTC)
     # 한 바퀴에 한 간격을 더해도 고정 상한(3시간)을 넘지 않는다.
     ("kma_ultra_short_nowcast", 2, None),
     ("kma_ultra_short_nowcast", 4, 5),
+    # 초단기예보는 한 시간 전 발표를 받으므로 그만큼 더한다. 네 회차면 고정 상한(6시간)과 같다.
     ("kma_ultra_short_forecast", 4, None),
-    ("kma_ultra_short_forecast", 8, 9),
+    ("kma_ultra_short_forecast", 5, 7),
+    ("kma_ultra_short_forecast", 8, 10),
     ("kma_short_forecast", 4, 15),
     ("kma_short_forecast", 6, 21),
     # 한 바퀴가 만료(24시간)에 닿으면 상한은 만료보다 한 간격 짧은 데서 멈춘다.
@@ -85,14 +87,17 @@ def _times(**hours):
     ("airkorea_realtime_measurement", {"a": 1, "b": 5, "c": 25}, "abc", 1, (3, 1, 1, 0, 1)),
     # 우리가 요청을 그만둔 지점은 원천의 문제가 아니라 어디에도 세지 않는다.
     ("airkorea_realtime_measurement", {"a": 1, "b": 5, "c": 25}, "ab", 1, (2, 1, 0, 0, 1)),
+    # 다른 곳은 오는데 만료의 세 배보다 오래 못 받은 곳은 원천 미제공이다. 모두 끊겼으면 끊김이다.
+    ("airkorea_realtime_measurement", {"a": 1, "b": 71, "c": 73}, "abc", 1, (2, 0, 1, 1, 1)),
+    ("airkorea_realtime_measurement", {"a": 25, "b": 73}, "ab", 1, (2, 0, 2, 0, 0)),
     # 나눠 도는 격자는 최근 회차에 없어도 차례를 기다리는 것이다.
     ("kma_ultra_short_nowcast", {"a": 1, "b": 5, "c": 25}, "a", 4, (3, 1, 1, 0, 1)),
     ("kma_ultra_short_nowcast", {"a": 25, "b": 25}, "a", 4, (2, 0, 2, 0, 0)),
     # 한 응답에 다 주는 원천: 다른 지점은 왔는데 빠진 지점은 빼고, 통째로 끊기면 모두 끊김이다.
     ("krforest_mountain_weather", {"a": 1, "b": 80}, "ab", 1, (1, 0, 0, 1, 1)),
-    ("krforest_mountain_weather", {"a": 80, "b": 81}, "ab", 1, (2, 0, 2, 0, 2)),
+    ("krforest_mountain_weather", {"a": 80, "b": 80.4}, "ab", 1, (2, 0, 2, 0, 2)),
     # 최근 회차에서 빠진 지점은 아직 늦지 않았어도 받은 수에서 바로 빠진다.
-    ("krforest_mountain_weather", {"a": 0, "b": 2}, "ab", 1, (2, 0, 0, 0, 1)),
+    ("krforest_mountain_weather", {"a": 0, "b": 1}, "ab", 1, (2, 0, 0, 0, 1)),
 ])
 def test_counts_keep_lost_locations_apart_from_dropped_ones(
     dataset, ages, requested, runs, counts,
@@ -103,6 +108,25 @@ def test_counts_keep_lost_locations_apart_from_dropped_ones(
         dataset, total=len(times), newest=max(at.collected_at for at in times.values()),
         late=times, now=NOW, targets=targets, rotation=CohortRotation(runs, frozenset()),
     ) == LocationCounts(*counts)
+
+
+def test_groups_name_the_oldest_locations_of_each_state():
+    late = _times(old=30, lost=25, slow=5, gone=80, **{f"d{i:02}": 4 for i in range(12)})
+    groups = {group.state: group for group in count_locations(
+        "airkorea_realtime_measurement", total=20, newest=NOW, late=late, now=NOW,
+        targets=[{"location_id": key} for key in late], names={"old": "가"},
+    ).groups}
+    assert groups.keys() == {"lost", "delayed", "unsupplied"}
+    assert groups["lost"].locations == (
+        ("old", "가", NOW - 30 * HOUR), ("lost", "lost", NOW - 25 * HOUR),
+    )
+    assert groups["delayed"].count == 13 and len(groups["delayed"].locations) == 10
+    assert groups["delayed"].locations[0][0] == "slow"
+    # 최근 회차에 없지만 아직 늦지 않은 곳도 찾을 수 있다.
+    (dropped,) = count_locations(
+        "krforest_mountain_weather", total=2, newest=NOW, late=_times(b=2), now=NOW,
+    ).groups
+    assert (dropped.state, dropped.count, dropped.locations[0][0]) == ("dropped", 1, "b")
 
 
 def test_a_grid_that_only_reports_missing_values_is_not_lost():
@@ -183,8 +207,8 @@ def _count(repository):
 
 def test_normal_rotation_is_ok_and_a_missed_grid_is_stale(repository, tmp_path):
     _rotate(repository, tmp_path)
-    # 가장 오래된 격자는 한 바퀴를 막 채웠다(고정 상한 6시간은 이미 넘었다).
-    cycle = {f"grid-{i}": timedelta(hours=GRIDS - i, minutes=10) for i in range(GRIDS)}
+    # 가장 오래된 격자는 한 바퀴를 막 채웠고, 받을 때 이미 한 시간 지난 발표였다.
+    cycle = {f"grid-{i}": timedelta(hours=GRIDS + 1 - i, minutes=10) for i in range(GRIDS)}
     cycle["grid-7"] = cycle["fixed"] = timedelta(minutes=10)
     assert max(cycle.values()) > source_max_age(DATASET)
     _age(repository, cycle)
@@ -192,7 +216,7 @@ def test_normal_rotation_is_ok_and_a_missed_grid_is_stale(repository, tmp_path):
     assert normal["meta"]["source_status"] == "ok"
     assert _count(repository) == LocationCounts(GRIDS + 1, received=GRIDS + 1)
     # 첫 격자가 자기 차례에 받지 못했다. 한 간격이 더 지나면 그 격자 때문에 지연이다.
-    _age(repository, {"grid-0": timedelta(hours=GRIDS + 1, minutes=10)})
+    _age(repository, {"grid-0": timedelta(hours=GRIDS + 2, minutes=10)})
     missed = _read(repository, tmp_path)
     assert missed["meta"]["source_status"] == "stale"
     # 지연이어도 값은 빠지지 않는다.
@@ -279,3 +303,51 @@ def test_a_grid_whose_responses_are_all_missing_is_unsupplied(repository, value,
             ))
     with repository.engine.connect() as connection:
         assert read_location_counts(connection, metadata, {source}, now=now) == {source: counts}
+
+
+@pytest.mark.parametrize(("value", "counts"), [
+    ("-", LocationCounts(1, unsupplied=1, received=1)),
+    # 값이 하나라도 오면 우리 쪽에서 끊긴 것이다.
+    ("21", LocationCounts(2, lost=1, received=1)),
+])
+def test_a_station_without_any_value_is_unsupplied(repository, value, counts):
+    """에어코리아는 통신 장애인 측정소를 값 없이 준다."""
+    from kortravelweather.repository import SourceRecordRow
+
+    metadata = ExportHeads(repository).metadata
+    source = ("python-airkorea-api", "airkorea_realtime_measurement")
+    now = datetime.now(UTC)
+    table = export_inventory_table(metadata)
+    for key, nx in (("quiet", 60), ("live", 61)):
+        repository.create_location(_target(key, nx).location)
+    with repository.engine.begin() as connection:
+        connection.exec_driver_sql("SET LOCAL session_replication_role = replica")
+        for key, age in (("quiet", 30), ("live", 1)):
+            connection.execute(insert(table).values(
+                provider=source[0], dataset_key=source[1], location_id=key, namespace="n" * 64,
+                generation_id=key, source_scope="s" * 64, latitude=37.5, longitude=127,
+                source_collected_at=now - age * HOUR, published_at=now,
+            ))
+        connection.execute(insert(SourceRecordRow).values(
+            source_record_key="r", provider=source[0], dataset_key=source[1],
+            source_entity_type="airkorea_station", source_entity_id="quiet",
+            raw_payload_hash="0" * 64, fetched_at=now - HOUR, imported_at=now,
+            payload={"measurement": {
+                "pm10Value": "-", "pm25Value": "-", "o3Value": value, "o3Flag": "통신장애",
+                "no2Value": "-", "so2Value": None, "coValue": "-",
+            }},
+        ))
+    with repository.engine.connect() as connection:
+        found = read_location_counts(connection, metadata, {source}, now=now)[source]
+    assert found == counts
+    assert found.groups[0].locations[0][:2] == ("quiet", repository.get_location("quiet").name)
+
+
+def test_counting_stops_when_its_whole_budget_is_spent(repository, monkeypatch):
+    """상한은 문장마다가 아니라 전체에 건다. 넘으면 이 지표만 빠지고 나머지 scrape는 남는다."""
+    from kortravelweather import repository as module
+
+    assert repository.location_counts([SOURCE]) == {}
+    monkeypatch.setattr(module, "LOCATION_COUNTS_BUDGET_SECONDS", 0)
+    with pytest.raises(TimeoutError):
+        repository.location_counts([SOURCE])

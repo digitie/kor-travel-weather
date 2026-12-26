@@ -1196,6 +1196,12 @@ def test_datasets_count_delayed_locations(ops_client, repository, tmp_path, monk
         response = client.get(f"{PREFIX}/datasets", headers=AUTH)
         assert response.status_code == 200, response.text
         items = response.json()["data"]["items"]
+        for item in items:
+            for index, group in enumerate((item["locations"] or {}).get("groups", ())):
+                assert all(row["name"] and row["collected_at"] for row in group["locations"])
+                item["locations"]["groups"][index] = (
+                    group["state"], group["count"], [r["location_id"] for r in group["locations"]],
+                )
         return {item["dataset_key"]: item["locations"] for item in items}
 
     _collect(repository, tmp_path)
@@ -1206,6 +1212,9 @@ def test_datasets_count_delayed_locations(ops_client, repository, tmp_path, monk
         return {
             "status": "ok", "total": total, "delayed": delayed, "lost": lost, "unsupplied": 0,
             "received": total - delayed - lost, "shrunk": False,
+            "groups": [
+                (state, 1, ["a"]) for state, n in (("lost", lost), ("delayed", delayed)) if n
+            ],
         }
 
     before = locations()
@@ -1235,7 +1244,7 @@ def test_datasets_count_delayed_locations(ops_client, repository, tmp_path, monk
         connection.execute(text("SELECT pg_sleep(3)"))
 
     # 읽지 못해도 나머지 화면은 그대로 보이고, 0곳이 아니라 모름이다.
-    unknown = dict.fromkeys(before["kma_short_forecast"]) | {"status": "unknown"}
+    unknown = dict.fromkeys(before["kma_short_forecast"]) | {"status": "unknown", "groups": []}
     for failure in (over_limit, slow):
         monkeypatch.setattr(ops_query, "read_location_counts", failure)
         assert locations() == {key: None if key in unlocated else unknown for key in before}

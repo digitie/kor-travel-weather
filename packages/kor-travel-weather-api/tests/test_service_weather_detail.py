@@ -246,7 +246,7 @@ def test_each_location_reports_its_own_delay(repository, tmp_path, store):
 
 
 # "c"만 매 회차 받으면 그 고정 상한이 먼저 닿는다.
-@pytest.mark.parametrize(("rotating", "hours"), [("", 6), ("ab", 6), ("abc", 9)])
+@pytest.mark.parametrize(("rotating", "hours"), [("", 6), ("ab", 6), ("abc", 10)])
 def test_bundle_freshness_follows_the_limits_of_its_sources(
     repository, tmp_path, store, rotating, hours,
 ):

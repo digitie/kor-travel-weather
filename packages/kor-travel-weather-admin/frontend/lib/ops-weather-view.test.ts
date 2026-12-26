@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { datasetView, shrunkDatasets, type WeatherDataset } from "./ops-weather-view";
+import { datasetView, locationChecks, shrunkDatasets, type WeatherDataset } from "./ops-weather-view";
 
 const row: WeatherDataset = {
   dataset_key: "sample", label: "sample", state: "fresh", consecutive_failures: 0, allowed_actions: [],
@@ -21,8 +21,8 @@ describe("데이터셋의 지연 지점", () => {
 
   it("원천이 주지 않는 곳은 전체에 넣지 않고 따로 보인다", () => {
     expect(delayed({ status: "ok", total: 100, delayed: 2, lost: 0, unsupplied: 1300, received: 98, shrunk: true })?.[0]?.value)
-      .toBe("지연\u00a02\u00a0/\u00a0100곳 · 원천\u00a0없음\u00a01,300");
-    expect(delayed({ status: "ok", total: 0, delayed: 0, lost: 0, unsupplied: 4 })?.[0]?.value).toBe("받은 곳 없음 · 원천\u00a0없음\u00a04");
+      .toBe("지연\u00a02\u00a0/\u00a0100곳 · 원천\u00a0미제공\u00a01,300 · 지금\u00a0받은\u00a0곳\u00a098");
+    expect(delayed({ status: "ok", total: 0, delayed: 0, lost: 0, unsupplied: 4 })?.[0]?.value).toBe("받은 곳 없음 · 원천\u00a0미제공\u00a04");
   });
 
   it("받은 지점이 크게 줄어든 데이터셋만 알린다", () => {
@@ -30,7 +30,18 @@ describe("데이터셋의 지연 지점", () => {
       status: "ok" as const, total: 100, delayed: 0, lost: 0, unsupplied: 1300, received: 98, shrunk,
     } });
     expect(shrunkDatasets([at(true), at(false), at(null), at(), { label: "none", locations: null }, { label: "old" }]))
-      .toEqual(["sample: 1,400곳 가운데 98곳"]);
+      .toEqual(["sample: 받은 적 있는 1,400곳 가운데 지금 98곳"]);
+  });
+
+  it("제때 받지 못한 지점이 있는 데이터셋만 까닭별로 묶는다", () => {
+    const groups = [
+      { state: "lost" as const, count: 1200, locations: [{ location_id: "a", name: "가", collected_at: null }] },
+      { state: "dropped" as const, count: 2, locations: [] },
+    ];
+    const at = (list?: typeof groups) => ({ ...row, locations: { status: "ok" as const, total: 1, delayed: 0, lost: 0, groups: list } });
+    expect(locationChecks([at(groups), at([]), at(), { ...row, locations: null }, row])).toEqual([
+      { key: "sample", label: "sample", groups, summary: "끊김\u00a01,200 · 최근 회차에 없음\u00a02" },
+    ]);
   });
 
   it("세지 않는 자료는 비우고, 읽지 못했을 때만 모름이다", () => {

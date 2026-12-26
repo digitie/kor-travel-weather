@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
@@ -64,6 +64,17 @@ class SourceTimes:
 
 
 @dataclass(frozen=True, slots=True)
+class LocationGroup:
+    """제때 받지 못한 지점을 까닭별로 묶은 것. 화면에서 어느 지점인지 찾는 데 쓴다."""
+
+    #: lost, delayed, dropped(최근 회차에 없지만 아직 늦지 않음), unsupplied
+    state: str
+    count: int
+    #: 오래된 것부터 ``MAX_GROUP_LOCATIONS``곳까지의 ``(location_id, 이름, 마지막으로 받은 시각)``.
+    locations: tuple[tuple[str, str, datetime], ...]
+
+
+@dataclass(frozen=True, slots=True)
 class LocationCounts:
     """원천 하나가 지금 지점에 값을 대는 정도."""
 
@@ -72,10 +83,12 @@ class LocationCounts:
     delayed: int = 0
     #: 만료해 값을 내지 않지만 수집은 계속 요청하는 지점.
     lost: int = 0
-    #: 받은 적은 있지만 원천이 더는 주지 않거나 결측만 주는 지점. ``total``에 넣지 않는다.
+    #: 받은 적은 있지만 원천이 더는 주지 않거나 결측만 주거나, 다른 지점은 오는데 오래
+    #: (``UNSUPPLIED_AFTER``) 받지 못한 지점. ``total``에 넣지 않는다.
     unsupplied: int = 0
     #: 제때 받은 지점. 한 응답에 다 주는 원천은 가장 최근 회차에 들어 있던 지점이다.
     received: int = 0
+    groups: tuple[LocationGroup, ...] = field(default=(), compare=False)
 
     @property
     def expected(self) -> int:
@@ -96,10 +109,15 @@ SHRUNK_RATIO = 0.7
 #: 지점이 이보다 적으면 한두 곳으로 비율이 크게 움직이므로 판정하지 않는다.
 SHRUNK_MIN_EXPECTED = 10
 #: 한 응답에 다 주는 원천(``SDK_NETWORKS``)의 한 회차가 게시를 마치는 데 걸리는 시간보다 길고
-#: 회차 간격(몇 시간)보다 짧다. 가장 새 지점보다 이만큼 넘게 이른 지점은 최근 회차에 없던 것이다.
-NETWORK_ROUND = timedelta(hours=1)
-#: 결측만 주는지 확인할 격자 상한. 넘는 격자는 확인하지 않고 끊김으로 둔다.
+#: 보충 회차 간격(한 시간)보다 짧다. 가장 새 지점보다 이만큼 넘게 이르면 최근 회차에 없던 것이다.
+NETWORK_ROUND = timedelta(minutes=30)
+#: 결측만 주는지 확인할 격자나 측정소 상한. 넘는 것은 확인하지 않고 끊김으로 둔다.
 MAX_MISSING_CHECKS = 50
+#: 다른 지점은 오는데 만료의 이 배수보다 오래 받지 못한 지점은 원천이 주지 않는 것으로 본다. 까닭을
+#: 가리지 못해도 한두 곳 때문에 끊김 경보가 끝없이 울리지 않게 한다. 화면에는 계속 남는다.
+UNSUPPLIED_AFTER = 3
+#: 화면에 이름을 보일 지점 상한(묶음마다).
+MAX_GROUP_LOCATIONS = 10
 
 
 def _gone(
@@ -128,7 +146,7 @@ def _gone(
 def count_locations(
     dataset: str, *, total: int, newest: datetime | None, late: Mapping[str, LocationTime],
     now: datetime, targets: list[dict] | None = None, rotation: CohortRotation | None = None,
-    missing: Collection[str] = (),
+    missing: Collection[str] = (), names: Mapping[str, str] | None = None,
 ) -> LocationCounts:
     """``late``는 고정 상한을 넘었거나 최근 회차에 없던 지점이다. 나머지는 제때 받은 것이다.
 
@@ -146,13 +164,35 @@ def count_locations(
         expired = {key: at for key, at in expired.items() if key not in gone}
         late = {key: at for key, at in late.items() if key not in gone}
         unsupplied -= gone
+        if newest is not None and now - newest <= expiry:
+            unsupplied |= {
+                key for key, at in expired.items()
+                if now - at.collected_at > UNSUPPLIED_AFTER * expiry
+            }
     lost = len(expired) - len(unsupplied)
-    delayed = sum(at.delayed(now) for key, at in late.items() if key not in expired)
+    waiting = {key for key, at in late.items() if key not in expired and at.delayed(now)}
+    delayed = len(waiting)
     kept = total - len(unsupplied)
     received = kept - delayed - lost
+    dropped: set[str] = set()
     if dataset in SDK_NETWORKS:
-        received = total - sum(newest - at.collected_at > NETWORK_ROUND for at in late.values())
-    return LocationCounts(kept, delayed, lost, len(unsupplied), received)
+        absent = {key for key, at in late.items() if newest - at.collected_at > NETWORK_ROUND}
+        received = total - len(absent)
+        dropped = absent - waiting - expired.keys()
+    return LocationCounts(
+        kept, delayed, lost, len(unsupplied), received,
+        tuple(
+            LocationGroup(state, len(keys), tuple(
+                (key, (names or {}).get(key, key), late[key].collected_at)
+                for key in sorted(keys, key=lambda key: (late[key].collected_at, key))
+                [:MAX_GROUP_LOCATIONS]
+            ))
+            for state, keys in (
+                ("lost", expired.keys() - unsupplied), ("delayed", waiting),
+                ("dropped", dropped), ("unsupplied", unsupplied),
+            ) if keys
+        ),
+    )
 
 
 #: 지점 수와 늦은 지점만 가져온다. 화면과 지표가 되풀이해 읽으므로 승인표 전체를 옮기지 않는다.
@@ -163,19 +203,19 @@ WITH source AS (
     CAST(:limits AS float8[]), CAST(:rounds AS float8[])
   ) AS s(provider, dataset_key, max_age, round_age)
 ), located AS (
-  SELECT a.provider, a.dataset_key, a.location_id, l.nx, l.ny,
+  SELECT a.provider, a.dataset_key, a.location_id, l.name, l.nx, l.ny,
          min(a.source_collected_at) AS collected_at,
          min(coalesce(a.data_revision_at, a.source_collected_at)) AS revised_at
   FROM weather_export_approved_locations a
   JOIN source s ON s.provider = a.provider AND s.dataset_key = a.dataset_key
   JOIN weather_locations l ON l.location_id = a.location_id AND l.enabled
-  GROUP BY a.provider, a.dataset_key, a.location_id, l.nx, l.ny
+  GROUP BY a.provider, a.dataset_key, a.location_id, l.name, l.nx, l.ny
 ), summary AS (
   SELECT provider, dataset_key, count(*) AS total, max(collected_at) AS newest
   FROM located GROUP BY provider, dataset_key
 )
 SELECT s.provider, s.dataset_key, m.total, m.newest,
-       late.location_id, late.nx, late.ny, late.collected_at, late.revised_at
+       late.location_id, late.name, late.nx, late.ny, late.collected_at, late.revised_at
 FROM summary m
 JOIN source s ON s.provider = m.provider AND s.dataset_key = m.dataset_key
 LEFT JOIN located late ON late.provider = m.provider AND late.dataset_key = m.dataset_key AND (
@@ -183,45 +223,81 @@ LEFT JOIN located late ON late.provider = m.provider AND late.dataset_key = m.da
   OR late.collected_at < m.newest - s.round_age * interval '1 s'
 )
 """)
+#: 마지막 응답을 찾는 범위. 나눠 도는 격자의 한 바퀴보다 길다. 지점마다 이력을 거슬러 읽지 않게 최근
+#: 응답만 시각 색인으로 한 번 훑는다. 범위 안에 응답이 없으면 결측인지 모르므로 끊김으로 둔다.
+RECENT_RESPONSES = timedelta(hours=8)
 _LAST_RESPONSES = text("""
-SELECT grid.entity, r.fetched_at, r.payload
-FROM unnest(CAST(:entities AS text[])) AS grid(entity)
-CROSS JOIN LATERAL (
-  SELECT fetched_at, payload FROM weather_source_records
-  WHERE provider = :provider AND dataset_key = :dataset
-    AND source_entity_type = 'weather_response' AND source_entity_id = grid.entity
-  ORDER BY fetched_at DESC LIMIT 1
-) r
+WITH recent AS MATERIALIZED (
+  SELECT source_record_key, provider, source_entity_type, source_entity_id, fetched_at
+  FROM weather_source_records
+  WHERE dataset_key = :dataset AND fetched_at >= CAST(:since AS timestamptz)
+), latest AS (
+  SELECT DISTINCT ON (source_entity_id) source_record_key, source_entity_id, fetched_at
+  FROM recent
+  WHERE provider = :provider AND source_entity_type = :type
+    AND source_entity_id = ANY(CAST(:entities AS text[]))
+  ORDER BY source_entity_id, fetched_at DESC
+)
+SELECT latest.source_entity_id, latest.fetched_at, r.payload
+FROM latest JOIN weather_source_records r USING (source_record_key)
 """)
 
 
-def _missing_only(connection, provider: str, dataset: str, rows, now: datetime) -> set[str]:
-    """만료한 실황 지점 가운데, 응답은 최근에도 왔지만 필수 값이 결측인 격자의 지점.
-
-    기상청은 일부 섬과 해안 격자에 실황을 만들지 않고 결측 표시만 준다. 수집이 끊긴 것이 아니다.
-    """
+def _grid_is_missing(payload: Mapping) -> bool:
     from kma import is_missing
 
     from .export_heads import NOWCAST_REQUIRED_CATEGORIES
 
+    given = {
+        item.get("category") for item in payload.get("rows") or ()
+        if not is_missing(item.get("obsrValue"))
+    }
+    return not given >= NOWCAST_REQUIRED_CATEGORIES
+
+
+def _station_is_missing(payload: Mapping) -> bool:
+    measured = payload.get("measurement") or {}
+    return bool(measured) and all(
+        str(measured.get(key) or "-").strip() in {"", "-"}
+        for key in ("pm10Value", "pm25Value", "o3Value", "no2Value", "so2Value", "coValue")
+    )
+
+
+#: 응답은 오지만 값이 결측뿐일 수 있는 원천의 저장된 응답 종류와 판정.
+_MISSING_CHECKS = {
+    "kma_ultra_short_nowcast": ("weather_response", _grid_is_missing),
+    "airkorea_realtime_measurement": ("airkorea_station", _station_is_missing),
+}
+
+
+def _missing_only(connection, provider: str, dataset: str, rows, now: datetime) -> set[str]:
+    """만료한 지점 가운데, 응답은 최근에도 왔지만 필수 값이 결측인 지점.
+
+    기상청은 일부 섬과 해안 격자에 실황을 만들지 않고 결측 표시만 준다. 에어코리아는 측정소가 통신
+    장애나 점검이면 값 없이 상태만 준다. 수집이 끊긴 것이 아니다.
+    """
+    if dataset not in _MISSING_CHECKS:
+        return set()
+    kind, is_empty = _MISSING_CHECKS[dataset]
     expiry = source_expiry(dataset)
-    grids: dict[str, list] = {}
+    asked: dict[str, list] = {}
     for row in rows:
-        if row.nx is not None and now - row.collected_at > expiry:
-            grids.setdefault(f"grid:{row.nx}:{row.ny}", []).append(row)
-    if not grids:
+        if now - row.collected_at <= expiry:
+            continue
+        if kind == "airkorea_station":
+            asked.setdefault(row.location_id, []).append(row)
+        elif row.nx is not None:
+            asked.setdefault(f"grid:{row.nx}:{row.ny}", []).append(row)
+    if not asked:
         return set()
     found: set[str] = set()
     for entity, fetched_at, payload in connection.execute(_LAST_RESPONSES, {
-        "entities": sorted(grids)[:MAX_MISSING_CHECKS], "provider": provider, "dataset": dataset,
+        "entities": sorted(asked)[:MAX_MISSING_CHECKS], "provider": provider, "dataset": dataset,
+        "type": kind, "since": now - RECENT_RESPONSES,
     }):
-        given = {
-            item.get("category") for item in payload.get("rows") or ()
-            if not is_missing(item.get("obsrValue"))
-        }
-        if now - fetched_at <= expiry and not given >= NOWCAST_REQUIRED_CATEGORIES:
+        if is_empty(payload):
             found |= {
-                row.location_id for row in grids[entity] if fetched_at > row.collected_at
+                row.location_id for row in asked[entity] if fetched_at > row.collected_at
             }
     return found
 
@@ -247,13 +323,18 @@ def _rotations(targets: dict) -> dict[tuple[str, str], CohortRotation]:
 
 def read_location_counts(
     connection, metadata, expected: Collection[tuple[str, str]], *, now: datetime | None = None,
+    before_statement: Callable[[], None] = lambda: None,
 ) -> dict[tuple[str, str], LocationCounts]:
-    """``(provider, dataset_key)``별 지점 수. 승인이 없는 원천과 꺼진 위치는 뺀다."""
+    """``(provider, dataset_key)``별 지점 수. 승인이 없는 원천과 꺼진 위치는 뺀다.
+
+    ``before_statement``는 조회마다 먼저 부른다. 호출부가 남은 시간을 상한으로 걸 수 있다.
+    """
     if not expected:
         return {}
     now = now or datetime.now(UTC)
     keys = sorted(expected)
     rows: dict[tuple[str, str], list] = {}
+    before_statement()
     for row in connection.execute(_COUNTS, {
         "providers": [provider for provider, _ in keys],
         "datasets": [dataset for _, dataset in keys],
@@ -266,6 +347,7 @@ def read_location_counts(
     }):
         rows.setdefault((row.provider, row.dataset_key), []).append(row)
     # 늦은 지점이 있을 때만 순환 상한과 요청 대상을 읽는다.
+    before_statement()
     targets = _cohort_targets(connection, metadata, {
         key for key, found in rows.items()
         if key[1] not in SDK_NETWORKS and found[0].location_id is not None
@@ -275,6 +357,8 @@ def read_location_counts(
     for key, found in rows.items():
         dataset, rotation = key[1], rotations.get(key)
         late = [row for row in found if row.location_id is not None]
+        if late and dataset in _MISSING_CHECKS:
+            before_statement()
         counts[key] = count_locations(
             dataset, total=found[0].total, newest=found[0].newest, now=now,
             late={row.location_id: LocationTime(
@@ -283,8 +367,8 @@ def read_location_counts(
                 or source_max_age(dataset),
             ) for row in late},
             targets=targets.get(key), rotation=rotation,
-            missing=_missing_only(connection, *key, late, now)
-            if dataset == "kma_ultra_short_nowcast" else (),
+            missing=_missing_only(connection, *key, late, now),
+            names={row.location_id: row.name for row in late},
         )
     return counts
 

@@ -929,12 +929,15 @@ def test_location_counts_are_sampled_for_the_two_location_alerts() -> None:
     # scrape마다 DB를 읽지 않는다.
     assert samples() == first and len(calls) == 1
     assert (KRFOREST, "krforest_dust") in calls[0]
-    # 읽지 못하면 옛 표본을 이어 내지 않는다. 다음 scrape에서 다시 읽는다.
+    # 읽지 못하면 옛 표본을 이어 내지 않는다. 느린 동안 scrape마다 되풀이해 읽지도 않는다.
     with pytest.MonkeyPatch.context() as patch:
         patch.setitem(create_app.__globals__, "LOCATIONS_SAMPLE_SECONDS", -1)
         assert samples() == {}
+    assert samples() == {} and len(calls) == 2
     answers.append(answers[0])
-    assert samples() == first
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(create_app.__globals__, "LOCATIONS_SAMPLE_SECONDS", -1)
+        assert samples() == first
 
     alerts = _alert_rules()
     shrunk = alerts["KorTravelWeatherLocationsShrunk"]["expr"]

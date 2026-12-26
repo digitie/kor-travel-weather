@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  createOpsActionStateStore, DagsterCatalog, DatasetFreshness, FailureInbox, FailureSignatureDetail,
+  createOpsActionStateStore, DagsterCatalog, DatasetFreshness, FailureInbox, FailureSignatureDetail, formatKst,
   JobDetail, OPS_COLLECTIONS_LABEL, OPS_NAV_ITEMS, OpsLiveBadge, OpsLiveRejection, opsNavLabel, OpsScreenFallback,
   OpsSessionBoundary, OpsStatusProvider, OpsResourceScreen, RunDetail, ScheduleBoard,
   type OpsActionHandlers, type OpsAllowedAction, opsCapabilitiesKey,
@@ -28,7 +28,7 @@ import {
   checkOpsAction, opsHref, opsPath, opsQuery, readOps, submitOpsAction, subscribeOpsSession, weatherReaders,
 } from "@/lib/ops-client";
 import {
-  catalogView, datasetView, eventView, failureView, jobView, shrunkDatasets,
+  catalogView, datasetView, eventView, failureView, jobView, locationChecks, locationStateHelp, locationStateLabels, shrunkDatasets,
   type WeatherOverview, runListItem, runView, scheduleView, type WeatherItems, weatherStatusRegistry,
 } from "@/lib/ops-weather-view";
 
@@ -178,20 +178,41 @@ function Schedules({ live, grants, enabled }: ViewProps) {
 function Datasets({ live }: ViewProps) {
   const { query, state } = useLiveSnapshot<WeatherItems<Parameters<typeof datasetView>[0]>>("datasets", live, [{ topic: "x.weather.sync" }]);
   const wide = useMediaQuery("(min-width: 640px)");
-  const shrunk = shrunkDatasets(query.data?.data.items ?? []);
+  const items = query.data?.data.items ?? [];
+  const shrunk = shrunkDatasets(items);
+  const checks = locationChecks(items);
   return <>
     <LiveState live={live} state={state} />
     {wide && <p className="text-sm text-muted-foreground">
-      상태는 데이터셋을 마지막으로 수집한 시각으로, 지연 지점은 지점마다 받은 시각으로 판단합니다.
+      상태는 데이터셋을 마지막으로 수집한 시각으로, 지연 지점은 지점마다 받은 시각으로 판단합니다. {locationStateHelp}
     </p>}
     {shrunk.length > 0 && <Alert variant="warning">
-      <AlertTitle>받은 지점이 평소보다 크게 적습니다</AlertTitle>
+      <AlertTitle>받은 지점이 크게 줄었습니다</AlertTitle>
       <AlertDescription>
         <ul>{shrunk.map((text) => <li key={text}>{text}</li>)}</ul>
-        <p>수집 실행은 성공으로 보일 수 있습니다. 원천 응답에 빠진 지점이 있는지 확인하세요.</p>
+        <p>상태가 신선이면 원천 응답에서 빠진 지점을, SLA 초과나 실패면 수집 실행을 먼저 확인하세요. 어느 지점인지는 표 아래에 있습니다.</p>
       </AlertDescription>
     </Alert>}
     <DatasetFreshness {...screenProps(query)} items={query.data?.data.items.map(item => datasetView(item, wide)) ?? null} listSources={POSTGRES} />
+    {checks.length > 0 && <section aria-labelledby="location-checks" className="space-y-2">
+      <h2 id="location-checks" className="text-base font-semibold">제때 받지 못한 지점</h2>
+      {!wide && <p className="text-sm text-muted-foreground">{locationStateHelp}</p>}
+      {checks.map((dataset) => <details key={dataset.key} className="rounded-md border px-3 py-2 text-sm">
+        <summary className="cursor-pointer"><strong>{dataset.label}</strong> {dataset.summary}</summary>
+        {dataset.groups.map((group) => <div key={group.state} className="mt-3">
+          <h3 className="font-medium">
+            {locationStateLabels[group.state]} {group.count.toLocaleString("ko-KR")}곳
+            {group.count > group.locations.length && ` 가운데 오래된 ${group.locations.length}곳`}
+          </h3>
+          <ul className="mt-1 divide-y">
+            {group.locations.map((location) => <li key={location.location_id} className="flex flex-wrap justify-between gap-x-4 py-1">
+              <span>{location.name}</span>
+              <span className="text-muted-foreground">마지막 수신 {formatKst(location.collected_at)}</span>
+            </li>)}
+          </ul>
+        </div>)}
+      </details>)}
+    </section>}
   </>;
 }
 

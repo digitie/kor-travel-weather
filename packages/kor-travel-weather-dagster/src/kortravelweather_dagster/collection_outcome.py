@@ -10,12 +10,15 @@ from typing import Any
 
 from kortravelcommon.dagster_runtime import escalate_run_tag
 
+#: 수집 결과(success·partial·deferred)를 적는 run tag.
+COLLECTION_OUTCOME_TAG = "kortravel/collection-outcome"
+
 
 def record_collection_outcome(context: Any, outcome: str) -> None:
     if outcome in {"partial", "deferred"}:
         escalate_run_tag(
             context,
-            "kortravel/collection-outcome",
+            COLLECTION_OUTCOME_TAG,
             outcome,
             {"success": 0, "deferred": 1, "partial": 2},
             deferred_warning="COLLECTION_OUTCOME_TAG_DEFERRED",

@@ -33,7 +33,7 @@ from kortravelweather.repository import SCHEDULE_SETTINGS_TABLE, Base
 from kortravelweather.sync_catalog import SCHEDULED_DATASETS
 
 from .ops_live import OpsHttpError
-from .ops_models import OpsDataset, OpsDatasetLocations
+from .ops_models import OpsDataset, OpsDatasetLocations, OpsLocationGroup, OpsLocationSample
 from .response import request_id
 
 if TYPE_CHECKING:
@@ -233,6 +233,13 @@ def _dataset_locations(
     return OpsDatasetLocations(
         status="ok", total=found.total, delayed=found.delayed, lost=found.lost,
         unsupplied=found.unsupplied, received=found.received, shrunk=found.shrunk,
+        groups=[OpsLocationGroup(
+            state=group.state, count=group.count,
+            locations=[
+                OpsLocationSample(location_id=key, name=name, collected_at=iso(at))
+                for key, name, at in group.locations
+            ],
+        ) for group in found.groups],
     )
 
 
