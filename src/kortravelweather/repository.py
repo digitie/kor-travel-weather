@@ -80,6 +80,7 @@ from sqlalchemy import (
     select,
     text,
     true,
+    tuple_,
     union_all,
     update,
     values,
@@ -3461,6 +3462,51 @@ class WeatherRepository:
             return loaded, sorted(skipped)
 
         return self._retry_lock_race(step)
+
+    def stored_source_locations(
+        self, source_records: Sequence[Mapping[str, Any]],
+    ) -> dict[str, frozenset[str]]:
+        """원천 기록마다 그 원천의 fact가 이미 있는 위치. 키는 넘겨받은 ``source_record_key``다.
+
+        같은 원천을 여러 위치에 복제하는 수집이 이미 넣은 위치를 다시 처리하지 않게 한다. 저장된
+        원천은 ``_record_source_session``과 같은 신원(제공처·dataset·entity·원문 hash)으로 찾으므로
+        원문이 한 글자라도 바뀐 응답은 새 원천이고 결과에 없다. 저장된 fact의 ``known_at``은 원천을
+        처음 받은 시각보다 이르지 않으므로 그 앞의 partition은 읽지 않는다.
+        """
+        wanted: dict[tuple[str, str, str, str, str], list[str]] = {}
+        for record in source_records:
+            wanted.setdefault((
+                str(record["provider"]), str(record["dataset_key"]),
+                str(record["source_entity_type"]), str(record["source_entity_id"]),
+                _payload_hash(dict(record["payload"])),
+            ), []).append(str(record["source_record_key"]))
+        if not wanted:
+            return {}
+        source, fact = SourceRecordRow, WeatherValueRow
+        with self._session_factory() as session:
+            stored = {
+                row.source_record_key: (tuple(row[:5]), row.fetched_at)
+                for row in session.execute(select(
+                    source.provider, source.dataset_key, source.source_entity_type,
+                    source.source_entity_id, source.raw_payload_hash,
+                    source.source_record_key, source.fetched_at,
+                ).where(tuple_(
+                    source.provider, source.dataset_key, source.source_entity_type,
+                    source.source_entity_id, source.raw_payload_hash,
+                ).in_(list(wanted))))
+            }
+            if not stored:
+                return {}
+            located = session.execute(select(
+                fact.source_record_key, func.array_agg(fact.location_id.distinct()),
+            ).where(
+                fact.source_record_key.in_(list(stored)),
+                fact.known_at >= min(fetched for _, fetched in stored.values()),
+            ).group_by(fact.source_record_key)).all()
+        return {
+            original: frozenset(locations)
+            for key, locations in located for original in wanted[stored[key][0]]
+        }
 
     def publish_and_finish(
         self,
