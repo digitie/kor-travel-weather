@@ -156,7 +156,8 @@ def _metric(client) -> dict[tuple[str, str], int]:
     body = client.get("/metrics", headers={"authorization": f"Bearer {METRICS}"}).text
     return {
         (dataset, state): int(float(value)) for dataset, state, value in re.findall(
-            r'^ktw_collection_locations\{dataset="([^"]+)",provider="[^"]+",state="([^"]+)"\} (\S+)',
+            r'^ktw_collection_locations\{dataset="([^"]+)",provider="[^"]+",state="([^"]+)"\}'
+            r" (\S+)",
             body, re.M,
         )
     }
@@ -225,7 +226,8 @@ def test_recent_runs_are_read_through_the_dataset_index(weather_test_database_ur
                 "INSERT INTO weather_sync_runs (run_id, provider, dataset_key, status, started_at,"
                 " finished_at, grids_fetched, mid_groups_fetched, requests_fetched, values_loaded,"
                 " locations_total, allow_partial_grid_export)"
-                " SELECT 'r' || i, 'p', CASE WHEN i = 1 THEN 'rare' ELSE 'busy' END, 'success',"
+                " SELECT 'r' || i, 'p',"
+                " CASE WHEN i = 1 THEN 'rare' ELSE 'busy' || i % 15 END, 'success',"
                 " now() - (20001 - i) * interval '1 minute',"
                 " now() - (20001 - i) * interval '1 minute', 0, 0, 1, 1, 0, false"
                 " FROM generate_series(1, 20000) i"
@@ -233,10 +235,19 @@ def test_recent_runs_are_read_through_the_dataset_index(weather_test_database_ur
             connection.execute(text("ANALYZE weather_sync_runs"))
             plan = connection.execute(
                 text("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + DATASETS),
-                {"providers": ["p", "p"], "entries": ["rare", "absent"]},
+                {"providers": ["p", "p", "p"], "entries": ["rare", "absent", "busy3"]},
             ).scalar_one()[0]["Plan"]
         assert "ix_weather_sync_runs_dataset_started" in repr(plan)
         assert "'ix_weather_sync_runs_started'" not in repr(plan)
-        assert plan["Shared Hit Blocks"] + plan["Shared Read Blocks"] < 100
+
+        def scans(node, name):
+            found = node["Shared Hit Blocks"] + node["Shared Read Blocks"]
+            yield from [found] if node.get("Index Name") == name else []
+            for child in node.get("Plans", ()):
+                yield from scans(child, name)
+
+        # 마지막 실행 하나와 최근 25개만 읽는다. 다른 데이터셋의 이력 2만 개를 지나가지 않는다.
+        read = list(scans(plan, "ix_weather_sync_runs_dataset_started"))
+        assert len(read) == 2 and sum(read) < 150
     finally:
         repository.engine.dispose()

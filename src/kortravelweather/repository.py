@@ -753,6 +753,12 @@ class SyncRunRow(Base):
     __tablename__ = "weather_sync_runs"
     __table_args__ = (
         Index("ix_weather_sync_runs_started", "started_at"),
+        # 데이터셋마다 최근 run과 이어진 실패를 읽는 순서(migration 0071). 바뀌는 열이 없어
+        # heartbeat UPDATE는 그대로 HOT이다.
+        Index(
+            "ix_weather_sync_runs_dataset_started", "provider", "dataset_key",
+            text("started_at DESC"), text("run_id DESC"),
+        ),
         # heartbeat 조건은 모두 ``coalesce(heartbeat_at, started_at)``라 heartbeat_at 색인은 두지
         # 않는다. 색인이 있으면 heartbeat UPDATE가 HOT이 되지 못한다(migration 0048이 지웠다).
         Index(
