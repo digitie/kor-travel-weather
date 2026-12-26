@@ -146,6 +146,48 @@ groups:
           summary: "Weather collection has stalled past its threshold"
           description: "{{ $labels.provider }}/{{ $labels.dataset }} has had no success or partial sync run start, and no intended skip, for {{ $value | humanizeDuration }} (or since it was enabled), past its stall threshold of three regular schedule intervals (at least 90 minutes). Check the Dagster schedule, daemon and code-server, then weather_sync_runs for that dataset."
 
+      # 실행은 성공했는데 받은 지점이 크게 준 것. 원천이 응답은 하지만 지점 대부분을 빠뜨리면 run
+      # 상태로는 보이지 않는다. ktw_collection_locations(API, 승인표에서 최대 60초마다)의
+      # received는 제때 받은 지점(한 응답에 다 주는 원천은 최근 회차에 있던 지점)이고 expected는 받은
+      # 적이 있는 켜진 지점 모두다. 비율과 하한은 운영 화면의 shrunk 판정과 같다(시험이 대조한다).
+      # 대응은 docs/runbooks/location-alerts.md. 원천이 관측소를 없앤 것이면 그 위치를 끄면 풀린다.
+      - alert: KorTravelWeatherLocationsShrunk
+        expr: |
+          max by (provider, dataset) (ktw_collection_locations{job="kor-travel-weather-api",state="received"})
+          < on (provider, dataset)
+          0.7 * (max by (provider, dataset) (ktw_collection_locations{job="kor-travel-weather-api",state="expected"}) >= 10)
+        for: 1h
+        keep_firing_for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A weather source supplies far fewer locations than it used to"
+          description: "{{ $labels.provider }}/{{ $labels.dataset }} supplied only {{ $value }} locations in time, under 70% of the locations it has supplied before, for an hour. Runs may still be succeeding. The operations console datasets screen lists the locations. Follow docs/runbooks/location-alerts.md."
+
+      # 일부 지점만 만료했다. 원천이 더는 주지 않거나 결측만 주는 지점(unsupplied)과 차례를 기다리는
+      # 격자는 lost가 아니다. 까닭을 가리지 못한 지점도 다른 지점이 오는데 만료의 세 배를 넘기면 unsupplied로
+      # 옮겨 가므로, 한두 곳 때문에 끝없이 울리지 않는다. 화면에는 계속 남는다.
+      - alert: KorTravelWeatherLocationsLost
+        expr: |
+          max by (provider, dataset) (ktw_collection_locations{job="kor-travel-weather-api",state="lost"}) > 0
+        for: 1h
+        keep_firing_for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Some weather locations have expired while still being collected"
+          description: "{{ $value }} locations of {{ $labels.provider }}/{{ $labels.dataset }} have not been collected within the source expiry and serve no value. The operations console datasets screen lists the locations. Follow docs/runbooks/location-alerts.md; if the source removed a station, disable that location."
+
+      - alert: KorTravelWeatherLocationsUnknown
+        expr: |
+          absent(ktw_collection_locations{job="kor-travel-weather-api"})
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The API has not reported weather location counts"
+          description: "The API omits ktw_collection_locations when its read fails (see ktw_metrics_errors_total{operation=\"collection_locations\"}), which would silence KorTravelWeatherLocationsShrunk and KorTravelWeatherLocationsLost."
+
       # 켠(ENABLED_PROVIDERS) 정규 수집이 credential이 없어 run 없이 건너뛰는 상태가 24시간 이어졌다.
       # 수집 정지 경보는 의도된 건너뜀을 살아 있음으로 세므로(compose 기본값이 key 없이 외부 provider를
       # 켠다), 운영 key를 잃은 것은 이것만 말한다. ktw_sync_skipped(API, weather_sync_skips에서 매

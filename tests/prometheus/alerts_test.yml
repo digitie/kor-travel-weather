@@ -995,3 +995,81 @@ tests:
             exp_annotations:
               summary: "The API has not reported the weather_values forward partition window"
               description: "The API omits ktw_forward_partition_days (and ktw_oldest_partition_age_days, read from the same catalog) when its catalog read fails (see ktw_metrics_errors_total{operation=\"forward_partitions\"}), which would silence KorTravelWeatherForwardPartitionsLow and KorTravelWeatherRetentionStale."
+
+  # 받은 지점이 크게 준 것과 일부만 끊긴 것. edge는 70%에 딱 맞고, small은 하한(10곳)보다 적다.
+  - interval: 1m
+    input_series:
+      - series: 'ktw_collection_locations{job="kor-travel-weather-api",provider="p",dataset="low",state="expected"}'
+        values: '100x120'
+      - series: 'ktw_collection_locations{job="kor-travel-weather-api",provider="p",dataset="low",state="received"}'
+        values: '69x90 70x30'
+      - series: 'ktw_collection_locations{job="kor-travel-weather-api",provider="p",dataset="edge",state="expected"}'
+        values: '10x120'
+      - series: 'ktw_collection_locations{job="kor-travel-weather-api",provider="p",dataset="edge",state="received"}'
+        values: '7x120'
+      - series: 'ktw_collection_locations{job="kor-travel-weather-api",provider="p",dataset="ten",state="expected"}'
+        values: '10x120'
+      - series: 'ktw_collection_locations{job="kor-travel-weather-api",provider="p",dataset="ten",state="received"}'
+        values: '6x120'
+      - series: 'ktw_collection_locations{job="kor-travel-weather-api",provider="p",dataset="small",state="expected"}'
+        values: '9x120'
+      - series: 'ktw_collection_locations{job="kor-travel-weather-api",provider="p",dataset="small",state="received"}'
+        values: '1x120'
+      - series: 'ktw_collection_locations{job="kor-travel-weather-api",provider="p",dataset="low",state="lost"}'
+        values: '1x90 0x30'
+      - series: 'ktw_collection_locations{job="kor-travel-weather-api",provider="p",dataset="edge",state="lost"}'
+        values: '0x120'
+    alert_rule_test:
+      - eval_time: 59m
+        alertname: KorTravelWeatherLocationsShrunk
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: KorTravelWeatherLocationsShrunk
+        exp_alerts:
+          - exp_labels: {severity: "warning", provider: "p", dataset: "low"}
+            exp_annotations:
+              summary: "A weather source supplies far fewer locations than it used to"
+              description: "p/low supplied only 69 locations in time, under 70% of the locations it has supplied before, for an hour. Runs may still be succeeding. The operations console datasets screen lists the locations. Follow docs/runbooks/location-alerts.md."
+          - exp_labels: {severity: "warning", provider: "p", dataset: "ten"}
+            exp_annotations:
+              summary: "A weather source supplies far fewer locations than it used to"
+              description: "p/ten supplied only 6 locations in time, under 70% of the locations it has supplied before, for an hour. Runs may still be succeeding. The operations console datasets screen lists the locations. Follow docs/runbooks/location-alerts.md."
+      - eval_time: 110m
+        alertname: KorTravelWeatherLocationsShrunk
+        exp_alerts:
+          - exp_labels: {severity: "warning", provider: "p", dataset: "ten"}
+            exp_annotations:
+              summary: "A weather source supplies far fewer locations than it used to"
+              description: "p/ten supplied only 6 locations in time, under 70% of the locations it has supplied before, for an hour. Runs may still be succeeding. The operations console datasets screen lists the locations. Follow docs/runbooks/location-alerts.md."
+      - eval_time: 59m
+        alertname: KorTravelWeatherLocationsLost
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: KorTravelWeatherLocationsLost
+        exp_alerts:
+          - exp_labels: {severity: "warning", provider: "p", dataset: "low"}
+            exp_annotations:
+              summary: "Some weather locations have expired while still being collected"
+              description: "1 locations of p/low have not been collected within the source expiry and serve no value. The operations console datasets screen lists the locations. Follow docs/runbooks/location-alerts.md; if the source removed a station, disable that location."
+      - eval_time: 110m
+        alertname: KorTravelWeatherLocationsLost
+        exp_alerts: []
+      - eval_time: 110m
+        alertname: KorTravelWeatherLocationsUnknown
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'up{job="kor-travel-weather-api"}'
+        values: '1x35'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: KorTravelWeatherLocationsUnknown
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: KorTravelWeatherLocationsUnknown
+        exp_alerts:
+          - exp_labels: {severity: "warning", job: "kor-travel-weather-api"}
+            exp_annotations:
+              summary: "The API has not reported weather location counts"
+              description: "The API omits ktw_collection_locations when its read fails (see ktw_metrics_errors_total{operation=\"collection_locations\"}), which would silence KorTravelWeatherLocationsShrunk and KorTravelWeatherLocationsLost."

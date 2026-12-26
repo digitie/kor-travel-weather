@@ -54,7 +54,7 @@ def test_actual_regional_runner_prepares_then_captures_full_sdk_response(
 
         def fetch(**kwargs):
             before_http()
-            return [parsed]
+            return krforest.MountainFetch([parsed], 3)
 
         monkeypatch.setattr(regional, "fetch_mountain_weather", fetch)
         invoke = partial(regional.run_krforest_mountain_sync,

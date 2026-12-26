@@ -22,6 +22,7 @@ from dagster import (
 )
 from dagster._core.storage.dagster_run import DagsterRun
 from kortravelweather_dagster import definitions, transient_retry
+from kortravelweather_dagster.collection_outcome import COLLECTION_OUTCOME_TAG
 from kortravelweather_dagster.definitions import (
     REGIONAL_COLLECTIONS,
     _regional_catch_up_gate,
@@ -171,7 +172,7 @@ def _gate_context(instance, scheduled):
 
 def test_regular_tick_always_runs_without_asking_the_instance() -> None:
     collection = REGIONAL_COLLECTIONS[0]
-    instance = _Runs([object()])
+    instance = _Runs([DagsterRun(job_name="sample")])
     context, _ = _gate_context(
         instance, datetime(2026, 11, 24, 17, collection.minute, tzinfo=SEOUL)
     )
@@ -181,12 +182,12 @@ def test_regular_tick_always_runs_without_asking_the_instance() -> None:
 
 def test_catch_up_tick_skips_after_a_success_since_the_regular_tick() -> None:
     collection = REGIONAL_COLLECTIONS[2]
-    instance = _Runs([object()])
+    instance = _Runs([DagsterRun(job_name="sample")])
     scheduled = datetime(2026, 11, 24, 18, collection.minute, tzinfo=SEOUL)
     context, logs = _gate_context(instance, scheduled)
     assert _regional_catch_up_gate(collection)(context) is False
     [(filters, limit)] = instance.filters
-    assert limit == 1
+    assert limit == 5
     assert filters.job_name == collection.job_name
     assert list(filters.statuses) == [DagsterRunStatus.SUCCESS]
     assert filters.created_after == datetime(2026, 11, 24, 17, collection.minute, tzinfo=SEOUL)
@@ -217,6 +218,42 @@ def test_catch_up_gate_reads_real_run_storage() -> None:
         instance.add_run(DagsterRun(job_name="krex_restarea_job", status=DagsterRunStatus.SUCCESS))
         assert gate(context) is True
         instance.add_run(DagsterRun(job_name=collection.job_name, status=DagsterRunStatus.SUCCESS))
+        assert gate(context) is False
+
+
+def test_catch_up_runs_after_a_partly_received_success(monkeypatch) -> None:
+    """관측 시각 일부를 못 받은 성공은 run에 표시되고, 보충 회차가 나머지를 다시 받는다."""
+    from dagster import build_asset_context
+    from kortravelweather_dagster import definitions
+
+    collection = REGIONAL_COLLECTIONS[0]
+    marked = []
+    monkeypatch.setattr(
+        definitions, "_record_collection_outcome", lambda _, outcome: marked.append(outcome)
+    )
+    monkeypatch.setattr(definitions, "skipped_when_disabled", lambda *_: None)
+    for note in ("202609100900: [timeout]", None):
+        monkeypatch.setattr(
+            definitions, "run_krforest_mountain_sync",
+            lambda note=note, **_: {"values_loaded": 1, "request_failures": note},
+        )
+        definitions.krforest_mountain_sync(build_asset_context(resources={
+            "krforest_client": SimpleNamespace(api_key=lambda **_: "k"),
+            "weather_repository": SimpleNamespace(create_repository=SimpleNamespace),
+        }))
+    assert marked == ["partial"]
+
+    now = datetime.now(UTC).astimezone(SEOUL)
+    with DagsterInstance.ephemeral() as instance:
+        context = SimpleNamespace(
+            scheduled_execution_time=last_regular_tick(now, collection.minute) + timedelta(hours=1),
+            instance=instance, log=SimpleNamespace(info=lambda *args: None),
+        )
+        gate = _regional_catch_up_gate(collection)
+        run = {"job_name": collection.job_name, "status": DagsterRunStatus.SUCCESS}
+        instance.add_run(DagsterRun(**run, tags={COLLECTION_OUTCOME_TAG: "partial"}))
+        assert gate(context) is True
+        instance.add_run(DagsterRun(**run))
         assert gate(context) is False
 
 

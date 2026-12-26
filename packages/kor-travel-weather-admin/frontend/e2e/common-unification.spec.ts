@@ -93,8 +93,9 @@ test("상세의 예보 오류와 행정 경계 오류는 요청 번호를 문구
   const boundary = page.locator(".weather-boundary-status");
   await expect(boundary).toContainText(boundaryId);
   const detail = page.getByRole("complementary", { name: "선택한 위치 상세" });
-  for (const width of [1280, 390]) {
+  for (const [width, text] of [[1280, 100], [390, 100], [390, 200]] as const) {
     await page.setViewportSize({ width, height: 900 });
+    await page.evaluate((size) => { document.documentElement.style.fontSize = `${size}%`; }, text);
     // 상세 카드가 문구와 복사 단추를 가리지 않는다.
     await expect.poll(async () => {
       const [card, status] = await Promise.all([detail.boundingBox(), boundary.boundingBox()]);

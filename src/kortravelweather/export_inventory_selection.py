@@ -99,6 +99,11 @@ ROTATING_DATASETS = {
 }
 
 
+#: 받을 때 이미 지난 기준 시각의 나이. 초단기예보는 정시에 한 시간 전 발표를 받는다. 나이는 받은
+#: 때와 기준 시각 가운데 이른 쪽으로 재므로 상한에 더한다. 한 시간이 안 되는 것은 더한 간격에 든다.
+ROTATION_BASE_LAG = {"kma_ultra_short_forecast": timedelta(hours=1)}
+
+
 def rotation_max_age(dataset, runs):
     """``runs`` 회차로 한 바퀴 도는 격자의 신선도 상한. 고정 상한보다 길 때만 준다(아니면 None).
 
@@ -109,7 +114,8 @@ def rotation_max_age(dataset, runs):
     interval = ROTATING_DATASETS.get(dataset)
     if interval is None or runs <= 1:
         return None
-    limit = min((runs + 1) * interval, source_expiry(dataset) - interval)
+    turn = (runs + 1) * interval + ROTATION_BASE_LAG.get(dataset, timedelta())
+    limit = min(turn, source_expiry(dataset) - interval)
     return limit if limit > source_max_age(dataset) else None
 
 

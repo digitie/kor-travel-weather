@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager, nullcontext
-from time import perf_counter
+from time import monotonic, perf_counter
 from typing import Any
 
 from anyio import CapacityLimiter, to_thread
@@ -41,6 +41,7 @@ from kortravelweather.export_read_cache import SnapshotMetadataCache
 from kortravelweather.export_selection_cache import ExportSelectionCache
 from kortravelweather.metrics import (
     change_http_in_flight,
+    collection_locations_exposition,
     forward_partition_days_exposition,
     metrics_content_type,
     metrics_payload,
@@ -89,6 +90,9 @@ from .runtime_memory import freeze_startup_objects
 from .runtime_watch import RuntimeWatch
 
 logger = logging.getLogger(__name__)
+
+#: 지점 수 표본을 다시 읽는 간격. 몇 분 단위로만 바뀌므로 scrape마다 DB를 읽지 않는다.
+LOCATIONS_SAMPLE_SECONDS = 60
 
 #: 관리 경로의 OpenAPI 인증 선언. 새 header와 옛 header 가운데 하나면 된다.
 ADMIN_SECURITY = [{"AdminProxySecret": []}, {"AdminToken": []}]
@@ -318,6 +322,7 @@ def create_app(
     api.state.service_weather_db_limiter = CapacityLimiter(2)
     # 수집 버퍼는 하나만 만들고 대기는 일반 API의 worker 슬롯을 쓰지 않는다.
     metrics_limiter = CapacityLimiter(1)
+    locations_sample: tuple[float, bytes] | None = None
     if not runtime_settings.is_production:
         runtime_repository.create_schema()
 
@@ -508,6 +513,7 @@ def create_app(
     @api.get("/metrics", include_in_schema=False)
     async def metrics(request: Request) -> Response:
         """Return aggregate Prometheus samples without catalog identifiers."""
+        nonlocal locations_sample
         expected = runtime_settings.require_metrics_token()
         if expected and not matches_metrics_bearer(
             request,
@@ -580,6 +586,33 @@ def create_app(
                 logger.warning("sync state gauge refresh failed", exc_info=True)
 
             forward_sample += await collect_scrape_group(read_sync, on_error=sync_error) or b""
+
+        location_counts = getattr(runtime_repository, "location_counts", None)
+        if callable(location_counts):
+
+            async def read_locations() -> bytes:
+                nonlocal locations_sample
+                if (
+                    locations_sample is None
+                    or monotonic() - locations_sample[0] > LOCATIONS_SAMPLE_SECONDS
+                ):
+                    # 실패하면 앞의 표본을 이어 내지 않는다. 표본이 없다는 경보가 말한다. DB가 느린
+                    # 동안 되풀이해 읽지 않게, 다시 읽는 간격은 실패해도 같다.
+                    locations_sample = (monotonic(), b"")
+                    sample = collection_locations_exposition(await run_in_threadpool(
+                        location_counts,
+                        [(entry.provider, entry.dataset) for entry in scheduled],
+                    ))
+                    locations_sample = (monotonic(), sample)
+                return locations_sample[1]
+
+            def locations_error() -> None:
+                observe_metric_error("collection_locations")
+                logger.warning("collection location gauge refresh failed", exc_info=True)
+
+            forward_sample += (
+                await collect_scrape_group(read_locations, on_error=locations_error) or b""
+            )
 
         provider_keys = getattr(api.state, "provider_keys", None)
 

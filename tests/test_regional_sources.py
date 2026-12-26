@@ -8,6 +8,12 @@ from typing import Any
 
 import pytest
 from kortravelweather_dagster.regional_sources import publish_regional_records
+from krforest import (
+    ForestAuthError,
+    ForestNoDataError,
+    ForestSchemaDriftError,
+    MountainWeather,
+)
 from sqlalchemy import text
 
 from kortravelweather.models import ForecastStyle, WeatherLocation
@@ -742,6 +748,10 @@ def test_the_dust_station_becomes_an_anchor_with_its_network_named() -> None:
     assert krforest_dust.station_location(_dust_station(latitude=None)) is None
 
 
+#: 09:04에 도는 회차가 읽는 최근 관측 시각.
+_RECENT = ["202609100900", "202609100850", "202609100840"]
+
+
 class _FakePage:
     def __init__(self, items: list[Any], has_next: bool = False) -> None:
         self.items = tuple(items)
@@ -751,7 +761,7 @@ class _FakePage:
 class _FakeForestClient:
     """Records the observation times asked for, and answers from a script."""
 
-    def __init__(self, marks: dict[str, list[Any]]) -> None:
+    def __init__(self, marks: dict[str, Any]) -> None:
         self._marks = marks
         self.asked: list[str] = []
         self.travel = self
@@ -766,7 +776,10 @@ class _FakeForestClient:
         self, *, observation_time: str | None = None, page_no: int = 1, num_of_rows: int = 10
     ) -> Any:
         self.asked.append(observation_time or "")
-        return _FakePage(self._marks.get(observation_time or "", []))
+        answer = self._marks.get(observation_time or "", [])
+        if isinstance(answer, Exception):
+            raise answer
+        return _FakePage(answer)
 
 
 def test_the_mountain_fetch_names_an_observation_time() -> None:
@@ -782,9 +795,9 @@ def test_the_mountain_fetch_names_an_observation_time() -> None:
     fake = _FakeForestClient({"202609100900": [_mountain()]})
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(krforest, "ForestClient", lambda **_: fake)
-        rows = krforest.fetch_mountain_weather(api_key="k", now=now)
+        rows = krforest.fetch_mountain_weather(api_key="k", now=now).records
     assert [r.obs_id for r in rows] == ["M001"]
-    assert fake.asked == ["202609100900"], (
+    assert fake.asked == _RECENT, (
         "the fetch did not name a ten-minute mark, so the readings come back empty"
     )
 
@@ -844,9 +857,113 @@ def test_the_mountain_fetch_walks_back_past_marks_with_no_readings() -> None:
     )
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(krforest, "ForestClient", lambda **_: fake)
-        rows = krforest.fetch_mountain_weather(api_key="k", now=now)
-    assert [r.obs_id for r in rows] == ["M050"]
-    assert fake.asked == ["202609100900", "202609100850"]
+        rows = krforest.fetch_mountain_weather(api_key="k", now=now).records
+    assert {r.obs_id: krforest._has_reading(r) for r in rows} == {"M001": False, "M050": True}
+    assert fake.asked == _RECENT
+
+
+def _fetch_marks(marks: dict[str, Any]) -> tuple[Any, list[str]]:
+    fake = _FakeForestClient(marks)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(krforest, "ForestClient", lambda **_: fake)
+        return krforest.fetch_mountain_weather(
+            api_key="k", now=datetime(2026, 9, 10, 9, 4, tzinfo=UTC)
+        ), fake.asked
+
+
+def _at(minute: int, hour: int = 9, **overrides: Any) -> Any:
+    return _mountain(observed_at=datetime(2026, 9, 10, hour, minute, tzinfo=UTC), **overrides)
+
+
+def test_each_mountain_station_keeps_its_own_newest_reading() -> None:
+    """방금 지난 시각에는 몇 곳만 올라와 있다. 나머지는 앞 시각의 값을 자기 관측 시각으로 쓴다."""
+    empty = {field: None for _, field, _, _ in krforest._METRIC_FIELDS}
+    fetched, asked = _fetch_marks({
+        "202609100900": [_at(0, obs_id="A"), _at(0, obs_id="B", **empty)],
+        "202609100850": [_at(50, 8, obs_id="A"), _at(50, 8, obs_id="B")],
+        "202609100840": [_at(40, 8, obs_id="B"), _at(40, 8, obs_id="C")],
+    })
+    assert {r.obs_id: (r.observed_at.hour, r.observed_at.minute) for r in fetched.records} == {
+        "A": (9, 0), "B": (8, 50), "C": (8, 40),
+    }
+    assert (fetched.requests, fetched.failures, asked) == (3, (), _RECENT)
+
+
+def test_a_failed_mountain_mark_is_reported_beside_the_others() -> None:
+    timeout = TimeoutError("late")
+    fetched, asked = _fetch_marks({
+        "202609100900": timeout, "202609100850": [_at(50, 8)],
+        "202609100840": ForestNoDataError("none"),
+    })
+    assert [r.obs_id for r in fetched.records] == ["M001"]
+    assert fetched.failures == (("202609100900", timeout),)
+    # 실패한 시각만 그 자리에서 한 번 더 묻는다.
+    assert asked == [_RECENT[0], *_RECENT]
+
+
+def test_a_mountain_mark_that_recovers_leaves_no_failure() -> None:
+    answers = iter([TimeoutError("late"), [_at(0)]])
+
+    class Once(dict):
+        def get(self, key, default=None):
+            return next(answers) if key == "202609100900" else default
+
+    fetched, asked = _fetch_marks(Once())
+    assert (len(fetched.records), fetched.requests, fetched.failures) == (1, 4, ())
+    assert asked == [_RECENT[0], *_RECENT]
+
+
+@pytest.mark.parametrize("error,asked", [
+    # 값이 하나도 없으면 더 거슬러 가지 않고 실패다.
+    (TimeoutError("late"), 4),
+    # 인증과 형식 변경은 다른 시각의 값이 있어도 숨기지 않는다.
+    (ForestAuthError("key"), 1), (ForestSchemaDriftError("shape", missing_fields={}), 1),
+])
+def test_a_mountain_failure_is_raised_when_nothing_can_be_used(error, asked) -> None:
+    marks = {"202609100900": error}
+    if asked == 1:
+        marks["202609100850"] = [_at(50, 8)]
+    fake = _FakeForestClient(marks)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(krforest, "ForestClient", lambda **_: fake)
+        with pytest.raises(type(error)):
+            krforest.fetch_mountain_weather(
+                api_key="k", now=datetime(2026, 9, 10, 9, 4, tzinfo=UTC)
+            )
+    assert len(fake.asked) == asked
+
+
+def test_a_row_without_its_time_takes_the_requested_mark() -> None:
+    """받은 시각으로 채우면 앞 시각의 값이 지금 값으로 보인다."""
+    row = MountainWeather(obs_id="M001", obs_name="지리산", temperature_2m=3.5, raw={})
+    fetched, _ = _fetch_marks({"202609100840": [row]})
+    assert fetched.records[0].observed_at == datetime(2026, 9, 10, 8, 40, tzinfo=UTC)
+
+
+def test_a_partly_failed_mountain_run_publishes_and_records_the_failure() -> None:
+    from kortravelweather_dagster import regional_sources
+
+    repository = WeatherRepository(TEST_DATABASE_URL)
+    repository.create_schema()
+    fetched = krforest.MountainFetch(
+        [_mountain()], 3, (("202609100900", TimeoutError("serviceKey=SECRET late")),),
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(regional_sources, "fetch_mountain_weather", lambda **_: fetched)
+        result = regional_sources.run_krforest_mountain_sync(
+            repository=repository, api_key="k", max_records=10, max_values=100,
+            settings=WeatherSettings.model_construct(
+                enabled_providers=[krforest.KRFOREST_PROVIDER],
+                service_exports_enabled=False, service_export_artifact_root=None,
+            ),
+        )
+    run = repository.list_sync_runs(
+        provider=krforest.KRFOREST_PROVIDER, dataset_key=krforest.KRFOREST_MOUNTAIN_DATASET,
+    )[0]
+    assert result["values_loaded"] > 0 and result["request_failures"] == run.error
+    assert (run.status, run.requests_fetched) == ("success", 3)
+    assert "202609100900" in run.error and "timeout" in run.error
+    assert "SECRET" not in run.error
 
 
 @pytest.mark.parametrize(
@@ -868,9 +985,8 @@ def test_mountain_fetch_keeps_the_latest_mark_with_any_supported_reading(
     monkeypatch.setattr(krforest, "ForestClient", lambda **_: fake)
     rows = krforest.fetch_mountain_weather(
         api_key="k", now=datetime(2026, 9, 10, 9, 4, tzinfo=UTC)
-    )
+    ).records
     assert rows == [latest]
-    assert fake.asked == ["202609100900"]
     values = krforest.mountain_weather_to_weather_values(
         rows[0], location_id="krforest-M001", source_record_key="latest", known_at=KNOWN_AT
     )
@@ -893,7 +1009,7 @@ def test_the_walk_back_reaches_no_further_than_a_couple_of_hours() -> None:
         patch.setattr(krforest, "ForestClient", lambda **_: fake)
         rows = krforest.fetch_mountain_weather(
             api_key="k", now=datetime(2026, 9, 10, 9, 4, tzinfo=UTC)
-        )
+        ).records
     assert rows == []
     asked = [datetime.strptime(stamp, "%Y%m%d%H%M") for stamp in fake.asked]
     assert asked, "nothing was requested at all"

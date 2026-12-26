@@ -29,7 +29,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 from kma.exceptions import KmaError
 from kortravelcommon.backoff import exponential_delay
@@ -220,6 +220,9 @@ export_fetch_clock_table(Base.metadata)
 daily_summary_tables(Base.metadata)
 external_cohort_table(Base.metadata)
 export_inventory_table(Base.metadata)
+
+if TYPE_CHECKING:
+    from .export_location_times import LocationCounts
 
 logger = logging.getLogger(__name__)
 
@@ -566,6 +569,8 @@ class WeatherValueRow(Base):
 SYNC_STATE_WINDOW_HOURS = 48
 #: ``sync_state_snapshot``의 문장 전부를 합친 상한(초). Prometheus scrape timeout(10초) 안이다.
 SYNC_STATE_BUDGET_SECONDS = 5.0
+#: 지점 수 조회 전체의 상한. 위 조회와 합쳐도 scrape timeout(10초)에 닿지 않는다.
+LOCATION_COUNTS_BUDGET_SECONDS = 2.0
 
 
 def _latest_sync_states(
@@ -6663,6 +6668,25 @@ class WeatherRepository:
         with self.engine.begin() as connection:
             connection.execute(text("SET LOCAL statement_timeout = '5s'"))
             return _latest_sync_states(connection, since)
+
+    def location_counts(
+        self, pairs: Sequence[tuple[str, str]],
+    ) -> dict[tuple[str, str], LocationCounts]:
+        """원천마다 제때 받은·늦은·끊긴 지점 수. ``ktw_collection_locations``의 원천이다."""
+        from .export_location_times import UNLOCATED_DATASETS, read_location_counts
+
+        deadline = time.monotonic() + LOCATION_COUNTS_BUDGET_SECONDS
+        with self.engine.begin() as connection:
+
+            def bound() -> None:
+                remaining_ms = int((deadline - time.monotonic()) * 1000)
+                if remaining_ms <= 0:
+                    raise TimeoutError("location counts budget exhausted")
+                connection.execute(text(f"SET LOCAL statement_timeout = {remaining_ms}"))
+
+            return read_location_counts(connection, Base.metadata, {
+                pair for pair in pairs if pair[1] not in UNLOCATED_DATASETS
+            }, before_statement=bound)
 
     def sync_state_snapshot(
         self,

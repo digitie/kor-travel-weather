@@ -155,7 +155,10 @@ class DetailFreshness(BaseModel):
         "원천에 맞춘 값이다. "
         "모르면 데이터셋의 고정 상한이다."
     ))
-    stale: bool = Field(description="age_seconds > max_age_seconds. stale이어도 값은 준다.")
+    stale: bool = Field(description=(
+        "age_seconds > max_age_seconds. stale이어도 값은 준다. 받은 시각만 본다. 원천이 옛 관측을 "
+        "계속 주는 것은 source_status와 delay로 본다."
+    ))
     item_count: int | None = Field(description="Valkey 세대 항목 수. database는 null.")
 
 

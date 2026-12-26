@@ -20,7 +20,7 @@ from contextlib import contextmanager, suppress
 from datetime import datetime
 from threading import Lock, Thread
 from time import perf_counter, sleep
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from kortravelcommon import sync_freshness_metrics
 from kortravelcommon.prometheus_http import initialize_closed_labels, metric_method, status_class
@@ -49,6 +49,9 @@ from prometheus_client.mmap_dict import MmapedDict
 from prometheus_client.multiprocess import MultiProcessCollector
 
 from kortravelweather.sync_catalog import SKIP_REASONS, WEATHER_CAUSES
+
+if TYPE_CHECKING:
+    from kortravelweather.export_location_times import LocationCounts
 
 _MULTIPROCESS_DIR = os.getenv("PROMETHEUS_MULTIPROC_DIR", "").strip()
 _LIVE_GAUGE_FILE = re.compile(
@@ -1047,6 +1050,39 @@ def sync_freshness_exposition(
         observed_since=observed_since, skip_reasons=SKIP_REASONS,
         provider_label=provider_label, dataset_label=dataset_label,
     )
+
+
+COLLECTION_LOCATIONS_METRIC = "ktw_collection_locations"
+#: ``ktw_collection_locations``의 ``state``. 경보는 ``received``/``expected``와 ``lost``를 본다.
+COLLECTION_LOCATION_STATES = ("expected", "received", "delayed", "lost", "unsupplied")
+
+
+def collection_locations_exposition(
+    counts: Mapping[tuple[str, str], LocationCounts],
+) -> bytes:
+    """원천마다의 지점 수. 실행이 성공해도 받은 지점이 줄거나 일부만 끊긴 것을 드러낸다.
+
+    ``sync_failing_exposition``처럼 API가 scrape마다 만든다. 지점 이름은 라벨로 내지 않는다.
+    """
+    registry = CollectorRegistry(auto_describe=False)
+
+    class _CollectionLocations:
+        def collect(self) -> Iterator[GaugeMetricFamily]:
+            family = GaugeMetricFamily(
+                COLLECTION_LOCATIONS_METRIC,
+                "Locations each source supplies (expected = ever approved and enabled).",
+                labels=("provider", "dataset", "state"),
+            )
+            for (provider, dataset), found in sorted(counts.items()):
+                for state in COLLECTION_LOCATION_STATES:
+                    family.add_metric(
+                        (provider_label(provider), dataset_label(dataset), state),
+                        getattr(found, state),
+                    )
+            yield family
+
+    registry.register(_CollectionLocations())
+    return generate_latest(registry)
 
 
 def metrics_payload() -> bytes:

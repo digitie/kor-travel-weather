@@ -25,15 +25,15 @@ from kortravelweather.export_artifacts import ExportArtifactError
 from kortravelweather.export_location_times import (
     UNLOCATED_DATASETS,
     LocationCounts,
-    SourceTimes,
-    read_location_times,
+    read_location_counts,
 )
 from kortravelweather.ops_telemetry import LEDGER
+from kortravelweather.providers.catalog import dataset_label
 from kortravelweather.repository import SCHEDULE_SETTINGS_TABLE, Base
 from kortravelweather.sync_catalog import SCHEDULED_DATASETS
 
 from .ops_live import OpsHttpError
-from .ops_models import OpsDataset, OpsDatasetLocations
+from .ops_models import OpsDataset, OpsDatasetLocations, OpsLocationGroup, OpsLocationSample
 from .response import request_id
 
 if TYPE_CHECKING:
@@ -200,36 +200,46 @@ _OPS_STATES: dict[str, OpsDatasetState] = {
 }
 
 
-def _location_times(
+def _location_counts(
     sync: Connection, keys: set[tuple[str, str]], now: datetime,
-) -> dict[tuple[str, str], SourceTimes] | None:
-    """지점마다의 시각. 읽지 못하면 None(모름)이고 나머지 화면은 그대로 보인다."""
+) -> dict[tuple[str, str], LocationCounts] | None:
+    """원천마다의 지점 수. 읽지 못하면 None(모름)이고 나머지 화면은 그대로 보인다."""
     try:
         with sync.begin_nested():
             limit = sync.scalar(text("SELECT current_setting('statement_timeout')"))
             sync.execute(text("SET LOCAL statement_timeout = '1s'"))
-            times = read_location_times(sync, Base.metadata, keys, now=now)
+            counts = read_location_counts(sync, Base.metadata, keys, now=now)
             # savepoint를 끝내도 SET LOCAL은 남는다. 뒤 조회의 상한을 되돌린다.
             sync.execute(
                 text("SELECT set_config('statement_timeout', :limit, true)"), {"limit": limit},
             )
-            return times
+            return counts
     except (ExportArtifactError, SQLAlchemyError) as exc:
         logger.warning("ops_dataset_locations_unavailable reason=%s", type(exc).__name__)
         return None
 
 
 def _dataset_locations(
-    entry: ScheduledDataset, times: dict[tuple[str, str], SourceTimes] | None, now: datetime,
+    entry: ScheduledDataset, counts: dict[tuple[str, str], LocationCounts] | None,
 ) -> OpsDatasetLocations | None:
     if entry.dataset in UNLOCATED_DATASETS:
         return None
-    if times is None:
-        return OpsDatasetLocations(status="unknown", total=None, delayed=None, lost=None)
-    located = times.get((entry.provider, entry.dataset))
-    counts = located.count(entry.dataset, now) if located else LocationCounts()
+    if counts is None:
+        return OpsDatasetLocations(
+            status="unknown", total=None, delayed=None, lost=None,
+            unsupplied=None, received=None, shrunk=None,
+        )
+    found = counts.get((entry.provider, entry.dataset)) or LocationCounts()
     return OpsDatasetLocations(
-        status="ok", total=counts.total, delayed=counts.delayed, lost=counts.lost,
+        status="ok", total=found.total, delayed=found.delayed, lost=found.lost,
+        unsupplied=found.unsupplied, received=found.received, shrunk=found.shrunk,
+        groups=[OpsLocationGroup(
+            state=group.state, count=group.count,
+            locations=[
+                OpsLocationSample(location_id=key, name=name, collected_at=iso(at))
+                for key, name, at in group.locations
+            ],
+        ) for group in found.groups],
     )
 
 
@@ -255,7 +265,7 @@ async def datasets(
         )
     }
     keys = {(entry.provider, entry.dataset) for entry in entries}
-    times = await conn.run_sync(_location_times, keys, now) if locations else None
+    counts = await conn.run_sync(_location_counts, keys, now) if locations else None
     values = []
     for entry in entries:
         current = evidence[entry.dataset]
@@ -287,7 +297,7 @@ async def datasets(
         values.append(
             OpsDataset(
                 dataset_key=entry.dataset,
-                label=entry.dataset,
+                label=dataset_label(entry.provider, entry.dataset),
                 consecutive_failures=current["consecutive"],
                 state=state,
                 flags={"partial": partial, "skipped": bool(skipped)},
@@ -304,7 +314,7 @@ async def datasets(
                     "latest_status": status,
                     "skip_reason": current["reason"] if skipped else None,
                 },
-                locations=_dataset_locations(entry, times, now) if locations else None,
+                locations=_dataset_locations(entry, counts) if locations else None,
             )
         )
     return values

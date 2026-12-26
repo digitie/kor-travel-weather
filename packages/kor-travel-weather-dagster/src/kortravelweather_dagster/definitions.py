@@ -68,6 +68,7 @@ from .airkorea_weather import run_airkorea_weather_sync
 from .alert_events import AlertCollectionError, run_alert_event_sync
 from .alert_schedule import build_regional_alert_events_schedule
 from .capacity import capacity_tags
+from .collection_outcome import COLLECTION_OUTCOME_TAG
 from .collection_outcome import record_collection_outcome as _record_collection_outcome
 from .detail_state import (
     DETAIL_STATE_JOBS,
@@ -1458,6 +1459,9 @@ def krforest_mountain_sync(context: AssetExecutionContext) -> dict[str, object]:
         settings=runtime,
         timeout=runtime.provider_http_timeout_seconds,
     )
+    if result.get("request_failures"):
+        # 받은 값은 게시했다. 보충 회차가 나머지를 다시 받게 한다(``_regional_catch_up_gate``).
+        _record_collection_outcome(context, "partial")
     context.add_output_metadata(result)
     return result
 
@@ -1641,7 +1645,7 @@ def last_regular_tick(local: datetime, minute: int) -> datetime:
 
 
 def _regional_catch_up_gate(collection: RegionalCollection):
-    """정규 tick은 항상, 보충 tick은 정규 tick 뒤 SUCCESS run이 없을 때만 실행한다."""
+    """정규 tick은 항상, 보충 tick은 정규 tick 뒤 온전히 성공한 run이 없을 때만 실행한다."""
     from zoneinfo import ZoneInfo
 
     from dagster import DagsterRunStatus, RunsFilter
@@ -1668,9 +1672,10 @@ def _regional_catch_up_gate(collection: RegionalCollection):
                 # 섞지 않도록 정규 tick 시각부터 센다.
                 created_after=regular.astimezone(UTC),
             ),
-            limit=1,
+            limit=5,
         )
-        if succeeded:
+        # 일부만 받은 성공(partial)은 나머지를 다시 받아야 하므로 성공으로 세지 않는다.
+        if any(run.tags.get(COLLECTION_OUTCOME_TAG) != "partial" for run in succeeded):
             return False
         context.log.info(
             "%s: 정규 실행(%s) 뒤 성공한 run이 없어 보충 실행합니다",
@@ -1917,7 +1922,7 @@ JOB_PRIORITIES: Mapping[str, int] = MappingProxyType({
     # 상세 상태 Valkey 적재(ADR-107). tag는 detail_state가 job 정의에 직접 단다.
     # 10 — 위치·관측·요약(:26·:41): 1시간 미만 주기 상태 적재(공통 규칙).
     "weather_detail_state_current_job": PRIORITY_REALTIME,
-    # 5 — 예보(매시 :18).
+    # 5 — 예보(매시 :28).
     "weather_detail_state_forecast_job": PRIORITY_HOURLY,
     # 0 — 6개월 주소 갱신(10분 sensor가 대상 유무만 본다). job·sensor는 common
     # ``address_refresh_definitions``가 만들어 여기서 tag를 달 수 없다 — tag 생략 = 0이다.

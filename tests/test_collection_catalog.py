@@ -1,5 +1,6 @@
 """수집 화면의 하루 호출 수, 지연 판정, 표."""
 
+import re
 from datetime import UTC, datetime, timedelta
 
 from alembic.config import Config
@@ -166,3 +167,66 @@ def test_0068_makes_the_shared_rate_table_and_can_go_back(monkeypatch, weather_t
     finally:
         engine.dispose()
         get_settings.cache_clear()
+
+
+def test_0069_keeps_the_revision_beside_the_approval(monkeypatch, weather_test_database_url):
+    table = "weather_export_approved_locations"
+    monkeypatch.setenv("KOR_TRAVEL_WEATHER_DATABASE_URL", weather_test_database_url)
+    get_settings.cache_clear()
+    engine = create_engine(weather_test_database_url)
+    config = Config("alembic.ini")
+
+    def column():
+        return next((
+            (str(c["type"]), c["type"].timezone, c["nullable"])
+            for c in inspect(engine).get_columns(table) if c["name"] == "data_revision_at"
+        ), None)
+
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
+            connection.exec_driver_sql("DROP SCHEMA public CASCADE")
+            connection.exec_driver_sql("CREATE SCHEMA public")
+        command.upgrade(config, "0068_outbound_rate")
+        assert column() is None
+        with engine.begin() as connection:
+            connection.exec_driver_sql("SET LOCAL session_replication_role = replica")
+            connection.exec_driver_sql("""
+                INSERT INTO weather_export_generations (
+                  generation_id, attempt_id, owner_id, seal_digest, namespace, data_revision_at,
+                  source_collected_at, content_digest, point_count, created_at
+                ) VALUES ('g', 'a', 'o', 's', 'n', '2026-12-26T00:00Z', now(), 'c', 1, now())
+            """)
+            connection.exec_driver_sql(f"""
+                INSERT INTO {table} (
+                  provider, dataset_key, location_id, namespace, generation_id, source_scope,
+                  latitude, longitude, source_collected_at, published_at
+                ) SELECT 'p', 'd', v, 'n', g, 's', 37, 127, now(), now()
+                FROM (VALUES ('kept', 'g'), ('pruned', 'x')) AS v(v, g)
+            """)
+        command.upgrade(config, "head")
+        assert column() == ("TIMESTAMP", True, True)
+        with engine.connect() as connection:
+            assert dict(connection.execute(text(
+                f"SELECT location_id, data_revision_at = '2026-12-26T00:00Z' FROM {table}"
+            )).all()) == {"kept": True, "pruned": None}
+        command.downgrade(config, "0068_outbound_rate")
+        assert column() is None
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()
+        get_settings.cache_clear()
+
+
+def test_scheduled_datasets_have_distinct_korean_names():
+    from kortravelweather.providers.catalog import dataset_label
+    from kortravelweather.sync_catalog import SCHEDULED_DATASETS
+
+    names = {
+        (entry.provider, entry.dataset): dataset_label(entry.provider, entry.dataset)
+        for entry in SCHEDULED_DATASETS
+    }
+    assert len(set(names.values())) == len(names)
+    assert all(re.search("[가-힣]", name) for name in names.values()), names
+    assert names["python-krforest-api", "krforest_mountain_weather"] == "산악기상관측"
+    assert names["openweathermap", "openweathermap_forecast"] == "OpenWeatherMap 예보"

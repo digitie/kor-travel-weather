@@ -161,12 +161,40 @@ class OpsFailureDetail(_Model):
     occurrences: list[OpsFailureOccurrence]
 
 
+class OpsLocationSample(_Model):
+    location_id: str
+    name: str
+    collected_at: str | None = Field(description="마지막으로 받은 시각")
+
+
+class OpsLocationGroup(_Model):
+    state: Literal["lost", "delayed", "dropped", "unsupplied"] = Field(description=(
+        "lost: 만료해 값이 없음 · delayed: 늦었지만 값이 있음 · dropped: 최근 회차에는 없지만 아직 "
+        "늦지 않음 · unsupplied: 원천 미제공"
+    ))
+    count: int = Field(ge=0, description="이 묶음의 지점 수")
+    locations: list[OpsLocationSample] = Field(description="오래된 것부터 앞의 일부")
+
+
 class OpsDatasetLocations(_Model):
     status: Literal["ok", "unknown"] = Field(description="unknown이면 읽지 못해 수가 모두 null이다")
     total: int | None = Field(ge=0, description="수집하는 지점 수. 끊긴 지점도 센다")
     delayed: int | None = Field(ge=0, description="제때 받지 못했지만 아직 값을 내는 지점 수")
     lost: int | None = Field(
-        ge=0, description="만료해 값을 내지 않는 지점 수. 원천이 더는 주지 않는 지점은 세지 않는다",
+        ge=0, description="만료해 값을 내지 않는 지점 수. unsupplied는 세지 않는다",
+    )
+    unsupplied: int | None = Field(ge=0, description=(
+        "받은 적은 있지만 원천이 더는 주지 않거나 결측만 주거나, 다른 지점은 오는데 만료의 세 배 "
+        "넘게 받지 못한 지점 수. total에 들지 않는다"
+    ))
+    received: int | None = Field(ge=0, description=(
+        "제때 받은 지점 수. 한 응답에 다 주는 원천은 가장 최근 회차에 들어 있던 지점 수"
+    ))
+    shrunk: bool | None = Field(description=(
+        "받은 지점이 받은 적 있는 지점(total + unsupplied)보다 크게 적은가. 실행의 성공과 별개다"
+    ))
+    groups: list[OpsLocationGroup] = Field(
+        default_factory=list, description="제때 받지 못한 지점을 까닭별로 묶은 것",
     )
 
 

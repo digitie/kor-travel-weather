@@ -57,7 +57,7 @@ DEFAULT_CRONS: Final[Mapping[str, str]] = {
     "twice_daily_krex_restarea": "45 5,6,8,17,18,20 * * *",
     "twice_daily_krforest_dust": "50 5,6,8,17,18,20 * * *",
     "weather_detail_state_current": "26,41 * * * *",
-    "weather_detail_state_forecast": "18 * * * *",
+    "weather_detail_state_forecast": "28 * * * *",
     "daily_weather_retention": "45 1 * * *",
     "daily_weather_retention_catch_up": "45 2,3,4 * * *",
     "hourly_weather_export_maintenance": "52 * * * *",

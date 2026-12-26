@@ -12,6 +12,17 @@ export function WeatherRegionBoundary({ request }: { request: BoundaryRequest | 
   return request ? <SelectedBoundary key={JSON.stringify(request)} request={request} /> : null;
 }
 
+/** 문구의 실제 높이를 알린다. 글자를 키우거나 번호가 여러 줄로 접혀도 상세 카드가 그만큼 비운다. */
+function measureStatus(status: HTMLSpanElement | null) {
+  const stage = status?.closest<HTMLElement>(".weather-region-stage");
+  if (!status || !stage || typeof ResizeObserver === "undefined") return;
+  const observer = new ResizeObserver(() => {
+    stage.style.setProperty("--weather-boundary-status-height", `${Math.ceil(status.getBoundingClientRect().height)}px`);
+  });
+  observer.observe(status, { box: "border-box" });
+  return () => { observer.disconnect(); stage.style.removeProperty("--weather-boundary-status-height"); };
+}
+
 function SelectedBoundary({ request }: { request: BoundaryRequest }) {
   const map = useVWorldMap();
   const [boundary, setBoundary] = useState<WeatherBoundary | null>(null);
@@ -70,6 +81,6 @@ function SelectedBoundary({ request }: { request: BoundaryRequest }) {
     {boundary && data && <AdminBoundaryLayer id="weather-boundary" level={sdkLevel[request.level]}
       data={data} selectedCode={boundary.code}
       selectedFillColor="rgba(37,99,235,0.20)" selectedLineWidth={3} />}
-    {message ? <span className="weather-boundary-status" role="status"><ErrorText>{message}</ErrorText></span> : null}
+    {message ? <span ref={measureStatus} className="weather-boundary-status" role="status"><ErrorText>{message}</ErrorText></span> : null}
   </>;
 }

@@ -12,6 +12,7 @@ from kortravelcommon.testing.prometheus import (
 )
 
 from kortravelweather import metrics
+from kortravelweather.export_location_times import LocationCounts
 from kortravelweather.sync_catalog import SCHEDULED_DATASETS
 
 
@@ -47,6 +48,7 @@ def test_prometheus_selectors_match_rendered_samples() -> None:
         + metrics.sync_freshness_exposition(
             [pair], [skipped], now=now, window_start=start, observed_since=start
         )
+        + metrics.collection_locations_exposition({key: LocationCounts(2, 1, 0, received=1)})
         + provider_keys_exposition("ktw", SimpleNamespace(blocked=dict, read_failed=False))
     )
     assert b'cause="upstream_blocked"' in extra
