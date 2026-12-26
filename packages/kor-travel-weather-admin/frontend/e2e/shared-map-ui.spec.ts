@@ -47,7 +47,8 @@ for (const width of [375, 1440]) test(`공통 날씨 종류·필터·오버레�
   await page.locator(".location-list").getByRole("button", { name: /종류 시험 위치/ }).click();
   const detail = page.locator(".weather-inspector");
   await expect(detail).toBeVisible();
-  await expect(page.locator(".kt-map-coordinates")).toContainText("center 127.8000, 36.2000");
+  // 좁은 화면은 시트가 덮는 만큼 지도의 중심이 고른 곳(36.2)보다 남쪽이다.
+  await expect(page.locator(".kt-map-coordinates")).toContainText(width === 375 ? /center 127\.8000, 36\.1\d{3}/ : "center 127.8000, 36.2000");
   const stage = await page.locator(".kt-map-stage:visible").boundingBox();
   const overlay = await detail.boundingBox();
   // 좁은 화면의 시트는 화면 폭을 다 쓰고, 넓은 화면의 카드는 지도 안에 있다.

@@ -133,7 +133,7 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 320, height: 568 }
     const detail = page.locator(".weather-inspector");
     await expect(detail).toBeVisible();
     if (viewport.width < 1024) {
-      // 좁은 화면은 아래 시트다. 접힌 채로 특보와 기온이 보이고 버튼은 44px 터치 기준을 따른다.
+      // 좁은 화면은 아래 시트이고, 휴대폰 가로에서는 왼쪽에 붙어 접힌 상태가 없다. 열자마자 특보와 기온이 보이고 버튼은 44px 터치 기준을 따른다.
       const close = detail.getByRole("button", { name: "닫기", exact: true });
       await expect(close).toHaveCSS("width", "44px");
       await expect(close).toHaveCSS("height", "44px");
@@ -142,12 +142,22 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 320, height: 568 }
       await expect(detail.locator(".weather-sheet-now:visible strong")).toHaveText("20°");
       await expect(detail.locator(".weather-sheet-now:visible strong")).toBeInViewport({ ratio: 0.9 });
       const current = detail.getByRole("region", { name: "현재 날씨", exact: true });
-      await expect(current).toHaveCount(0);
-      await detail.getByRole("button", { name: "상세 크게 보기", exact: true }).click();
+      const side = viewport.height <= 480;
+      await expect(detail).toHaveAttribute("data-docked", String(side));
+      if (!side) {
+        await expect(current).toHaveCount(0);
+        await detail.getByRole("button", { name: "상세 크게 보기", exact: true }).click();
+      }
       await current.getByText("20°", { exact: true }).scrollIntoViewIfNeeded();
       await expect(current.getByText("20°", { exact: true })).toBeInViewport({ ratio: 0.9 });
-      await detail.getByRole("button", { name: "상세 줄이기", exact: true }).click();
-      await expect(current).toHaveCount(0);
+      if (!side) {
+        await detail.getByRole("button", { name: "상세 줄이기", exact: true }).click();
+        await expect(current).toHaveCount(0);
+      } else {
+        // 왼쪽 시트는 목록 탭을 덮으므로 닫고 고른다.
+        await close.click();
+        await expect(detail).toHaveCount(0);
+      }
       await page.getByRole("tab", { name: "목록", exact: true }).click();
       await page.locator(".location-list").getByRole("button").filter({ has: page.getByText("시험 위치 1", { exact: true }) }).click();
       await expect(detail.getByRole("heading", { name: "시험 위치 1", exact: true })).toBeVisible();

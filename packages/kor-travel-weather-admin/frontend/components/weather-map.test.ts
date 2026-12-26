@@ -115,10 +115,11 @@ describe("지역 대표 카드의 화면 충돌", () => {
       frames.shift()!();
       expect(hosts.map((item) => item.dataset.regionDot)).toEqual([undefined, "true", "true", undefined]);
       expect(blocked.styles.get("--weather-region-x")).toBe("0px");
-      // 두 점은 30px 떨어져 있어 누르는 자리도 30px까지만 넓힌다.
-      expect(blocked.styles.get("--weather-dot-hit")).toBe("30px");
-      expect(empty.styles.get("--weather-dot-hit")).toBe("30px");
-      expect(near.styles.has("--weather-dot-hit")).toBe(false);
+      // 30px 떨어진 두 점은 그 가운데에서 나누고, 이웃이 없는 쪽은 22px을 지킨다.
+      const reach = (item: typeof near) => ["top", "right", "bottom", "left"].map((side) => item.styles.get(`--weather-dot-${side}`));
+      expect(reach(blocked)).toEqual(["22px", "22px", "15px", "22px"]);
+      expect(reach(empty)).toEqual(["15px", "22px", "22px", "22px"]);
+      expect(near.styles.has("--weather-dot-top")).toBe(false);
     } finally { cleanup(); }
   });
   it("지도 통계 요약 높이가 바뀌면 같은 effect에서 이동한 요약을 피해 다시 배치한다", () => {
@@ -377,6 +378,27 @@ describe("마커 모델 참조 보존", () => {
     expect(renderer().call("a", {})[1]).toMatchObject({ dot: "loading", ariaLabel: "나: 날씨를 받는 중 날씨 보기" });
   });
 
+  it("상세를 연 곳은 점이 되지 않고 카드에 까닭을 적는다", () => {
+    const [marker] = renderer().call("a", {}, undefined, true);
+    expect(marker).toMatchObject({ dot: null, status: "loading" });
+    const card = (status: "loading" | "failed" | "empty") => renderToStaticMarkup(createElement(WeatherMarkerLabel, { temperature: null, condition: "unknown", status }));
+    expect(card("loading")).toContain("받는 중"); expect(card("loading")).toContain("animate-spin");
+    expect(card("failed")).toContain("받지 못함"); expect(card("empty")).toContain("자료 없음");
+    for (const status of ["loading", "failed", "empty"] as const) expect(card(status)).not.toContain("정보 없음");
+  });
+
+  it("현재값이 없으면 앞으로의 예보를 지금 하늘 상태로 쓰지 않는다", () => {
+    const condition = new Function("weatherConditionIcon", ts.transpileModule(
+      ["markerValues", "markerState", "markerCondition", "numericCode", "classifyProviderCode", "detailCondition"].map(declaration).join("\n") + "\nreturn detailCondition;",
+      { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(() => "☀") as (id: string, rows: unknown[], forecast: unknown[]) => { label: string; glyph: string };
+    const row = (metric_key: string, value_number: number, target: number) => ({ provider: "python-kma-api", metric_key, value_number, value_text: null, target_at: new Date(target).toISOString() });
+    const later = Date.now() + 3 * 3_600_000;
+    expect(condition("a", [], [row("SKY", 1, later)])).toMatchObject({ label: "날씨 정보 없음", glyph: "" });
+    expect(condition("a", [], [row("PTY", 1, later)])).toMatchObject({ label: "날씨 정보 없음", glyph: "" });
+    const hour = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+    expect(condition("a", [row("T1H", 3, hour)], [row("SKY", 1, hour)]).label).toBe("맑음 · 현재 시간 예보");
+  });
+
   it("좁은 화면에서 상세를 열면 고른 곳만 카드로 두고 접힌 시트로 연다", () => {
     const view = renderer();
     const row = { latest: [{ metric_key: "T1H", value_number: 3 }], alerts: [] };
@@ -543,7 +565,7 @@ describe("필터 변경 중 선택·상세·카메라 보존", () => {
   it("같은 위치의 새 객체와 자동 대체 선택은 카메라를 옮기지 않고 명시 선택만 옮긴다", () => {
     const camera = effectWith("[mapReady, selectedLocationId]", [
       "automaticSelectionRef", "selectedLocationId", "selectedPositionRef", "map", "mapReady",
-      "zoomOnFirstMoveRef", "sheetCoveredHeight",
+      "zoomOnFirstMoveRef", "sheetOffset",
     ], ["SELECTED_ZOOM"]);
     const easeTo = vi.fn();
     const map = { current: { easeTo, getContainer } };
@@ -557,7 +579,7 @@ describe("필터 변경 중 선택·상세·카메라 보존", () => {
       const deps = [true, id];
       if (previous && deps.every((dep, index) => Object.is(dep, previous![index]))) return;
       previous = deps;
-      camera(automaticSelectionRef, id, selectedPositionRef, map, true, zoomOnFirstMoveRef, () => 0);
+      camera(automaticSelectionRef, id, selectedPositionRef, map, true, zoomOnFirstMoveRef, () => [0, 0]);
     };
     commit("a", [127, 37]);
     expect(easeTo).toHaveBeenCalledTimes(1);
@@ -568,7 +590,7 @@ describe("필터 변경 중 선택·상세·카메라 보존", () => {
     expect(easeTo).toHaveBeenCalledTimes(1);
     expect(automaticSelectionRef.current).toBeNull();
     commit("c", [129, 35]);
-    expect(easeTo).toHaveBeenLastCalledWith({ center: [129, 35], duration: 500 });
+    expect(easeTo).toHaveBeenLastCalledWith({ center: [129, 35], duration: 500, offset: [0, 0] });
   });
 
   it("필터 결과를 불러오는 동안 보던 위치를 이전 목록에서 유지해 카메라가 되돌아가지 않는다", () => {
@@ -591,7 +613,7 @@ describe("필터 변경 중 선택·상세·카메라 보존", () => {
     // 실제 effect를 id → (로딩) → 같은 id 순서로 replay해 easeTo가 다시 불리지 않는지 본다.
     const camera = effectWith("[mapReady, selectedLocationId]", [
       "automaticSelectionRef", "selectedLocationId", "selectedPositionRef", "map", "mapReady",
-      "zoomOnFirstMoveRef", "sheetCoveredHeight",
+      "zoomOnFirstMoveRef", "sheetOffset",
     ], ["SELECTED_ZOOM"]);
     const easeTo = vi.fn();
     const refs = { automatic: { current: null }, position: { current: null as [number, number] | null }, zoom: { current: false } };
@@ -601,7 +623,7 @@ describe("필터 변경 중 선택·상세·카메라 보존", () => {
       refs.position.current = selected ? [127, 37] : null;
       if (selected?.location_id === previous) return;
       previous = selected?.location_id;
-      camera(refs.automatic, previous, refs.position, { current: { easeTo, getContainer } }, true, refs.zoom, () => 0);
+      camera(refs.automatic, previous, refs.position, { current: { easeTo, getContainer } }, true, refs.zoom, () => [0, 0]);
     };
     commit([a, b], false, []);
     expect(easeTo).toHaveBeenCalledTimes(1);
@@ -613,17 +635,17 @@ describe("필터 변경 중 선택·상세·카메라 보존", () => {
   it("기본 카메라로 시작했으면 첫 선택 이동에서만 확대한다", () => {
     const camera = effectWith("[mapReady, selectedLocationId]", [
       "automaticSelectionRef", "selectedLocationId", "selectedPositionRef", "map", "mapReady",
-      "zoomOnFirstMoveRef", "sheetCoveredHeight",
+      "zoomOnFirstMoveRef", "sheetOffset",
     ], ["SELECTED_ZOOM"]);
     const easeTo = vi.fn();
     const zoomOnFirstMoveRef = { current: true };
     const move = (id: string, position: [number, number], covered = 0) => camera(
-      { current: null }, id, { current: position }, { current: { easeTo, getContainer } }, true, zoomOnFirstMoveRef, () => covered,
+      { current: null }, id, { current: position }, { current: { easeTo, getContainer } }, true, zoomOnFirstMoveRef, () => [0, covered ? -covered / 2 : 0],
     );
     move("a", [127, 37]);
-    expect(easeTo).toHaveBeenLastCalledWith({ center: [127, 37], duration: 500, zoom: 7.2 });
+    expect(easeTo).toHaveBeenLastCalledWith({ center: [127, 37], duration: 500, zoom: 7.2, offset: [0, 0] });
     move("b", [128, 36]);
-    expect(easeTo).toHaveBeenLastCalledWith({ center: [128, 36], duration: 500 });
+    expect(easeTo).toHaveBeenLastCalledWith({ center: [128, 36], duration: 500, offset: [0, 0] });
     // 접힌 시트가 덮는 만큼 위로 올려 보이는 자리의 가운데에 둔다.
     move("c", [129, 35], 200);
     expect(easeTo).toHaveBeenLastCalledWith({ center: [129, 35], duration: 500, offset: [0, -100] });

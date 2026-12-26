@@ -5,6 +5,8 @@ export type WeatherCondition = "sunny" | "cloudy" | "rainy" | "snowy" | "storm" 
 /** 점의 뜻: 받는 중, 받지 못함, 자료 없음, 상세를 여는 동안 줄인 다른 지역. */
 export type WeatherMarkerDot = "loading" | "failed" | "empty" | "reduced";
 
+export type WeatherMarkerStatus = Exclude<WeatherMarkerDot, "reduced">;
+
 export type WeatherClusterMarker = {
   id: string;
   lngLat: [number, number];
@@ -14,6 +16,8 @@ export type WeatherClusterMarker = {
   selected?: boolean;
   /** 카드 대신 점으로 그리는 까닭. 없으면 카드다. */
   dot?: WeatherMarkerDot | null;
+  /** 카드로 두지만 보일 날씨가 없는 까닭. 기온 자리에 적는다. */
+  status?: WeatherMarkerStatus | null;
   ariaLabel: string;
   title?: string;
   onClick?: () => void;

@@ -18,7 +18,7 @@ const effect = ts.transpileModule(`const effect = ${callback.getText(tree)}; ret
 const paddingNode = tree.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "sheetPadding");
 if (!paddingNode) throw new Error("시트 여백 함수가 필요합니다.");
 const sheetPadding = new Function(`${ts.transpileModule(paddingNode.getText(tree), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText}; return sheetPadding;`)() as
-  (stage: unknown, bounds: object, covered: number) => { top: number; right: number; bottom: number; left: number };
+  (stage: unknown, bounds: object, covered: { bottom: number; left: number }) => { top: number; right: number; bottom: number; left: number };
 function fixture(width: number, fetcher: ReturnType<typeof vi.fn>, height = 800, covered = 0) {
   const listeners = new Map<string, (event: object) => void>();
   const setBoundary = vi.fn();
@@ -29,7 +29,7 @@ function fixture(width: number, fetcher: ReturnType<typeof vi.fn>, height = 800,
     getContainer: () => ({ getBoundingClientRect: () => ({ width, height, right: width }), closest: () => stage }), fitBounds: vi.fn(),
   };
   const message = vi.fn();
-  const run = new Function("map", "request", "setBoundary", "setMessage", "fetch", "readBody", "readRequestId", "withRequestId", "sheetCoveredHeight", "sheetPadding", effect)(map, { latitude: 37, longitude: 127, level: "emd" }, setBoundary, message, fetcher, readBody, readRequestId, withRequestId, () => covered, () => ({ top: 14, right: 28, bottom: covered + 14, left: 28 }));
+  const run = new Function("map", "request", "setBoundary", "setMessage", "fetch", "readBody", "readRequestId", "withRequestId", "sheetCover", "sheetPadding", effect)(map, { latitude: 37, longitude: 127, level: "emd" }, setBoundary, message, fetcher, readBody, readRequestId, withRequestId, () => ({ bottom: covered, left: 0 }), () => ({ top: 14, right: 28, bottom: covered + 14, left: 28 }));
   return { map, setBoundary, listeners, message, cleanup: run() as () => void };
 }
 const boundary = { name: "테스트동", bbox: [127, 37, 127.1, 37.1], feature: { type: "Feature", properties: {}, geometry: { type: "Polygon", coordinates: [] } } };
@@ -49,11 +49,13 @@ describe("지역 경계 지도 생명주기", () => {
     const stage = { querySelector: (selector: string) => ({ getBoundingClientRect: () => selector.includes("picker")
       ? { height: 46, bottom: 257 } : { width: 54, left: 294 } }) };
     const bounds = { top: 198, right: 348, width: 336, height: 433 };
-    expect(sheetPadding(stage, bounds, 224)).toEqual({ top: 69, right: 64, bottom: 238, left: 28 });
+    expect(sheetPadding(stage, bounds, { bottom: 224, left: 0 })).toEqual({ top: 69, right: 64, bottom: 238, left: 28 });
+    // 휴대폰 가로에서는 왼쪽 시트를 피한다.
+    expect(sheetPadding(stage, { ...bounds, width: 820, right: 832 }, { bottom: 0, left: 340 })).toMatchObject({ left: 368, bottom: 14 });
     const plain = { top: 14, right: 28, bottom: 334, left: 28 };
-    expect(sheetPadding(stage, bounds, 320)).toEqual(plain);
+    expect(sheetPadding(stage, bounds, { bottom: 320, left: 0 })).toEqual(plain);
     // 배경지도 키가 없으면 지도 단추가 없다.
-    expect(sheetPadding({ querySelector: () => null }, bounds, 320)).toEqual(plain);
+    expect(sheetPadding({ querySelector: () => null }, bounds, { bottom: 320, left: 0 })).toEqual(plain);
   });
   it("늦은 응답은 새 선택을 이동시키지 않고 사용자의 수동 이동도 덮지 않는다", async () => {
     let resolve!: (response: Response) => void;
