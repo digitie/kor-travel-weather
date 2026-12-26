@@ -14,7 +14,7 @@ from kortravelweather.settings import get_settings
 config = context.config
 config.set_main_option("sqlalchemy.url", get_settings().database_url.replace("%", "%%"))
 if config.config_file_name:
-    # 기본값은 이미 있는 logger를 끈다. 한 프로세스에서 시험을 이어 돌리면 뒤 시험의 로그가 사라진다.
+    # 기본값은 이미 있는 logger를 끈다. 이어서 도는 시험의 로그가 사라진다.
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
