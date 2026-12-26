@@ -93,7 +93,7 @@ for (const { recover, initialFailure, moveAway, label } of [
   await page.getByRole("tab", { name: "목록", exact: true }).click();
   await expect(page.locator('[data-slot="basemap-notice"]')).toBeHidden();
   await page.locator(".location-list").getByRole("button", { name: /타일 회복 시험/ }).click();
-  const detail = page.getByRole("complementary", { name: "선택한 위치 상세" });
+  const detail = page.locator(".weather-inspector");
   await expect(recover ? detail.getByText("시험 날씨 요청 실패", { exact: true }) : detail.getByRole("region", { name: "현재 날씨", exact: true }).getByText("20°", { exact: true })).toBeVisible();
   if (!recover) await expect(page.getByText(tileFailure, { exact: true })).toBeVisible();
   await testInfo.attach("타일 주입 결과", { body: JSON.stringify({ failedTiles: failedTiles.size, retriedTiles: retriedTiles.size, pending }), contentType: "application/json" });

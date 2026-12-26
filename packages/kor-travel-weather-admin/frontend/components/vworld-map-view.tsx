@@ -37,6 +37,7 @@ import {
   type WeatherClusterData,
   type WeatherClusterMarker,
   type WeatherCondition,
+  type WeatherMarkerDot,
 } from "@/lib/weather-clusters";
 
 import "maplibre-gl/dist/maplibre-gl.css";
@@ -139,6 +140,7 @@ export type VWorldWeatherMarkerProps = Omit<VWorldMarkerProps, "children"> & {
   condition: WeatherCondition;
   alertCount?: number;
   regionKey?: string;
+  dot?: WeatherMarkerDot | null;
 };
 
 // 지역 대표와 개별 지점 모두 아이콘만 공용 크기로 맞추고 기온·특보는 그대로 표시한다.
@@ -148,12 +150,16 @@ const weatherIconStyle = {
   fontSize: `${MAP_MARKERS.placeIconSize}px`,
 };
 
+/** 점 표시의 클래스. 모양은 globals.css가 정한다. */
+const dotClass = (dot: WeatherMarkerDot | null | undefined) => dot ? ` weather-marker-dot weather-marker-dot-${dot}` : "";
+
 export function WeatherMarkerLabel({ temperature, condition, alertCount = 0, regionLabel }: Pick<VWorldWeatherMarkerProps, "temperature" | "condition" | "alertCount" | "regionLabel">) {
   return <>
     <span aria-hidden="true" className="vworld-weather-marker-icon" style={weatherIconStyle}>{weatherConditionIcon(condition)}</span>
     <span className="vworld-weather-marker-copy">{regionLabel ? <small title={regionLabel}>{abbreviateWeatherRegionName(regionLabel)}</small> : null}
       <strong>{temperature === null ? "—" : `${Math.round(temperature)}°`}</strong>
-      <small>{weatherConditionLabel(condition)}</small>
+      {/* 그림이 뜻을 전하므로 글자는 그림이 없을 때만 적는다. */}
+      {condition === "unknown" ? <small>{weatherConditionLabel(condition)}</small> : null}
     </span>
     {alertCount > 0 ? <span aria-label={`특보 ${alertCount}건`} className="weather-marker-badge">{alertCount}</span> : null}
   </>;
@@ -170,6 +176,7 @@ export function VWorldWeatherMarker({
   alertCount = 0,
   regionLabel,
   regionKey,
+  dot,
   ...markerProps
 }: VWorldWeatherMarkerProps) {
   return (
@@ -180,7 +187,7 @@ export function VWorldWeatherMarker({
       // can still opt into `anchor="bottom"` when providing a pointed
       // marker shape.
       anchor={markerProps.anchor ?? "center"}
-      className={`weather-marker vworld-weather-marker weather-marker-${condition}${regionKey ? " weather-region-marker" : ""}${markerProps.selected ? " selected" : ""}`}
+      className={`weather-marker vworld-weather-marker weather-marker-${condition}${regionKey ? " weather-region-marker" : ""}${dotClass(dot)}${markerProps.selected ? " selected" : ""}`}
     >
       {regionKey ? <><svg className="weather-region-link" aria-hidden="true" width="1" height="1"><line x1="0" y1="0" x2="0" y2="0" /></svg><span className="weather-region-origin" aria-hidden="true" /></> : null}
       <button
@@ -227,7 +234,7 @@ function createWeatherClusterPointElement(
   // wrapper and button classes to one element would let the wrapper's reset
   // styles hide the weather chip.
   const element = document.createElement("div");
-  element.className = `weather-marker vworld-weather-marker weather-point-marker weather-marker-${marker.condition}${marker.selected ? " selected" : ""}`;
+  element.className = `weather-marker vworld-weather-marker weather-point-marker weather-marker-${marker.condition}${dotClass(marker.dot)}${marker.selected ? " selected" : ""}`;
   const button = document.createElement("button");
   button.type = "button";
   button.className = "vworld-weather-marker-button";
@@ -245,7 +252,8 @@ function createWeatherClusterPointElement(
   temperature.textContent = marker.temperature === null ? "—" : `${Math.round(marker.temperature)}°`;
   const label = document.createElement("small");
   label.textContent = weatherConditionLabel(marker.condition);
-  copy.append(temperature, label);
+  copy.append(temperature);
+  if (marker.condition === "unknown") copy.append(label);
   button.append(icon, copy);
   if ((marker.alertCount ?? 0) > 0) {
     const badge = document.createElement("span");
@@ -281,6 +289,7 @@ function weatherClusterMarkerKey(marker: WeatherClusterMarker): string {
     marker.condition,
     marker.alertCount ?? 0,
     marker.selected === true,
+    marker.dot ?? "",
     marker.ariaLabel,
     marker.title ?? "",
   ].join("|");

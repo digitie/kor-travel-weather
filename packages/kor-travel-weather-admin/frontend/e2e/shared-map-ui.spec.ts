@@ -45,13 +45,15 @@ for (const width of [375, 1440]) test(`공통 날씨 종류·필터·오버레�
   await expect(page.locator(".kt-map-coordinates")).toHaveText(/center -?\d+\.\d{4}, -?\d+\.\d{4} · z \d+\.\d/, { timeout: 30_000 });
   await page.getByRole("tab", { name: "목록", exact: true }).click();
   await page.locator(".location-list").getByRole("button", { name: /종류 시험 위치/ }).click();
-  const detail = page.getByRole("complementary", { name: "선택한 위치 상세" });
+  const detail = page.locator(".weather-inspector");
   await expect(detail).toBeVisible();
   await expect(page.locator(".kt-map-coordinates")).toContainText("center 127.8000, 36.2000");
   const stage = await page.locator(".kt-map-stage:visible").boundingBox();
   const overlay = await detail.boundingBox();
-  expect(overlay!.x).toBeGreaterThanOrEqual(stage!.x);
-  expect(overlay!.x + overlay!.width).toBeLessThanOrEqual(stage!.x + stage!.width + 1);
+  // 좁은 화면의 시트는 화면 폭을 다 쓰고, 넓은 화면의 카드는 지도 안에 있다.
+  const area = width === 375 ? { x: 0, width } : stage!;
+  expect(overlay!.x).toBeGreaterThanOrEqual(area.x);
+  expect(overlay!.x + overlay!.width).toBeLessThanOrEqual(area.x + area.width + 1);
   await page.screenshot({ path: `test-results/weather-shared-overlay-${width}.png`, fullPage: true });
   await detail.focus();
   await page.keyboard.press("Escape");
@@ -90,6 +92,7 @@ for (const width of [375, 1440]) test(`공통 날씨 종류·필터·오버레�
 async function openWeatherPoints(page: Page, baseURL: string | undefined, longitudes: number[]) {
   test.skip(!process.env.E2E_UI_PASSWORD || !baseURL || !["localhost", "127.0.0.1", "[::1]"].includes(new URL(baseURL).hostname));
   await page.setViewportSize({ width: 1440, height: 1000 });
+  const stamp = new Date().toISOString();
   const locations = longitudes.map((longitude, index) => ({
     location_id: `cluster-${index}`, name: `묶음 시험 위치 ${index}`, latitude: 36.2, longitude,
     nx: null, ny: null, region_code: null, sido_name: "충청북도", sigungu_name: "영동군", enabled: true, metadata: {},
@@ -98,7 +101,7 @@ async function openWeatherPoints(page: Page, baseURL: string | undefined, longit
     const url = new URL(route.request().url());
     const data = url.pathname.endsWith("/locations") ? locations
       : url.pathname.endsWith("/markers") ? locations.map(({ location_id }) => ({
-        location_id, latest: [], forecast: [], alerts: [], measurement_point: null,
+        location_id, latest: [{ value_id: `${location_id}-t`, location_id, provider: "python-kma-api", dataset_key: "nowcast", metric_key: "T1H", value_number: 20, value_text: null, unit: "°C", target_at: stamp, collected_at: stamp }], forecast: [], alerts: [], measurement_point: null,
       })) : [];
     return route.fulfill({ json: { data, meta: {} } });
   });
@@ -168,7 +171,7 @@ test("줌 11에서 가까운 지점 카드와 묶음을 각각 클릭할 수 있
   await expect(points).toHaveAccessibleName(/^묶음 시험 위치 2:/);
   await expectSeparateButtons(points.or(cluster));
   await points.click();
-  const detail = page.getByRole("complementary", { name: "선택한 위치 상세" });
+  const detail = page.locator(".weather-inspector");
   await expect(detail.getByRole("heading", { name: "묶음 시험 위치 2" })).toBeVisible();
   await expect(coordinates).toContainText("center 127.8205, 36.2000 · z 11.0");
   await expectSeparateButtons(points.or(cluster));
@@ -194,13 +197,14 @@ for (const width of [390, 768, 1440]) test(`전국 지역 카드는 고른 카�
   await page.locator('input[name="username"]').fill("admin");
   await page.locator('input[name="password"]').fill(process.env.E2E_UI_PASSWORD!);
   await page.getByRole("button", { name: "로그인", exact: true }).click();
-  const shown = page.locator('.weather-region-marker:not([aria-hidden="true"]) .vworld-weather-marker-button');
+  const shown = page.locator('.weather-region-marker:not([data-region-dot="true"]) .vworld-weather-marker-button');
   await expect(shown.first()).toBeVisible({ timeout: 20_000 });
   const coordinates = page.locator(".kt-map-coordinates");
   await expect(coordinates).toContainText("z 7.2", { timeout: 20_000 });
   await page.locator(".maplibregl-ctrl-zoom-out").click();
   await expect(coordinates).toContainText("z 6.2");
-  await expect.poll(() => shown.count()).toBeGreaterThan(8);
+  // 좁은 지도에서 자리가 모자란 지역은 점으로 남는다.
+  await expect.poll(() => shown.count()).toBeGreaterThan(width === 390 ? 5 : 8);
   const overlaps = () => shown.evaluateAll((cards) => {
     const boxes = cards.map((card) => ({ name: card.getAttribute("aria-label"), box: card.getBoundingClientRect() }));
     return boxes.flatMap((a, index) => boxes.slice(index + 1)

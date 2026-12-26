@@ -6,6 +6,15 @@ export type MapViewport = {
   north: number;
 };
 
+/** 접힌 상세 시트가 지도 아래를 덮는 높이. 시트가 지도 영역(`.weather-region-stage`)에 적고 지도와 CSS가 읽는다. */
+export const WEATHER_SHEET_COVERED = "--weather-sheet-covered";
+
+/** 시트가 덮는 높이(px). 시트가 없으면 0이다. */
+export function sheetCoveredHeight(container: Element): number {
+  const stage = container.closest<HTMLElement>(".weather-region-stage");
+  return Number.parseFloat(stage?.style?.getPropertyValue(WEATHER_SHEET_COVERED) ?? "") || 0;
+}
+
 /** MapLibre의 zoom 0 세계 크기(px). raster 타일 크기와 무관하게 transform은 512 기준이다. */
 const WORLD_TILE_SIZE = 512;
 const MAX_MERCATOR_LATITUDE = 85.051129;

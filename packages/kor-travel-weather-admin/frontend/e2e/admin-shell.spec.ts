@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import ts from "typescript";
 import { expectAdminDrawerLeft, expectAdminShellHeader } from "@kor-travel/ui/ops-browser-test";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
@@ -200,19 +198,14 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     await login(page, "/weather");
     await waitForFirstSelectionCamera(page);
     // 첫 위치 자동 선택은 상세를 열지 않는다. 상세는 사용자가 위치를 고를 때만 열린다.
-    const detail = page.getByRole("complementary", { name: "선택한 위치 상세" });
+    const detail = page.locator(".weather-inspector");
     await expect(detail).toHaveCount(0);
     const placed = page.locator('.weather-region-marker:not([aria-hidden="true"]) .vworld-weather-marker-button');
     await expect(placed.first()).toBeVisible({ timeout: 20_000 });
     await expect(page.getByRole("button", { name: /지역 날씨/ })).toHaveCount(0);
     await expect(page.getByRole("region", { name: "모든 지역 대표 날씨" })).toHaveCount(0);
     await expect(page.locator(".weather-region-access, .weather-region-access-list")).toHaveCount(0);
-    // 자리가 없어 숨긴 카드는 키보드에서도 빠진다.
-    for (const hidden of await page.locator('.weather-region-marker[aria-hidden="true"] .vworld-weather-marker-button').all()) {
-      await expect(hidden).toHaveAttribute("tabindex", "-1");
-    }
     const marker = placed.first();
-    await expect(marker).toHaveAttribute("tabindex", "0");
     // 정착한 뒤 고르기 직전까지 놓인 카드가 DOM에서 빠지지 않아야 포커스한 카드가 Enter까지 남는다.
     // 빠졌다면 Enter 뒤 "상세 없음" 대신 어느 반영에서 어떤 카드가 빠졌는지로 실패한다.
     const { snapshots, settledAt } = await readCameraSnapshots(page);
@@ -223,7 +216,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     }
     await marker.focus();
     await page.keyboard.press("Enter");
-    await expect(page.getByRole("complementary", { name: "선택한 위치 상세" })).toBeVisible();
+    await expect(page.locator(".weather-inspector")).toBeVisible();
   });
 
   test("첫 위치 자동 이동을 알리는 좌표 표시와 카드 범위는 같은 반영에서 바뀐다", async ({ page }) => {
@@ -310,71 +303,6 @@ test.describe("390px 메뉴 drawer", () => {
     await expect(spinner).toHaveCSS("animation-iteration-count", "infinite");
     await expect(spinner).toHaveCSS("animation-duration", "1.6s");
   });
-});
-
-// 복사한 포커스 분기 대신 실제 배치 effect/배치 함수와 앱 CSS를 Chromium에서 실행한다.
-const markerSource = readFileSync("components/weather-map.tsx", "utf8");
-const markerTree = ts.createSourceFile("weather-map.tsx", markerSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-let positionEffect: ts.Expression | undefined;
-function findPositionEffect(node: ts.Node) {
-  if (ts.isCallExpression(node) && node.expression.getText(markerTree) === "useEffect"
-    && node.arguments[0]?.getText(markerTree).includes("const offsets = layoutWeatherRegionCards")) positionEffect = node.arguments[0];
-  ts.forEachChild(node, findPositionEffect);
-}
-findPositionEffect(markerTree);
-const layoutNode = markerTree.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "layoutWeatherRegionCards");
-if (!positionEffect || !layoutNode) throw new Error("실제 지역 카드 배치 effect와 함수가 필요합니다.");
-const positionCode = ts.transpileModule("const effect = " + positionEffect.getText(markerTree), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-const layoutCode = ts.transpileModule(layoutNode.getText(markerTree).replace("export ", ""), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-const overflowCSS = readFileSync("app/globals.css", "utf8")
-  .match(/\.weather-region-marker\[data-region-overflow="true"\] \.vworld-weather-marker-button\s*\{[^}]+\}/)?.[0];
-if (!overflowCSS) throw new Error("실제 숨김 CSS가 필요합니다.");
-
-for (const cleanupBetween of [false, true]) for (const userMoved of [false, true]) test("390px 실제 지역 배치가 숨긴 포커스: " + (cleanupBetween ? "다음 frame 전 effect cleanup · " : "") + (userMoved ? "사용자의 다른 입력 유지" : "브라우저 BODY blur 복구"), async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.setContent('<style>#map {position:relative;width:200px;height:100px}.weather-region-marker {position:absolute;left:20px;top:20px}.vworld-weather-marker-button {width:150px;height:50px}' + overflowCSS + '</style><div id="map"><div class="weather-region-marker"><button id="visible" class="vworld-weather-marker-button">보이는 지역</button></div><div id="hidden-host" class="weather-region-marker"><button id="hidden" class="vworld-weather-marker-button">공간 부족 지역</button></div><canvas tabindex="0"></canvas></div><input id="user" aria-label="다른 입력"><output id="selected"></output>');
-  const result = await page.evaluate(async ({ positionCode, layoutCode, userMoved, cleanupBetween }) => {
-    const root = document.querySelector<HTMLElement>("#map")!;
-    const host = document.querySelector<HTMLElement>("#hidden-host")!;
-    const button = document.querySelector<HTMLButtonElement>("#hidden")!;
-    const user = document.querySelector<HTMLInputElement>("#user")!;
-    document.querySelector("#visible")!.addEventListener("click", () => {
-      document.querySelector("#selected")!.textContent = "선택됨";
-    });
-    let browserBlurred = false;
-    const setAttribute = host.setAttribute.bind(host);
-    host.setAttribute = (name, value) => {
-      setAttribute(name, value);
-      if (name !== "aria-hidden" || value !== "true") return;
-      // 실제 visibility 변경의 스타일 계산을 완료시킨다. focus/contains/document는 모의하지 않는다.
-      button.getBoundingClientRect();
-      browserBlurred ||= document.activeElement === document.body;
-      if (userMoved) queueMicrotask(() => user.focus());
-    };
-    button.focus();
-    const hadFocus = document.activeElement === button;
-    const startEffect = () => new Function("map", "mapReady", "mode", "regionLevel", "markers",
-      layoutCode + "\n" + positionCode + "\nreturn effect();")({
-        current: { getContainer: () => root, getCanvas: () => root.querySelector("canvas"), on() {}, off() {} },
-      }, true, "map", "sido", [1, 2]) as () => void;
-    let cleanup = startEffect();
-    try {
-      // 같은 첫 frame에서 position 다음에 React cleanup→새 effect가 올 수 있다.
-      await new Promise<void>(resolve => requestAnimationFrame(() => {
-        if (cleanupBetween) {
-          cleanup();
-          cleanup = startEffect();
-        }
-        requestAnimationFrame(() => resolve());
-      }));
-      return { hadFocus, browserBlurred, active: document.activeElement?.id, overflow: host.dataset.regionOverflow, tabIndex: button.tabIndex };
-    } finally { cleanup(); }
-  }, { positionCode, layoutCode, userMoved, cleanupBetween });
-  expect(result).toEqual({ hadFocus: true, browserBlurred: true, active: userMoved ? "user" : "visible", overflow: "true", tabIndex: -1 });
-  if (!userMoved) {
-    await page.keyboard.press("Enter");
-    await expect(page.locator("#selected")).toHaveText("선택됨");
-  }
 });
 
 test("설정 화면은 공용 설정 구역과 브랜드 rail·계정 표시를 쓴다", async ({ page }) => {
