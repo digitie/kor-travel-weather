@@ -2,6 +2,7 @@
 
 import { useLayoutEffect, type ReactNode, type RefObject } from "react";
 import { Crosshair, RotateCw } from "lucide-react";
+import { useMediaQuery } from "@kor-travel/ui/use-media-query";
 import {
   DetailSheet,
   DetailSheetBody,
@@ -16,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { WeatherValue } from "@/lib/api";
 import { dateLabel, DETAIL_METRICS, hourLabel, hourlyWeather, kst, weatherDetailText, weatherMetric } from "@/lib/weather-detail-model";
-import { WEATHER_SHEET_COVERED } from "@/lib/weather-viewport";
+import { WEATHER_SHEET_COVERED, WEATHER_SHEET_COVERED_LEFT } from "@/lib/weather-viewport";
 
 type Condition = { icon: string; label: string };
 
@@ -45,6 +46,9 @@ export type WeatherSheetProps = {
   children: ReactNode;
 };
 
+/** 휴대폰 가로처럼 낮은 화면. 아래 시트는 지도를 다 가려 왼쪽에 세로로 붙인다. */
+const SIDE_QUERY = "(min-width: 40rem) and (max-height: 30rem)";
+
 const has = (rows: WeatherValue[], keys: readonly string[]) => Boolean(weatherMetric(rows, keys));
 
 function Now({ model, className }: { model: WeatherSheetProps; className: string }) {
@@ -62,7 +66,9 @@ function Now({ model, className }: { model: WeatherSheetProps; className: string
 
 /** 체감·강수·바람을 한 줄로 보인다. 제공되지 않은 값의 자리는 습도가 채운다. */
 function Facts({ values, forecast }: Pick<WeatherSheetProps, "values" | "forecast">) {
-  const next = hourlyWeather(forecast)[0]?.values ?? [];
+  // 강수확률은 예보에만 있다. 현재값이 없거나 첫 예보가 한 시간보다 뒤면 지금 날씨 줄에 섞지 않는다.
+  const first = values.length ? hourlyWeather(forecast)[0] : undefined;
+  const next = first && Date.parse(first.time) - Date.now() <= 3_600_000 ? first.values : [];
   const wind = [
     has(values, DETAIL_METRICS.direction) ? weatherDetailText(values, DETAIL_METRICS.direction, "°").split(" ")[0] : "",
     has(values, DETAIL_METRICS.wind) ? weatherDetailText(values, DETAIL_METRICS.wind, "m/s") : "",
@@ -115,16 +121,20 @@ function CollectedAt({ at, fresh }: { at: Date | null; fresh: boolean }) {
   );
 }
 
-/** 접힌 시트가 덮는 높이를 지도에 알린다. 출처 단추를 올리고 고른 곳을 보이는 자리에 맞추는 데 쓴다. */
-function useCoveredHeight(sheet: RefObject<HTMLElement | null>, expanded: boolean) {
+/** 시트가 덮는 크기를 지도에 알린다. 출처 단추를 올리고 고른 곳을 보이는 자리에 맞추는 데 쓴다. */
+function useCovered(sheet: RefObject<HTMLElement | null>, expanded: boolean, side: boolean) {
   useLayoutEffect(() => {
     const node = sheet.current;
     const stage = node?.closest<HTMLElement>(".weather-region-stage");
-    if (!node || !stage || expanded) return;
+    if (!node || !stage || (expanded && !side)) return;
     const measure = () => {
       if (node.hasAttribute("data-dragging")) return;
-      const covered = stage.getBoundingClientRect().bottom - (window.innerHeight - node.offsetHeight);
-      stage.style.setProperty(WEATHER_SHEET_COVERED, `${Math.max(0, Math.round(covered))}px`);
+      const area = stage.getBoundingClientRect();
+      // 옆에 붙은 시트는 아래를 덮지 않지만, 낮은 화면이라 지도 아래쪽이 화면 밖에 있다.
+      const bottom = area.bottom - window.innerHeight + (side ? 0 : node.offsetHeight);
+      const left = side ? node.offsetWidth - area.left : 0;
+      stage.style.setProperty(WEATHER_SHEET_COVERED, `${Math.max(0, Math.round(bottom))}px`);
+      stage.style.setProperty(WEATHER_SHEET_COVERED_LEFT, `${Math.max(0, Math.round(left))}px`);
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -138,16 +148,22 @@ function useCoveredHeight(sheet: RefObject<HTMLElement | null>, expanded: boolea
       window.removeEventListener("resize", measure);
       window.removeEventListener("scroll", measure);
     };
-  }, [sheet, expanded]);
+  }, [sheet, expanded, side]);
   useLayoutEffect(() => {
     const stage = sheet.current?.closest<HTMLElement>(".weather-region-stage");
-    return () => { stage?.style.removeProperty(WEATHER_SHEET_COVERED); };
+    return () => {
+      stage?.style.removeProperty(WEATHER_SHEET_COVERED);
+      stage?.style.removeProperty(WEATHER_SHEET_COVERED_LEFT);
+    };
   }, [sheet]);
 }
 
 /** 좁은 화면의 날씨 상세. 접힌 높이에서 지금 날씨와 다음 여섯 시간을 모두 보인다. */
 export function WeatherSheet(model: WeatherSheetProps) {
-  useCoveredHeight(model.sheetRef, model.expanded);
+  const side = useMediaQuery(SIDE_QUERY);
+  // 옆에 붙은 시트는 높이가 하나라 늘 전체를 보인다.
+  const full = side || model.expanded;
+  useCovered(model.sheetRef, model.expanded, side);
   return (
     <DetailSheet
       ref={model.sheetRef}
@@ -157,11 +173,12 @@ export function WeatherSheet(model: WeatherSheetProps) {
       expanded={model.expanded}
       onExpandedChange={model.onExpandedChange}
       finalFocus={model.finalFocus}
+      dockedQuery={SIDE_QUERY}
       onKeyDown={(event) => {
         // 지도를 크게 보는 중에는 작업면도 Escape를 듣는다. 시트 안에서 누른 것은 시트의 한 단계만 닫는다.
         if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
         event.preventDefault();
-        if (model.expanded) model.onExpandedChange(false);
+        if (model.expanded && !side) model.onExpandedChange(false);
         else model.onClose();
       }}
       className="weather-inspector weather-sheet"
@@ -177,9 +194,9 @@ export function WeatherSheet(model: WeatherSheetProps) {
         {model.alert ? <Badge variant="warning" className="mb-1.5">{model.alert}</Badge> : null}
         {model.failure}
         <Facts values={model.values} forecast={model.forecast} />
-        {model.expanded ? null : <Hours model={model} />}
+        {full ? null : <Hours model={model} />}
         <CollectedAt at={model.collectedAt} fresh={model.fresh} />
-        {model.expanded ? (
+        {full ? (
           <>
             <div className="weather-sheet-actions">
               <Button type="button" variant="outline" size="sm" onClick={model.onRefresh}>

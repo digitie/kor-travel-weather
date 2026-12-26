@@ -19,7 +19,7 @@ function weather(location_id: string) {
 }
 
 type Markers = "ready" | "pending" | "failed";
-async function open(page: Page, size: { width: number; height: number }, options: { names?: string; blank?: string; missing?: string } = {}) {
+async function open(page: Page, size: { width: number; height: number }, options: { names?: string; blank?: string; missing?: string; boundary?: "failed"; now?: "missing" } = {}) {
   test.skip(!process.env.E2E_UI_PASSWORD, "전용 로컬 UI 암호 필요");
   await page.setViewportSize(size);
   await page.route("**/req/wmts/1.0.0/layout-tile-fixture-only/**", (route) => route.fulfill({ contentType: "image/png", body: readFileSync("e2e/fixtures/vworld-tile.png"), headers: { "access-control-allow-origin": "*" } }));
@@ -35,12 +35,13 @@ async function open(page: Page, size: { width: number; height: number }, options
     }
     const id = url.pathname.split("/").at(-2)!;
     if (url.pathname.endsWith("/admin/me")) return route.fulfill({ json: { data: { actor: "admin", roles: ["viewer", "operator", "admin"] }, meta: {} } });
-    const data = url.pathname.endsWith("/locations") ? rows : url.pathname.endsWith("/latest") ? weather(id).latest
-      : url.pathname.endsWith("/forecast") ? weather(id).forecast : [];
+    const data = url.pathname.endsWith("/locations") ? rows : url.pathname.endsWith("/latest") ? (options.now ? [] : weather(id).latest)
+      : url.pathname.endsWith("/forecast") ? weather(id).forecast.slice(options.now ? 9 : 0) : [];
     return route.fulfill({ json: { data, meta: {} } });
   });
   // 고른 곳을 둘러싼 네모를 경계로 돌려준다.
   await page.route("**/api/region-boundary?*", (route) => {
+    if (options.boundary) return route.fulfill({ status: 503, json: { detail: "시험 실패" } });
     const query = new URL(route.request().url()).searchParams;
     const lat = Number(query.get("lat")), lon = Number(query.get("lon"));
     const [west, south, east, north] = [lon - 0.6, lat - 0.5, lon + 0.6, lat + 0.5];
@@ -137,29 +138,124 @@ test("받는 중·받지 못함·자료 없음을 서로 다른 점과 이름으
   await expect(marker(page, "충청북도")).not.toHaveClass(/weather-marker-dot/);
 });
 
-test("점은 44px까지 눌리고, 가까운 점끼리는 가까운 쪽이 눌린다", async ({ page }) => {
-  await open(page, { width: 390, height: 844 });
+test("고른 곳의 카드도 받는 중·받지 못함·자료 없음을 글자로 나눠 보인다", async ({ page }) => {
+  const state = await open(page, { width: 390, height: 844 }, { blank: "region-0" });
+  state.markers = "pending";
   await login(page);
-  await select(page);
-  await expect(page.locator(".weather-marker-dot-reduced").first()).toBeVisible();
-  const dots = await page.locator(".weather-marker-dot-reduced .vworld-weather-marker-button").evaluateAll((buttons) => buttons.map((button) => {
-    const box = button.getBoundingClientRect();
-    return { name: button.getAttribute("aria-label")!, x: box.x + box.width / 2, y: box.y + box.height / 2, hit: Number.parseFloat(getComputedStyle(button, "::after").width) };
-  }));
-  expect(dots.length).toBeGreaterThan(1);
-  for (const dot of dots) {
-    const nearest = Math.min(...dots.filter((other) => other !== dot).map((other) => Math.max(Math.abs(other.x - dot.x), Math.abs(other.y - dot.y))));
-    expect(dot.hit).toBeGreaterThanOrEqual(Math.min(44, Math.floor(nearest) - 1));
-    // 두 점의 누르는 자리는 겹치지 않는다(반올림 1px).
-    expect(dot.hit).toBeLessThanOrEqual(Math.max(16, Math.min(44, nearest + 1)));
+  await marker(page, "서울특별시").getByRole("button").press("Enter");
+  const card = marker(page, "서울특별시").getByRole("button");
+  await expect(card).toHaveText(/받는 중/);
+  state.markers = "failed"; state.release();
+  await expect(card).toHaveText(/받지 못함/);
+  state.markers = "ready";
+  await page.locator("main").getByRole("button", { name: /다시/ }).first().click();
+  await expect(card).toHaveText(/자료 없음/);
+});
+
+test("움직임을 줄여도 받는 중인 점은 돌고 자료 없음과 모양이 다르다", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const state = await open(page, { width: 390, height: 844 });
+  state.markers = "pending";
+  await login(page);
+  const dot = marker(page, "인천광역시").locator(".vworld-weather-marker-button");
+  await expect(dot).toHaveCSS("animation-iteration-count", "infinite");
+  await expect(dot).toHaveCSS("animation-duration", "1.6s");
+  // 멈춘 그림으로도 고리의 절반이 비어 있다.
+  await expect(dot).toHaveCSS("border-right-color", "rgba(0, 0, 0, 0)");
+  await expect(dot).not.toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
+});
+
+for (const size of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) test(`현재값이 없으면 앞으로의 예보를 지금 날씨로 보이지 않는다 ${size.width}`, async ({ page }) => {
+  await open(page, size, { now: "missing" });
+  await login(page);
+  await marker(page, "서울특별시").getByRole("button").press("Enter");
+  if (size.width < 1024) {
+    await expect(sheet(page).locator(".weather-sheet-hours li").first()).toBeVisible();
+    await expect(sheet(page).locator(".weather-sheet-facts")).toHaveCount(0);
+    await sheet(page).getByRole("button", { name: "상세 크게 보기", exact: true }).click();
   }
-  // 보이는 점은 누르는 자리의 끝까지 그 지역이 눌린다.
-  const missed = await page.evaluate((items) => {
-    const at = (x: number, y: number) => document.elementFromPoint(x, y)?.closest("button")?.getAttribute("aria-label");
-    const seen = items.filter((dot) => at(dot.x, dot.y) === dot.name);
-    return seen.length ? seen.filter((dot) => at(dot.x, dot.y + dot.hit / 2 - 3) !== dot.name).map((dot) => dot.name) : ["보이는 점 없음"];
-  }, dots);
-  expect(missed).toEqual([]);
+  const now = page.getByRole("region", { name: "현재 날씨", exact: true });
+  await expect(now).toContainText("날씨 정보 없음");
+  await expect(now).not.toContainText("구름");
+});
+
+test("목록에서 고르고 경계를 받지 못해도 고른 곳이 시트 위 가운데에 있다", async ({ page }) => {
+  await open(page, { width: 360, height: 643 }, { boundary: "failed" });
+  await login(page);
+  await select(page, "경상북도");
+  await expect(async () => {
+    const stage = (await page.locator(".weather-region-stage").boundingBox())!;
+    const point = (await marker(page, "경상북도").locator(".weather-region-origin").boundingBox())!;
+    const top = (await sheet(page).boundingBox())!.y;
+    expect(Math.abs(point.y + point.height / 2 - (stage.y + top) / 2)).toBeLessThan(4);
+    expect(Math.abs(point.x + point.width / 2 - (stage.x + stage.width / 2))).toBeLessThan(4);
+  }).toPass({ timeout: 10_000 });
+});
+
+test("휴대폰 가로에서는 시트가 왼쪽에 붙고 오른쪽 지도에 고른 곳이 보인다", async ({ page }) => {
+  await open(page, { width: 844, height: 390 }, { boundary: "failed" });
+  await login(page);
+  await page.getByRole("tab", { name: "목록", exact: true }).click();
+  await page.locator(".location-list").getByRole("button").filter({ hasText: "경상북도" }).first().click();
+  const detail = sheet(page);
+  await expect(detail).toHaveAttribute("data-docked", "true");
+  await expect(detail.getByRole("table", { name: /한국 시간 기준/ })).toBeAttached();
+  await expect(async () => {
+    const box = (await detail.boundingBox())!;
+    const point = (await marker(page, "경상북도").locator(".weather-region-origin").boundingBox())!;
+    expect(box.x).toBe(0);
+    expect(box.y + box.height).toBe(390);
+    expect(844 - box.width).toBeGreaterThan(400);
+    expect(point.x).toBeGreaterThan(box.width + 100);
+    const stage = (await page.locator(".weather-region-stage").boundingBox())!;
+    // 화면에 보이는 지도의 위아래 끝에서 카드 높이만큼은 떨어져 있다.
+    expect(point.y).toBeGreaterThan(Math.max(48, stage.y) + 44);
+    expect(point.y).toBeLessThan(390 - 44);
+  }).toPass({ timeout: 10_000 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await detail.focus();
+  await page.keyboard.press("Escape");
+  await expect(detail).toHaveCount(0);
+});
+
+test("점은 44px까지 눌리고, 붙은 점끼리도 겹치지 않게 24px 이상 눌린다", async ({ page }) => {
+  await open(page, { width: 390, height: 844 }, { boundary: "failed" });
+  await login(page);
+  await marker(page, "충청북도").getByRole("button").press("Enter");
+  await expect(page.locator(".weather-marker-dot-reduced").first()).toBeVisible();
+  // 가장 작은 배율에서는 서울과 인천이 44px보다 가깝다.
+  await page.locator(".maplibregl-ctrl-zoom-out").click();
+  await page.locator(".maplibregl-ctrl-zoom-out").click();
+  await expect(page.locator(".kt-map-coordinates")).toContainText("z 6.0");
+  await expect(async () => {
+    const dots = await page.locator(".weather-marker-dot-reduced .vworld-weather-marker-button").evaluateAll((buttons) => buttons.map((button) => {
+      const box = button.getBoundingClientRect(), hit = getComputedStyle(button, "::after");
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      const left = x + Number.parseFloat(hit.marginLeft), top = y + Number.parseFloat(hit.marginTop);
+      const right = left + Number.parseFloat(hit.width), bottom = top + Number.parseFloat(hit.height);
+      // 고른 카드나 출처 글에 가린 끝은 괜찮지만 다른 점이 눌리면 안 된다.
+      const at = (px: number, py: number) => {
+        const hit = document.elementFromPoint(px, py)?.closest("button");
+        return hit === button ? "self" : hit?.closest(".weather-marker-dot") ? "other" : "covered";
+      };
+      return { x, y, left, top, right, bottom, edges: [at(left + 2, y), at(right - 2, y), at(x, top + 2), at(x, bottom - 2)] };
+    }));
+    expect(dots.length).toBeGreaterThan(3);
+    const gaps: number[] = [];
+    for (const dot of dots) {
+      expect(dot.right - dot.left).toBeGreaterThanOrEqual(24);
+      expect(dot.bottom - dot.top).toBeGreaterThanOrEqual(24);
+      expect(Math.max(dot.right - dot.left, dot.bottom - dot.top)).toBeLessThanOrEqual(44);
+      for (const other of dots) if (other !== dot) {
+        gaps.push(Math.max(Math.abs(other.x - dot.x), Math.abs(other.y - dot.y)));
+        expect(Math.min(dot.right, other.right) - Math.max(dot.left, other.left) > 1 && Math.min(dot.bottom, other.bottom) - Math.max(dot.top, other.top) > 1).toBe(false);
+      }
+    }
+    // 이 배율에서는 44px보다 가까운 점이 실제로 있다.
+    expect(Math.min(...gaps)).toBeLessThan(40);
+    expect(dots.filter((dot) => dot.edges.includes("other"))).toEqual([]);
+    expect(dots.filter((dot) => dot.edges.every((edge) => edge === "self")).length).toBeGreaterThan(2);
+  }).toPass({ timeout: 10_000 });
 });
 
 test("키보드로 고르고 펼치고, Escape로 접고 닫으면 초점이 필터 단추로 돌아온다", async ({ page }) => {

@@ -6,13 +6,21 @@ export type MapViewport = {
   north: number;
 };
 
-/** 접힌 상세 시트가 지도 아래를 덮는 높이. 시트가 지도 영역(`.weather-region-stage`)에 적고 지도와 CSS가 읽는다. */
+/** 상세 시트가 지도를 덮는 크기. 시트가 지도 영역(`.weather-region-stage`)에 적고 지도와 CSS가 읽는다. */
 export const WEATHER_SHEET_COVERED = "--weather-sheet-covered";
+export const WEATHER_SHEET_COVERED_LEFT = "--weather-sheet-covered-left";
 
-/** 시트가 덮는 높이(px). 시트가 없으면 0이다. */
-export function sheetCoveredHeight(container: Element): number {
-  const stage = container.closest<HTMLElement>(".weather-region-stage");
-  return Number.parseFloat(stage?.style?.getPropertyValue(WEATHER_SHEET_COVERED) ?? "") || 0;
+/** 시트가 지도 아래(`bottom`)와 왼쪽(`left`)을 덮는 크기(px). 시트가 없으면 0이다. */
+export function sheetCover(container: Element): { bottom: number; left: number } {
+  const style = container.closest<HTMLElement>(".weather-region-stage")?.style;
+  const read = (name: string) => Number.parseFloat(style?.getPropertyValue(name) ?? "") || 0;
+  return { bottom: read(WEATHER_SHEET_COVERED), left: read(WEATHER_SHEET_COVERED_LEFT) };
+}
+
+/** 고른 곳을 시트가 덮지 않는 자리의 가운데에 두는 지도 이동의 `offset`. */
+export function sheetOffset(container: Element): [number, number] {
+  const { bottom, left } = sheetCover(container);
+  return [left / 2, -bottom / 2];
 }
 
 /** MapLibre의 zoom 0 세계 크기(px). raster 타일 크기와 무관하게 transform은 512 기준이다. */

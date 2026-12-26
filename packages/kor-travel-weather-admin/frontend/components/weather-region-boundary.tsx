@@ -6,7 +6,7 @@ import { ErrorText } from "@kor-travel/ui/request-id-note";
 import { readBody } from "@/lib/http";
 import { useVWorldMap } from "./vworld-map-view";
 import { AdminBoundaryLayer } from "vworld-map-web";
-import { sheetCoveredHeight } from "@/lib/weather-viewport";
+import { sheetCover } from "@/lib/weather-viewport";
 import { sdkLevel, type BoundaryRequest, type WeatherBoundary } from "@/lib/weather-boundary";
 
 export function WeatherRegionBoundary({ request }: { request: BoundaryRequest | null }) {
@@ -24,14 +24,16 @@ function measureStatus(status: HTMLSpanElement | null) {
   return () => { observer.disconnect(); stage.style.removeProperty("--weather-boundary-status-height"); };
 }
 
-/** 접힌 시트가 있을 때 경계를 둘 자리. 지도 단추 아래와 확대 단추 왼쪽이며, 너무 좁아지면 시트만 피한다. */
-function sheetPadding(stage: Element | null, bounds: DOMRect, covered: number) {
+/** 시트가 있을 때 경계를 둘 자리. 지도 단추 아래와 확대 단추 왼쪽이며, 너무 좁아지면 시트만 피한다. */
+function sheetPadding(stage: Element | null, bounds: DOMRect, covered: { bottom: number; left: number }) {
   const picker = stage?.querySelector("[data-slot=basemap-picker]")?.getBoundingClientRect();
   const zoom = stage?.querySelector(".maplibregl-ctrl-top-right")?.getBoundingClientRect();
   const top = picker?.height ? picker.bottom - bounds.top + 10 : 14;
   const right = zoom?.width ? bounds.right - zoom.left + 10 : 28;
-  const roomy = bounds.height - covered - 14 - top >= 80 && bounds.width - 28 - right >= 120;
-  return { top: roomy ? top : 14, right: roomy ? right : 28, bottom: covered + 14, left: 28 };
+  const left = covered.left + 28;
+  const bottom = covered.bottom + 14;
+  const roomy = bounds.height - bottom - top >= 80 && bounds.width - left - right >= 120;
+  return { top: roomy ? top : 14, right: roomy ? right : 28, bottom, left };
 }
 
 function SelectedBoundary({ request }: { request: BoundaryRequest }) {
@@ -64,12 +66,12 @@ function SelectedBoundary({ request }: { request: BoundaryRequest }) {
         const bounds = root.getBoundingClientRect();
         const { width, height } = bounds;
         if (width < 120 || height < 120) return;
-        const covered = sheetCoveredHeight(root);
+        const covered = sheetCover(root);
         // 시트를 펴 두었거나 글자가 커서 지도가 거의 남지 않으면 옮기지 않는다.
-        if (covered && height - covered < 100) return;
+        if (covered.bottom && height - covered.bottom < 100) return;
         const detail = stage?.querySelector(".kt-map-detail")?.getBoundingClientRect();
         map.fitBounds([[value.bbox[0], value.bbox[1]], [value.bbox[2], value.bbox[3]]], {
-          padding: covered ? sheetPadding(stage, bounds, covered)
+          padding: covered.bottom || covered.left ? sheetPadding(stage, bounds, covered)
             : { top: 56, left: 28, right: Math.min(width - 120, Math.max(28, detail ? bounds.right - detail.left + 12 : Math.min(480, width * 0.45))), bottom: 40 },
           maxZoom: 16, duration: 500,
         });

@@ -46,7 +46,7 @@ import {
 } from "@/lib/api";
 import { useLocationCatalog } from "@/lib/location-catalog";
 import { createMarkerQueue, markerFetchOrder, type MarkerQueue } from "@/lib/weather-marker-queue";
-import { estimateViewport, sheetCoveredHeight, viewportCenter, type MapViewport } from "@/lib/weather-viewport";
+import { estimateViewport, sheetOffset, viewportCenter, type MapViewport } from "@/lib/weather-viewport";
 import {
   VWorldMapView,
   VWorldWeatherClusters,
@@ -61,7 +61,7 @@ import { WeatherDetails } from "./weather-details";
 import { WeatherSheet } from "./weather-map-sheet";
 import { WeatherRegionBoundary } from "./weather-region-boundary";
 import { boundaryForSelection, boundaryLevel, type BoundaryRequest } from "@/lib/weather-boundary";
-import { weatherConditionIcon, type WeatherCondition, type WeatherMarkerDot } from "@/lib/weather-clusters";
+import { weatherConditionIcon, type WeatherCondition, type WeatherMarkerStatus } from "@/lib/weather-clusters";
 
 import {
   SourceMultiSelect,
@@ -433,20 +433,23 @@ function markerState(
   return { kind: "unknown", glyph: "·", label: "날씨 정보 없음" };
 }
 
-/** 상세의 하늘 상태. 실황에는 하늘 상태가 없는 제공처가 있어 지도 카드와 같이 지금 시간의 예보로 채운다. */
+/**
+ * 상세의 하늘 상태. 실황에는 하늘 상태가 없는 제공처가 있어 지도 카드와 같이 지금 시간의 예보로 채운다.
+ * 현재값이 없으면 예보를 쓰지 않는다. 앞으로의 예보가 지금 날씨처럼 보인다.
+ */
 function detailCondition(locationId: string, rows: WeatherValue[], forecast: WeatherValue[] = []) {
-  const state = markerState({ location_id: locationId, latest: rows, forecast, alerts: [], measurement_point: null });
+  const state = markerState({ location_id: locationId, latest: rows, forecast: rows.length ? forecast : [], alerts: [], measurement_point: null });
   const unknown = state.kind === "unknown";
   return { ...state, glyph: unknown ? "" : weatherConditionIcon(markerCondition(state.kind)) };
 }
 
 /** 카드로 보일 날씨가 없을 때 점이 뜻할 상태. */
-function missingDot(summary: WeatherMarkerCompact | undefined, unavailable: "failed" | "missing" | undefined): WeatherMarkerDot | null {
+function missingDot(summary: WeatherMarkerCompact | undefined, unavailable: "failed" | "missing" | undefined): WeatherMarkerStatus | null {
   if (!summary) return unavailable === "failed" ? "failed" : unavailable === "missing" ? "empty" : "loading";
   return markerTemperature(summary) === null && markerState(summary).kind === "unknown" && !summary.alerts.length ? "empty" : null;
 }
 
-const DOT_LABELS: Record<WeatherMarkerDot, string> = { loading: "날씨를 받는 중", failed: "날씨를 받지 못함", empty: "날씨 정보 없음", reduced: "" };
+const DOT_LABELS: Record<WeatherMarkerStatus, string> = { loading: "날씨를 받는 중", failed: "날씨를 받지 못함", empty: "날씨 정보 없음" };
 
 function markerCondition(kind: MarkerState["kind"]): WeatherCondition {
   if (kind === "clear") return "sunny";
@@ -871,6 +874,7 @@ function useWeatherMapModel({
             alertCount: summary?.alerts.length ?? 0,
             selected: isSelected,
             dot,
+            status: isSelected && detailOpen ? missing : null,
             ariaLabel: `${location.name}: ${missing ? DOT_LABELS[missing] : state.label} 날씨 보기`,
             regionLabel: regionLevel
               ? region === undefined ? location.name
@@ -980,11 +984,18 @@ function useWeatherMapModel({
         line?.setAttribute("x2", String(x));
         line?.setAttribute("y2", String(y));
       });
-      // 누르는 자리는 44px까지 넓히되 이웃 점의 절반을 넘지 않아 늘 가까운 점이 눌린다.
+      // 누르는 자리는 사방 22px(44px)까지 넓힌다. 가까운 이웃과는 두 점의 가운데에서 나눠 겹치지 않게 하고,
+      // 이웃이 없는 쪽은 그대로 두어 붙어 있는 점도 누를 자리가 남는다.
       for (const dot of dots) {
-        const room = Math.min(44, ...dots.filter((other) => other !== dot)
-          .map((other) => Math.max(Math.abs(other.left - dot.left), Math.abs(other.top - dot.top))));
-        dot.button.style.setProperty("--weather-dot-hit", `${Math.max(16, Math.floor(room))}px`);
+        const reach = { left: 22, right: 22, top: 22, bottom: 22 };
+        for (const other of dots) {
+          if (other === dot) continue;
+          const dx = other.left - dot.left;
+          const dy = other.top - dot.top;
+          const side = Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? "right" : "left") : (dy > 0 ? "bottom" : "top");
+          reach[side] = Math.min(reach[side], Math.max(Math.abs(dx), Math.abs(dy)) / 2);
+        }
+        for (const [side, size] of Object.entries(reach)) dot.button.style.setProperty(`--weather-dot-${side}`, `${size}px`);
       }
     };
     const schedule = () => {
@@ -1071,8 +1082,7 @@ function useWeatherMapModel({
     if (automatic || !map.current || !mapReady || !position) return;
     const zoom = zoomOnFirstMoveRef.current ? { zoom: SELECTED_ZOOM } : {};
     zoomOnFirstMoveRef.current = false;
-    const covered = sheetCoveredHeight(map.current.getContainer());
-    map.current.easeTo({ center: position, duration: 500, ...zoom, ...(covered ? { offset: [0, -covered / 2] as [number, number] } : {}) });
+    map.current.easeTo({ center: position, duration: 500, ...zoom, offset: sheetOffset(map.current.getContainer()) });
   }, [mapReady, selectedLocationId]);
 
   function syncViewport(instance: MapLibreMap) {
@@ -1581,7 +1591,7 @@ function WeatherSheetInspector({ model }: { model: WeatherMapModel }) {
         model.setDetailCollapsed(true);
         model.setBoundaryRequest(null);
         const instance = map.current;
-        instance?.easeTo({ center: [selected.longitude, selected.latitude], zoom: 13, duration: 500, offset: [0, -sheetCoveredHeight(instance.getContainer()) / 2] });
+        instance?.easeTo({ center: [selected.longitude, selected.latitude], zoom: 13, duration: 500, offset: sheetOffset(instance.getContainer()) });
       }}
       sheetRef={model.detailRef}
       finalFocus={model.closeFocusRef}
@@ -1876,9 +1886,12 @@ export function WeatherMap(props: WeatherMapProps) {
                     setMode("map");
                     requestAnimationFrame(() => {
                       map.current?.resize();
-                      map.current?.jumpTo({
+                      // 앞서 시작한 이동을 멈추고, 시트가 덮지 않는 자리의 가운데에 바로 둔다.
+                      map.current?.easeTo({
                         center: [location.longitude, location.latitude],
                         zoom: Math.max(map.current.getZoom(), 10),
+                        offset: sheetOffset(map.current.getContainer()),
+                        duration: 0,
                       });
                       detailRef.current?.focus();
                     });
