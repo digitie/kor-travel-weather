@@ -313,7 +313,8 @@ def test_marker_maximum_location_alert_keys_are_chunked_before_global_limit(
         assert all(len(rows) == 1 and rows[0].value_text == "가까운 특보"
                    for rows in result.values())
         assert batches == []
-        assert stream_limits == [512]
+        # 특보구역이 없는 위치는 다른 제공처의 특보와 KMA 표식 한 행을 따로 읽는다.
+        assert stream_limits == [512, 512]
     finally:
         event.remove(repo.engine, "before_cursor_execute", record)
         repo.engine.dispose()
