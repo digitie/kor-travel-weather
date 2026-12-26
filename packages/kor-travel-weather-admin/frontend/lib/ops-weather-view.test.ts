@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { datasetView, type WeatherDataset } from "./ops-weather-view";
+import { datasetView, shrunkDatasets, type WeatherDataset } from "./ops-weather-view";
 
 const row: WeatherDataset = {
   dataset_key: "sample", label: "sample", state: "fresh", consecutive_failures: 0, allowed_actions: [],
@@ -17,6 +17,20 @@ describe("데이터셋의 지연 지점", () => {
     expect(delayed({ status: "ok", total: 1200, delayed: 0, lost: 100 })?.[0]?.value)
       .toBe("지연\u00a00 · 끊김\u00a0100\u00a0/\u00a01,200곳");
     expect(delayed({ status: "ok", total: 0, delayed: 0, lost: 0 })?.[0]?.value).toBe("받은 곳 없음");
+  });
+
+  it("원천이 주지 않는 곳은 전체에 넣지 않고 따로 보인다", () => {
+    expect(delayed({ status: "ok", total: 100, delayed: 2, lost: 0, unsupplied: 1300, received: 98, shrunk: true })?.[0]?.value)
+      .toBe("지연\u00a02\u00a0/\u00a0100곳 · 원천\u00a0없음\u00a01,300");
+    expect(delayed({ status: "ok", total: 0, delayed: 0, lost: 0, unsupplied: 4 })?.[0]?.value).toBe("받은 곳 없음 · 원천\u00a0없음\u00a04");
+  });
+
+  it("받은 지점이 크게 줄어든 데이터셋만 알린다", () => {
+    const at = (shrunk?: boolean | null) => ({ label: "sample", locations: {
+      status: "ok" as const, total: 100, delayed: 0, lost: 0, unsupplied: 1300, received: 98, shrunk,
+    } });
+    expect(shrunkDatasets([at(true), at(false), at(null), at(), { label: "none", locations: null }, { label: "old" }]))
+      .toEqual(["sample: 1,400곳 가운데 98곳"]);
   });
 
   it("세지 않는 자료는 비우고, 읽지 못했을 때만 모름이다", () => {

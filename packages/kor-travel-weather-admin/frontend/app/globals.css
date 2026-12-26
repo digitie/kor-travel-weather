@@ -1150,7 +1150,7 @@ body:has([data-slot="map-workspace"][data-expanded="true"]) [data-slot="admin-sh
 .weather-boundary-status { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); width: max-content; max-width: 80%; padding: 4px 8px; border-radius: 6px; background: var(--card); color: var(--foreground); font-size: 0.75rem; pointer-events: none; z-index: 3; }
 .weather-boundary-status [data-slot="request-id-note"] { pointer-events: auto; }
 /* 번호가 붙은 문구는 여러 줄이라 상세 카드가 아래 자리를 비운다. */
-.weather-region-stage:has(.weather-boundary-status [data-slot="request-id-note"]) .kt-map-stage-detail { max-height: calc(100% - 5rem); }
+.weather-region-stage:has(.weather-boundary-status [data-slot="request-id-note"]) .kt-map-stage-detail { max-height: calc(100% - var(--weather-boundary-status-height, 5rem)); }
 
 .weather-boundary-open[data-weather-boundary-compact="true"] .kt-map-stage-detail { flex: 0 1 auto; height: 42%; max-height: 42%; min-height: 58px; }
 

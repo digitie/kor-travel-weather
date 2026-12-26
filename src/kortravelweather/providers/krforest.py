@@ -1,8 +1,9 @@
 """산림청 산악기상관측망 adapter.
 
-One call returns every mountain station nationwide, each row already carrying
-its own coordinates, so this source has no per-location fan-out and no separate
-catalog fetch -- unlike AirKorea, where the station list is its own dataset.
+One call returns every mountain station nationwide for one observation time,
+each row already carrying its own coordinates, so this source has no
+per-location fan-out and no separate catalog fetch -- unlike AirKorea, where the
+station list is its own dataset.
 
 The upstream client is async-only, which nothing else here is.  The boundary is
 drawn at :func:`fetch_mountain_weather`: it is an ordinary synchronous function
@@ -15,15 +16,17 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from krforest import ForestClient, MountainWeather
+from krforest import ForestAuthError, ForestClient, ForestNoDataError, MountainWeather
 
 from kortravelweather.models import KST, ForecastStyle, WeatherLocation, WeatherValue
 from kortravelweather.ops_calllog import provider_client
 from kortravelweather.providers.base import (
+    is_schema_drift,
     jsonable,
     make_source_record,
     safe_location_suffix,
@@ -154,11 +157,27 @@ def mountain_weather_to_weather_values(
 #: comes back as ``"-"``, which the model maps to ``None`` and this adapter then
 #: drops.  That is what made this source look broken for its first three runs.
 _OBSERVATION_TIME_FORMAT = "%Y%m%d%H%M"
-#: Readings land on ten-minute marks and appear a few minutes late, so asking
-#: for the current minute usually finds nothing.  The walk-back is bounded: an
-#: outage must not turn one run into a long series of empty requests.
+#: Readings land on ten-minute marks and trickle in station by station for several
+#: minutes after each one.  The newest mark alone therefore holds only the first
+#: few stations, so every run reads this many recent marks and keeps, per station,
+#: the newest one that carries a reading.
 _LOOKBACK_STEP_MINUTES = 10
+_RECENT_MARKS = 3
+#: When none of the recent marks carries a reading the walk continues one mark at
+#: a time.  It is bounded: an outage must not turn one run into a long series of
+#: empty requests.
 _MAX_LOOKBACK_STEPS = 12
+
+
+@dataclass(frozen=True, slots=True)
+class MountainFetch:
+    """관측소마다 가장 새 관측 하나와, 그것을 받는 데 든 요청의 결과."""
+
+    records: list[MountainWeather]
+    #: 실제로 보낸 요청 수(페이지마다 하나).
+    requests: int = 0
+    #: 받지 못한 관측 시각과 그 오류. 다른 시각의 값은 ``records``에 그대로 있다.
+    failures: tuple[tuple[str, Exception], ...] = ()
 
 
 def fetch_mountain_weather(
@@ -168,12 +187,11 @@ def fetch_mountain_weather(
     page_size: int = 600,
     timeout: float | None = None,
     now: datetime | None = None,
-) -> list[MountainWeather]:
-    """Fetch the most recent populated ten-minute mark, bounded.
+) -> MountainFetch:
+    """Fetch each station's newest reading from the last few ten-minute marks.
 
-    ``max_records`` is a budget, not a filter: the walk stops once it is
-    reached, so a station catalog that grows upstream cannot turn one run into
-    an unbounded fetch.
+    ``max_records`` bounds the rows read from one mark, so a station catalog
+    that grows upstream cannot turn one run into an unbounded fetch.
     """
     return asyncio.run(
         _fetch_mountain_weather(
@@ -193,7 +211,7 @@ async def _fetch_mountain_weather(
     page_size: int,
     client_timeout: float | None,
     now: datetime,
-) -> list[MountainWeather]:
+) -> MountainFetch:
     # Named ``client_timeout`` rather than ``timeout``: it configures the HTTP
     # client, it is not a deadline on this coroutine, and calling it ``timeout``
     # makes ruff's ASYNC109 read it as one.
@@ -208,45 +226,80 @@ async def _fetch_mountain_weather(
         ),
         api_key=api_key, timeout=client_timeout, schema_drift=schema_drift_mode()
     ) as client:
-        mark = now.replace(second=0, microsecond=0)
-        mark -= timedelta(minutes=mark.minute % _LOOKBACK_STEP_MINUTES)
+        latest = now.replace(second=0, microsecond=0)
+        latest -= timedelta(minutes=latest.minute % _LOOKBACK_STEP_MINUTES)
+        newest: dict[object, MountainWeather] = {}
+        failures: list[tuple[str, Exception]] = []
+        requests = 0
         for step in range(_MAX_LOOKBACK_STEPS):
-            stamp = (mark - timedelta(minutes=step * _LOOKBACK_STEP_MINUTES)).strftime(
-                _OBSERVATION_TIME_FORMAT
-            )
-            collected = await _fetch_one_mark(
+            if step >= _RECENT_MARKS and (failures or any(map(_has_reading, newest.values()))):
+                break
+            mark = latest - timedelta(minutes=step * _LOOKBACK_STEP_MINUTES)
+            stamp = mark.strftime(_OBSERVATION_TIME_FORMAT)
+            collected, sent, error = await _fetch_one_mark(
                 client, stamp=stamp, max_records=max_records, page_size=page_size
             )
-            # 기온이 없어도 풍속·습도 등 지원 관측값이 있으면 최신 시각을 사용한다.
-            # 0도 유효하며, 모든 관측값이 None인 관측소 목록만 건너뛴다.
-            if any(
-                getattr(record, attribute) is not None
-                for record in collected
-                for _, attribute, _, _ in _METRIC_FIELDS
-            ):
-                return collected
-    return []
+            requests += sent
+            if error is not None:
+                failures.append((stamp, error))
+            for record in collected:
+                # 새 시각부터 돌므로 이미 값이 있는 관측소는 바꾸지 않는다. 기온이 없어도
+                # 풍속·습도 등 지원 관측값이 하나라도 있으면(0도 유효) 그 시각을 쓴다.
+                key = _station_key(record)
+                kept = newest.get(key)
+                if kept is None or (_has_reading(record) and not _has_reading(kept)):
+                    newest[key] = _at_mark(record, mark)
+    if failures and not any(map(_has_reading, newest.values())):
+        # 쓸 값이 하나도 없으면 빈 성공이 아니라 실패다.
+        raise failures[0][1]
+    return MountainFetch(list(newest.values()), requests, tuple(failures))
+
+
+def _has_reading(record: MountainWeather) -> bool:
+    return any(getattr(record, attribute) is not None for _, attribute, _, _ in _METRIC_FIELDS)
+
+
+def _station_key(record: MountainWeather) -> object:
+    code = (record.obs_id or "").strip()
+    return code or (record.obs_name, record.local_area, record.latitude, record.longitude)
+
+
+def _at_mark(record: MountainWeather, mark: datetime) -> MountainWeather:
+    """응답에 관측 시각이 없으면 요청한 시각을 쓴다. 받은 시각으로 채우면 옛 값이 새 값이 된다."""
+    if record.observed_at is not None:
+        return record
+    return record.model_copy(update={"observed_at": mark.astimezone(KST)})
 
 
 async def _fetch_one_mark(
     client: ForestClient, *, stamp: str, max_records: int, page_size: int
-) -> list[MountainWeather]:
+) -> tuple[list[MountainWeather], int, Exception | None]:
+    """한 관측 시각의 ``(받은 행, 보낸 요청 수, 오류)``.
+
+    형식 변경과 인증 실패는 시각을 바꿔도 같으므로 그대로 올린다. 그 밖의 오류는 돌려주어
+    다른 시각의 값을 쓰게 하고, 앞 페이지에서 이미 받은 행도 버리지 않는다.
+    """
     collected: list[MountainWeather] = []
     page_no = 1
     while len(collected) < max_records:
-        page = await client.travel.mountain_weather(
-            observation_time=stamp,
-            page_no=page_no,
-            num_of_rows=min(page_size, max_records - len(collected)),
-        )
+        try:
+            page = await client.travel.mountain_weather(
+                observation_time=stamp,
+                page_no=page_no,
+                num_of_rows=min(page_size, max_records - len(collected)),
+            )
+        except ForestNoDataError:
+            return collected, page_no, None
+        except Exception as exc:
+            if is_schema_drift(exc) or isinstance(exc, ForestAuthError):
+                raise
+            return collected, page_no, exc
         items = list(page.items)
-        if not items:
-            break
         collected.extend(items)
-        if not getattr(page, "has_next_page", False):
+        if not items or not getattr(page, "has_next_page", False):
             break
         page_no += 1
-    return collected[:max_records]
+    return collected[:max_records], page_no, None
 
 
 def measurement_point_metadata(location: WeatherLocation) -> Mapping[str, Any] | None:

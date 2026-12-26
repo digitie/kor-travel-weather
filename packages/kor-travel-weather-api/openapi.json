@@ -1448,7 +1448,7 @@
             "title": "Source Status"
           },
           "stale": {
-            "description": "age_seconds > max_age_seconds. stale이어도 값은 준다.",
+            "description": "age_seconds > max_age_seconds. stale이어도 값은 준다. 받은 시각만 본다. 원천이 옛 관측을 계속 주는 것은 source_status와 delay로 본다.",
             "title": "Stale",
             "type": "boolean"
           },
@@ -5910,6 +5910,31 @@
             "description": "만료해 값을 내지 않는 지점 수. 원천이 더는 주지 않는 지점은 세지 않는다",
             "title": "Lost"
           },
+          "received": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "제때 받은 지점 수. 한 응답에 다 주는 원천은 가장 최근 회차에 들어 있던 지점 수",
+            "title": "Received"
+          },
+          "shrunk": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "받은 지점이 받은 적 있는 지점(total + unsupplied)보다 크게 적은가. 실행의 성공과 별개다",
+            "title": "Shrunk"
+          },
           "status": {
             "description": "unknown이면 읽지 못해 수가 모두 null이다",
             "enum": [
@@ -5931,13 +5956,29 @@
             ],
             "description": "수집하는 지점 수. 끊긴 지점도 센다",
             "title": "Total"
+          },
+          "unsupplied": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "받은 적은 있지만 원천이 더는 주지 않거나 결측만 주는 지점 수. total에 들지 않는다",
+            "title": "Unsupplied"
           }
         },
         "required": [
           "status",
           "total",
           "delayed",
-          "lost"
+          "lost",
+          "unsupplied",
+          "received",
+          "shrunk"
         ],
         "title": "OpsDatasetLocations",
         "type": "object"

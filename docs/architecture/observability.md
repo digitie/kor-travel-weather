@@ -134,6 +134,14 @@ rule·알람을 새 이름으로 함께 전환한다.
   울리고, 성공하면 풀린다. 조회 실패로 이 sample과 `ktw_sync_state_pairs`가 빠지면
   `KorTravelWeatherSyncStateUnknown`(30분, `ktw_metrics_errors_total{operation="sync_state"}`). 예전 규칙
   (`ktw_sync_runs_finished_total` 15분 증가)은 매시 실패마다 울렸다 풀렸다 했다.
+- `ktw_collection_locations{provider,dataset,state}`(API, 최대 60초마다 승인표에서 계산) — 원천마다의 지점 수.
+  run이 성공해도 받은 지점이 크게 줄거나 일부만 끊긴 것을 드러낸다. `state`는 `expected`(받은 적이 있는 켜진 지점),
+  `received`(제때 받은 지점. 한 응답에 관측망을 다 주는 원천은 가장 최근 회차에 있던 지점), `delayed`(상한을 넘었지만
+  아직 값을 냄), `lost`(만료해 값을 내지 않음), `unsupplied`(원천이 더는 주지 않거나 결측만 줌)이다. 결측만 주는지는
+  만료한 초단기실황 격자의 마지막 응답으로 확인한다. 경보는 `KorTravelWeatherLocationsShrunk`(`received`가
+  `expected`의 70% 미만, `expected`가 10곳 이상일 때), `KorTravelWeatherLocationsLost`(`lost`가 있음),
+  `KorTravelWeatherLocationsUnknown`(표본 없음)이다. 운영 콘솔의 데이터셋 화면이 같은 함수
+  (`export_location_times.read_location_counts`)로 센다. 원천이 관측소를 없앤 것이면 그 위치를 끄면 풀린다
 - `ktw_sync_last_success_age_seconds{provider,dataset}`·`ktw_sync_stall_threshold_seconds{provider,dataset}`(API,
   매 scrape) — **수집 정지**. 상태 경보는 끝난 run이 실패해야 울리므로 run이 아예 생기지 않는 정지(schedule·daemon·
   code-server 멈춤)는 보지 못하고, 48시간 뒤엔 그 pair가 상태 gauge에서 사라진다. 그래서 켜진 provider의 정규

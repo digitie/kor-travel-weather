@@ -303,7 +303,7 @@ def location_sources(
     없어 요약을 계산한 원천의 시각을 읽는다. 승인 시각을 쓰면 요약이 멈춰도 정상으로 보인다.
     """
     from .export_artifacts import ExportArtifactError
-    from .export_location_times import bundle_max_age, read_location_times, read_snapshot_times
+    from .export_location_times import bundle_max_age, read_daily_times, read_snapshot_times
     from .export_source_registry import select_export_sources
     from .repository import Base
 
@@ -313,9 +313,9 @@ def location_sources(
         with repository.engine.connect() as connection, connection.begin():
             connection.execute(text("SET LOCAL statement_timeout = '5s'"))
             if dataset is DATASET_DAILY:
-                times = read_location_times(connection, Base.metadata, select_export_sources(
+                times = read_daily_times(connection, Base.metadata, select_export_sources(
                     settings.enabled_providers, resource=dataset.resource,
-                ).expected, daily=True)
+                ).expected)
                 max_age = None
             else:
                 times = read_snapshot_times(connection, Base.metadata, snapshot_ids)

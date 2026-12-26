@@ -17,6 +17,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 
 import { AddressRefresh } from "@/components/address-refresh";
 import { AdminShell } from "@/components/admin-shell";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { WeatherDashboard } from "@/components/weather-dashboard";
 import { failureText } from "@/lib/error-text";
 import { useWeatherOpsCapabilities } from "@/lib/ops-menu";
@@ -27,7 +28,7 @@ import {
   checkOpsAction, opsHref, opsPath, opsQuery, readOps, submitOpsAction, subscribeOpsSession, weatherReaders,
 } from "@/lib/ops-client";
 import {
-  catalogView, datasetView, eventView, failureView, jobView,
+  catalogView, datasetView, eventView, failureView, jobView, shrunkDatasets,
   type WeatherOverview, runListItem, runView, scheduleView, type WeatherItems, weatherStatusRegistry,
 } from "@/lib/ops-weather-view";
 
@@ -177,11 +178,19 @@ function Schedules({ live, grants, enabled }: ViewProps) {
 function Datasets({ live }: ViewProps) {
   const { query, state } = useLiveSnapshot<WeatherItems<Parameters<typeof datasetView>[0]>>("datasets", live, [{ topic: "x.weather.sync" }]);
   const wide = useMediaQuery("(min-width: 640px)");
+  const shrunk = shrunkDatasets(query.data?.data.items ?? []);
   return <>
     <LiveState live={live} state={state} />
     {wide && <p className="text-sm text-muted-foreground">
       상태는 데이터셋을 마지막으로 수집한 시각으로, 지연 지점은 지점마다 받은 시각으로 판단합니다.
     </p>}
+    {shrunk.length > 0 && <Alert variant="warning">
+      <AlertTitle>받은 지점이 평소보다 크게 적습니다</AlertTitle>
+      <AlertDescription>
+        <ul>{shrunk.map((text) => <li key={text}>{text}</li>)}</ul>
+        <p>수집 실행은 성공으로 보일 수 있습니다. 원천 응답에 빠진 지점이 있는지 확인하세요.</p>
+      </AlertDescription>
+    </Alert>}
     <DatasetFreshness {...screenProps(query)} items={query.data?.data.items.map(item => datasetView(item, wide)) ?? null} listSources={POSTGRES} />
   </>;
 }

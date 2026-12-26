@@ -168,6 +168,15 @@ class OpsDatasetLocations(_Model):
     lost: int | None = Field(
         ge=0, description="만료해 값을 내지 않는 지점 수. 원천이 더는 주지 않는 지점은 세지 않는다",
     )
+    unsupplied: int | None = Field(ge=0, description=(
+        "받은 적은 있지만 원천이 더는 주지 않거나 결측만 주는 지점 수. total에 들지 않는다"
+    ))
+    received: int | None = Field(ge=0, description=(
+        "제때 받은 지점 수. 한 응답에 다 주는 원천은 가장 최근 회차에 들어 있던 지점 수"
+    ))
+    shrunk: bool | None = Field(description=(
+        "받은 지점이 받은 적 있는 지점(total + unsupplied)보다 크게 적은가. 실행의 성공과 별개다"
+    ))
 
 
 class OpsDataset(_Model):

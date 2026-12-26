@@ -139,17 +139,32 @@ export type WeatherDataset = Omit<OpsDatasetItem, "actual" | "policy" | "flags" 
     latest_status: string | null;
   };
   /** 지점마다 받은 시각으로 센 지연. 지점별로 세지 않는 자료는 null이고, 이전 API에는 없다. */
-  locations?: { status: "ok" | "unknown"; total: number | null; delayed: number | null; lost: number | null } | null;
+  locations?: {
+    status: "ok" | "unknown"; total: number | null; delayed: number | null; lost: number | null;
+    /** 아래 셋은 이전 API에는 없다. 없거나 null이면 모름이다. */
+    unsupplied?: number | null; received?: number | null; shrunk?: boolean | null;
+  } | null;
 };
 
-/** "지연 3 · 끊김 100 / 1,000곳". 끊긴 곳이 없으면 뺀다. 세지 않는 자료는 null("—"), 읽지 못했으면 "모름"이다. */
+const count = (value: number) => value.toLocaleString("ko-KR");
+
+/** "지연 3 · 끊김 100 / 1,000곳 · 원천 없음 5". 끊긴 곳과 원천이 주지 않는 곳은 있을 때만 붙인다. 세지 않는 자료는 null("—"), 읽지 못했으면 "모름"이다. */
 export function delayedLocations({ locations }: Pick<WeatherDataset, "locations">): string | null {
   if (locations === null) return null;
   if (locations === undefined || locations.total === null || locations.delayed === null || locations.lost === null) return "모름";
-  if (locations.total === 0) return "받은 곳 없음";
-  const count = (value: number) => value.toLocaleString("ko-KR");
+  const unsupplied = locations.unsupplied ? " · 원천\u00a0없음\u00a0" + count(locations.unsupplied) : "";
+  if (locations.total === 0) return "받은 곳 없음" + unsupplied;
   const lost = locations.lost > 0 ? " · 끊김\u00a0" + count(locations.lost) : "";
-  return "지연\u00a0" + count(locations.delayed) + lost + "\u00a0/\u00a0" + count(locations.total) + "곳";
+  return "지연\u00a0" + count(locations.delayed) + lost + "\u00a0/\u00a0" + count(locations.total) + "곳" + unsupplied;
+}
+
+/** 실행은 성공했어도 받은 지점이 크게 줄어든 데이터셋. 폭과 상관없이 표 위에 알린다. */
+export function shrunkDatasets(items: readonly Pick<WeatherDataset, "label" | "locations">[]): string[] {
+  return items.flatMap(({ label, locations }) => {
+    if (!locations?.shrunk || locations.total === null || locations.received == null) return [];
+    const expected = locations.total + (locations.unsupplied ?? 0);
+    return [`${label}: ${count(expected)}곳 가운데 ${count(locations.received)}곳`];
+  });
 }
 
 /** 공용 표는 앱이 더한 열을 상태 앞에 둔다. 좁은 폭에서는 상태가 가려지므로 넓을 때만 더한다. */

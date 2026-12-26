@@ -7,11 +7,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select, tuple_
+from sqlalchemy import case, select, text, tuple_
 
 from .export_artifacts import ExportArtifactError
 from .export_capacity import any_of, batched_rows
@@ -57,120 +57,292 @@ class LocationTime:
 
 
 @dataclass(frozen=True, slots=True)
+class SourceTimes:
+    """원천 하나의 위치별 시각."""
+
+    locations: dict[str, LocationTime] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
 class LocationCounts:
+    """원천 하나가 지금 지점에 값을 대는 정도."""
+
     total: int = 0
     #: 상한을 넘었지만 아직 값을 내는 지점.
     delayed: int = 0
     #: 만료해 값을 내지 않지만 수집은 계속 요청하는 지점.
     lost: int = 0
+    #: 받은 적은 있지만 원천이 더는 주지 않거나 결측만 주는 지점. ``total``에 넣지 않는다.
+    unsupplied: int = 0
+    #: 제때 받은 지점. 한 응답에 다 주는 원천은 가장 최근 회차에 들어 있던 지점이다.
+    received: int = 0
+
+    @property
+    def expected(self) -> int:
+        """받은 적이 있는 지점 모두. 빠진 지점을 빼면 크게 줄어도 비율은 그대로로 보인다."""
+        return self.total + self.unsupplied
+
+    @property
+    def shrunk(self) -> bool:
+        """실행이 성공했더라도 받은 지점이 크게 줄었는가."""
+        return self.expected >= SHRUNK_MIN_EXPECTED and (
+            self.received < SHRUNK_RATIO * self.expected
+        )
 
 
-@dataclass(frozen=True, slots=True)
-class SourceTimes:
-    """원천 하나의 위치별 시각."""
-
-    locations: dict[str, LocationTime] = field(default_factory=dict)
-    #: 만료했고 원천이 더는 주지 않는 위치. 끊김으로 세지 않는다.
-    gone: frozenset[str] = frozenset()
-
-    def count(self, dataset: str, now: datetime) -> LocationCounts:
-        kept = [at for key, at in self.locations.items() if key not in self.gone]
-        lost = sum(now - at.collected_at > source_expiry(dataset) for at in kept)
-        return LocationCounts(len(kept), sum(at.delayed(now) for at in kept) - lost, lost)
+#: 받은 지점이 이 비율보다 적으면 크게 준 것으로 본다. 나눠 도는 격자가 한두 회차 밀리거나 관측소
+#: 일부가 쉬는 것으로는 닿지 않는다.
+SHRUNK_RATIO = 0.7
+#: 지점이 이보다 적으면 한두 곳으로 비율이 크게 움직이므로 판정하지 않는다.
+SHRUNK_MIN_EXPECTED = 10
+#: 한 응답에 다 주는 원천(``SDK_NETWORKS``)의 한 회차가 게시를 마치는 데 걸리는 시간보다 길고
+#: 회차 간격(몇 시간)보다 짧다. 가장 새 지점보다 이만큼 넘게 이른 지점은 최근 회차에 없던 것이다.
+NETWORK_ROUND = timedelta(hours=1)
+#: 결측만 주는지 확인할 격자 상한. 넘는 격자는 확인하지 않고 끊김으로 둔다.
+MAX_MISSING_CHECKS = 50
 
 
-def _gone(dataset, locations, targets, rotation, now):
-    """만료한 위치 가운데 원천이 더는 주지 않는 것.
+def _gone(
+    dataset: str, expired: Mapping[str, LocationTime], newest: datetime | None,
+    targets: list[dict] | None, rotation: CohortRotation | None,
+) -> set[str]:
+    """만료한 위치 가운데 원천이 더는 주지 않거나 우리가 더는 요청하지 않는 것.
 
     한 응답에 관측망 전체를 주는 원천(``SDK_NETWORKS``)은 다른 지점을 만료 기간보다 나중에 주었는데
     이 지점만 없으면 뺀다. 원천이 통째로 끊기면 모두 함께 늙으므로 끊김으로 남는다. 지점마다
     요청하는 원천은 최근 회차가 요청하지 않은 지점을 뺀다. 나눠 도는 격자는 차례를 기다리는 것이라
     빼지 않는다.
     """
-    expiry = source_expiry(dataset)
-    expired = {key for key, at in locations.items() if now - at.collected_at > expiry}
     if not expired:
-        return frozenset()
+        return set()
     if dataset in SDK_NETWORKS:
-        newest = max(at.collected_at for at in locations.values())
-        return frozenset(
-            key for key in expired if newest - locations[key].collected_at > expiry
-        )
+        return {
+            key for key, at in expired.items()
+            if newest - at.collected_at > source_expiry(dataset)
+        }
     if targets is None or (rotation is not None and rotation.runs > 1):
-        return frozenset()
-    return frozenset(expired - {target["location_id"] for target in targets})
+        return set()
+    return expired.keys() - {target["location_id"] for target in targets}
 
 
-def read_location_times(
-    connection, metadata, expected: Collection[tuple[str, str]], *,
-    now: datetime | None = None, daily: bool = False,
-) -> dict[tuple[str, str], SourceTimes]:
-    """``(provider, dataset_key)``별 :class:`SourceTimes`. 승인이 하나도 없는 원천은 넣지 않는다.
+def count_locations(
+    dataset: str, *, total: int, newest: datetime | None, late: Mapping[str, LocationTime],
+    now: datetime, targets: list[dict] | None = None, rotation: CohortRotation | None = None,
+    missing: Collection[str] = (),
+) -> LocationCounts:
+    """``late``는 고정 상한을 넘었거나 최근 회차에 없던 지점이다. 나머지는 제때 받은 것이다.
 
-    ``daily``이면 승인이 아니라 일별 요약을 계산한 원천의 시각을 쓴다. 요약이 멈추면 승인은 새로워도
-    값은 옛것이다. 아직 요약이 없는 위치는 넣지 않는다. 꺼진 위치는 뺀다.
+    ``missing``은 원천이 응답은 하지만 필수 값을 결측으로만 주는 지점이다.
     """
+    expiry = source_expiry(dataset)
+    expired = {key: at for key, at in late.items() if now - at.collected_at > expiry}
+    unsupplied = expired.keys() & missing
+    gone = _gone(dataset, expired, newest, targets, rotation)
+    if dataset in SDK_NETWORKS:
+        unsupplied |= gone
+    else:
+        # 우리가 요청을 그만둔 지점이다. 원천의 문제가 아니므로 어느 수에도 넣지 않는다.
+        total -= len(gone)
+        expired = {key: at for key, at in expired.items() if key not in gone}
+        late = {key: at for key, at in late.items() if key not in gone}
+        unsupplied -= gone
+    lost = len(expired) - len(unsupplied)
+    delayed = sum(at.delayed(now) for key, at in late.items() if key not in expired)
+    kept = total - len(unsupplied)
+    received = kept - delayed - lost
+    if dataset in SDK_NETWORKS:
+        received = total - sum(newest - at.collected_at > NETWORK_ROUND for at in late.values())
+    return LocationCounts(kept, delayed, lost, len(unsupplied), received)
+
+
+#: 지점 수와 늦은 지점만 가져온다. 화면과 지표가 되풀이해 읽으므로 승인표 전체를 옮기지 않는다.
+_COUNTS = text("""
+WITH source AS (
+  SELECT * FROM unnest(
+    CAST(:providers AS text[]), CAST(:datasets AS text[]),
+    CAST(:limits AS float8[]), CAST(:rounds AS float8[])
+  ) AS s(provider, dataset_key, max_age, round_age)
+), located AS (
+  SELECT a.provider, a.dataset_key, a.location_id, l.nx, l.ny,
+         min(a.source_collected_at) AS collected_at,
+         min(coalesce(a.data_revision_at, a.source_collected_at)) AS revised_at
+  FROM weather_export_approved_locations a
+  JOIN source s ON s.provider = a.provider AND s.dataset_key = a.dataset_key
+  JOIN weather_locations l ON l.location_id = a.location_id AND l.enabled
+  GROUP BY a.provider, a.dataset_key, a.location_id, l.nx, l.ny
+), summary AS (
+  SELECT provider, dataset_key, count(*) AS total, max(collected_at) AS newest
+  FROM located GROUP BY provider, dataset_key
+)
+SELECT s.provider, s.dataset_key, m.total, m.newest,
+       late.location_id, late.nx, late.ny, late.collected_at, late.revised_at
+FROM summary m
+JOIN source s ON s.provider = m.provider AND s.dataset_key = m.dataset_key
+LEFT JOIN located late ON late.provider = m.provider AND late.dataset_key = m.dataset_key AND (
+  least(late.collected_at, late.revised_at) < CAST(:now AS timestamptz) - s.max_age * interval '1 s'
+  OR late.collected_at < m.newest - s.round_age * interval '1 s'
+)
+""")
+_LAST_RESPONSES = text("""
+SELECT grid.entity, r.fetched_at, r.payload
+FROM unnest(CAST(:entities AS text[])) AS grid(entity)
+CROSS JOIN LATERAL (
+  SELECT fetched_at, payload FROM weather_source_records
+  WHERE provider = :provider AND dataset_key = :dataset
+    AND source_entity_type = 'weather_response' AND source_entity_id = grid.entity
+  ORDER BY fetched_at DESC LIMIT 1
+) r
+""")
+
+
+def _missing_only(connection, provider: str, dataset: str, rows, now: datetime) -> set[str]:
+    """만료한 실황 지점 가운데, 응답은 최근에도 왔지만 필수 값이 결측인 격자의 지점.
+
+    기상청은 일부 섬과 해안 격자에 실황을 만들지 않고 결측 표시만 준다. 수집이 끊긴 것이 아니다.
+    """
+    from kma import is_missing
+
+    from .export_heads import NOWCAST_REQUIRED_CATEGORIES
+
+    expiry = source_expiry(dataset)
+    grids: dict[str, list] = {}
+    for row in rows:
+        if row.nx is not None and now - row.collected_at > expiry:
+            grids.setdefault(f"grid:{row.nx}:{row.ny}", []).append(row)
+    if not grids:
+        return set()
+    found: set[str] = set()
+    for entity, fetched_at, payload in connection.execute(_LAST_RESPONSES, {
+        "entities": sorted(grids)[:MAX_MISSING_CHECKS], "provider": provider, "dataset": dataset,
+    }):
+        given = {
+            item.get("category") for item in payload.get("rows") or ()
+            if not is_missing(item.get("obsrValue"))
+        }
+        if now - fetched_at <= expiry and not given >= NOWCAST_REQUIRED_CATEGORIES:
+            found |= {
+                row.location_id for row in grids[entity] if fetched_at > row.collected_at
+            }
+    return found
+
+
+def _cohort_targets(connection, metadata, keys: Collection[tuple[str, str]]) -> dict:
+    """최근 회차가 선언한 수집 대상과 순환. 큰 JSON이라 필요한 원천만 읽는다."""
+    if not keys:
+        return {}
+    cohorts = external_cohort_table(metadata)
+    return {
+        (row.provider, row.dataset_key): row.targets for row in connection.execute(select(
+            cohorts.c.provider, cohorts.c.dataset_key, cohorts.c.targets,
+        ).where(tuple_(cohorts.c.provider, cohorts.c.dataset_key).in_(sorted(keys))))
+    }
+
+
+def _rotations(targets: dict) -> dict[tuple[str, str], CohortRotation]:
+    return {
+        key: CohortRotation.of(declared)
+        for key, declared in targets.items() if key[1] in ROTATING_DATASETS
+    }
+
+
+def read_location_counts(
+    connection, metadata, expected: Collection[tuple[str, str]], *, now: datetime | None = None,
+) -> dict[tuple[str, str], LocationCounts]:
+    """``(provider, dataset_key)``별 지점 수. 승인이 없는 원천과 꺼진 위치는 뺀다."""
     if not expected:
         return {}
     now = now or datetime.now(UTC)
+    keys = sorted(expected)
+    rows: dict[tuple[str, str], list] = {}
+    for row in connection.execute(_COUNTS, {
+        "providers": [provider for provider, _ in keys],
+        "datasets": [dataset for _, dataset in keys],
+        "limits": [source_max_age(dataset).total_seconds() for _, dataset in keys],
+        "rounds": [
+            NETWORK_ROUND.total_seconds() if dataset in SDK_NETWORKS else None
+            for _, dataset in keys
+        ],
+        "now": now,
+    }):
+        rows.setdefault((row.provider, row.dataset_key), []).append(row)
+    # 늦은 지점이 있을 때만 순환 상한과 요청 대상을 읽는다.
+    targets = _cohort_targets(connection, metadata, {
+        key for key, found in rows.items()
+        if key[1] not in SDK_NETWORKS and found[0].location_id is not None
+    })
+    rotations = _rotations(targets)
+    counts = {}
+    for key, found in rows.items():
+        dataset, rotation = key[1], rotations.get(key)
+        late = [row for row in found if row.location_id is not None]
+        counts[key] = count_locations(
+            dataset, total=found[0].total, newest=found[0].newest, now=now,
+            late={row.location_id: LocationTime(
+                row.collected_at, row.revised_at,
+                (rotation and rotation.max_age(dataset, row.location_id))
+                or source_max_age(dataset),
+            ) for row in late},
+            targets=targets.get(key), rotation=rotation,
+            missing=_missing_only(connection, *key, late, now)
+            if dataset == "kma_ultra_short_nowcast" else (),
+        )
+    return counts
+
+
+def read_daily_times(
+    connection, metadata, expected: Collection[tuple[str, str]],
+) -> dict[tuple[str, str], SourceTimes]:
+    """일별 요약을 계산한 원천의 위치별 시각. 아직 요약이 없는 위치는 넣지 않는다.
+
+    승인 시각을 쓰지 않는다. 요약이 멈추면 승인은 새로워도 값은 옛것이다. 꺼진 위치는 뺀다.
+    """
+    if not expected:
+        return {}
     table = export_inventory_table(metadata)
     catalog = metadata.tables["weather_locations"]
+    coverage = daily_coverage_table(metadata)
     _heads, generations, *_ = export_head_tables(metadata)
-    source, rows_from = table, table.join(catalog, catalog.c.location_id == table.c.location_id)
-    if daily:
-        # 요약 진도에는 dataset_key가 없다. 같은 위치의 같은 namespace 승인으로 잇는다.
-        source = daily_coverage_table(metadata)
-        rows_from = rows_from.join(
-            source, (source.c.location_id == table.c.location_id)
-            & (source.c.namespace == table.c.namespace),
-        )
+    # 요약 진도에는 dataset_key가 없다. 같은 위치의 같은 namespace 승인으로 잇는다.
     rows = connection.execute(select(
         table.c.provider, table.c.dataset_key, table.c.location_id,
-        source.c.source_collected_at, source.c.generation_id,
-    ).select_from(rows_from).where(
+        coverage.c.source_collected_at, coverage.c.generation_id,
+        # 지금 승인한 세대로 요약했으면 승인표에 적힌 기준 시각이 그 세대의 것이다.
+        case((table.c.generation_id == coverage.c.generation_id, table.c.data_revision_at))
+        .label("revised_at"),
+    ).select_from(
+        table.join(catalog, catalog.c.location_id == table.c.location_id).join(
+            coverage, (coverage.c.location_id == table.c.location_id)
+            & (coverage.c.namespace == table.c.namespace),
+        )
+    ).where(
         tuple_(table.c.provider, table.c.dataset_key).in_(sorted(expected)),
         catalog.c.enabled.is_(True),
     ).limit(MAX_INVENTORY_ROWS + 1)).all()
     if len(rows) > MAX_INVENTORY_ROWS:
         raise ExportArtifactError("승인 위치 상한을 넘었습니다.")
-    # 위치마다 세대를 JOIN하지 않는다. 서로 다른 세대만 기본키로 읽는다.
+    # 위치마다 세대를 JOIN하지 않는다. 앞선 세대로 요약한 것만 기본키로 읽는다.
     revised = {row.generation_id: row.data_revision_at for row in batched_rows(
         connection, lambda keys: select(
             generations.c.generation_id, generations.c.data_revision_at,
         ).where(any_of(generations.c.generation_id, keys)),
-        sorted({row.generation_id for row in rows}),
+        sorted({row.generation_id for row in rows if row.revised_at is None}),
     )}
-    late = {
-        (row.provider, row.dataset_key) for row in rows
-        if row.dataset_key in ROTATING_DATASETS
-        or now - row.source_collected_at > source_expiry(row.dataset_key)
-    }
-    cohorts = external_cohort_table(metadata)
-    targets = {
-        (row.provider, row.dataset_key): row.targets for row in connection.execute(select(
-            cohorts.c.provider, cohorts.c.dataset_key, cohorts.c.targets,
-        ).where(tuple_(cohorts.c.provider, cohorts.c.dataset_key).in_(sorted(late))))
-    } if late else {}
-    rotations = {
-        key: CohortRotation.of(declared)
-        for key, declared in targets.items() if key[1] in ROTATING_DATASETS
-    }
-    found: dict[tuple[str, str], dict[str, LocationTime]] = {}
+    rotations = _rotations(_cohort_targets(connection, metadata, {
+        (row.provider, row.dataset_key) for row in rows if row.dataset_key in ROTATING_DATASETS
+    }))
+    found: dict[tuple[str, str], SourceTimes] = {}
     for row in rows:
         key = (row.provider, row.dataset_key)
         rotation = rotations.get(key)
         limit = rotation and rotation.max_age(row.dataset_key, row.location_id)
-        times = found.setdefault(key, {})
+        times = found.setdefault(key, SourceTimes()).locations
         times[row.location_id] = LocationTime(
             row.source_collected_at,
             # 요약을 만든 세대가 이미 정리됐으면 받은 시각만으로 판단한다.
-            revised.get(row.generation_id, row.source_collected_at),
+            row.revised_at or revised.get(row.generation_id, row.source_collected_at),
             limit or source_max_age(row.dataset_key),
         ).earliest(times.get(row.location_id))
-    return {
-        key: SourceTimes(times, _gone(key[1], times, targets.get(key), rotations.get(key), now))
-        for key, times in found.items()
-    }
+    return found
 
 
 def read_snapshot_times(
@@ -223,5 +395,5 @@ def bundle_max_age(
 
 __all__ = [
     "UNLOCATED_DATASETS", "LocationCounts", "LocationTime", "SourceTimes", "bundle_max_age",
-    "read_location_times", "read_snapshot_times",
+    "count_locations", "read_daily_times", "read_location_counts", "read_snapshot_times",
 ]

@@ -12,8 +12,8 @@ from sqlalchemy.exc import OperationalError
 from test_export_external import external_repository as external_repository
 
 
-def _revision():
-    path = Path(__file__).parents[1] / "alembic/versions/0033_export_source_inventory.py"
+def _revision(name):
+    path = Path(__file__).parents[1] / f"alembic/versions/{name}.py"
     spec = importlib.util.spec_from_file_location("inventory_migration", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -25,7 +25,7 @@ def test_inventory_ddl_is_bounded_and_success_restores_shorter_caller_settings(
     external_repository, caller_lock, caller_statement,
 ):
     repo = external_repository
-    migration = _revision()
+    migration = _revision("0033_export_source_inventory")
     with repo.engine.begin() as c, Operations.context(MigrationContext.configure(c)):
         migration.downgrade()
     lock_connection = repo.engine.connect()
@@ -64,3 +64,5 @@ def test_inventory_ddl_is_bounded_and_success_restores_shorter_caller_settings(
             "WHERE name IN ('lock_timeout', 'statement_timeout')"
         )).all())
         assert actual == {"lock_timeout": caller_lock, "statement_timeout": caller_statement}
+        # 뒤 시험이 같은 DB를 쓴다. 표를 지금 모양으로 돌려놓는다.
+        _revision("0069_inventory_revision").upgrade()

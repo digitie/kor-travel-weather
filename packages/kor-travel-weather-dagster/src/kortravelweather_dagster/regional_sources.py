@@ -246,12 +246,17 @@ def publish_regional_records(
     sync_run: Any | None = None,
     source_export: Any | None = None,
     fail_if_nothing: bool = False,
+    requests_fetched: int = 1,
+    note: str | None = None,
 ) -> dict[str, Any]:
     """Create any missing anchors, then publish one run's worth of values.
 
     ``fail_if_nothing``: 게시한 값이 하나도 없으면 run을 success 대신 failed로 닫는다
     (:class:`NothingPublished`). 청정넷처럼 원천 검사를 warn으로 둔 수집이 빈 결과를 성공으로
     보고하지 않게 한다.
+
+    ``note``: 값은 게시했지만 원천 요청 일부가 실패했을 때 그 내용. 성공한 run의 ``error``에
+    남는다. ``partial``로 닫지 않는 것은 그러면 받은 값도 승인되지 않기 때문이다.
 
     Anchors are insert-only, matching the AirKorea catalog path: an
     administrator may disable or annotate a station without the next collection
@@ -407,8 +412,9 @@ def publish_regional_records(
             source_records=[],
             values=[],
             grids_fetched=0,
-            requests_fetched=1,
+            requests_fetched=requests_fetched,
             values_loaded_offset=published,
+            error=note,
         )
         if finished.status != "success":
             raise RuntimeError(f"{provider} run ownership을 잃었습니다.")
@@ -435,6 +441,8 @@ def publish_regional_records(
         "values_loaded": loaded,
         "values_truncated": truncated,
         "source_records": source_count,
+        "requests_fetched": requests_fetched,
+        **({"request_failures": note} if note else {}),
     }
 
 
@@ -496,20 +504,28 @@ def run_krforest_mountain_sync(
     if skipped is not None:
         return skipped
     with provider_request(KRFOREST_PROVIDER, KRFOREST_MOUNTAIN_DATASET):
-        records = fetch_mountain_weather(
+        fetched = fetch_mountain_weather(
             api_key=api_key, max_records=max_records, timeout=timeout
         )
+    note = None
+    if fetched.failures:
+        note = "관측 시각 일부를 받지 못했습니다. " + "; ".join(
+            f"{stamp}: {_failed_run_error(exc)[:200]}" for stamp, exc in fetched.failures
+        )
+        logger.warning("regional_mark_fetch_failed dataset=%s %s", KRFOREST_MOUNTAIN_DATASET, note)
     return publish_regional_records(
         repository=repository,
         provider=KRFOREST_PROVIDER,
         dataset_key=KRFOREST_MOUNTAIN_DATASET,
-        records=records,
+        records=fetched.records,
         to_location=mountain_station_location,
         to_values=mountain_weather_to_weather_values,
         build_source_record=mountain_source_record,
         max_values=max_values,
         sync_run=_status_run,
         source_export=_source_export,
+        requests_fetched=fetched.requests,
+        note=note,
     )
 
 

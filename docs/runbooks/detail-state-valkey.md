@@ -123,7 +123,7 @@ PINVI_KOR_TRAVEL_WEATHER_BASE_URL=http://192.168.1.13:12201
 2. Valkey 컨테이너 기동 → `docker inspect -f '{{.State.Health.Status}}' kor-travel-weather-valkey`가
    `healthy`, `docker inspect -f '{{.Config.Image}}' kor-travel-weather-valkey`가 위 digest 참조.
 3. API·code-server를 새 env로 재생성(이미지가 이 PR 이상인지 먼저 확인 — `/version`의 `git_commit`).
-4. Dagster UI에서 `weather_detail_state_current`(:26·:41)·`weather_detail_state_forecast`(:18) schedule이
+4. Dagster UI에서 `weather_detail_state_current`(:26·:41)·`weather_detail_state_forecast`(:28) schedule이
    RUNNING인지 보고(기본 RUNNING, Valkey·export 설정이 없으면 run을 만들지 않는다), 두 job을 한 번씩 수동
    실행한다. run metadata `{dataset}.outcome`이 `swapped`(또는 export 미준비면 `not_ready`)이고
    `{dataset}.bytes`를 기록해 설계 문서 §4를 고친다.

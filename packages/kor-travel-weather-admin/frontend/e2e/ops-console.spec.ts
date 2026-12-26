@@ -392,7 +392,7 @@ test("지연 지점 열은 640px부터 보이고 좁은 폭에서는 상태가 �
   }));
   await page.route("**/api/ops/datasets", (route) => route.fulfill({ json: envelope({ items: [{
     dataset_key: "kma_ultra_short_nowcast", label: "kma_ultra_short_nowcast", state: "stale", consecutive_failures: 0,
-    allowed_actions: [], flags: { partial: false, skipped: false }, locations: { status: "ok", total: 1200, delayed: 3, lost: 100 },
+    allowed_actions: [], flags: { partial: false, skipped: false }, locations: { status: "ok", total: 1200, delayed: 3, lost: 100, unsupplied: 1300, received: 1097, shrunk: true },
     policy: { expected_interval_ms: 3_600_000, sla_ms: 10_800_000 },
     actual: { last_success_at: STAMP, last_update_at: STAMP, last_attempt_at: STAMP, latest_status: "success" },
   }] }) }));
@@ -402,13 +402,15 @@ test("지연 지점 열은 640px부터 보이고 좁은 폭에서는 상태가 �
   const status = table.getByText("SLA 초과", { exact: true });
   await expect(status).toBeInViewport({ ratio: 1 });
   await expect(column).toHaveCount(0);
+  // 줄어든 것은 열이 없는 좁은 폭에서도 알린다.
+  await expect(page.getByText("kma_ultra_short_nowcast: 2,500곳 가운데 1,097곳")).toBeInViewport({ ratio: 1 });
   await page.setViewportSize({ width: 639, height: 812 });
   await expect(status).toBeInViewport({ ratio: 1 });
   await expect(column).toHaveCount(0);
   await page.setViewportSize({ width: 640, height: 812 });
   await expect(column).toHaveCount(1);
   await expect(status).toBeInViewport({ ratio: 1 });
-  await expect(table.getByText(/^지연\s3 · 끊김\s100\s\/\s1,200곳$/)).toBeVisible();
+  await expect(table.getByText(/^지연\s3 · 끊김\s100\s\/\s1,200곳 · 원천\s없음\s1,300$/)).toBeVisible();
   await expect(page.getByText("지연 지점은 지점마다 받은 시각으로 판단합니다")).toBeVisible();
 });
 

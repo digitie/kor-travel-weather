@@ -13,7 +13,7 @@
 ```
 수집 run 성공 → export 승격(ADR-104) → publisher 일별 요약
         │
-        ▼ (:26·:41 위치·관측·요약 — Map W2 1분 뒤, 매시 :18 예보 — Dagster writer)
+        ▼ (:26·:41 위치·관측·요약 — Map W2 1분 뒤, 매시 :28 예보 — Dagster writer)
 export reader(W1·W2·W3·W5, API와 같은 build_export_reader)로 끝까지 순회
         │  위치별 상태 JSON으로 묶기(detail_state)
         ▼

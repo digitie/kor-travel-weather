@@ -7,7 +7,9 @@ job 둘이다(데이터셋 묶음마다 실패 영역·주기가 다르다).
   #1706) 시각은 그대로 둔다. 최대 간격 45분이라 공통 규칙상 dagster/priority 10(1시간 미만
   상태 적재 — 소유자 예외가 아니다). run 상한(20분)이 간격(15분)보다 길어도
   coalescing schedule이 진행 중 tick을 합치고 writer 잠금이 겹쳐 쓰기를 막는다.
-- ``weather_detail_state_forecast_job``(매시 :18): 예보 네 style. 초단기예보(:00) 뒤.
+- ``weather_detail_state_forecast_job``(매시 :28): 예보 네 style. 초단기예보(:00)의 수집과 승인이
+  끝난 뒤, 다음 관측 묶음(:41) 전에 마친다. 승인보다 먼저 쓰면 그 차례의 격자가 한 시간 더 옛 값으로
+  남아 지연으로 보인다.
   단기·중기·외부는 덜 자주 바뀌지만 값이 같으면 새 세대를 만들지 않고 확인 시각만 바꾼다.
 
 실행 조건: Valkey URL과 서비스 export가 설정된 곳에서만 run을 만든다
@@ -43,7 +45,7 @@ from .capacity import capacity_tags
 CURRENT_JOB_NAME = "weather_detail_state_current_job"
 FORECAST_JOB_NAME = "weather_detail_state_forecast_job"
 CURRENT_CRON = "26,41 * * * *"
-FORECAST_CRON = "18 * * * *"
+FORECAST_CRON = "28 * * * *"
 #: 순회(수십 초~수 분)와 Valkey 쓰기에 여유를 둔 run 상한.
 MAX_RUNTIME_SECONDS = 1_200
 #: 공통 규칙: 관측 묶음은 1시간 미만 주기 상태 적재(10), 예보는 매시(5). 정본은 definitions의

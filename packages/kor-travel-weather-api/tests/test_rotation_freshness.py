@@ -3,7 +3,7 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import insert, select, update
 from test_frozen_service_exports import HEADERS, WeatherTarget, _client, _collect_forecast
 from test_frozen_service_exports import repository as repository
 
@@ -21,9 +21,9 @@ from kortravelweather.export_location_times import (
     LocationCounts,
     LocationTime,
     SourceTimes,
-    _gone,
     bundle_max_age,
-    read_location_times,
+    count_locations,
+    read_location_counts,
 )
 from kortravelweather.models import WeatherLocation
 
@@ -82,23 +82,47 @@ def _times(**hours):
 
 @pytest.mark.parametrize(("dataset", "ages", "requested", "runs", "counts"), [
     # 만료한 지점은 사라지지 않고 끊김으로 남는다.
-    ("airkorea_realtime_measurement", {"a": 1, "b": 5, "c": 25}, "abc", 1, (3, 1, 1)),
-    # 최근 회차가 요청하지 않은 지점은 원천이 더는 주지 않는 것이다.
-    ("airkorea_realtime_measurement", {"a": 1, "b": 5, "c": 25}, "ab", 1, (2, 1, 0)),
+    ("airkorea_realtime_measurement", {"a": 1, "b": 5, "c": 25}, "abc", 1, (3, 1, 1, 0, 1)),
+    # 우리가 요청을 그만둔 지점은 원천의 문제가 아니라 어디에도 세지 않는다.
+    ("airkorea_realtime_measurement", {"a": 1, "b": 5, "c": 25}, "ab", 1, (2, 1, 0, 0, 1)),
     # 나눠 도는 격자는 최근 회차에 없어도 차례를 기다리는 것이다.
-    ("kma_ultra_short_nowcast", {"a": 1, "b": 5, "c": 25}, "a", 4, (3, 1, 1)),
-    ("kma_ultra_short_nowcast", {"a": 25, "b": 25}, "a", 4, (2, 0, 2)),
+    ("kma_ultra_short_nowcast", {"a": 1, "b": 5, "c": 25}, "a", 4, (3, 1, 1, 0, 1)),
+    ("kma_ultra_short_nowcast", {"a": 25, "b": 25}, "a", 4, (2, 0, 2, 0, 0)),
     # 한 응답에 다 주는 원천: 다른 지점은 왔는데 빠진 지점은 빼고, 통째로 끊기면 모두 끊김이다.
-    ("krforest_mountain_weather", {"a": 1, "b": 80}, "ab", 1, (1, 0, 0)),
-    ("krforest_mountain_weather", {"a": 80, "b": 81}, "ab", 1, (2, 0, 2)),
+    ("krforest_mountain_weather", {"a": 1, "b": 80}, "ab", 1, (1, 0, 0, 1, 1)),
+    ("krforest_mountain_weather", {"a": 80, "b": 81}, "ab", 1, (2, 0, 2, 0, 2)),
+    # 최근 회차에서 빠진 지점은 아직 늦지 않았어도 받은 수에서 바로 빠진다.
+    ("krforest_mountain_weather", {"a": 0, "b": 2}, "ab", 1, (2, 0, 0, 0, 1)),
 ])
 def test_counts_keep_lost_locations_apart_from_dropped_ones(
     dataset, ages, requested, runs, counts,
 ):
     times = _times(**ages)
     targets = [{"location_id": key} for key in requested]
-    gone = _gone(dataset, times, targets, CohortRotation(runs, frozenset()), NOW)
-    assert SourceTimes(times, gone).count(dataset, NOW) == LocationCounts(*counts)
+    assert count_locations(
+        dataset, total=len(times), newest=max(at.collected_at for at in times.values()),
+        late=times, now=NOW, targets=targets, rotation=CohortRotation(runs, frozenset()),
+    ) == LocationCounts(*counts)
+
+
+def test_a_grid_that_only_reports_missing_values_is_not_lost():
+    counts = count_locations(
+        "kma_ultra_short_nowcast", total=5, newest=NOW, late=_times(a=5, b=25, c=25), now=NOW,
+        rotation=CohortRotation(4, frozenset()), missing={"a", "b"},
+    )
+    # 결측만 주는 격자도 만료하기 전에는 값을 내므로 지연으로 센다.
+    assert counts == LocationCounts(4, delayed=1, lost=1, unsupplied=1, received=2)
+
+
+@pytest.mark.parametrize(("received", "unsupplied", "shrunk"), [
+    (100, 0, False), (70, 0, False), (69, 0, True),
+    # 오래 빠져 전체 수에서 나간 지점도 줄어든 것으로 센다.
+    (100, 60, True), (100, 40, False),
+])
+def test_a_large_drop_is_seen_even_when_runs_succeed(received, unsupplied, shrunk):
+    assert LocationCounts(100, 0, 0, unsupplied, received).shrunk is shrunk
+    # 몇 곳뿐인 원천은 판정하지 않는다.
+    assert not LocationCounts(5, received=1).shrunk
 
 
 def test_old_observation_is_delayed_even_when_just_collected():
@@ -154,8 +178,7 @@ def _count(repository):
     metadata = ExportHeads(repository).metadata
     now = datetime.now(UTC)
     with repository.engine.connect() as connection:
-        times = read_location_times(connection, metadata, {SOURCE}, now=now)[SOURCE]
-    return times.count(DATASET, now)
+        return read_location_counts(connection, metadata, {SOURCE}, now=now)[SOURCE]
 
 
 def test_normal_rotation_is_ok_and_a_missed_grid_is_stale(repository, tmp_path):
@@ -167,14 +190,14 @@ def test_normal_rotation_is_ok_and_a_missed_grid_is_stale(repository, tmp_path):
     _age(repository, cycle)
     normal = _read(repository, tmp_path)
     assert normal["meta"]["source_status"] == "ok"
-    assert _count(repository) == LocationCounts(GRIDS + 1)
+    assert _count(repository) == LocationCounts(GRIDS + 1, received=GRIDS + 1)
     # 첫 격자가 자기 차례에 받지 못했다. 한 간격이 더 지나면 그 격자 때문에 지연이다.
     _age(repository, {"grid-0": timedelta(hours=GRIDS + 1, minutes=10)})
     missed = _read(repository, tmp_path)
     assert missed["meta"]["source_status"] == "stale"
     # 지연이어도 값은 빠지지 않는다.
     assert missed["items"] == normal["items"]
-    assert _count(repository) == LocationCounts(GRIDS + 1, delayed=1)
+    assert _count(repository) == LocationCounts(GRIDS + 1, delayed=1, received=GRIDS)
 
 
 def test_a_grid_fetched_every_run_does_not_wait_for_a_cycle(repository, tmp_path):
@@ -183,7 +206,7 @@ def test_a_grid_fetched_every_run_does_not_wait_for_a_cycle(repository, tmp_path
     # 한 바퀴(8시간) 안이지만 매 회차 받는 격자라 고정 상한(6시간)으로 지연이다.
     _age(repository, {"fixed": timedelta(hours=7)})
     assert _read(repository, tmp_path)["meta"]["source_status"] == "stale"
-    assert _count(repository) == LocationCounts(GRIDS + 1, delayed=1)
+    assert _count(repository) == LocationCounts(GRIDS + 1, delayed=1, received=GRIDS)
 
 
 def test_a_long_cycle_is_delayed_before_it_expires(repository, tmp_path):
@@ -192,8 +215,67 @@ def test_a_long_cycle_is_delayed_before_it_expires(repository, tmp_path):
     assert _read(repository, tmp_path)["meta"]["source_status"] == "ok"
     _age(repository, {"grid-0": timedelta(hours=23, minutes=30)})
     assert _read(repository, tmp_path)["meta"]["source_status"] == "stale"
-    assert _count(repository) == LocationCounts(GRIDS + 1, delayed=1)
+    assert _count(repository) == LocationCounts(GRIDS + 1, delayed=1, received=GRIDS)
     # 만료하면 export에서는 빠지지만 전체 수에는 끊김으로 남는다.
     _age(repository, {"grid-0": timedelta(hours=25)})
     assert "grid-0" not in {item["location_id"] for item in _read(repository, tmp_path)["items"]}
-    assert _count(repository) == LocationCounts(GRIDS + 1, lost=1)
+    assert _count(repository) == LocationCounts(GRIDS + 1, lost=1, received=GRIDS)
+
+
+def test_counts_use_the_revision_kept_with_the_approval(repository, tmp_path):
+    """승인할 때 세대의 기준 시각을 함께 적는다. 받은 시각이 새로워도 옛 관측이면 지연이다."""
+    _rotate(repository, tmp_path)
+    metadata = ExportHeads(repository).metadata
+    table, generations = (
+        export_inventory_table(metadata), metadata.tables["weather_export_generations"]
+    )
+    with repository.engine.connect() as connection:
+        rows = connection.execute(select(
+            table.c.data_revision_at, generations.c.data_revision_at,
+        ).join(generations, generations.c.generation_id == table.c.generation_id)).all()
+    assert rows and all(kept == approved for kept, approved in rows)
+    _age(repository, {"fixed": timedelta(minutes=10)})
+    with repository.engine.begin() as connection:
+        connection.execute(update(table).where(table.c.location_id == "fixed").values(
+            data_revision_at=datetime.now(UTC) - 7 * HOUR,
+        ))
+    assert _count(repository) == LocationCounts(GRIDS + 1, delayed=1, received=GRIDS)
+
+
+@pytest.mark.parametrize(("value", "hours", "counts"), [
+    ("-999", 1, LocationCounts(1, unsupplied=1, received=1)),
+    # 값이 오는데 승인만 끊긴 격자는 끊김이다.
+    ("3.5", 1, LocationCounts(2, lost=1, received=1)),
+    # 응답도 오래됐으면 수집이 끊긴 것이다.
+    ("-999", 30, LocationCounts(2, lost=1, received=1)),
+])
+def test_a_grid_whose_responses_are_all_missing_is_unsupplied(repository, value, hours, counts):
+    from kortravelweather.repository import SourceRecordRow
+
+    metadata = ExportHeads(repository).metadata
+    source = ("python-kma-api", "kma_ultra_short_nowcast")
+    now = datetime.now(UTC)
+    catalog, table = metadata.tables["weather_locations"], export_inventory_table(metadata)
+    categories = ("T1H", "REH", "RN1", "UUU", "VVV", "VEC", "WSD")
+    for key, nx in (("sea", 37), ("land", 60)):
+        repository.create_location(_target(key, nx).location)
+    with repository.engine.begin() as connection:
+        connection.exec_driver_sql("SET LOCAL session_replication_role = replica")
+        for key, nx, age in (("sea", 37, 40), ("land", 60, 1)):
+            assert connection.scalar(select(catalog.c.nx).where(catalog.c.location_id == key)) == nx
+            connection.execute(insert(table).values(
+                provider=source[0], dataset_key=source[1], location_id=key, namespace="n" * 64,
+                generation_id=key, source_scope="s" * 64, latitude=37.5, longitude=127, nx=nx,
+                ny=127, source_collected_at=now - age * HOUR, published_at=now,
+            ))
+        for index, (age, observed) in enumerate(((35, "3.5"), (hours, value))):
+            connection.execute(insert(SourceRecordRow).values(
+                source_record_key=f"r{index}", provider=source[0], dataset_key=source[1],
+                source_entity_type="weather_response", source_entity_id="grid:37:127",
+                raw_payload_hash=str(index) * 64, fetched_at=now - age * HOUR, imported_at=now,
+                payload={"rows": [{"category": "PTY", "obsrValue": "0"}, *(
+                    {"category": category, "obsrValue": observed} for category in categories
+                )]},
+            ))
+    with repository.engine.connect() as connection:
+        assert read_location_counts(connection, metadata, {source}, now=now) == {source: counts}

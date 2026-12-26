@@ -1917,7 +1917,7 @@ JOB_PRIORITIES: Mapping[str, int] = MappingProxyType({
     # 상세 상태 Valkey 적재(ADR-107). tag는 detail_state가 job 정의에 직접 단다.
     # 10 — 위치·관측·요약(:26·:41): 1시간 미만 주기 상태 적재(공통 규칙).
     "weather_detail_state_current_job": PRIORITY_REALTIME,
-    # 5 — 예보(매시 :18).
+    # 5 — 예보(매시 :28).
     "weather_detail_state_forecast_job": PRIORITY_HOURLY,
     # 0 — 6개월 주소 갱신(10분 sensor가 대상 유무만 본다). job·sensor는 common
     # ``address_refresh_definitions``가 만들어 여기서 tag를 달 수 없다 — tag 생략 = 0이다.

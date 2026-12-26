@@ -29,7 +29,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 from kma.exceptions import KmaError
 from kortravelcommon.backoff import exponential_delay
@@ -220,6 +220,9 @@ export_fetch_clock_table(Base.metadata)
 daily_summary_tables(Base.metadata)
 external_cohort_table(Base.metadata)
 export_inventory_table(Base.metadata)
+
+if TYPE_CHECKING:
+    from .export_location_times import LocationCounts
 
 logger = logging.getLogger(__name__)
 
@@ -6663,6 +6666,18 @@ class WeatherRepository:
         with self.engine.begin() as connection:
             connection.execute(text("SET LOCAL statement_timeout = '5s'"))
             return _latest_sync_states(connection, since)
+
+    def location_counts(
+        self, pairs: Sequence[tuple[str, str]],
+    ) -> dict[tuple[str, str], LocationCounts]:
+        """원천마다 제때 받은·늦은·끊긴 지점 수. ``ktw_collection_locations``의 원천이다."""
+        from .export_location_times import UNLOCATED_DATASETS, read_location_counts
+
+        with self.engine.begin() as connection:
+            connection.execute(text("SET LOCAL statement_timeout = '3s'"))
+            return read_location_counts(connection, Base.metadata, {
+                pair for pair in pairs if pair[1] not in UNLOCATED_DATASETS
+            })
 
     def sync_state_snapshot(
         self,

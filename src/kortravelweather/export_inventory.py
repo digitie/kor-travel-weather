@@ -42,6 +42,9 @@ def export_inventory_table(metadata: MetaData):
         Column("nx", Integer), Column("ny", Integer),
         Column("source_collected_at", DateTime(timezone=True), nullable=False),
         Column("published_at", DateTime(timezone=True), nullable=False),
+        # 승인한 세대의 기준 시각(관측·발표). 세대 표를 지점마다 찾지 않게 함께 적는다.
+        # 이 열이 생기기 전 코드가 쓴 행은 비어 있을 수 있다.
+        Column("data_revision_at", DateTime(timezone=True)),
         CheckConstraint(
             "source_part IN ('main','land','temperature')", name="ck_weather_export_inventory_part",
         ),
@@ -59,6 +62,7 @@ def record_approved_locations(session, metadata, *, descriptor, generation_id):
     ]
     generation = session.execute(select(
         generations.c.namespace, generations.c.source_collected_at, generations.c.created_at,
+        generations.c.data_revision_at,
     ).where(generations.c.generation_id == generation_id)).one()
     if generation.namespace != descriptor.namespace:
         raise ExportArtifactError("승인 inventory의 namespace와 generation이 다릅니다.")
@@ -94,6 +98,7 @@ def record_approved_locations(session, metadata, *, descriptor, generation_id):
             "namespace": descriptor.namespace, "source_scope": descriptor.source_scope,
             "generation_id": generation_id, "source_collected_at": generation.source_collected_at,
             "published_at": generation.created_at,
+            "data_revision_at": generation.data_revision_at,
         })
     if not rows:
         return
