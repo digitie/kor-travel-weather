@@ -431,6 +431,12 @@ _ALERT_PROJECTION_PREDICATE = (
     " OR dataset_key ILIKE '%alert%'"
     " OR dataset_key ILIKE '%warning%'"
 )
+#: KMA 밖 특보. KMA 행은 위치마다 복제돼 수백 개까지 늘지만 구역이 없는 위치에서는 한 행만 쓴다.
+#: 질의(``_current_value_models_many``의 ``excluded_providers``)도 같은 목록을 literal로 낸다.
+_OTHER_ALERT_PREDICATE = (
+    f"({_ALERT_PROJECTION_PREDICATE}) AND provider NOT IN ("
+    + ", ".join(f"'{provider}'" for provider in sorted(KMA_ALERT_PROVIDERS)) + ")"
+)
 
 
 class WeatherValueRow(Base):
@@ -668,6 +674,14 @@ class WeatherCurrentValueRow(Base):
             text("location_id"),
             text("target_at DESC"),
             postgresql_where=text(_ALERT_PROJECTION_PREDICATE),
+        ),
+        # 구역이 없는 위치는 KMA 특보를 건너뛰고 다른 제공처의 특보만 읽는다. 위 색인만으로는 그
+        # 답이 0건이어도 복제된 KMA 행을 모두 지나가야 한다(0070).
+        Index(
+            "ix_weather_current_values_alert_other",
+            text("location_id"),
+            text("target_at DESC"),
+            postgresql_where=text(_OTHER_ALERT_PREDICATE),
         ),
         # The bundle's current-value read sorts observed/nowcast ahead of
         # forecast rows and then by recency.  Spelling that expression into an
@@ -4057,7 +4071,10 @@ class WeatherRepository:
             )
         if excluded_providers:
             candidate = candidate.where(
-                WeatherCurrentValueRow.provider.not_in(tuple(sorted(excluded_providers)))
+                WeatherCurrentValueRow.provider.not_in([
+                    literal(provider, literal_execute=True)
+                    for provider in sorted(excluded_providers)
+                ])
             )
         if kinds is not None:
             candidate = candidate.where(self._kind_predicate(WeatherCurrentValueRow, kinds))

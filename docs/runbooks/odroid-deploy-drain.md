@@ -235,6 +235,15 @@ q status
   세대의 기준 시각이 남아, 다음 수집 때까지 지연으로 보일 수 있다.
 - 새 API의 `/metrics`에 `ktw_collection_locations`가 보이고 산악기상의 첫 수집이 끝난 뒤에 관리 저장소의 새 경보 규칙을 켠다.
 
+### 2.0.5 KMA 밖 특보 색인을 더하는 배포(`0070_other_alert_index`)
+
+- 색인을 `CONCURRENTLY`로 지어 수집 쓰기를 막지 않는다. 먼저 열린 transaction이 끝나기를 300초까지 기다린다. 그 안에
+  끝나지 않으면 INVALID 색인을 남기고 실패한다. 다시 실행하면 그 색인을 지우고 새로 짓는다.
+- 새 API는 색인이 없어도 같은 답을 낸다. 지도의 특보 조회가 느릴 뿐이다.
+- 이전 이미지는 색인이 있는 DB에서도 그대로 돈다. 다만 그 이미지의 `alembic upgrade head`는 `0070`을 몰라 실패한다.
+  되돌릴 때는 migration 단계를 빼고 API·code server만 재생성한 뒤, **새 이미지로**
+  `alembic downgrade 0069_inventory_revision`을 실행한다.
+
 ### 2.1 다른 배포 도구와 절대 함께 돌리지 않는다
 
 Codex의 `apply-when-ready.sh`·`rollout.py`(와 `codex-*` systemd unit)는 **자체 pause→drain→restore**를 한다. 이 절차와

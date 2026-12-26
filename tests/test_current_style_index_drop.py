@@ -205,6 +205,7 @@ _REMAINING = frozenset({
     "ix_weather_current_values_location_target",
     "ix_weather_current_values_known_at_value",
     "ix_weather_current_values_alert_lookup",
+    "ix_weather_current_values_alert_other",
     "ix_weather_current_values_location_current",
     "ix_weather_current_values_marker_current",
     "ix_weather_current_values_marker_forecast",

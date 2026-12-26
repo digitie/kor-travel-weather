@@ -159,3 +159,65 @@ def test_explicit_six_kind_alert_generic_uses_partial_index(
                 cursor.close()
     finally:
         repo.engine.dispose()
+
+
+def test_locations_without_areas_skip_replicated_kma_alerts(weather_test_database_url):
+    """구역이 없는 위치의 다른 제공처 특보 조회는 복제된 KMA 행을 지나가지 않는다."""
+    repo = WeatherRepository(weather_test_database_url)
+    repo.create_schema()
+    ids = [f"uncoded-{i}" for i in range(20)]
+    for key in ids:
+        repo.upsert_location(WeatherLocation(location_id=key, name=key, latitude=37, longitude=127))
+    for provider in ("python-kma-api", "other"):
+        repo.record_source(
+            source_record_key=f"uncoded-{provider}", provider=provider,
+            dataset_key="weather_alert", source_entity_type="response",
+            source_entity_id="uncoded", payload={}, fetched_at=NOW,
+        )
+
+    def alert(key, provider, slot):
+        at = NOW - timedelta(minutes=slot)
+        return WeatherValue(
+            location_id=key, provider=provider, dataset_key="weather_alert",
+            weather_domain="weather_alert", forecast_style="observed", metric_key="ALERT",
+            value_text="특보", target_at=at, known_at=at,
+            source_record_key=f"uncoded-{provider}", payload={"areaCode": "land-a"},
+        )
+
+    repo.upsert_values([alert(key, "python-kma-api", slot) for key in ids for slot in range(200)])
+    repo.upsert_values([alert(ids[0], "other", 0)])
+    captured = []
+
+    def record(_conn, _cursor, statement, parameters, _context, _many):
+        captured.append((statement, parameters))
+
+    def nodes(node):
+        yield node
+        for child in node.get("Plans", []):
+            yield from nodes(child)
+
+    try:
+        with repo.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+            connection.exec_driver_sql("VACUUM ANALYZE weather_current_values")
+        locations = {row.location_id: row for row in repo.get_locations_by_ids(ids)}
+        event.listen(repo.engine, "before_cursor_execute", record)
+        rows = repo.marker_values_many(ids, kinds=["alert"], now=NOW, locations=locations)
+        event.remove(repo.engine, "before_cursor_execute", record)
+        assert sorted(v.provider for v in rows[ids[0]]) == ["other", "python-kma-api"]
+        assert all([v.provider for v in rows[key]] == ["python-kma-api"] for key in ids[1:])
+        statement, parameters = next(
+            (s, p) for s, p in captured if "provider NOT IN" in s
+        )
+        assert "'python-kma-api'" in statement
+        with repo.engine.connect() as connection:
+            plan = connection.exec_driver_sql(
+                "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + statement, parameters,
+            ).scalar_one()[0]["Plan"]
+        scans = [n for n in nodes(plan) if n.get("Relation Name") == "weather_current_values"]
+        assert scans and {
+            n["Index Name"] for n in nodes(plan) if n.get("Index Name", "").startswith(
+                "ix_weather_current_values")
+        } == {"ix_weather_current_values_alert_other"}
+        assert sum(n.get("Rows Removed by Filter", 0) for n in nodes(plan)) == 0
+    finally:
+        repo.engine.dispose()

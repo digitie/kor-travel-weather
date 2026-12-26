@@ -410,6 +410,7 @@ _PROJECTION_INDEXES = (
     "ix_weather_current_values_marker_current",
     "ix_weather_current_values_marker_forecast",
     "ix_weather_current_values_alert_lookup",
+    "ix_weather_current_values_alert_other",
     "ix_weather_current_values_location_current",
 )
 #: The purge's "still cited?" lookup. Unlike the marker/projection indexes

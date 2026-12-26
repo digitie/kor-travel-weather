@@ -17,7 +17,7 @@ from kortravelweather.collection_catalog import (
     since_applied,
     with_applied_crons,
 )
-from kortravelweather.repository import Base
+from kortravelweather.repository import Base, WeatherRepository
 from kortravelweather.settings import WeatherSettings, get_settings
 
 NAME = "three_hourly_open_meteo_current_weather"
@@ -230,3 +230,50 @@ def test_scheduled_datasets_have_distinct_korean_names():
     assert all(re.search("[가-힣]", name) for name in names.values()), names
     assert names["python-krforest-api", "krforest_mountain_weather"] == "산악기상관측"
     assert names["openweathermap", "openweathermap_forecast"] == "OpenWeatherMap 예보"
+
+
+def test_0070_builds_the_other_alert_index(monkeypatch, weather_test_database_url):
+    """migration과 ORM의 색인이 같고, 끊긴 빌드가 남긴 INVALID 색인도 다시 짓는다."""
+    name = "ix_weather_current_values_alert_other"
+    monkeypatch.setenv("KOR_TRAVEL_WEATHER_DATABASE_URL", weather_test_database_url)
+    get_settings.cache_clear()
+    engine = create_engine(weather_test_database_url)
+    config = Config("alembic.ini")
+
+    def shape():
+        with engine.connect() as connection:
+            return connection.execute(text(
+                "SELECT pg_get_indexdef(indexrelid), indisvalid FROM pg_index"
+                " WHERE indexrelid = to_regclass(:name)"
+            ), {"name": name}).one_or_none()
+
+    def reset():
+        with engine.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA IF EXISTS ops_console CASCADE")
+            connection.exec_driver_sql("DROP SCHEMA public CASCADE")
+            connection.exec_driver_sql("CREATE SCHEMA public")
+
+    try:
+        reset()
+        repository = WeatherRepository(weather_test_database_url)
+        repository.create_schema()
+        repository.engine.dispose()
+        model = shape()
+        assert model is not None and model.indisvalid
+        reset()
+        command.upgrade(config, "head")
+        assert shape() == model
+        command.downgrade(config, "0069_inventory_revision")
+        assert shape() is None
+        with engine.begin() as connection:
+            connection.exec_driver_sql(
+                f"CREATE INDEX {name} ON weather_current_values (location_id)"
+            )
+            connection.execute(text(
+                "UPDATE pg_index SET indisvalid = false WHERE indexrelid = to_regclass(:name)"
+            ), {"name": name})
+        command.upgrade(config, "head")
+        assert shape() == model
+    finally:
+        engine.dispose()
+        get_settings.cache_clear()
