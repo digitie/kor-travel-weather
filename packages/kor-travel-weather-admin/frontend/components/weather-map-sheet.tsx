@@ -24,6 +24,7 @@ type Condition = { icon: string; label: string };
 export type WeatherSheetProps = {
   id: string;
   name: string;
+  region: string | null;
   values: WeatherValue[];
   forecast: WeatherValue[];
   loading: boolean;
@@ -185,7 +186,10 @@ export function WeatherSheet(model: WeatherSheetProps) {
     >
       <DetailSheetHandle />
       <DetailSheetHeader>
-        <DetailSheetTitle>{model.name}</DetailSheetTitle>
+        <div className="weather-sheet-heading">
+          <DetailSheetTitle>{model.name}</DetailSheetTitle>
+          {model.region ? <p>{model.region}</p> : null}
+        </div>
         <Now model={model} className="weather-sheet-now-wide" />
         <DetailSheetClose />
       </DetailSheetHeader>

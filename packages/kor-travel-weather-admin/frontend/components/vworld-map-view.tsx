@@ -158,7 +158,7 @@ const dotClass = (dot: WeatherMarkerDot | null | undefined) => dot ? ` weather-m
 const STATUS_CARD: Record<WeatherMarkerStatus, { icon: string; label: string }> = {
   loading: { icon: "", label: "받는 중" },
   failed: { icon: "!", label: "받지 못함" },
-  empty: { icon: "–", label: "자료 없음" },
+  empty: { icon: "–", label: "정보 없음" },
 };
 const iconClass = (status: WeatherMarkerStatus | null | undefined) =>
   `vworld-weather-marker-icon${status === "loading" ? " weather-marker-loading-icon animate-spin" : ""}`;
