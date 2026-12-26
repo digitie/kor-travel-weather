@@ -566,6 +566,8 @@ def test_migration_leaves_a_pre_built_index_alone(monkeypatch) -> None:
 
         names = _MARKER_INDEXES + tuple(
             name for name in _PROJECTION_INDEXES if name not in {
+                # 0070은 배포 때 짓는다. 이미 있는 색인을 남기는지는 그 migration의 시험이 본다.
+                "ix_weather_current_values_alert_other",
                 "ix_weather_current_values_marker_current",
                 "ix_weather_current_values_marker_forecast",
                 "ix_weather_current_values_marker_provider_current",
