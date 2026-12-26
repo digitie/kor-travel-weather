@@ -51,8 +51,9 @@ def test_area_refresh_delta_coordinate_and_transaction(weather_test_database_url
             assert set(session.scalars(select(target.c.scope))) == {"exact", "partial"}
             assert refresh_location_alert_areas(session) == 0
             session.commit()
+            pending = tables["weather_alert_area_pending"]
             session.execute(
-                update(target).where(target.c.location_id == "b").values(mapping_version="old")
+                update(pending).where(pending.c.location_id == "b").values(mapping_version="old")
             )
             assert refresh_location_alert_areas(session) == 1
             session.execute(update(loc).where(loc.c.location_id == "a").values(latitude=36))
@@ -61,10 +62,12 @@ def test_area_refresh_delta_coordinate_and_transaction(weather_test_database_url
                 .where(addr.c.target_key == "b")
                 .values(payload={"region": {"sido": "경기", "sigungu": "광주시"}}, status="error")
             )
+            assert session.scalar(select(target.c.location_id)) is None
             assert refresh_location_alert_areas(session) == 2
             assert set(session.scalars(select(target.c.location_id))) == {"b"}
             assert "L1013400" in session.scalars(select(target.c.area_code)).all()
-            session.execute(update(loc).values(enabled=False))
+            session.execute(update(loc).where(loc.c.location_id == "b").values(enabled=False))
+            assert session.scalar(select(target.c.location_id)) is None
             assert refresh_location_alert_areas(session) == 1
             assert session.scalar(select(target.c.location_id)) is None
             session.rollback()
@@ -150,5 +153,135 @@ def test_late_observation_uses_issue_time_for_retired_muan(weather_test_database
             assert event["area_code"] == "L1053400" and event["scope_status"] == "verified"
             assert event["area_name"] == "무안" and event["bjd_prefixes"] == ["46840"]
             assert ("scope" in event) == opt_in
+    finally:
+        repo.engine.dispose()
+
+
+def test_no_stale_links_between_address_or_coordinate_change_and_publish(weather_test_database_url):
+    from sqlalchemy import delete
+
+    from kortravelweather.models import WeatherLocation
+
+    repo = WeatherRepository(weather_test_database_url)
+    repo.create_schema()
+    addr = Base.metadata.tables["reverse_address_entries"]
+    links = Base.metadata.tables["weather_location_alert_areas"]
+    location = WeatherLocation(location_id="moving", name="moving", longitude=128, latitude=37)
+    now = kst_now()
+    try:
+        repo.upsert_location(location)
+        with Session(repo.engine) as session:
+            session.execute(
+                insert(addr).values(
+                    provider_id=VworldKakaoAddressResolver.provider_id,
+                    target_key="moving",
+                    coordinate_key=AddressTarget("moving", 128, 37).coordinate_key,
+                    longitude=128,
+                    latitude=37,
+                    checked_at=now,
+                    failures=0,
+                    status="ok",
+                    payload={"address": {"legal_dong_code": "5115000000"}},
+                )
+            )
+            assert refresh_location_alert_areas(session) == 1
+            session.commit()
+            repo.patch_location("moving", {"name": "rename"})
+            session.execute(update(addr).values(failures=1, status="error"))
+            assert refresh_location_alert_areas(session) == 0
+            assert session.scalar(select(links.c.area_code))
+            session.commit()
+            repo.patch_location("moving", {"latitude": 36})
+            assert session.scalar(select(links.c.area_code)) is None
+            assert refresh_location_alert_areas(session) == 1
+            assert session.scalar(select(links.c.area_code)) is None
+            session.commit()
+            repo.upsert_location(location)
+            assert refresh_location_alert_areas(session) == 1
+            assert session.scalar(select(links.c.area_code))
+            session.commit()
+            repo.upsert_location(location.model_copy(update={"longitude": 129}))
+            assert session.scalar(select(links.c.area_code)) is None
+            session.execute(
+                update(addr).values(
+                    longitude=129, coordinate_key=AddressTarget("moving", 129, 37).coordinate_key
+                )
+            )
+            assert refresh_location_alert_areas(session) == 1
+            assert session.scalar(select(links.c.area_code))
+            with session.begin_nested() as nested:
+                session.connection().exec_driver_sql("TRUNCATE reverse_address_entries")
+                assert session.scalar(select(links.c.area_code)) is None
+                nested.rollback()
+            assert session.scalar(select(links.c.area_code))
+            session.execute(delete(addr))
+            assert session.scalar(select(links.c.area_code)) is None
+            assert refresh_location_alert_areas(session) == 1
+            assert refresh_location_alert_areas(session) == 0
+    finally:
+        repo.engine.dispose()
+
+
+def test_address_invalidation_waits_for_publish_and_removes_just_created_links(
+    weather_test_database_url,
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from queue import Queue
+    from time import monotonic, sleep
+
+    from sqlalchemy import text
+
+    from kortravelweather.models import WeatherLocation
+
+    repo = WeatherRepository(weather_test_database_url)
+    repo.create_schema()
+    addr = Base.metadata.tables["reverse_address_entries"]
+    links = Base.metadata.tables["weather_location_alert_areas"]
+    worker_pid: Queue[int] = Queue()
+
+    def change_address():
+        with repo.engine.begin() as conn:
+            conn.exec_driver_sql("SET LOCAL lock_timeout = '10s'")
+            worker_pid.put(conn.scalar(text("select pg_backend_pid()")))
+            conn.execute(
+                update(addr)
+                .where(addr.c.target_key == "race")
+                .values(payload={"address": {"legal_dong_code": "4161000000"}})
+            )
+
+    try:
+        repo.upsert_location(
+            WeatherLocation(location_id="race", name="race", longitude=128, latitude=37)
+        )
+        with ThreadPoolExecutor(max_workers=1) as pool, Session(repo.engine) as session:
+            session.execute(
+                insert(addr).values(
+                    provider_id=VworldKakaoAddressResolver.provider_id,
+                    target_key="race",
+                    coordinate_key=AddressTarget("race", 128, 37).coordinate_key,
+                    longitude=128,
+                    latitude=37,
+                    checked_at=kst_now(),
+                    failures=0,
+                    status="ok",
+                    payload={"address": {"legal_dong_code": "5115000000"}},
+                )
+            )
+            session.commit()
+            assert refresh_location_alert_areas(session) == 1
+            assert session.scalar(select(links.c.area_code))
+            future = pool.submit(change_address)
+            pid = worker_pid.get(timeout=5)
+            deadline = monotonic() + 5
+            while not session.scalar(
+                text("SELECT pg_backend_pid() = ANY(pg_blocking_pids(:pid))"), {"pid": pid}
+            ):
+                assert monotonic() < deadline
+                sleep(0.02)
+            session.commit()
+            future.result(timeout=5)
+            assert session.scalar(select(links.c.area_code)) is None
+            assert refresh_location_alert_areas(session) == 1
+            assert "L1013400" in session.scalars(select(links.c.area_code)).all()
     finally:
         repo.engine.dispose()

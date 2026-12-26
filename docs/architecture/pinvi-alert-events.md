@@ -36,8 +36,8 @@ namespace는 kr_bjd다. WeatherLocation.region_code의 예보구역 코드나 �
 유효한 대응만 인정한다. 해제 알림은 이력에 있는 명시적 해제 발표에서만 만든다.
 
 현재 상태는 `/v1/weather/markers`(full·compact), `/v1/weather/locations/{location_id}/latest`,
-`/v1/weather/nearby`, `/v1/weather/resolve`의 쿼리와
-`POST /v1/service/weather/locations/batch`의 요청 본문에서 같은 옵션을 받는다.
+`/v1/weather/nearby`, `/v1/weather/resolve`와
+`POST /v1/service/weather/locations/batch`에서 같은 쿼리 옵션을 받는다.
 서비스 상세는 `sections`에 `alerts`를 넣는다. 기본 소비자는 정확히 일치하는 발효 중인
 지역 발표를 기존 행 모양으로 받는다. KMA 외 제공처의 위치별 특보는 별도로 읽는다.
 지역 발표 수집을 시작한 뒤에는 구역별 상태가 비어 있어도 기존 복제 특보를 쓰지 않는다.

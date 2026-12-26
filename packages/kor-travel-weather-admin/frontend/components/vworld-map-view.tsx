@@ -279,7 +279,7 @@ function createWeatherClusterPointElement(
     if (marker.notice.issued) {
       const issued = document.createElement("span");
       issued.className = "weather-issued";
-      issued.textContent = marker.notice.issued + " 발표";
+      issued.textContent = marker.notice.issued;
       label.append(issued);
     }
     chip.append(label);

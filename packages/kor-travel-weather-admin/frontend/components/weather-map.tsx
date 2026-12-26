@@ -869,7 +869,10 @@ function useWeatherMapModel({
           const state = markerState(summary);
           const notices = weatherNotices(summary, location, kindFilter);
           const notice = notices[0];
-          const count = summary?.alert_context?.total_count ?? summary?.alerts.length ?? 0;
+          const count = Math.max(summary?.alert_context?.total_count ?? 0, summary?.alerts.length ?? 0);
+          const alertLabel = notice
+            ? [count ? `특보 ${count}건` : "", notice.title, notice.status, notice.issued].filter(Boolean).join(" · ")
+            : "";
           const isSelected = location.location_id === selectedId;
           const missing = missingDot(summary, unavailable[location.location_id]);
           // 고른 곳은 카드로 두고, 시트를 연 동안 다른 지역은 점으로 줄여 지도를 비운다.
@@ -887,7 +890,7 @@ function useWeatherMapModel({
             selected: isSelected,
             dot,
             status: dot ? null : missing,
-            ariaLabel: `${location.name}: ${missing ? DOT_LABELS[missing] : state.label} 날씨 보기${notice ? ` · ${notice.title} ${notice.status} ${notice.issued}` : ""}`,
+            ariaLabel: `${location.name}: ${missing ? DOT_LABELS[missing] : state.label} 날씨 보기${alertLabel ? ` · ${alertLabel}` : ""}`,
             regionLabel: regionLevel
               ? region === undefined ? location.name
                 : regionLevel === "sigungu" ? region.slice(region.indexOf(" ") + 1) : region

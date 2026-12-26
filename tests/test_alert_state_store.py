@@ -134,3 +134,125 @@ def test_gc_does_not_resurrect_cancelled_late_observation(repo, monkeypatch):
         assert purge_alert_events(session, cutoff=now) == 0
         assert not states(session)
         assert rebuild_alert_states(session) == 0
+
+
+def test_future_grade_switch_preserves_issue_identity_and_cancellation(repo):
+    from kortravelweather.alert_state_fold import alert_issue_at
+
+    original = raw_row(tmFc="202612260900", startTime="202612260900")
+    change = raw_row(tmFc="202612261000", command="7", startTime="202612261100", warnStress="1")
+    for item in (original, change):
+        publish(repo, [source([item])])
+    with repo._session_factory() as session:
+        row = session.scalar(select(WeatherAlertStateRow))
+        boundary = row.starts_at
+        before = boundary - timedelta(microseconds=1)
+        assert alert_state_at(row, before) == "active"
+        assert alert_state_at(row, boundary) == "active"
+        old = alert_issue_at(row, before)
+        new = alert_issue_at(row, boundary)
+        assert old.ends_at == new.starts_at == boundary
+        assert old.event["warn_stress"] == "0" and new.event["warn_stress"] == "1"
+        assert old.event_id != new.event_id
+        for visible in (old, new):
+            event = session.get(WeatherAlertEventRow, visible.event_id)
+            assert visible.first_seen_at == event.first_seen_at
+            assert visible.issued_at == event.issued_at
+            assert visible.source_record_key == event.source_record_key
+            assert visible.event["event_id"] == event.event_id
+    publish(repo, [source([dict(change, cancel="1")])])
+    with repo._session_factory.begin() as session:
+        for _ in range(2):
+            row = session.scalar(select(WeatherAlertStateRow))
+            assert alert_state_at(row, boundary) == "active"
+            current = alert_issue_at(row, boundary)
+            assert current.event_id == old.event_id and current.ends_at is None
+            rebuild_alert_states(session)
+
+
+def test_scheduled_release_keeps_issued_observation_source(repo):
+    from kortravelweather.alert_state_fold import alert_issue_at
+
+    publish(repo, [source([raw_row(tmFc="202612260900", startTime="202612260900")])])
+    publish(repo, [source([raw_row(tmFc="202612261000", command="2", endTime="202612261100")])])
+    with repo._session_factory() as session:
+        row = session.scalar(select(WeatherAlertStateRow))
+        at = row.ends_at - timedelta(microseconds=1)
+        issue = alert_issue_at(row, at)
+        assert issue.event_id != row.last_event_id
+        assert issue.issued_at < row.last_issued_at
+        assert (
+            issue.source_record_key
+            == session.get(WeatherAlertEventRow, issue.event_id).source_record_key
+        )
+        assert (
+            issue.source_record_key
+            != session.get(WeatherAlertEventRow, row.last_event_id).source_record_key
+        )
+        assert alert_state_at(row, at) == "active"
+        assert alert_state_at(row, row.ends_at) == "released"
+
+
+def test_replay_repairs_missing_projection_without_new_observation(repo):
+    payload = source([raw_row()])
+    publish(repo, [payload])
+    with repo._session_factory.begin() as session:
+        before = states(session)
+        session.execute(delete(WeatherAlertStateRow))
+    assert publish(repo, [payload])[0] == 0
+    with repo._session_factory() as session:
+        assert states(session) == before
+
+
+def test_gc_keeps_hidden_cancellation_after_newer_issue_is_cancelled(repo, monkeypatch):
+    a = raw_row(tmFc="202612260900")
+    b = raw_row(tmFc="202612261000")
+    now = kst_now()
+    monkeypatch.setattr(alert_event_store, "kst_now", lambda: now - timedelta(days=33))
+    publish(repo, [source([dict(a, cancel="1")])])
+    monkeypatch.setattr(alert_event_store, "kst_now", lambda: now)
+    publish(repo, [source([a, b])])
+    with repo._session_factory.begin() as session:
+        session.execute(text("SET LOCAL kortravelweather.purge = 'on'"))
+        assert purge_alert_events(session, cutoff=now) == 0
+        assert len(states(session)) == 1
+    publish(repo, [source([dict(b, cancel="1")])])
+    with repo._session_factory.begin() as session:
+        assert not states(session)
+        assert rebuild_alert_states(session) == 0
+
+
+def test_gc_reads_only_expired_keys_and_keeps_announcement_revisions(repo, monkeypatch):
+    from kortravelweather import alert_state_store
+
+    original = raw_row(tmFc="202612260900", startTime="202612260900")
+    now = kst_now()
+    monkeypatch.setattr(alert_event_store, "kst_now", lambda: now - timedelta(days=33))
+    publish(repo, [source([original])])
+    monkeypatch.setattr(alert_event_store, "kst_now", lambda: now)
+    publish(
+        repo,
+        [
+            source(
+                [
+                    dict(original, startTime="202612260915"),
+                    raw_row(warnVar="3"),
+                    raw_row(areaCode="L1082700"),
+                    raw_row(tmFc="202612261000"),
+                ]
+            )
+        ],
+    )
+    history = alert_state_store._history
+    batches = []
+
+    def capture(session, keys):
+        batches.append(keys)
+        return history(session, keys)
+
+    monkeypatch.setattr(alert_state_store, "_history", capture)
+    with repo._session_factory.begin() as session:
+        session.execute(text("SET LOCAL kortravelweather.purge = 'on'"))
+        assert purge_alert_events(session, cutoff=now) == 0
+        assert batches == [{("L1082500", "2")}]
+        assert session.scalar(select(func.count()).select_from(WeatherAlertEventRow)) == 5

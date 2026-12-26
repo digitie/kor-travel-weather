@@ -411,6 +411,17 @@ class WeatherAlertEventRow(Base):
     )
 
 
+class WeatherAlertAreaPendingRow(Base):
+    """NULL이면 대기 중이다. 매칭할 수 없는 위치도 처리한 판을 기록한다."""
+
+    __tablename__ = "weather_alert_area_pending"
+    location_id: Mapped[str] = mapped_column(
+        String(120), ForeignKey("weather_locations.location_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    mapping_version: Mapped[str | None] = mapped_column(String(128), index=True)
+
+
 class WeatherLocationAlertAreaRow(Base):
     """확인된 대응만 저장한다. 대응을 모르는 위치는 행이 없다."""
 
@@ -454,6 +465,7 @@ class WeatherAlertStateRow(Base):
     )
     needs_review: Mapped[bool] = mapped_column(Boolean, nullable=False)
     event: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    issue_history: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False)
 
 
 #: Observed and nowcast rows describe now; forecast rows describe later.  A
@@ -2021,7 +2033,11 @@ class WeatherRepository:
         tests never exercise a real one.  The window is deliberately wide --
         fixtures date facts years out.
         """
+        from .location_alert_areas import install_area_tracking
+
         Base.metadata.create_all(self.engine)
+        with self.engine.begin() as connection:
+            install_area_tracking(connection)
         install_immutability_triggers(self.engine)
         today = kst_now().date()
         with self.engine.begin() as connection:

@@ -30,6 +30,7 @@ from .repository import (
     SyncRunRow,
     SyncRunSourceRow,
     WeatherAlertEventRow,
+    WeatherAlertStateRow,
     WeatherRepository,
 )
 
@@ -124,7 +125,16 @@ def publish_alert_events(
                     )
             session.add_all(new)
             session.flush()
-            project_alert_states(session, {(row.area_code, row.event["warn_var"]) for row in new})
+            changed = {(row.area_code, row.event["warn_var"]) for row in new}
+            # 재수집한 발표가 이미 있어도 과거 writer가 남긴 누락 상태는 복구한다.
+            replayed = {(event.area_code, event.warn_var) for event, _ in validated} - changed
+            if replayed:
+                state = WeatherAlertStateRow
+                present = select(state.area_code, state.warn_var).where(
+                    state.area_code.in_({area for area, _ in replayed})
+                )
+                changed.update(replayed.difference(session.execute(present)))
+            project_alert_states(session, changed)
             from .location_alert_areas import refresh_location_alert_areas
 
             refresh_location_alert_areas(session)

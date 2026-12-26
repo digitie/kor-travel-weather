@@ -2258,11 +2258,6 @@
             "description": "예보 target_at 상한(지금부터 15일 이내).",
             "title": "Forecast To"
           },
-          "include_partial": {
-            "default": false,
-            "title": "Include Partial",
-            "type": "boolean"
-          },
           "location_ids": {
             "items": {
               "maxLength": 120,
@@ -16713,6 +16708,18 @@
     "/v1/service/weather/locations/batch": {
       "post": {
         "operationId": "detail_batch_v1_service_weather_locations_batch_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_partial",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Partial",
+              "type": "boolean"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {

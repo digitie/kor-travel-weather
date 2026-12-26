@@ -49,6 +49,8 @@ function state(row: WeatherMarkerAlert, context?: AlertContext | null): Pick<Wea
 
 function announcement(row: WeatherMarkerAlert, context?: AlertContext | null): WeatherNotice {
   const current = state(row, context);
+  // compact에는 제공처가 없다. 발효 시각이나 수집 시각으로 발표 시각을 대신하지 않는다.
+  const issued = time(row.issued_at);
   const partial = row.scope === "partial" && current.tone !== "partial";
   const lag = freshness(context);
   const status = lag && current.tone !== "late"
@@ -59,10 +61,10 @@ function announcement(row: WeatherMarkerAlert, context?: AlertContext | null): W
     id: row.event_id || row.value_id,
     tone: current.tone,
     title: name,
-    legacySeverity: row.alert_state ? undefined : row.severity ?? undefined,
+    legacySeverity: !row.alert_state && row.severity && !name.endsWith(row.severity) ? row.severity : undefined,
     status: partial ? `일부 지역 · ${status}` : status,
     description: [row.scope === "partial" && row.area_name, current.description, lag].filter(Boolean).join(" "),
-    issued: time(row.issued_at) || "시각 미확인",
+    issued: issued ? `발표 시각 · ${issued}` : "발표 시각 미확인",
   };
 }
 

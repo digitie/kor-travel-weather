@@ -13,10 +13,9 @@ from sqlalchemy import select
 
 from .alert_area_mapping import area_mapping, scope_at
 from .alert_events import ALERT_DATASET, ALERT_PROVIDER, ALERT_VERSION
-from .alert_state_fold import alert_state_at
+from .alert_state_fold import AlertIssue, alert_issue_at, alert_state_at
 from .repository import (
     SyncRunRow,
-    WeatherAlertEventRow,
     WeatherAlertStateRow,
     WeatherLocationAlertAreaRow,
     WeatherRepository,
@@ -49,34 +48,37 @@ class AlertProjection:
         return self.context.mapping_status != "exact" or self.context.collection_status != "fresh"
 
 
-def _fields(row: WeatherAlertStateRow, state: str, source: str) -> dict[str, Any]:
-    event = row.event
+def _fields(issue: AlertIssue, area_name: str, state: str) -> dict[str, Any]:
+    event = issue.event
     warning = event.get("warning_name") or "기상특보"
     stress = event.get("stress_name")
     return dict(
-        value_id=row.last_event_id, event_id=row.last_event_id,
-        area_code=row.area_code, area_name=event.get("area_name") or row.area_code,
+        value_id=issue.event_id, event_id=issue.event_id,
+        area_code=event["area_code"], area_name=area_name,
         alert_state=state, provider=ALERT_PROVIDER, dataset_key=ALERT_DATASET,
         weather_domain="weather_alert", forecast_style="observed", metric_key="ALERT",
         metric_name=warning, value_text=warning + (stress or ""), severity=stress,
-        issued_at=row.last_issued_at, valid_from=row.starts_at, valid_until=row.ends_at,
-        target_at=row.starts_at or row.last_issued_at or row.last_first_seen_at,
-        known_at=row.last_first_seen_at, collected_at=row.last_first_seen_at,
-        normalization_version=ALERT_VERSION, source_record_key=source,
+        issued_at=issue.issued_at, valid_from=issue.starts_at, valid_until=issue.ends_at,
+        target_at=issue.starts_at or issue.issued_at or issue.first_seen_at,
+        known_at=issue.first_seen_at, collected_at=issue.first_seen_at,
+        normalization_version=event.get("normalization_version", ALERT_VERSION),
+        source_record_key=issue.source_record_key,
     )
 
 
 def read_alerts(
     repo: WeatherRepository, location_ids: Sequence[str], *, include_partial: bool, now: datetime,
-    limit: int = 3,
+    limit: int = 80,
 ) -> dict[str, AlertProjection] | None:
     """최대 세 번의 일괄 조회. None은 지역 수집을 시작하지 않은 기존 설치에만 허용한다."""
     if not location_ids:
         return {}
+    if include_partial:
+        limit = min(3, limit)
+    detailed: set[str] = set()
     run = SyncRunRow
     area = WeatherLocationAlertAreaRow
     state = WeatherAlertStateRow
-    event = WeatherAlertEventRow
     filters = (run.provider == ALERT_PROVIDER, run.dataset_key == ALERT_DATASET)
     latest = select(run.status).where(*filters).order_by(
         run.started_at.desc(), run.run_id.desc(),
@@ -90,6 +92,11 @@ def read_alerts(
         status, last = session.execute(
             select(latest.scalar_subquery(), success.scalar_subquery()),
         ).one()
+        # 초기 대응표만 설치된 시점도 있다. 요청에 들어온 이웃의 주소에 따라
+        # 같은 위치가 복제 특보와 구역별 상태 사이를 오가지 않도록 설치 단위로 정한다.
+        if (not include_partial and status is None
+                and not session.scalar(select(select(state.area_code).exists()))):
+            return None
         for loc, code, scope in session.execute(select(
             area.location_id, area.area_code, area.scope,
         ).where(
@@ -99,28 +106,19 @@ def read_alerts(
             if current:
                 if current["scope_status"] != "verified":
                     scope = "partial"
+                if any(len(prefix) >= 5 for prefix in current["bjd_prefixes"]):
+                    detailed.add(loc)
                 links[loc].append((code, scope))
-        # 미가동 설치에만 기존의 구역 검증을 유지한다. 빈 상태를 복제행으로 대체하지 않는다.
-        if (status is None and not links and not include_partial
-                and not session.scalar(select(select(state.area_code).exists()))):
-            return None
         codes = {code for pairs in links.values() for code, scope in pairs
                  if include_partial or scope == "exact"}
         if codes:
-            query = select(state, event.source_record_key).join(
-                event, event.event_id == state.last_event_id,
-            ).where(state.area_code.in_(codes)).order_by(
-                state.last_issued_at.desc().nulls_last(), state.last_event_id,
-            )
-            for row, source in session.execute(query):
-                # 현재 주소 대응을 공식 확인 전 발표에 소급하지 않는다.
-                area_info = scope_at(row.area_code, row.last_issued_at, include_partial=True)
-                if area_info is None:
+            # 마지막 관측은 해제·예약일 수 있다. 표시하는 발표의 근거는 한 벌로 고른다.
+            for row in session.scalars(select(state).where(state.area_code.in_(codes))):
+                if scope_at(row.area_code, row.last_issued_at, include_partial=True) is None:
                     continue
-                effective = row.event.get("issued_at")
-                if effective and not scope_at(
-                    row.area_code, datetime.fromisoformat(effective), include_partial=True,
-                ):
+                issue = alert_issue_at(row, now)
+                area_info = scope_at(row.area_code, issue.issued_at, include_partial=True)
+                if area_info is None:
                     continue
                 display = alert_state_at(row, now)
                 if display == "released" or (not include_partial and display != "active"):
@@ -128,9 +126,7 @@ def read_alerts(
                 label = {"unknown": "needs_review", "unconfirmed": "expiry_unconfirmed"}.get(
                     display, display,
                 )
-                fields = _fields(row, label, source)
-                fields["area_name"] = area_info["area_name"]
-                values[row.area_code].append(fields)
+                values[row.area_code].append(_fields(issue, area_info["area_name"], label))
     fresh = (last is not None and now - timedelta(minutes=15) <= last <= now
              and status in {"success", "running"})
     result = {}
@@ -146,7 +142,7 @@ def read_alerts(
             -(item["issued_at"] or item["known_at"]).timestamp(), item["event_id"],
         ))
         context = AlertContext(
-            mapping_status="unknown" if not pairs else (
+            mapping_status="unknown" if loc not in detailed else (
                 "partial" if any(scope == "partial" for _, scope in pairs) else "exact"
             ),
             collection_status="unavailable" if last is None else "fresh" if fresh else "delayed",

@@ -18,21 +18,21 @@ function weather(location_id: string) {
   return { latest, forecast };
 }
 
-type AlertCase = "exact" | "partial" | "late" | "unconfirmed" | "marine";
+type AlertCase = "other" | "exact" | "partial" | "late" | "unconfirmed" | "marine";
 
 function alertData(scenario?: AlertCase) {
   if (!scenario) return { alerts: [] };
   const alerts = scenario === "marine" ? [] : [{
     value_id: "fixture-alert", value_text: "강풍주의보", metric_name: "강풍", severity: "주의보",
     scope: scenario === "partial" ? "partial" : "exact",
-    issued_at: "2026-12-26T08:00:00Z",
-    alert_state: scenario === "unconfirmed" ? "expiry_unconfirmed" : "active",
+    issued_at: scenario === "other" ? null : "2026-12-26T08:00:00Z",
+    alert_state: scenario === "other" ? undefined : scenario === "unconfirmed" ? "expiry_unconfirmed" : "active",
   }];
   return { alerts, alert_context: {
     mapping_status: scenario === "partial" ? "partial" : "exact",
     collection_status: scenario === "late" ? "delayed" : "fresh",
     last_success_at: "2026-12-26T08:00:00Z", evaluated_at: "2026-12-26T08:20:00Z",
-    marine_coverage: "not_checked", total_count: alerts.length, truncated: false,
+    marine_coverage: "not_checked", total_count: scenario === "partial" ? 4 : alerts.length, truncated: scenario === "partial",
   } };
 }
 
@@ -398,11 +398,18 @@ for (const [scenario, label, width] of [
   await login(page);
   const chip = page.locator(".weather-region-marker .weather-alert-chip").first();
   await expect(chip).toContainText(label);
+  await expect(page.locator('.weather-region-marker [aria-live]')).toHaveCount(0);
+  if (scenario === "partial") await expect(chip.locator("..")).toHaveAccessibleName(/특보 4건/);
   if (scenario !== "marine") await expect(chip).toContainText("12.26 17:00");
   await chip.locator("..").press("Enter");
   const detail = page.getByRole("region", { name: "기상특보", exact: true });
   await expect(detail).toContainText(label);
-  if (scenario !== "marine") await expect(detail).toContainText("기상청 발표 · 12.26 17:00");
+  await expect(page.locator('.weather-inspector [aria-live="polite"][aria-atomic="true"]').filter({ has: detail })).toHaveCount(1);
+  await expect(detail).not.toContainText("기상청");
+  if (width === 390) {
+    await expect.poll(() => sheet(page).evaluate(el => Math.abs(el.getBoundingClientRect().height - parseFloat(getComputedStyle(document.body).paddingBottom)))).toBeLessThanOrEqual(1);
+  }
+  if (scenario !== "marine") await expect(detail).toContainText("발표 시각 · 12.26 17:00");
   if (width === 320) await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
   if (width < 1024) await sheet(page).getByRole("button", { name: "상세 크게 보기" }).click();
   if (scenario === "partial") await expect(detail).toContainText("이 지점이 포함되는지는 확인되지 않았습니다");
@@ -413,3 +420,37 @@ for (const [scenario, label, width] of [
   await expect.poll(() => detail.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
+
+for (const [width, height] of [[320, 640], [640, 360], [844, 390]]) {
+  test(`특보 발표 시각 미확인 · 글자 200% 가로 넘침 확인 ${width}×${height}`, async ({ page }) => {
+    await open(page, { width, height }, { alert: "other" });
+    await login(page);
+    const chip = page.locator(".weather-region-marker .weather-alert-chip").first();
+    await expect(chip).toContainText("발표 시각 미확인");
+    await expect(chip).not.toContainText("미확인 발표");
+    await chip.locator("..").press("Enter");
+    await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+    const panel = sheet(page);
+    await expect(panel).toHaveAttribute("data-docked", String(width > height));
+    if (width < height) await panel.getByRole("button", { name: "상세 크게 보기" }).click();
+    const detail = panel.getByRole("region", { name: "기상특보" });
+    await expect(detail).toContainText("발표 시각 미확인");
+    await expect(detail).not.toContainText("기상청");
+    const card = detail.locator(".weather-alert-panel");
+    await expect(card).toHaveCount(1);
+    await expect.poll(() => card.evaluate(el => {
+      const heading = el.querySelector(".weather-alert-panel-heading")!.getBoundingClientRect();
+      const body = el.querySelector("p")!.getBoundingClientRect();
+      const issued = el.querySelector("small")!.getBoundingClientRect();
+      return heading.bottom <= body.top && body.bottom <= issued.top;
+    })).toBe(true);
+    await card.locator("small").scrollIntoViewIfNeeded();
+    await expect(card.locator("small")).toBeInViewport({ ratio: 0.95 });
+    await expect(panel.getByRole("button", { name: "닫기", exact: true })).toBeInViewport({ ratio: 1 });
+    await expect.poll(() => panel.evaluate(el => {
+      const nodes = [document.documentElement, el, ...el.querySelectorAll(".kt-detail-sheet-body, .weather-alert-panel, .weather-alert-panel-heading")];
+      return nodes.filter(node => node.scrollWidth > node.clientWidth + 1).map(node => node.className);
+    })).toEqual([]);
+    await page.screenshot({ path: `test-results/weather-alert-200-${width}.png` });
+  });
+}

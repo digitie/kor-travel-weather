@@ -9,7 +9,7 @@ from itertools import batched
 
 from kortravelcommon.address_providers import VworldKakaoAddressResolver
 from kortravelcommon.reverse_address import AddressTarget
-from sqlalchemy import and_, delete, insert, select, text
+from sqlalchemy import Connection, and_, delete, insert, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from .alert_area_mapping import AreaMatch, area_mapping, location_areas
@@ -17,8 +17,98 @@ from .models import kst_now
 from .repository import Base
 
 
+def install_area_tracking(connection: Connection) -> None:
+    """0072와 create_schema에서 공용으로 사용한다."""
+    pending = Base.metadata.tables["weather_alert_area_pending"]
+    pending.create(connection, checkfirst=True)
+    # 대기 행을 먼저 잠근다. 게시가 먼저 잠갔다면 게시 종료 후 새 링크도 제거한다.
+    connection.exec_driver_sql("""
+        CREATE OR REPLACE FUNCTION weather_mark_area_pending(key_id text)
+        RETURNS void LANGUAGE plpgsql AS $$
+        BEGIN
+            UPDATE weather_alert_area_pending SET mapping_version = NULL
+                WHERE location_id = key_id;
+            IF NOT FOUND THEN
+                INSERT INTO weather_alert_area_pending (location_id)
+                    SELECT location_id FROM weather_locations WHERE location_id = key_id
+                    ON CONFLICT (location_id) DO UPDATE SET mapping_version = NULL;
+            END IF;
+            DELETE FROM weather_location_alert_areas WHERE location_id = key_id;
+        END $$""")
+    connection.exec_driver_sql("""
+        CREATE OR REPLACE FUNCTION weather_location_area_changed()
+        RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            IF TG_OP = 'INSERT' OR
+               (OLD.latitude, OLD.longitude, OLD.enabled) IS DISTINCT FROM
+               (NEW.latitude, NEW.longitude, NEW.enabled) THEN
+                PERFORM weather_mark_area_pending(NEW.location_id);
+            END IF;
+            RETURN NULL;
+        END $$""")
+    connection.exec_driver_sql("""
+        CREATE OR REPLACE TRIGGER weather_location_area_dirty
+        AFTER INSERT OR UPDATE OF latitude, longitude, enabled ON weather_locations
+        FOR EACH ROW EXECUTE FUNCTION weather_location_area_changed()""")
+    connection.exec_driver_sql("""
+        CREATE OR REPLACE FUNCTION weather_address_area_changed()
+        RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            IF TG_OP = 'TRUNCATE' THEN
+                UPDATE weather_alert_area_pending SET mapping_version = NULL;
+                DELETE FROM weather_location_alert_areas;
+                RETURN NULL;
+            END IF;
+            IF TG_OP = 'UPDATE' AND
+                (OLD.provider_id, OLD.target_key, OLD.coordinate_key,
+                 OLD.status IN ('ok','error'), OLD.payload #>> '{address,legal_dong_code}',
+                 OLD.payload #>> '{region,sido}', OLD.payload #>> '{region,sigungu}')
+                IS NOT DISTINCT FROM
+                (NEW.provider_id, NEW.target_key, NEW.coordinate_key,
+                 NEW.status IN ('ok','error'), NEW.payload #>> '{address,legal_dong_code}',
+                 NEW.payload #>> '{region,sido}', NEW.payload #>> '{region,sigungu}')
+            THEN RETURN NULL; END IF;
+            IF TG_OP <> 'INSERT' AND OLD.provider_id = TG_ARGV[0] THEN
+                PERFORM weather_mark_area_pending(OLD.target_key);
+            END IF;
+            IF TG_OP <> 'DELETE' AND NEW.provider_id = TG_ARGV[0] AND
+               (TG_OP = 'INSERT' OR (OLD.provider_id, OLD.target_key)
+                    IS DISTINCT FROM (NEW.provider_id, NEW.target_key)) THEN
+                PERFORM weather_mark_area_pending(NEW.target_key);
+            END IF;
+            RETURN NULL;
+        END $$""")
+    connection.exec_driver_sql("""
+        CREATE OR REPLACE TRIGGER weather_address_area_dirty
+        AFTER INSERT OR UPDATE OR DELETE ON reverse_address_entries
+        FOR EACH ROW EXECUTE FUNCTION weather_address_area_changed('vworld-kakao-reverse-v1')""")
+    connection.exec_driver_sql("""
+        CREATE OR REPLACE TRIGGER weather_address_area_reset
+        AFTER TRUNCATE ON reverse_address_entries
+        FOR EACH STATEMENT EXECUTE FUNCTION weather_address_area_changed()""")
+    connection.exec_driver_sql("""
+        INSERT INTO weather_alert_area_pending (location_id)
+        SELECT location_id FROM weather_locations ON CONFLICT DO NOTHING""")
+
+
+def drop_area_tracking(connection: Connection) -> None:
+    connection.exec_driver_sql(
+        "DROP TRIGGER IF EXISTS weather_address_area_reset ON reverse_address_entries"
+    )
+    connection.exec_driver_sql(
+        "DROP TRIGGER IF EXISTS weather_address_area_dirty ON reverse_address_entries"
+    )
+    connection.exec_driver_sql(
+        "DROP TRIGGER IF EXISTS weather_location_area_dirty ON weather_locations"
+    )
+    connection.exec_driver_sql("DROP FUNCTION IF EXISTS weather_address_area_changed()")
+    connection.exec_driver_sql("DROP FUNCTION IF EXISTS weather_location_area_changed()")
+    connection.exec_driver_sql("DROP FUNCTION IF EXISTS weather_mark_area_pending(text)")
+    Base.metadata.tables["weather_alert_area_pending"].drop(connection, checkfirst=True)
+
+
 def refresh_location_alert_areas(
-    session: Session, *, location_ids: Sequence[str] | None = None
+    session: Session, *, location_ids: Sequence[str] | None = None, rebuild: bool = False
 ) -> int:
     """같은 좌표의 마지막 성공 주소만 허용한다. 누락·비활성은 기존 대응도 지운다."""
     if location_ids is not None and not location_ids:
@@ -31,6 +121,17 @@ def refresh_location_alert_areas(
     loc = tables["weather_locations"]
     addr = tables["reverse_address_entries"]
     version = area_mapping()["version"]
+    pending = tables["weather_alert_area_pending"]
+    work = select(pending.c.location_id).order_by(pending.c.location_id).with_for_update()
+    if location_ids is not None:
+        work = work.where(pending.c.location_id.in_(location_ids))
+    elif not rebuild:
+        # IS DISTINCT FROM 대신 세 인덱스 범위로 NULL과 구판만 가져온다.
+        v = pending.c.mapping_version
+        work = work.where(or_(v.is_(None), v < version, v > version))
+    keys_to_process = session.scalars(work).all()
+    if not keys_to_process:
+        return 0
     now = kst_now()
 
     @cache
@@ -64,39 +165,41 @@ def refresh_location_alert_areas(
         )
         .where(loc.c.enabled.is_(True))
     )
-    if location_ids is not None:
-        addresses = addresses.where(loc.c.location_id.in_(location_ids))
-        old = old.where(target.c.location_id.in_(location_ids))
-
-    existing: dict[str, set[AreaMatch]] = defaultdict(set)
-    changed = set()
-    for link in session.execute(old):
-        existing[link.location_id].add(AreaMatch(link.area_code, link.scope, link.evidence))
-        if link.mapping_version != version:
-            changed.add(link.location_id)
-    replacements: list[dict[str, object]] = []
-    for row in session.execute(addresses):
-        key = row.location_id
-        if AddressTarget(key, row.longitude, row.latitude).coordinate_key != row.coordinate_key:
-            continue
-        desired = matches(row.bjd, row.sido, row.sigungu)
-        if existing.pop(key, set()) == set(desired) and key not in changed:
-            continue
-        changed.add(key)
-        replacements.extend(
-            dict(
-                location_id=key,
-                area_code=m.area_code,
-                scope=m.scope,
-                evidence=m.evidence,
-                mapping_version=version,
-                updated_at=now,
+    count = 0
+    for batch in batched(keys_to_process, 2000, strict=False):
+        existing: dict[str, set[AreaMatch]] = defaultdict(set)
+        changed = set()
+        for link in session.execute(old.where(target.c.location_id.in_(batch))):
+            existing[link.location_id].add(AreaMatch(link.area_code, link.scope, link.evidence))
+            if link.mapping_version != version:
+                changed.add(link.location_id)
+        replacements: list[dict[str, object]] = []
+        for row in session.execute(addresses.where(loc.c.location_id.in_(batch))):
+            key = row.location_id
+            if AddressTarget(key, row.longitude, row.latitude).coordinate_key != row.coordinate_key:
+                continue
+            desired = matches(row.bjd, row.sido, row.sigungu)
+            if existing.pop(key, set()) == set(desired) and key not in changed:
+                continue
+            changed.add(key)
+            replacements.extend(
+                dict(
+                    location_id=key,
+                    area_code=m.area_code,
+                    scope=m.scope,
+                    evidence=m.evidence,
+                    mapping_version=version,
+                    updated_at=now,
+                )
+                for m in desired
             )
-            for m in desired
+        changed.update(existing)
+        if changed:
+            session.execute(delete(target).where(target.c.location_id.in_(changed)))
+        if replacements:
+            session.execute(insert(target), replacements)
+        session.execute(
+            update(pending).where(pending.c.location_id.in_(batch)).values(mapping_version=version)
         )
-    changed.update(existing)
-    for keys in batched(sorted(changed), 2000, strict=False):
-        session.execute(delete(target).where(target.c.location_id.in_(keys)))
-    for rows in batched(replacements, 2000, strict=False):
-        session.execute(insert(target), list(rows))
-    return len(changed)
+        count += len(batch)
+    return count

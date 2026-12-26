@@ -17,7 +17,7 @@ const point = { name: "무안국제공항" };
 
 describe("지도와 상세의 특보", () => {
   it("위치가 구역에 들어가야 발효로 보이고 발표 시각은 한국 시각이다", () => {
-    expect(weatherNotices(marker, point)).toMatchObject([{ status: "발효", issued: "12.26 06:30", title: "강풍주의보" }]);
+    expect(weatherNotices(marker, point)).toMatchObject([{ status: "발효", issued: "발표 시각 · 12.26 06:30", title: "강풍주의보" }]);
     const partial = weatherNotices({ ...marker, alerts: [{ ...row, scope: "partial" }] }, point)[0];
     expect(partial.status).toBe("일부 지역 발효");
     expect(partial.description).toContain("포함되는지는 확인되지 않았습니다");
@@ -50,6 +50,6 @@ describe("지도와 상세의 특보", () => {
   });
   it("이전 응답은 특보명을 유지하고 시각이나 범위를 추측하지 않는다", () => {
     expect(weatherNotices({ ...marker, alert_context: undefined, alerts: [{ ...row, scope: undefined, issued_at: null, alert_state: undefined }] }, point))
-      .toMatchObject([{ title: "강풍주의보", issued: "시각 미확인", status: "확인 필요" }]);
+      .toMatchObject([{ title: "강풍주의보", issued: "발표 시각 미확인", status: "확인 필요", legacySeverity: undefined }]);
   });
 });

@@ -101,3 +101,22 @@ def test_cancel_arriving_before_original_is_not_overwritten():
     delayed = Observation(original.event, cancel.first_seen_at + timedelta(hours=1))
     for items in permutations([cancel, delayed]):
         assert fold_alert_events(items) is None
+
+
+@pytest.mark.parametrize("late_command", ["7", "8"])
+def test_paired_change_beats_cross_announcement_receipt_order(late_command):
+    release = observation("8", endTime="202612261100")
+    change = observation("7", warnStress="1", startTime="202612261100")
+    original = [release, change]
+    items = [
+        Observation(
+            item.event,
+            item.first_seen_at + timedelta(minutes=5 if item.event.command == late_command else 0),
+        )
+        for item in original
+    ]
+    for order in permutations(items):
+        folded = fold_alert_events(order)
+        assert folded.issue == change.event
+        assert folded.release is None
+        assert folded.latest.event == change.event

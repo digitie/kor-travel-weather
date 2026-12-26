@@ -555,14 +555,14 @@ def _unverified_alert_scope(rows: list[WeatherValue], location: WeatherLocation)
 def _area_alerts(
     repo: WeatherRepository, ids: list[str], include_partial: bool, *,
     providers: list[str] | None = None, kinds: list[WeatherKind] | None = None,
-    limit: int | None = None, same_point: bool = True,
+    limit: int, same_point: bool = True,
 ) -> dict[str, AlertProjection] | None:
     if not isinstance(repo, WeatherRepository):
         return None
     if kinds is not None and "alert" not in kinds:
         return {}
     now = kst_now()
-    regional_limit = min(limit, 3) if limit is not None else 3
+    regional_limit = min(limit, 3) if include_partial else limit
     areas = read_alerts(
         repo, ids, include_partial=include_partial, now=now, limit=regional_limit,
     )
@@ -572,7 +572,9 @@ def _area_alerts(
     # 위치 묶음 전체를 한 번에 읽고 기존 해제·만료 판정을 적용한다.
     others: dict[str, list[WeatherValue]] = {}
     if providers is None or set(providers) - KMA_ALERT_PROVIDERS:
-        others = repo.alert_values_many(ids, providers=providers, exclude_kma=True, now=now)
+        others = repo.alert_values_many(
+            ids, providers=providers, exclude_kma=True, now=now, limit_per_location=limit,
+        )
     for key, projection in areas.items():
         context = projection.context
         items = projection.items
@@ -586,7 +588,7 @@ def _area_alerts(
         count += len(other)
         combined = [*items, *(value_out(row).model_dump() for row in other)]
         # 구버전은 잘림 표시를 모른다. 기존 위치별 타 제공처 특보를 함께 보존한다.
-        rows = combined[:regional_limit if include_partial else limit]
+        rows = combined[:regional_limit]
         context = context.model_copy(update={
             "total_count": count, "truncated": count > len(rows),
         })
@@ -882,7 +884,9 @@ def _nearby_reads(
     """``/nearby``의 DB 읽기. 변환은 :func:`_nearby_render`가 연결을 돌려준 뒤에 한다."""
     rows = repo.nearest_locations(lat, lon, radius_km=radius_km, limit=limit)
     location_ids = [location.location_id for location, _ in rows]
-    areas = _area_alerts(repo, location_ids, include_partial)
+    areas = _area_alerts(
+        repo, location_ids, include_partial, limit=_NEARBY_ALERT_PER_LOCATION,
+    )
     latest_per_location = _per_location_rows(
         len(location_ids),
         budget=_NEARBY_LATEST_BUDGET,
@@ -1085,6 +1089,7 @@ def _resolve_reads(
     (location, distance), candidates = resolved
     areas = _area_alerts(
         repo, [location.location_id], include_partial,
+        limit=_RESOLVE_ALERT_PER_LOCATION,
         same_point=(round(lat, 6), round(lon, 6)) == (location.latitude, location.longitude),
     )
     projection = areas.get(location.location_id) if areas else None
@@ -1252,6 +1257,18 @@ async def marker_summaries(
         limiter.release()
 
 
+def _marker_group_limit(kinds: list[WeatherKind] | None) -> int:
+    """기존 마커는 현재값·예보·특보 중 요청한 묶음끼리 80행을 나눈다."""
+    if not kinds:
+        return 80
+    groups = sum((
+        any(k in CURRENT_KINDS for k in kinds),
+        any(k in FORECAST_KINDS for k in kinds),
+        "alert" in kinds,
+    ))
+    return 80 // max(groups, 1)
+
+
 def _marker_summaries(
     public: PublicRequest,
     repo: WeatherRepository,
@@ -1276,7 +1293,10 @@ def _marker_summaries(
             include_partial=include_partial,
         )
     with read_scope(repo):
-        areas = _area_alerts(repo, valid_ids, include_partial, providers=providers, kinds=kinds)
+        areas = _area_alerts(
+            repo, valid_ids, include_partial, providers=providers, kinds=kinds,
+            limit=_marker_group_limit(kinds),
+        )
         latest_by_location, alert_by_location = _marker_values(
             repo, by_id, valid_ids, providers=providers, kinds=kinds,
             exclude_alerts=areas is not None,
@@ -1376,10 +1396,13 @@ def _summary_markers(
     forecast_kinds: list[WeatherKind] = [k for k in kinds if k in FORECAST_KINDS]
     alert_kinds: list[WeatherKind] = [k for k in kinds if k == "alert"]
     # 종류를 함께 물을 때와 같은 행 예산(위치당 80행을 묶음 수로 나눈 값)을 준다.
-    groups = sum(map(bool, (current_kinds, forecast_kinds, alert_kinds))) or 1
+    group_limit = _marker_group_limit(kinds)
     rows: dict[str, list[WeatherValue]] = {location_id: [] for location_id in valid_ids}
     with read_scope(repo):
-        areas = _area_alerts(repo, valid_ids, include_partial, providers=providers, kinds=kinds)
+        areas = _area_alerts(
+            repo, valid_ids, include_partial, providers=providers, kinds=kinds,
+            limit=group_limit,
+        )
         for group, ids in (
             (current_kinds, summary.current_missing),
             (forecast_kinds, summary.forecast_missing),
@@ -1388,7 +1411,7 @@ def _summary_markers(
             if not group or not ids:
                 continue
             found = repo.marker_values_many(
-                ids, limit_per_location=80 // groups, now=now, kinds=group,
+                ids, limit_per_location=group_limit, now=now, kinds=group,
                 locations=by_id, **_provider_kwargs(providers),
             )
             for location_id, values in found.items():

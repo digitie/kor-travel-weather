@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from alembic import op
 from kortravelweather.alert_state_store import rebuild_alert_states
+from kortravelweather.location_alert_areas import drop_area_tracking, install_area_tracking
 
 revision = "0072_alert_states"
 down_revision = "0071_sync_run_dataset_index"
@@ -53,17 +54,20 @@ def upgrade():
         ),
         sa.Column("needs_review", sa.Boolean(), nullable=False),
         sa.Column("event", sa.JSON(), nullable=False),
+        sa.Column("issue_history", sa.JSON(), nullable=False),
         sa.CheckConstraint(
             "status IN ('active', 'released', 'unknown')",
             name="ck_weather_alert_state_status",
         ),
         if_not_exists=True,
     )
+    install_area_tracking(op.get_bind())
     # 첫 조회부터 기존 발표와 저장된 주소를 함께 사용한다. 외부 요청은 하지 않는다.
     with Session(bind=op.get_bind()) as session, session.begin():
         rebuild_alert_states(session)
 
 
 def downgrade():
+    drop_area_tracking(op.get_bind())
     op.drop_table("weather_alert_states")
     op.drop_table("weather_location_alert_areas")

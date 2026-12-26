@@ -324,7 +324,6 @@ class DetailBatchRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    include_partial: bool = False
     location_ids: list[LocationIdItem] = Field(min_length=1, max_length=MAX_BATCH)
     sections: list[Section] | None = Field(
         default=None, min_length=1,
@@ -911,7 +910,9 @@ def _alerts(
                 row.location_id: row
                 for row in repository.get_locations_by_ids(list(ids), enabled_only=True)
             }
-            areas = _area_alerts(repository, list(locations), include_partial)
+            areas = _area_alerts(
+                repository, list(locations), include_partial, limit=ALERT_ROWS_PER_LOCATION,
+            )
             if areas is not None:
                 return {
                     key: DetailAlertSection(
@@ -950,7 +951,9 @@ def _alerts(
     summary="weather 위치 최대 50곳의 상세 묶음(관측·예보·세 구간 요약·선택적 특보)",
     responses=_PROBLEM_RESPONSES,
 )
-async def detail_batch(request: Request, body: DetailBatchRequest) -> Response:
+async def detail_batch(
+    request: Request, body: DetailBatchRequest, include_partial: bool = False,
+) -> Response:
     started = perf_counter()
     settings = request.app.state.settings
     repository = request.app.state.repository
@@ -981,7 +984,7 @@ async def detail_batch(request: Request, body: DetailBatchRequest) -> Response:
         found = [i for i in ids if isinstance(locations_entry.values.get(i), DetailLocation)]
         alerts = await _run(request, lambda: _alerts(
             repository, found, timeout=settings.public_read_timeout_seconds,
-            include_partial=body.include_partial,
+            include_partial=include_partial,
         ), db=True)
 
     def build() -> Response:

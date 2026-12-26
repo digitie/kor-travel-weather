@@ -5,7 +5,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import event
 from test_alert_events_api import get, publish, raw, stack  # noqa: F401
-from test_service_weather_detail import _batch, _client
+from test_service_weather_detail import BATCH, HEADERS, _client
 
 from kortravelweather.alert_area_mapping import area_index, area_mapping
 from kortravelweather.alert_projection import read_alerts
@@ -117,7 +117,12 @@ def test_partial_events_and_detail_require_opt_in(stack, tmp_path):  # noqa: F81
         assert info["alert_context"]["mapping_status"] == "partial"
     service = _client(repo, tmp_path)
     for opt in ({}, {"include_partial": True}):
-        data = _batch(service, location_ids=["a"], sections=["alerts"], **opt).json()["data"]
+        response = service.post(
+            BATCH, json={"location_ids": ["a"], "sections": ["alerts"]},
+            params=opt, headers=HEADERS,
+        )
+        assert response.status_code == 200
+        data = response.json()["data"]
         section = data["items"][0]["alerts"]
         assert section["status"] == "ok" and section["alert_scope_unverified"]
         if opt:
@@ -203,7 +208,9 @@ def test_openapi_default_and_opt_in_are_separate(stack):  # noqa: F811
     )
     batch = paths["/v1/service/weather/locations/batch"]["post"]["responses"]["200"]
     assert batch["x-include-partial-schema"]["$ref"].endswith("AreaDetailBatchResponse")
-    assert schemas["DetailBatchRequest"]["properties"]["include_partial"]["default"] is False
+    assert "include_partial" not in schemas["DetailBatchRequest"]["properties"]
+    params = paths["/v1/service/weather/locations/batch"]["post"]["parameters"]
+    assert any(p["name"] == "include_partial" and not p["schema"]["default"] for p in params)
 
 
 def test_marker_query_count_is_independent_of_location_count(stack):  # noqa: F811
@@ -252,3 +259,103 @@ def test_explicit_future_release_is_evaluated_at_read_time(stack):  # noqa: F811
     after = read_alerts(repo, ["a"], include_partial=True, now=end)
     assert before["a"].items[0]["valid_until"] == end
     assert after["a"].items == []
+
+
+@pytest.mark.parametrize("district", ["41480", "41830", "47940"])
+def test_province_announcement_is_exact_but_district_coverage_unknown(stack, district):  # noqa: F811
+    from kortravelweather.alert_area_mapping import location_areas
+
+    repo, client = stack
+    province, = [match for match in location_areas(district) if match.scope == "exact"
+                 and area_index()[match.area_code]["bjd_prefixes"] == [district[:2]]]
+    publish(repo, [raw(areaCode=province.area_code)])
+    _link(repo, code=province.area_code)
+    for path in (MARKERS, LATEST, RESOLVE, NEARBY):
+        plain, parent = _read(client, path)
+        assert len(plain) == 1 and parent["alert_scope_unverified"]
+        alerts, info = _read(client, path, "include_partial=true")
+        assert alerts[0]["scope"] == "exact"
+        assert info["alert_context"]["mapping_status"] == "unknown"
+
+
+def test_before_first_regional_run_batch_neighbour_cannot_change_legacy_row(stack):  # noqa: F811
+    repo, client = stack
+    _link(repo, loc="b")
+    repo.upsert_location(WeatherLocation(
+        location_id="a", name="a", latitude=37.6, longitude=127,
+        metadata={"kma_alert_area_codes": [EXACT]},
+    ))
+    _other(repo, "python-kma-api")
+    for suffix in ("", "&kind=alert&view=compact"):
+        alone, _ = _read(client, MARKERS + suffix)
+        assert [item["value_text"] for item in alone] == ["강풍경보"]
+        together, _ = _read(client, MARKERS + suffix + "&location_id=b")
+        assert together == alone
+    # 수집을 시작한 뒤에는 대응도 상태도 비어 있어도 기존 행이 부활하지 않는다.
+    publish(repo, [])
+    assert _read(client, MARKERS)[0] == []
+    assert _read(client, MARKERS + "&location_id=b")[0] == []
+
+
+def test_four_active_alerts_are_not_truncated_for_pinvi(stack, tmp_path):  # noqa: F811
+    repo, client = stack
+    publish(repo, [raw(warnVar=str(i)) for i in range(1, 5)])
+    _link(repo)
+    for path in (MARKERS, MARKERS + "&kind=alert&view=compact", LATEST, RESOLVE, NEARBY):
+        plain, info = _read(client, path)
+        assert len(plain) == 4 and "alert_context" not in info
+        rows, parent = _read(client, path, "include_partial=true")
+        assert len(rows) == 3
+        assert parent["alert_context"]["total_count"] == 4
+        assert parent["alert_context"]["truncated"]
+    assert len(_read(client, LATEST, "limit=2")[0]) == 2
+    service = _client(repo, tmp_path)
+    for params, expected in (({}, 4), ({"include_partial": "true"}, 3)):
+        response = service.post(
+            BATCH, json={"location_ids": ["a"], "sections": ["alerts"]},
+            params=params, headers=HEADERS,
+        )
+        assert response.status_code == 200
+        section = response.json()["data"]["items"][0]["alerts"]
+        assert len(section["items"]) == expected
+        if params:
+            assert section["alert_context"]["total_count"] == 4
+            assert section["alert_context"]["truncated"]
+        else:
+            assert "alert_context" not in section
+
+
+@pytest.mark.parametrize("command", ["2", "7"])
+def test_visible_identity_survives_future_release_or_upgrade(stack, command):  # noqa: F811
+    from datetime import datetime
+
+    repo, client = stack
+    now = kst_now().replace(second=0, microsecond=0)
+    transition = now + timedelta(hours=1)
+    first = (now - timedelta(hours=1)).strftime("%Y%m%d%H%M")
+    stamp = transition.strftime("%Y%m%d%H%M")
+    publish(repo, [raw(tmFc=first, startTime=first)])
+    change = {"endTime": stamp} if command == "2" else {"startTime": stamp, "warnStress": "1"}
+    publish(repo, [raw(tmSeq="2", command=command, **change)])
+    _link(repo)
+    events = get(client).json()["data"]["events"]
+    issued = next(item for item in events if item["action"] == "issued")
+    changed = next(item for item in events if item["action"] != "issued")
+    assert issued["source_record_key"] != changed["source_record_key"]
+
+    def check(item, evidence):
+        assert item["value_id"] == item["event_id"] == evidence["event_id"]
+        assert item["source_record_key"] == evidence["source_record_key"]
+        assert item["issued_at"] == datetime.fromisoformat(evidence["issued_at"])
+        assert item["known_at"] == item["collected_at"] == datetime.fromisoformat(
+            evidence["first_seen_at"]
+        )
+        assert item["severity"] == evidence["stress_name"]
+
+    before = read_alerts(repo, ["a"], include_partial=True, now=transition - timedelta(seconds=1))
+    check(before["a"].items[0], issued)
+    after = read_alerts(repo, ["a"], include_partial=True, now=transition)
+    if command == "2":
+        assert after["a"].items == []
+    else:
+        check(after["a"].items[0], changed)

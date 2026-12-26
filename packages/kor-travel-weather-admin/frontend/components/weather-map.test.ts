@@ -351,6 +351,14 @@ describe("마커 모델 참조 보존", () => {
     expect(updated[0].temperature).toBe(21);
   });
 
+  it("마커 접근 이름에 잘리기 전 특보 건수와 발표 시각을 포함한다", () => {
+    const view = renderer();
+    const alert = { value_id: "1", value_text: "강풍주의보", issued_at: "2026-12-26T08:00:00Z" };
+    const summary = { latest: [], alerts: [alert], alert_context: { total_count: 5, collection_status: "fresh" } };
+    expect(view.call("a", { a: summary })[0].ariaLabel).toContain("특보 5건 · 강풍주의보 · 확인 필요 · 발표 시각 · 12.26 17:00");
+    expect(view.call("a", { a: { latest: [], alerts: [alert] } })[0].ariaLabel).toContain("특보 1건");
+  });
+
   it("선택과 viewport·좌표·이름 변경을 반영하며 클릭 대상도 보존한다", () => {
     const view = renderer();
     const summaries = {};
