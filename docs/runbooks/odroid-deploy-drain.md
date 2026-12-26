@@ -221,6 +221,16 @@ q status
 - DB 변경이 없다. 되돌리기는 API, code server, 화면을 이전 이미지로 바꾸면 된다.
 - 새로 더하거나 바꾼 환경값이 없다.
 
+### 2.0.4 승인표에 기준 시각을 더하는 배포(`0069_inventory_revision`)
+
+- migration을 먼저 적용하고 API와 code server를 바꾼다. 새 API는 이 열이 없으면 지점 수를 읽지 못한다. 잠금을 5초 안에
+  얻지 못하면 아무것도 바꾸지 않고 실패한다. 다시 실행하면 된다.
+- 되돌리기: 이전 이미지는 열이 있는 DB에서도 그대로 뜨고 읽고 쓴다. 다만 그 이미지의 `alembic upgrade head`는 `0069`를
+  몰라 실패한다. migration 단계를 빼고 API·code server만 재생성한다. 그 뒤 **새 이미지로**
+  `alembic downgrade 0068_outbound_rate`를 실행한다. 내리지 않고 다시 올리면 그사이 이전 이미지가 쓴 승인에 앞
+  세대의 기준 시각이 남아, 다음 수집 때까지 지연으로 보일 수 있다.
+- 새 API의 `/metrics`에 `ktw_collection_locations`가 보이고 산악기상의 첫 수집이 끝난 뒤에 관리 저장소의 새 경보 규칙을 켠다.
+
 ### 2.1 다른 배포 도구와 절대 함께 돌리지 않는다
 
 Codex의 `apply-when-ready.sh`·`rollout.py`(와 `codex-*` systemd unit)는 **자체 pause→drain→restore**를 한다. 이 절차와

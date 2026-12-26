@@ -28,6 +28,7 @@ from kortravelweather.export_location_times import (
     read_location_counts,
 )
 from kortravelweather.ops_telemetry import LEDGER
+from kortravelweather.providers.catalog import dataset_label
 from kortravelweather.repository import SCHEDULE_SETTINGS_TABLE, Base
 from kortravelweather.sync_catalog import SCHEDULED_DATASETS
 
@@ -289,7 +290,7 @@ async def datasets(
         values.append(
             OpsDataset(
                 dataset_key=entry.dataset,
-                label=entry.dataset,
+                label=dataset_label(entry.provider, entry.dataset),
                 consecutive_failures=current["consecutive"],
                 state=state,
                 flags={"partial": partial, "skipped": bool(skipped)},

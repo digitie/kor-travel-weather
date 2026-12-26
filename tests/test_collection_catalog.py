@@ -1,5 +1,6 @@
 """수집 화면의 하루 호출 수, 지연 판정, 표."""
 
+import re
 from datetime import UTC, datetime, timedelta
 
 from alembic.config import Config
@@ -215,3 +216,17 @@ def test_0069_keeps_the_revision_beside_the_approval(monkeypatch, weather_test_d
     finally:
         engine.dispose()
         get_settings.cache_clear()
+
+
+def test_scheduled_datasets_have_distinct_korean_names():
+    from kortravelweather.providers.catalog import dataset_label
+    from kortravelweather.sync_catalog import SCHEDULED_DATASETS
+
+    names = {
+        (entry.provider, entry.dataset): dataset_label(entry.provider, entry.dataset)
+        for entry in SCHEDULED_DATASETS
+    }
+    assert len(set(names.values())) == len(names)
+    assert all(re.search("[가-힣]", name) for name in names.values()), names
+    assert names["python-krforest-api", "krforest_mountain_weather"] == "산악기상관측"
+    assert names["openweathermap", "openweathermap_forecast"] == "OpenWeatherMap 예보"

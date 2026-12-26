@@ -334,6 +334,7 @@ def test_partial_values_and_terminal_sync_event(ops_client, repository):
             for item in response.json()["data"]["items"]
             if item["dataset_key"] == "kma_ultra_short_nowcast"
         )
+        assert item["label"] == "초단기실황"
         assert item["state"] == "unknown" and item["flags"]["partial"]
         assert item["actual"]["last_update_at"] and item["actual"]["last_success_at"] is None
         with repository.engine.connect() as conn:

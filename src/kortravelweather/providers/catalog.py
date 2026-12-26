@@ -360,6 +360,21 @@ def provider_spec(provider_key: str) -> ProviderSpec:
     raise KeyError(provider_key)
 
 
+#: 위치별 값이 아니라 원천 목록에는 없는 특보 수집.
+_ALERT_LABELS = {"kma_weather_alerts": "기상특보", "kma_regional_alert_events": "지역별 특보 발표"}
+
+
+def dataset_label(provider_key: str, dataset_key: str) -> str:
+    """화면에 보일 데이터셋 이름. 여러 원천이 같은 이름을 쓰면 원천 이름을 앞에 붙인다."""
+    names = [dataset.label for spec in PROVIDER_CATALOG for dataset in spec.datasets]
+    for spec in PROVIDER_CATALOG:
+        for dataset in spec.datasets:
+            if (spec.key, dataset.key) == (provider_key, dataset_key):
+                shared = names.count(dataset.label) > 1
+                return f"{spec.label} {dataset.label}" if shared else dataset.label
+    return _ALERT_LABELS.get(dataset_key, dataset_key)
+
+
 def catalog_dicts(*, configured: dict[str, bool] | None = None) -> list[dict[str, object]]:
     return [
         {
