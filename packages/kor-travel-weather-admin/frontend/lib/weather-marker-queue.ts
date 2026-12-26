@@ -24,7 +24,7 @@ export const MARKER_MISSING_RETRY_MS = 60_000;
 export const MARKER_RETRY_MAX_MS = 5 * 60_000;
 export const MARKER_PARTIAL_ERROR = "일부 위치의 날씨를 불러오지 못했습니다. 잠시 후 자동으로 다시 시도합니다.";
 
-type Failure = { attempts: number; until: number; requestId: string | null };
+type Failure = { attempts: number; until: number; missing: boolean; requestId: string | null };
 
 export type MarkerQueueOptions<T extends { location_id: string }> = {
   fetchBatch: (ids: string[], signal: AbortSignal) => Promise<{ data: T[] }>;
@@ -34,6 +34,8 @@ export type MarkerQueueOptions<T extends { location_id: string }> = {
   fresh: Set<string>;
   onData: (cache: Record<string, T>) => void;
   onError: (message: string) => void;
+  /** 화면 범위에서 요청이 실패한 위치(`failed`)와 응답에 빠진 위치(`missing`). 받는 중인 위치와 나눠 보이는 데 쓴다. */
+  onUnavailable?: (states: Record<string, "failed" | "missing">) => void;
   now?: () => number;
 };
 
@@ -65,7 +67,7 @@ export function createMarkerQueue<T extends { location_id: string }>(
 
   const fail = (id: string, missing: boolean, requestId: string | null = null) => {
     const attempts = (failed.get(id)?.attempts ?? 0) + 1;
-    failed.set(id, { attempts, until: now() + markerRetryDelay(attempts, missing), requestId });
+    failed.set(id, { attempts, until: now() + markerRetryDelay(attempts, missing), missing, requestId });
   };
 
   const schedule = () => {
@@ -95,6 +97,10 @@ export function createMarkerQueue<T extends { location_id: string }>(
     options.onError(failures.length
       ? withRequestId(MARKER_PARTIAL_ERROR, failures.find((failure) => failure.requestId)?.requestId)
       : "");
+    options.onUnavailable?.(Object.fromEntries(ids.flatMap((id) => {
+      const failure = failed.get(id);
+      return failure ? [[id, failure.missing ? "missing" as const : "failed" as const]] : [];
+    })));
     const current = now();
     while (active < MARKER_BATCH_CONCURRENCY) {
       const chunk: string[] = [];

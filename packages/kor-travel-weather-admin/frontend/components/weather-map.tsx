@@ -26,6 +26,7 @@ import {
   type MapViewportReadout,
 } from "@kor-travel/ui/map-controls";
 import { scheduleMapResize } from "@kor-travel/ui/map-engine";
+import { useMediaQuery } from "@kor-travel/ui/use-media-query";
 import { RefreshButton } from "@kor-travel/ui/refresh-button";
 
 import {
@@ -45,7 +46,7 @@ import {
 } from "@/lib/api";
 import { useLocationCatalog } from "@/lib/location-catalog";
 import { createMarkerQueue, markerFetchOrder, type MarkerQueue } from "@/lib/weather-marker-queue";
-import { estimateViewport, viewportCenter, type MapViewport } from "@/lib/weather-viewport";
+import { estimateViewport, sheetCoveredHeight, viewportCenter, type MapViewport } from "@/lib/weather-viewport";
 import {
   VWorldMapView,
   VWorldWeatherClusters,
@@ -57,9 +58,10 @@ import {
   weatherSelectionLoading,
 } from "@/lib/weather-regions";
 import { WeatherDetails } from "./weather-details";
+import { WeatherSheet } from "./weather-map-sheet";
 import { WeatherRegionBoundary } from "./weather-region-boundary";
 import { boundaryForSelection, boundaryLevel, type BoundaryRequest } from "@/lib/weather-boundary";
-import type { WeatherCondition } from "@/lib/weather-clusters";
+import { weatherConditionIcon, type WeatherCondition, type WeatherMarkerDot } from "@/lib/weather-clusters";
 
 import {
   SourceMultiSelect,
@@ -87,9 +89,11 @@ type RegionCardRect = {
   top: number;
   width: number;
   height: number;
+  /** 제 위치에서 비켜도 되는 거리(px). 없으면 제한하지 않는다. */
+  reach?: number;
 };
 // 원좌표는 유지한다. 대표 카드마다 이웃에 붙는 가까운 자리(최대 169곳)와 격자(최대 128곳)만 검사하고,
-// 자리가 없으면 숨긴다.
+// 자리가 없거나 `reach`보다 멀면 놓지 않는다. 놓지 않은 카드는 다른 카드의 자리를 막지 않는다.
 function layoutWeatherRegionCards(
   cards: RegionCardRect[],
   width: number,
@@ -157,7 +161,8 @@ function layoutWeatherRegionCards(
       );
     }
     const placed = candidates.find(
-      (candidate) => !occupied.some((other) => overlaps(candidate, other)),
+      (candidate) => Math.hypot(candidate.left - card.left, candidate.top - card.top) <= (card.reach ?? Infinity)
+        && !occupied.some((other) => overlaps(candidate, other)),
     ) ?? (points ? card : undefined);
     if (placed) occupied.push(placed);
     return {
@@ -428,6 +433,21 @@ function markerState(
   return { kind: "unknown", glyph: "·", label: "날씨 정보 없음" };
 }
 
+/** 상세의 하늘 상태. 실황에는 하늘 상태가 없는 제공처가 있어 지도 카드와 같이 지금 시간의 예보로 채운다. */
+function detailCondition(locationId: string, rows: WeatherValue[], forecast: WeatherValue[] = []) {
+  const state = markerState({ location_id: locationId, latest: rows, forecast, alerts: [], measurement_point: null });
+  const unknown = state.kind === "unknown";
+  return { ...state, glyph: unknown ? "" : weatherConditionIcon(markerCondition(state.kind)) };
+}
+
+/** 카드로 보일 날씨가 없을 때 점이 뜻할 상태. */
+function missingDot(summary: WeatherMarkerCompact | undefined, unavailable: "failed" | "missing" | undefined): WeatherMarkerDot | null {
+  if (!summary) return unavailable === "failed" ? "failed" : unavailable === "missing" ? "empty" : "loading";
+  return markerTemperature(summary) === null && markerState(summary).kind === "unknown" && !summary.alerts.length ? "empty" : null;
+}
+
+const DOT_LABELS: Record<WeatherMarkerDot, string> = { loading: "날씨를 받는 중", failed: "날씨를 받지 못함", empty: "날씨 정보 없음", reduced: "" };
+
 function markerCondition(kind: MarkerState["kind"]): WeatherCondition {
   if (kind === "clear") return "sunny";
   if (kind === "rain") return "rainy";
@@ -577,6 +597,7 @@ function useMarkerSummaries({
   priorityId: string | null;
 }) {
   const [markerError, setMarkerError] = useState("");
+  const [unavailable, setUnavailable] = useState<Record<string, "failed" | "missing">>({});
   const markerQueueRef = useRef<MarkerQueue | null>(null);
   const [summaries, setSummaries] = useState<Record<string, WeatherMarkerCompact>>({});
   const summariesRef = useRef<Record<string, WeatherMarkerCompact>>({});
@@ -610,6 +631,7 @@ function useMarkerSummaries({
       fresh: markerFreshRef.current.ids,
       onData: (cache) => setSummaries({ ...cache }),
       onError: setMarkerError,
+      onUnavailable: setUnavailable,
     });
     markerQueueRef.current = queue;
     return () => {
@@ -642,7 +664,7 @@ function useMarkerSummaries({
   // 다른 필터 범위의 값은 쓰지 않는다(범위가 바뀐 첫 렌더는 effect가 비우기 전이다). 같은 범위의
   // 새로고침 중에는 이전 값을 그대로 그린다.
   const current = markerScopeRef.current === JSON.stringify([providerFilter, kindFilter]);
-  return { summaries: current ? summaries : NO_SUMMARIES, markerError };
+  return { summaries: current ? summaries : NO_SUMMARIES, unavailable, markerError };
 }
 
 function useWeatherMapModel({
@@ -684,7 +706,10 @@ function useWeatherMapModel({
   );
   const [detailOpen, setDetailOpen] = useState(false);
   const [detailCollapsed, setDetailCollapsed] = useState(false);
+  // 넓은 화면은 지도 위 카드, 좁은 화면은 아래에서 올라오는 시트다(공용 DetailSheet의 기준 폭과 같다).
+  const wide = useMediaQuery("(min-width: 64rem)");
   const detailRef = useRef<HTMLElement>(null);
+  const closeFocusRef = useRef<HTMLElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const filterTriggerRef = useRef<HTMLButtonElement>(null);
   const providerFilter = selectedSources ?? undefined;
@@ -812,7 +837,7 @@ function useWeatherMapModel({
     mapViewport?.zoom,
     initialCamera.zoom,
   ]);
-  const { summaries, markerError } = useMarkerSummaries({
+  const { summaries, unavailable, markerError } = useMarkerSummaries({
     mode, refreshToken, providerFilter, kindFilter, mapLocations, effectiveViewport, markerRetryToken,
     priorityId: selected?.location_id ?? null,
   });
@@ -823,6 +848,7 @@ function useWeatherMapModel({
         .filter(
           (location) =>
             !regionLevel ||
+            (!wide && detailOpen && location.location_id === selectedId) ||
             regional.some(
               (r) => r.location.location_id === location.location_id,
             ),
@@ -830,26 +856,33 @@ function useWeatherMapModel({
         .map((location) => {
           const summary = summaries[location.location_id];
           const state = markerState(summary);
+          const isSelected = location.location_id === selectedId;
+          const missing = missingDot(summary, unavailable[location.location_id]);
+          // 고른 곳은 카드로 두고, 시트를 연 동안 다른 지역은 점으로 줄여 지도를 비운다.
+          const dot = isSelected && detailOpen ? null : missing ?? (!wide && detailOpen ? "reduced" as const : null);
+          const region = regionLevel
+            ? regional.find((r) => r.location.location_id === location.location_id)?.label
+            : undefined;
           return {
             id: location.location_id,
             lngLat: [location.longitude, location.latitude] as [number, number],
             temperature: markerTemperature(summary),
             condition: markerCondition(state.kind),
             alertCount: summary?.alerts.length ?? 0,
-            selected: location.location_id === selectedId,
-            ariaLabel: `${location.name}: ${state.label} 날씨 보기`,
+            selected: isSelected,
+            dot,
+            ariaLabel: `${location.name}: ${missing ? DOT_LABELS[missing] : state.label} 날씨 보기`,
             regionLabel: regionLevel
-              ? regional.find(
-                  (r) => r.location.location_id === location.location_id,
-                )?.label
+              ? region === undefined ? location.name
+                : regionLevel === "sigungu" ? region.slice(region.indexOf(" ") + 1) : region
               : undefined,
             title: regionLevel
-              ? `${regional.find((r) => r.location.location_id === location.location_id)?.label} · 대표 지점 ${location.name}`
+              && region ? `${region} · 대표 지점 ${location.name}`
               : location.name,
             onClick: () => {
               setSelectedId(location.location_id);
               setBoundaryRequest({ latitude: location.latitude, longitude: location.longitude, level: markerBoundaryLevel });
-              setDetailCollapsed(false);
+              setDetailCollapsed(!wide);
               setDetailOpen(true);
               requestAnimationFrame(() => detailRef.current?.focus());
             },
@@ -859,6 +892,9 @@ function useWeatherMapModel({
       mapLocations,
       selectedId,
       summaries,
+      unavailable,
+      wide,
+      detailOpen,
       regionLevel,
       regional,
       markerBoundaryLevel,
@@ -888,6 +924,9 @@ function useWeatherMapModel({
         );
         return button ? [{ host, button }] : [];
       });
+      const fixed = entries.map(({ host }) => host.classList.contains("weather-marker-dot"));
+      // 점은 제자리에 두고 카드만 배치한다. 앞 배치에서 점이 된 카드는 카드 크기로 다시 잰다.
+      for (const { host } of entries) delete host.dataset.regionDot;
       const cards = entries.map(({ host, button }) => {
         const anchor = host.getBoundingClientRect();
         return {
@@ -895,6 +934,8 @@ function useWeatherMapModel({
           top: anchor.top - bounds.top,
           width: button.offsetWidth,
           height: button.offsetHeight,
+          // 고른 곳은 늘 카드로 두고, 다른 지역은 긴 선으로 잇지 않게 가까운 자리에만 둔다.
+          reach: regionLevel && !host.classList.contains("selected") ? 60 : undefined,
         };
       });
       if (cards.some((card) => !card.width || !card.height)) return;
@@ -902,7 +943,7 @@ function useWeatherMapModel({
         root
           .closest(".weather-region-stage")
           ?.querySelectorAll<HTMLElement>(
-            ".kt-map-detail, .kt-map-stage-summary, .maplibregl-ctrl-top-right, .maplibregl-ctrl-bottom-right",
+            ".kt-map-detail, [data-slot=basemap-picker], .kt-map-stage-summary, .maplibregl-ctrl-top-right, .maplibregl-ctrl-bottom-right",
           ) ?? [];
       // 줌 11에서 단독 지점과 함께 표시되는 묶음 버튼의 실제 클릭 영역도 비워 둔다.
       const clusters = regionLevel ? [] : root.querySelectorAll<HTMLElement>(".vworld-weather-cluster");
@@ -918,38 +959,32 @@ function useWeatherMapModel({
         })
         .filter((rect) => rect.width && rect.height);
       const offsets = layoutWeatherRegionCards(
-        cards,
+        cards.filter((_, index) => !fixed[index]),
         bounds.width,
         bounds.height,
         reserved,
         !regionLevel,
       );
-      // visibility:hidden이 브라우저의 포커스를 BODY로 옮기기 전에 기억한다.
-      const focusedHost = entries.find(({ host }) => host.contains(document.activeElement))?.host;
-      offsets.forEach((offset, index) => {
-        const { host, button } = entries[index];
-        host.style.setProperty("--weather-region-x", `${offset.x}px`);
-        host.style.setProperty("--weather-region-y", `${offset.y}px`);
-        host.dataset.regionOverflow = String(!offset.placed);
-        button.tabIndex = offset.placed ? 0 : -1;
-        if (offset.placed) host.removeAttribute("aria-hidden");
-        else {
-          host.setAttribute("aria-hidden", "true");
+      let next = 0;
+      const dots: { button: HTMLElement; left: number; top: number }[] = [];
+      entries.forEach(({ host, button }, index) => {
+        const { x, y, placed } = fixed[index] ? { x: 0, y: 0, placed: false } : offsets[next++];
+        // 가까이 놓을 자리가 없는 카드는 점으로 둔다. 확대하면 카드가 된다.
+        if (!placed && !host.classList.contains("selected")) {
+          host.dataset.regionDot = "true";
+          dots.push({ button, left: cards[index].left, top: cards[index].top });
         }
+        host.style.setProperty("--weather-region-x", `${x}px`);
+        host.style.setProperty("--weather-region-y", `${y}px`);
         const line = host.querySelector(".weather-region-link line");
-        line?.setAttribute("x2", String(offset.x));
-        line?.setAttribute("y2", String(offset.y));
+        line?.setAttribute("x2", String(x));
+        line?.setAttribute("y2", String(y));
       });
-      if (focusedHost?.dataset.regionOverflow === "true") {
-        const active = document.activeElement;
-        // markers/viewport 변경의 effect cleanup이 다음 frame의 복구를 취소하기 전에 끝낸다.
-        // 다른 입력으로 옮긴 사용자의 포커스는 유지한다.
-        if (active === document.body || focusedHost.contains(active)) {
-          const visible = root.querySelector<HTMLElement>(
-            '.weather-region-marker:not([aria-hidden="true"]) .vworld-weather-marker-button',
-          );
-          (visible ?? instance.getCanvas()).focus();
-        }
+      // 누르는 자리는 44px까지 넓히되 이웃 점의 절반을 넘지 않아 늘 가까운 점이 눌린다.
+      for (const dot of dots) {
+        const room = Math.min(44, ...dots.filter((other) => other !== dot)
+          .map((other) => Math.max(Math.abs(other.left - dot.left), Math.abs(other.top - dot.top))));
+        dot.button.style.setProperty("--weather-dot-hit", `${Math.max(16, Math.floor(room))}px`);
       }
     };
     const schedule = () => {
@@ -994,6 +1029,7 @@ function useWeatherMapModel({
       : filterTriggerRef.current?.getClientRects().length
         ? filterTriggerRef.current
         : map.current?.getCanvas();
+    closeFocusRef.current = target ?? null;
     target?.focus({ preventScroll: true });
   }
 
@@ -1035,7 +1071,8 @@ function useWeatherMapModel({
     if (automatic || !map.current || !mapReady || !position) return;
     const zoom = zoomOnFirstMoveRef.current ? { zoom: SELECTED_ZOOM } : {};
     zoomOnFirstMoveRef.current = false;
-    map.current.easeTo({ center: position, duration: 500, ...zoom });
+    const covered = sheetCoveredHeight(map.current.getContainer());
+    map.current.easeTo({ center: position, duration: 500, ...zoom, ...(covered ? { offset: [0, -covered / 2] as [number, number] } : {}) });
   }, [mapReady, selectedLocationId]);
 
   function syncViewport(instance: MapLibreMap) {
@@ -1148,6 +1185,8 @@ function useWeatherMapModel({
   }, [mode]);
 
   return {
+    wide,
+    closeFocusRef,
     boundaryRequest,
     setBoundaryRequest,
     locations,
@@ -1420,7 +1459,7 @@ function FailureState({ text }: { text: string }) {
   return <EmptyState title={message} description={requestId ? <RequestIdNote id={requestId} /> : undefined} size="sm" />;
 }
 
-function WeatherCurrentInfo({ model }: { model: WeatherMapModel }) {
+function WeatherCurrentInfo({ model, sheet = false }: { model: WeatherMapModel; sheet?: boolean }) {
   const {
     values,
     forecast,
@@ -1437,7 +1476,7 @@ function WeatherCurrentInfo({ model }: { model: WeatherMapModel }) {
   if (!selected) return null;
   return (
     <>
-      {includesCurrentKind(kindFilter) ? (
+      {!sheet && includesCurrentKind(kindFilter) ? (
         <div className="inspector-freshness weather-current-status flex flex-wrap items-center gap-2">
           <Badge variant={isFresh ? "success" : "warning"}>
             {isFresh ? "최신" : "오래됨"}
@@ -1450,7 +1489,7 @@ function WeatherCurrentInfo({ model }: { model: WeatherMapModel }) {
         </div>
       ) : null}
       {loading ? <WeatherLoading label="날씨 조회 중…" /> : null}
-      {message ? (
+      {!sheet && message ? (
         <div role="status">
           <FailureState text={message} />
         </div>
@@ -1476,12 +1515,7 @@ function WeatherCurrentInfo({ model }: { model: WeatherMapModel }) {
             outlookPending={forecastLoading}
             outlookMessage={splitRequestId(forecastMessage).message}
             condition={(rows) =>
-              markerState({
-                location_id: selected.location_id,
-                latest: rows,
-                alerts: [],
-                measurement_point: null,
-              })
+              detailCondition(selected.location_id, rows, rows === values ? forecast : [])
             }
           />
         </>
@@ -1490,18 +1524,93 @@ function WeatherCurrentInfo({ model }: { model: WeatherMapModel }) {
   );
 }
 
+function WeatherForecastSection({ model }: { model: WeatherMapModel }) {
+  const { forecast, forecastLoading, forecastMessage, selected, groupedForecast } = model;
+  if (!selected) return null;
+  return (
+    <div className="inspector-section forecast-section">
+      {forecastLoading ? (
+        <WeatherLoading label="예보 조회 중…" />
+      ) : forecastMessage ? (
+        <div role="status">
+          <FailureState text={forecastMessage} />
+        </div>
+      ) : groupedForecast.length ? (
+        <WeatherDetails
+          values={[]}
+          forecast={forecast}
+          condition={(rows) =>
+            detailCondition(selected.location_id, rows)
+          }
+        />
+      ) : (
+        <EmptyState title="예보 데이터가 없습니다." size="sm" />
+      )}
+    </div>
+  );
+}
+
+/** 좁은 화면의 상세. 값과 동작은 지도 카드와 같고 자리만 다르다. */
+function WeatherSheetInspector({ model }: { model: WeatherMapModel }) {
+  const { selected, selectedSummary, values, forecast, map } = model;
+  if (!selected) return null;
+  const alerts = selectedSummary?.alerts ?? [];
+  return (
+    <WeatherSheet
+      id={selected.location_id}
+      name={selected.name}
+      values={values}
+      forecast={forecast}
+      loading={model.loading}
+      forecastLoading={model.forecastLoading}
+      failure={model.message ? <div role="status"><FailureState text={model.message} /></div> : null}
+      forecastFailure={model.forecastMessage ? <div role="status"><FailureState text={model.forecastMessage} /></div> : null}
+      alert={alerts.length ? `${alerts[0].value_text ?? alerts[0].metric_name ?? "특보"}${alerts.length > 1 ? ` 외 ${alerts.length - 1}건` : ""}` : null}
+      collectedAt={model.latestCollectedAt}
+      fresh={model.isFresh}
+      condition={(rows) => {
+        const state = detailCondition(selected.location_id, rows, rows === values ? forecast : []);
+        return { icon: state.glyph, label: state.kind === "unknown" ? "" : state.label.split(" · ")[0] };
+      }}
+      expanded={!model.detailCollapsed}
+      onExpandedChange={(expanded) => model.setDetailCollapsed(!expanded)}
+      onClose={model.closeDetail}
+      onRefresh={() => model.setRefreshToken((value) => value + 1)}
+      onLocate={() => {
+        // 펼친 시트가 지도를 덮고 있어 접은 뒤 보이는 자리의 가운데로 옮긴다.
+        model.setDetailCollapsed(true);
+        model.setBoundaryRequest(null);
+        const instance = map.current;
+        instance?.easeTo({ center: [selected.longitude, selected.latitude], zoom: 13, duration: 500, offset: [0, -sheetCoveredHeight(instance.getContainer()) / 2] });
+      }}
+      sheetRef={model.detailRef}
+      finalFocus={model.closeFocusRef}
+      info={
+        <HelpTip contentClassName="max-h-[min(70dvh,32rem)] overflow-y-auto overscroll-contain" label="위치·데이터 출처" variant="info">
+          <WeatherMeasurementPoint model={model} />
+          <WeatherSourceInfo model={model} />
+        </HelpTip>
+      }
+    >
+      <div className="flex flex-col gap-3">
+        <WeatherMapNotice model={model} inDetail />
+        <WeatherCurrentInfo model={model} sheet />
+        <WeatherForecastSection model={model} />
+        {!model.loading ? <WeatherMeasurements model={model} /> : null}
+      </div>
+    </WeatherSheet>
+  );
+}
+
 function WeatherInspector({ model }: { model: WeatherMapModel }) {
   const {
-    forecast,
-    forecastLoading,
-    forecastMessage,
     detailOpen,
     detailRef,
     selected,
-    groupedForecast,
     closeDetail,
   } = model;
   if (!selected || !detailOpen) return null;
+  if (!model.wide) return <WeatherSheetInspector model={model} />;
   return (
     <MapDetailOverlay
       key={selected.location_id}
@@ -1564,30 +1673,7 @@ function WeatherInspector({ model }: { model: WeatherMapModel }) {
       <div className="flex flex-col gap-3 p-3">
         <WeatherMapNotice model={model} inDetail />
         <WeatherCurrentInfo model={model} />
-        <div className="inspector-section forecast-section">
-          {forecastLoading ? (
-            <WeatherLoading label="예보 조회 중…" />
-          ) : forecastMessage ? (
-            <div role="status">
-              <FailureState text={forecastMessage} />
-            </div>
-          ) : groupedForecast.length ? (
-            <WeatherDetails
-              values={[]}
-              forecast={forecast}
-              condition={(rows) =>
-                markerState({
-                  location_id: selected.location_id,
-                  latest: rows,
-                  alerts: [],
-                  measurement_point: null,
-                })
-              }
-            />
-          ) : (
-            <EmptyState title="예보 데이터가 없습니다." size="sm" />
-          )}
-        </div>
+        <WeatherForecastSection model={model} />
         {!model.loading ? <WeatherMeasurements model={model} /> : null}
       </div>
     </MapDetailOverlay>
@@ -1621,6 +1707,7 @@ function weatherFilterLabel(
 export function WeatherMap(props: WeatherMapProps) {
   const model = useWeatherMapModel(props);
   const {
+    wide,
     boundaryRequest,
     setBoundaryRequest,
     map,
@@ -1720,7 +1807,7 @@ export function WeatherMap(props: WeatherMapProps) {
           hidden={mode !== "map"}
         >
           <MapStage
-            className={`weather-region-stage${displayedBoundary ? " weather-boundary-open" : ""}`}
+            className="weather-region-stage"
             view="map"
             summary={mode === "map" ? mapNotice : null}
             detail={mode === "map" ? detailPanel : null}
@@ -1784,7 +1871,7 @@ export function WeatherMap(props: WeatherMapProps) {
                   onClick={() => {
                     setSelectedId(location.location_id);
                     setBoundaryRequest({ latitude: location.latitude, longitude: location.longitude, level: boundaryLevel(mapViewport?.zoom ?? 10) });
-                    setDetailCollapsed(false);
+                    setDetailCollapsed(!wide);
                     setDetailOpen(true);
                     setMode("map");
                     requestAnimationFrame(() => {

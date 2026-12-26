@@ -28,7 +28,7 @@ visit(tree);
 const NAMES = ["WEATHER_KINDS", "mapLocations", "mode", "refreshToken", "markerScopeRef", "markerFreshRef",
   "summariesRef", "setSummaries", "getCompactMarkers", "createMarkerQueue", "markerFetchOrder", "viewportCenter",
   "providerFilter", "kindFilter", "setMarkerError", "markerQueueRef", "markerRetryToken", "effectiveViewport",
-  "priorityId"];
+  "priorityId", "setUnavailable"];
 function compileEffect(deps: string) {
   const callback = callbacks.get(deps.replace(/\s+/g, ""));
   if (!callback) throw new Error("마커 effect를 찾지 못했습니다.");
@@ -59,7 +59,7 @@ function setupFetch(ignoreAbort = false) {
 function ids(count: number, start = 0) { return Array.from({ length: count }, (_, i) => "a" + (i + start)); }
 type Viewport = { west: number; east: number; south: number; north: number } | null;
 function mount(initial = ids(240)) {
-  const setSummaries = vi.fn(); const setMarkerError = vi.fn();
+  const setSummaries = vi.fn(); const setMarkerError = vi.fn(); const setUnavailable = vi.fn();
   const summariesRef = { current: {} as Record<string, unknown> };
   const markerScopeRef = { current: "" };
   const markerFreshRef = { current: { generation: "", ids: new Set<string>() } };
@@ -76,7 +76,7 @@ function mount(initial = ids(240)) {
         latitude: positions[location_id]?.[1] ?? 37 })),
       options.mode, options.token, markerScopeRef, markerFreshRef,
       summariesRef, setSummaries, getCompactMarkers, createMarkerQueue, markerFetchOrder, viewportCenter,
-      options.providers, options.kinds, setMarkerError, markerQueueRef, retry, viewport, priority];
+      options.providers, options.kinds, setMarkerError, markerQueueRef, retry, viewport, priority, setUnavailable];
     const scope = JSON.stringify(options);
     if (scope !== lastScope) { cleanup?.(); lastScope = scope; cleanup = scopeEffect(...args); }
     viewportEffect(...args);
@@ -85,7 +85,7 @@ function mount(initial = ids(240)) {
     place(next: Record<string, [number, number]>, view: Viewport) { positions = next; viewport = view; },
     prioritize(id: string | null) { priority = id; },
     start() { render(); return this; },
-    setSummaries, summariesRef, setMarkerError };
+    setSummaries, summariesRef, setMarkerError, setUnavailable };
 }
 function respond(row: Pending, status = 200, only?: string[]) {
   row.resolve(new Response(JSON.stringify({ data: (only ?? row.ids).map((location_id) => ({ location_id, latest: [],
@@ -195,6 +195,16 @@ describe("필터 범위별 동시2 marker queue", () => {
     });
     queue.update(["a"], 0); await flush();
     expect(onError).toHaveBeenLastCalledWith(`${MARKER_PARTIAL_ERROR} (요청 번호 req-1)`); queue.cancel();
+  });
+  it("요청이 실패한 위치와 응답에 빠진 위치를 나눠 알리고 다시 받으면 지운다", async () => {
+    const pending = setupFetch(); const view = mount(["a", "b"]).start();
+    expect(view.setUnavailable).toHaveBeenLastCalledWith({});
+    respond(pending[0], 200, ["a"]); await flush();
+    expect(view.setUnavailable).toHaveBeenLastCalledWith({ b: "missing" });
+    view.retry(); respond(pending[1], 422); await flush();
+    expect(view.setUnavailable).toHaveBeenLastCalledWith({ b: "failed" });
+    view.retry(); respond(pending[2]); await flush();
+    expect(view.setUnavailable).toHaveBeenLastCalledWith({}); view.cleanup();
   });
   it("부분응답은즉시반복하지않고누락만수동retry한다", async () => {
     const pending = setupFetch(); const view = mount(["a", "b"]).start();

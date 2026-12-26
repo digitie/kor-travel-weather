@@ -74,6 +74,7 @@ test("상세의 예보 오류와 행정 경계 오류는 요청 번호를 문구
   const boundaryId = "0198f7a2-5d2f-7c4b-8e36-7a1f9b2c3d4e";
   await page.route("**/api/weather/**", (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/admin/me")) return route.fulfill({ json: { data: { actor: "admin", roles: ["viewer", "operator", "admin"] }, meta: {} } });
     if (path.endsWith("/forecast")) return route.fulfill({
       status: 503,
       contentType: "application/problem+json",
@@ -92,18 +93,23 @@ test("상세의 예보 오류와 행정 경계 오류는 요청 번호를 문구
   await page.locator(".location-list").getByRole("button", { name: /서울/ }).click();
   const boundary = page.locator(".weather-boundary-status");
   await expect(boundary).toContainText(boundaryId);
-  const detail = page.getByRole("complementary", { name: "선택한 위치 상세" });
+  const detail = page.locator(".weather-inspector");
   for (const [width, text] of [[1280, 100], [390, 100], [390, 200]] as const) {
     await page.setViewportSize({ width, height: 900 });
     await page.evaluate((size) => { document.documentElement.style.fontSize = `${size}%`; }, text);
-    // 상세 카드가 문구와 복사 단추를 가리지 않는다.
+    // 넓은 화면에서 연 상세는 좁아지면 펼친 시트가 된다. 접어서 지도를 본다.
+    const collapse = detail.getByRole("button", { name: "상세 줄이기", exact: true });
+    if (width === 390 && await collapse.isVisible()) await collapse.click();
+    // 상세 카드나 시트가 문구와 복사 단추를 가리지 않는다.
     await expect.poll(async () => {
       const [card, status] = await Promise.all([detail.boundingBox(), boundary.boundingBox()]);
-      return card && status ? status.y - (card.y + card.height) : -1;
+      return card && status ? Math.max(status.y - (card.y + card.height), card.y - (status.y + status.height)) : -1;
     }).toBeGreaterThanOrEqual(0);
     await boundary.getByRole("button").click();
   }
-  await expect(detail.getByText("시험 오류", { exact: true })).toHaveCount(2);
+  await expect(detail.getByText("시험 오류", { exact: true })).toHaveCount(1);
+  await expect(detail.getByText(requestId)).toHaveCount(1);
+  await detail.getByRole("button", { name: "상세 크게 보기", exact: true }).click();
   await expect(detail.getByText(requestId)).toHaveCount(1);
   await expect(detail.locator(".forecast-section").locator('[data-slot="request-id-note"]').getByRole("button")).toBeVisible();
 });
@@ -265,7 +271,8 @@ test("시간별 공통 표와 기온 그래프의 열 정렬·Pretendard 실제 
   await login(page, "/weather");
   await page.getByRole("tab", { name: "목록", exact: true }).click();
   await page.locator(".location-list").getByRole("button", { name: /서울/ }).click();
-  const detail = page.getByRole("complementary", { name: "선택한 위치 상세" });
+  const detail = page.locator(".weather-inspector");
+  await detail.getByRole("button", { name: "상세 크게 보기", exact: true }).click();
   const table = detail.getByRole("table", { name: "한국 시간 기준 기온과 강수·습도·바람 예보" });
   await expect(table.getByRole("columnheader")).toHaveCount(25);
   await table.scrollIntoViewIfNeeded();

@@ -2,6 +2,9 @@ import type { Feature, FeatureCollection, Point } from "geojson";
 
 export type WeatherCondition = "sunny" | "cloudy" | "rainy" | "snowy" | "storm" | "unknown";
 
+/** 점의 뜻: 받는 중, 받지 못함, 자료 없음, 상세를 여는 동안 줄인 다른 지역. */
+export type WeatherMarkerDot = "loading" | "failed" | "empty" | "reduced";
+
 export type WeatherClusterMarker = {
   id: string;
   lngLat: [number, number];
@@ -9,6 +12,8 @@ export type WeatherClusterMarker = {
   condition: WeatherCondition;
   alertCount?: number;
   selected?: boolean;
+  /** 카드 대신 점으로 그리는 까닭. 없으면 카드다. */
+  dot?: WeatherMarkerDot | null;
   ariaLabel: string;
   title?: string;
   onClick?: () => void;
