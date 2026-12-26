@@ -53,6 +53,7 @@ import {
   VWorldWeatherMarker,
 } from "@/components/vworld-map-view";
 import {
+  weatherRegionNote,
   weatherRepresentatives,
   weatherRegionLevel,
   weatherSelectionLoading,
@@ -670,6 +671,11 @@ function useMarkerSummaries({
   return { summaries: current ? summaries : NO_SUMMARIES, unavailable, markerError };
 }
 
+/** 열린 상세의 제목 아래에 적을 지역. */
+function useRegionNote(open: boolean, selected: Location | undefined, locations: Location[], projection: WeatherRegionProjection | null | undefined) {
+  return useMemo(() => open && selected ? weatherRegionNote(selected, locations, projection) : null, [open, selected, locations, projection]);
+}
+
 function useWeatherMapModel({
   locations,
   regionProjection,
@@ -807,12 +813,13 @@ function useWeatherMapModel({
   const effectiveViewport = viewport ?? (mapReady ? null : estimatedViewport);
   const regionLevel = weatherRegionLevel(mapViewport?.zoom ?? initialCamera.zoom);
   const markerBoundaryLevel = boundaryLevel(mapViewport?.zoom ?? initialCamera.zoom);
-  const regional = useMemo(() => {
-    // 전역 대표는 전체 목록 대기/실패 중·무필터 저배율에만 사용한다.
-    // 종류·제공처·검색 또는 전체 목록 완료 뒤에는 기존 집합의 대표를 그대로 고른다.
-    return weatherRepresentatives(visibleLocations, regionLevel === "sido" ? 7 : regionLevel === "sigungu" ? 9 : 12,
-      (catalogLoading || Boolean(catalogError)) && !needsSourceCatalog && !query.trim() ? regionProjection : null);
-  }, [catalogLoading, catalogError, needsSourceCatalog, query, regionProjection, visibleLocations, regionLevel]);
+  // 전역 대표는 전체 목록 대기/실패 중·무필터 저배율에만 사용한다.
+  // 종류·제공처·검색 또는 전체 목록 완료 뒤에는 기존 집합의 대표를 그대로 고른다.
+  const initialProjection = useMemo(() => (catalogLoading || Boolean(catalogError)) && !needsSourceCatalog && !query.trim() ? regionProjection : null,
+    [catalogLoading, catalogError, needsSourceCatalog, query, regionProjection]);
+  const regional = useMemo(() => weatherRepresentatives(visibleLocations, regionLevel === "sido" ? 7 : regionLevel === "sigungu" ? 9 : 12, initialProjection),
+    [initialProjection, visibleLocations, regionLevel]);
+  const regionNote = useRegionNote(detailOpen, selected, visibleLocations, initialProjection);
   const mapLocations = useMemo(() => {
     if (!effectiveViewport) return selected ? [selected] : [];
     const candidates = weatherRegionLevel(
@@ -1235,6 +1242,7 @@ function useWeatherMapModel({
     detailOpen,
     setDetailOpen,
     detailCollapsed,
+    regionNote,
     setDetailCollapsed,
     detailRef,
     searchRef,
@@ -1569,6 +1577,7 @@ function WeatherSheetInspector({ model }: { model: WeatherMapModel }) {
     <WeatherSheet
       id={selected.location_id}
       name={selected.name}
+      region={model.regionNote}
       values={values}
       forecast={forecast}
       loading={model.loading}
@@ -1651,6 +1660,7 @@ function WeatherInspector({ model }: { model: WeatherMapModel }) {
                 <WeatherSourceInfo model={model} />
               </HelpTip>
             </div>
+            {model.regionNote ? <span className="text-xs text-text-secondary">{model.regionNote}</span> : null}
           </div>
           <div className="inspector-actions inspector-header-actions flex shrink-0 items-center gap-1">
             <RefreshButton

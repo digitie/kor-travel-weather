@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Location, WeatherRegionProjection } from "./api";
-import { abbreviateWeatherRegionName, weatherRepresentatives, weatherRegionLevel } from "./weather-regions";
+import { abbreviateWeatherRegionName, weatherRepresentatives, weatherRegionLevel, weatherRegionNote } from "./weather-regions";
 
 const point = (id: string, longitude: number, district: string): Location => ({location_id:id,name:id,longitude,latitude:37,nx:null,ny:null,region_code:null,enabled:true,metadata:{},sido_name:"경기도",sigungu_name:district});
 describe("행정구역 대표 날씨", () => {
@@ -29,6 +29,17 @@ describe("행정구역 대표 날씨", () => {
   ])("%s의 지도 표기는 %s", (name, expected) => {
     expect(abbreviateWeatherRegionName(name)).toBe(expected);
     expect(abbreviateWeatherRegionName(expected)).toBe(expected);
+  });
+  it("상세에는 고른 곳이 대표인 지역이나 속한 지역을 적는다", () => {
+    const points = [point("a",126,"무안군"), point("b",127,"무안군"), point("c",128,"무안군"), point("무안군",129,"무안군")];
+    expect(weatherRegionNote(points[1], points)).toBe("무안군 대표 지점");
+    expect(weatherRegionNote(points[0], points)).toBe("무안군");
+    // 이름이 지역 이름과 같으면 되풀이하지 않고, 시군구가 없으면 적지 않는다.
+    expect(weatherRegionNote(points[3], points)).toBeNull();
+    expect(weatherRegionNote({ ...points[1], sigungu_name: null }, points)).toBeNull();
+    // 전체 목록을 받기 전에는 저장된 시군구 대표로 판정한다.
+    const saved = { ready: true, calculated_at: "2026-11-13T00:00:00Z", items: [{ level: "sigungu", region_key: "d", label: "경기도 무안군", member_count: 3, location: points[0] }] } as WeatherRegionProjection;
+    expect(weatherRegionNote(points[0], [], saved)).toBe("무안군 대표 지점");
   });
   it("지점을 더하거나 순서를 바꿔도 지역 중심의 실제 지점을 고른다", () => {
     const points=[point("a",126,"수원시"),point("b",127,"수원시"),point("c",129,"용인시")];

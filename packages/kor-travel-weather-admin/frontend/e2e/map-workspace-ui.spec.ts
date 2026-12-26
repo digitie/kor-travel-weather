@@ -153,10 +153,6 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 320, height: 568 }
       if (!side) {
         await detail.getByRole("button", { name: "상세 줄이기", exact: true }).click();
         await expect(current).toHaveCount(0);
-      } else {
-        // 왼쪽 시트는 목록 탭을 덮으므로 닫고 고른다.
-        await close.click();
-        await expect(detail).toHaveCount(0);
       }
       await page.getByRole("tab", { name: "목록", exact: true }).click();
       await page.locator(".location-list").getByRole("button").filter({ has: page.getByText("시험 위치 1", { exact: true }) }).click();

@@ -19,12 +19,12 @@ function weather(location_id: string) {
 }
 
 type Markers = "ready" | "pending" | "failed";
-async function open(page: Page, size: { width: number; height: number }, options: { names?: string; blank?: string; missing?: string; boundary?: "failed"; now?: "missing" } = {}) {
+async function open(page: Page, size: { width: number; height: number }, options: { names?: string; blank?: string; missing?: string; boundary?: "failed"; now?: "missing"; sigungu?: string } = {}) {
   test.skip(!process.env.E2E_UI_PASSWORD, "전용 로컬 UI 암호 필요");
   await page.setViewportSize(size);
   await page.route("**/req/wmts/1.0.0/layout-tile-fixture-only/**", (route) => route.fulfill({ contentType: "image/png", body: readFileSync("e2e/fixtures/vworld-tile.png"), headers: { "access-control-allow-origin": "*" } }));
   const state = { markers: "ready" as Markers, release: () => {} };
-  const rows = locations.map((row) => ({ ...row, name: options.names ?? row.name }));
+  const rows = locations.map((row) => ({ ...row, name: options.names ?? row.name, sigungu_name: options.sigungu ?? row.sigungu_name }));
   await page.route("**/api/weather/**", async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname.endsWith("/markers")) {
@@ -149,7 +149,8 @@ test("고른 곳의 카드도 받는 중·받지 못함·자료 없음을 글자
   await expect(card).toHaveText(/받지 못함/);
   state.markers = "ready";
   await page.locator("main").getByRole("button", { name: /다시/ }).first().click();
-  await expect(card).toHaveText(/자료 없음/);
+  await expect(card).toHaveText(/정보 없음/);
+  await expect(card).toHaveAccessibleName(/날씨 정보 없음/);
 });
 
 test("움직임을 줄여도 받는 중인 점은 돌고 자료 없음과 모양이 다르다", async ({ page }) => {
@@ -216,6 +217,36 @@ test("휴대폰 가로에서는 시트가 왼쪽에 붙고 오른쪽 지도에 �
   await detail.focus();
   await page.keyboard.press("Escape");
   await expect(detail).toHaveCount(0);
+});
+
+for (const size of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) test(`제목 아래에 지도 카드의 지역 이름을 함께 적는다 ${size.width}`, async ({ page }) => {
+  await open(page, size, { sigungu: "시험군" });
+  await login(page);
+  await marker(page, "서울특별시").getByRole("button").press("Enter");
+  const detail = page.locator(".weather-inspector");
+  await expect(detail.getByRole("heading", { name: "서울특별시", exact: true })).toBeVisible();
+  await expect(detail.getByText("시험군 대표 지점", { exact: true })).toBeInViewport({ ratio: 1 });
+  if (size.width < 1024) expect(await detail.locator(".kt-detail-sheet-body").evaluate((body) => body.scrollHeight - body.clientHeight)).toBeLessThanOrEqual(0);
+});
+
+for (const size of [{ width: 844, height: 390 }, { width: 640, height: 360 }]) test(`휴대폰 가로에서 시트가 탭과 필터를 덮지 않는다 ${size.width}`, async ({ page }) => {
+  await open(page, size, { boundary: "failed" });
+  await login(page);
+  await marker(page, "서울특별시").getByRole("button").press("Enter");
+  await expect(sheet(page)).toHaveAttribute("data-docked", "true");
+  const edge = (await sheet(page).boundingBox())!.width;
+  const toggle = page.getByRole("button", { name: /^지도 필터/ });
+  await toggle.click();
+  const controls = page.locator(".weather-workbench").locator("[data-slot=map-filter-panel], .kt-map-view-header").locator("button:visible, input:visible");
+  expect(await controls.count()).toBeGreaterThan(5);
+  // 초점이 가는 단추와 칸이 모두 시트 오른쪽, 화면 안에 있다.
+  expect(await controls.evaluateAll((items, left) => items.filter((item) => {
+    const box = item.getBoundingClientRect();
+    return box.left < left || box.right > innerWidth;
+  }).map((item) => item.textContent), edge)).toEqual([]);
+  await toggle.click();
+  await page.getByRole("tab", { name: "목록", exact: true }).click();
+  await expect(page.locator(".location-list")).toBeVisible();
 });
 
 test("점은 44px까지 눌리고, 붙은 점끼리도 겹치지 않게 24px 이상 눌린다", async ({ page }) => {
