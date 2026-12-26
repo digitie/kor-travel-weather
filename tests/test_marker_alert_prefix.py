@@ -18,7 +18,10 @@ def _seed(url, *, recent=36, old=35):
     repo.create_schema()
     ids = ["prefix-a", "prefix-b"]
     for key in ids:
-        repo.upsert_location(WeatherLocation(location_id=key, name=key, latitude=37, longitude=127))
+        repo.upsert_location(WeatherLocation(
+            location_id=key, name=key, latitude=37, longitude=127,
+            metadata={"kma_alert_area_codes": ["land-a"]},
+        ))
     for key in ("a", "Z"):
         repo.record_source(
             source_record_key=key,

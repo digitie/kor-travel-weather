@@ -908,6 +908,7 @@ def _alerts(
             }
             rows = repository.alert_values_many(
                 list(locations), limit_per_location=ALERT_ROWS_PER_LOCATION,
+                locations=locations,
             ) if locations else {}
     except (SQLAlchemyError, PublicReadTimeout) as exc:
         logger.warning("weather_detail_alerts_unavailable reason=%s", type(exc).__name__)

@@ -504,9 +504,11 @@ def create_app(
 
     @api.get("/version", tags=["system"])
     async def version() -> dict[str, str | None]:
+        """서비스 버전과 빌드한 커밋. ``commit``(앱 공통 이름)과 ``git_commit``은 같은 값이다."""
         return {
             "service": "kor-travel-weather",
             "version": __version__,
+            "commit": runtime_settings.git_commit,
             "git_commit": runtime_settings.git_commit,
         }
 

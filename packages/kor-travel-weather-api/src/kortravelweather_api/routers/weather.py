@@ -801,7 +801,10 @@ def _nearby_reads(
     # Warnings are read on their own budget. Sharing the current-value cap drops
     # them as soon as enough observations arrive after the announcement.
     if callable(alert_many):
-        alert_by_location = alert_many(location_ids, limit_per_location=_NEARBY_ALERT_PER_LOCATION)
+        alert_by_location = alert_many(
+            location_ids, limit_per_location=_NEARBY_ALERT_PER_LOCATION,
+            locations={location.location_id: location for location, _ in rows},
+        )
         dedicated_alerts_available = True
     else:
         alert_by_location = {}

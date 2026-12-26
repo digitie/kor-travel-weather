@@ -58,7 +58,10 @@ def test_explicit_six_kind_alert_generic_uses_partial_index(
     repo.create_schema()
     ids = [f"literal-{i}" for i in range(60)]
     for key in ids:
-        repo.upsert_location(WeatherLocation(location_id=key, name=key, latitude=37, longitude=127))
+        repo.upsert_location(WeatherLocation(
+            location_id=key, name=key, latitude=37, longitude=127,
+            metadata={"kma_alert_area_codes": ["land-a"]},
+        ))
     for dataset in ("weather", "weather_alert"):
         repo.record_source(
             source_record_key=f"literal-{dataset}", provider="selected", dataset_key=dataset,

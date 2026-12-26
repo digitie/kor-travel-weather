@@ -29,6 +29,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 from kma.exceptions import KmaError
@@ -3898,6 +3899,50 @@ class WeatherRepository:
         result: dict[str, list[WeatherValue]] = {location_id: [] for location_id in unique_ids}
         if not unique_ids:
             return result
+        if alert_locations is not None:
+            # 확인된 특보구역이 없는 위치의 KMA 행은 내용과 상관없이 모두 "미확인"이고, 응답에는
+            # 표식 하나만 쓴다(``_scope_alert_pairs``). 위치마다 수십 행의 fact를 읽지 않고
+            # 가장 앞선 한 행만 읽는다. 다른 제공처의 특보는 예산까지 그대로 읽는다.
+            uncoded = [
+                location_id for location_id in unique_ids
+                if location_id in alert_locations
+                and not has_alert_area_codes(alert_locations[location_id])
+            ]
+            if uncoded:
+                kma = [
+                    provider for provider in sorted(KMA_ALERT_PROVIDERS)
+                    if providers is None or provider in providers
+                ]
+                read = partial(
+                    self._current_value_models_many, session,
+                    prefer_current=prefer_current, newest_first=newest_first, now=now,
+                    from_at=from_at, to_at=to_at, kinds=kinds, dataset_key=dataset_key,
+                    metric_key=metric_key, weather_domain=weather_domain,
+                    metric_keys=metric_keys, per_metric=per_metric,
+                    exclude_alerts=exclude_alerts, alerts_only=alerts_only,
+                    alert_active_at=alert_active_at,
+                )
+                result.update(read(
+                    uncoded, limit_per_location=alert_budget or limit_per_location,
+                    providers=providers,
+                    excluded_providers=excluded_providers | KMA_ALERT_PROVIDERS,
+                ))
+                if kma:
+                    marks = read(
+                        uncoded, limit_per_location=1, providers=kma,
+                        excluded_providers=excluded_providers,
+                    )
+                    for location_id, found in marks.items():
+                        result[location_id].extend(found)
+                skipped = set(uncoded)
+                coded = [key for key in unique_ids if key not in skipped]
+                if coded:
+                    result.update(read(
+                        coded, limit_per_location=limit_per_location, providers=providers,
+                        excluded_providers=excluded_providers, alert_budget=alert_budget,
+                        alert_locations=alert_locations,
+                    ))
+                return result
 
         requested_locations = (
             select(func.unnest(bindparam(
@@ -4122,7 +4167,7 @@ class WeatherRepository:
             if alert_locations is not None:
                 budget = alert_budget or limit_per_location
                 raw = Counter(location_id for location_id, _, _ in pairs)
-                pairs, matched, unverified = self._scope_alert_pairs(
+                pairs, matched = self._scope_alert_pairs(
                     session, pairs, alert_locations, budget=budget,
                 )
                 # 다른 구역의 복제 특보가 후보 예산을 채웠다면 이 위치의 특보가 그 뒤에 있을
@@ -4139,41 +4184,21 @@ class WeatherRepository:
                         len(crowded), limit_per_location,
                     )
                 elif crowded:
-                    # 구역 정보가 없는 위치의 KMA 행은 모두 unverified라 matched가 될 수 없다.
-                    # 그 표식 행은 이미 이번 prefix에 있으므로 남기고, 넓게 읽기는 KMA 밖
-                    # 제공처만 한다.
-                    uncoded = {
-                        location_id for location_id in crowded
-                        if location_id in alert_locations
-                        and not has_alert_area_codes(alert_locations[location_id])
-                    }
-                    for group, excluded in (
-                        ([key for key in crowded if key not in uncoded], excluded_providers),
-                        (sorted(uncoded), excluded_providers | KMA_ALERT_PROVIDERS),
-                    ):
-                        if not group:
-                            continue
-                        widened = self._current_value_models_many(
-                            session, group,
-                            limit_per_location=min(limit_per_location * 4, _ALERT_SCAN_MAX),
-                            prefer_current=prefer_current, newest_first=newest_first, now=now,
-                            from_at=from_at, to_at=to_at, providers=providers, kinds=kinds,
-                            dataset_key=dataset_key, metric_key=metric_key,
-                            weather_domain=weather_domain, metric_keys=metric_keys,
-                            per_metric=per_metric, exclude_alerts=exclude_alerts,
-                            alerts_only=alerts_only, alert_active_at=alert_active_at,
-                            alert_locations=alert_locations, alert_budget=budget,
-                            excluded_providers=excluded,
-                        )
-                        result.update(widened)
-                    crowded_set = set(crowded)
-                    # 넓혀 읽은 위치의 matched는 넓힌 결과가 대신한다. 구역 정보가 없는 위치는
-                    # KMA 표식(unverified) 행을 그대로 둔다.
-                    pairs = [
-                        pair for pair in pairs
-                        if pair[0] not in crowded_set
-                        or (pair[0] in uncoded and pair in unverified)
-                    ]
+                    result.update(self._current_value_models_many(
+                        session, crowded,
+                        limit_per_location=min(limit_per_location * 4, _ALERT_SCAN_MAX),
+                        prefer_current=prefer_current, newest_first=newest_first, now=now,
+                        from_at=from_at, to_at=to_at, providers=providers, kinds=kinds,
+                        dataset_key=dataset_key, metric_key=metric_key,
+                        weather_domain=weather_domain, metric_keys=metric_keys,
+                        per_metric=per_metric, exclude_alerts=exclude_alerts,
+                        alerts_only=alerts_only, alert_active_at=alert_active_at,
+                        alert_locations=alert_locations, alert_budget=budget,
+                        excluded_providers=excluded_providers,
+                    ))
+                    # 넓혀 읽은 위치는 넓힌 결과가 대신한다.
+                    widened = set(crowded)
+                    pairs = [pair for pair in pairs if pair[0] not in widened]
         else:
             if per_metric and providers is not None and len(set(providers)) > 1:
                 # 다중 제공처도 각각의 정렬된 prefix에서 대표만 읽은 뒤 병합한다.
@@ -4269,9 +4294,7 @@ class WeatherRepository:
         locations: Mapping[str, WeatherLocation],
         *,
         budget: int,
-    ) -> tuple[
-        list[tuple[str, str, datetime]], Counter[str], set[tuple[str, str, datetime]],
-    ]:
+    ) -> tuple[list[tuple[str, str, datetime]], Counter[str]]:
         """다른 특보구역의 후보를 전체 모델로 만들기 전에 거른다.
 
         KMA 특보 목록은 발표 관서 단위로 여러 위치에 복제돼, 60개 위치 마커 한 묶음이
@@ -4288,9 +4311,8 @@ class WeatherRepository:
         Counter는 위치별로 남긴 matched(·미확인 위치 정보 없음) 행 수다.
         """
         matched: Counter[str] = Counter()
-        unverified: set[tuple[str, str, datetime]] = set()
         if not pairs:
-            return pairs, matched, unverified
+            return pairs, matched
         keys = func.unnest(
             bindparam("scope_value_ids", [value_id for _, value_id, _ in pairs],
                       type_=ARRAY(String)),
@@ -4328,9 +4350,8 @@ class WeatherRepository:
                     kept.append((location_id, value_id, known_at))
             elif scope == "unverified" and location_id not in unverified_kept:
                 unverified_kept.add(location_id)
-                unverified.add((location_id, value_id, known_at))
                 kept.append((location_id, value_id, known_at))
-        return kept, matched, unverified
+        return kept, matched
 
     @staticmethod
     def _ranked_current_ids(session: Session, stmt: Any) -> Any:
@@ -5110,8 +5131,14 @@ class WeatherRepository:
         *,
         limit_per_location: int = 20,
         now: datetime | None = None,
+        locations: Mapping[str, WeatherLocation] | None = None,
     ) -> dict[str, list[WeatherValue]]:
         """Return the newest alert rows per location, independent of any bundle budget.
+
+        ``locations``: the caller's already-loaded anchors. Rows of another warning area
+        are then dropped before they are hydrated and before the budget is applied, and a
+        location without a confirmed area gets one KMA row (enough for the caller's
+        ``alert_scope_unverified``); see ``_scope_alert_pairs``.
 
         A warning is announced once and stays active for as long as its
         validity window says.  Sharing a row budget with current values
@@ -5135,6 +5162,7 @@ class WeatherRepository:
                 prefer_current=False,
                 alerts_only=True,
                 alert_active_at=now or kst_now(),
+                alert_locations=locations,
             )
 
     def timeline(
