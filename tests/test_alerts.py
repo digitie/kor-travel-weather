@@ -107,7 +107,10 @@ def test_immediate_release_only_cancels_same_providers_scheduled_alert() -> None
     now = datetime(2026, 9, 4, 12, tzinfo=UTC)
     alert = _alert(
         now=now, title="강풍주의보 발표", source_record_key="a", target_offset=-timedelta(hours=1),
-    ).model_copy(update={"valid_from": now + timedelta(hours=1)})
+    ).model_copy(update={
+        "valid_from": now + timedelta(hours=1), "target_at": now + timedelta(hours=1),
+        "issued_at": now - timedelta(hours=1),
+    })
     other = alert.model_copy(update={"provider": "other"})
     release = _alert(
         now=now, title="강풍주의보 해제", source_record_key="b", target_offset=timedelta(),

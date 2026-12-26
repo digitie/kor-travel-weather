@@ -479,18 +479,20 @@ def test_other_future_is_scheduled_and_cannot_hide_active(stack, started):  # no
 
 
 @pytest.mark.parametrize("provider", ["other-provider", "python-kma-api"])
-@pytest.mark.parametrize("surface", ["nearby", "pinvi"])
+@pytest.mark.parametrize("surface", [
+    NEARBY, RESOLVE, MARKERS, MARKERS + "&kind=alert&view=compact", LATEST, "pinvi",
+])
 def test_before_collection_releases_do_not_consume_default_budget(
     stack, tmp_path, surface, provider,  # noqa: F811
 ):
     repo, client = stack
     _link(repo)
     _other_history(
-        repo, ["강풍주의보 해제"] * 20 + ["강풍주의보 발표", "호우경보", "대설주의보"],
+        repo, ["강풍주의보 해제"] * 101 + ["강풍주의보 발표", "호우경보", "대설주의보"],
         provider=provider,
     )
-    if surface == "nearby":
-        alerts, parent = _read(client, NEARBY)
+    if surface != "pinvi":
+        alerts, parent = _read(client, surface)
     else:
         response = _client(repo, tmp_path).post(
             BATCH, json={"location_ids": ["a"], "sections": ["alerts"]}, headers=HEADERS,
@@ -502,3 +504,31 @@ def test_before_collection_releases_do_not_consume_default_budget(
     assert [alert["value_text"] for alert in alerts] == ["호우경보", "대설주의보"]
     assert "alert_context" not in parent
     assert all("alert_state" not in alert for alert in alerts)
+
+
+def test_before_collection_long_lived_release_and_limit(stack):  # noqa: F811
+    repo, client = stack
+    _link(repo)
+    now = kst_now()
+    provider = "python-kma-api"
+    _other_history(repo, ["강풍주의보 해제"] * 21, provider=provider)
+    repo.upsert_values([WeatherValue(
+        location_id="a", provider=provider, dataset_key="other_weather_alerts",
+        weather_domain="weather_alert", forecast_style="observed", metric_key="ALERT",
+        target_at=now - timedelta(days=days), value_text=title, source_record_key="history-src",
+        valid_until=now + timedelta(days=1) if days >= 6 else None,
+        payload={"raw": {"areaCode": area}},
+    ) for days, title, area in [
+        (4, "호우경보 해제", EXACT), (5, "대설주의보 해제", "elsewhere"),
+        (6, "호우경보 발표", EXACT), (7, "대설주의보 발표", EXACT), (8, "한파경보", EXACT),
+    ]])
+    for path in (RESOLVE, MARKERS, NEARBY):
+        alerts, _ = _read(client, path)
+        assert [row["value_text"] for row in alerts] == ["대설주의보 발표", "한파경보"]
+    for extra in ("", "&include_partial=true"):
+        alerts, meta = _read(client, LATEST, "kind=alert&limit=1&provider=" + provider + extra)
+        assert [row["value_text"] for row in alerts] == ["대설주의보 발표"]
+        if extra:
+            assert meta["alert_context"]["total_count"] == 2
+            assert meta["alert_context"]["truncated"] is True
+    assert not _read(client, LATEST, "kind=alert&provider=other-provider")[0]

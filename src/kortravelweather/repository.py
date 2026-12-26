@@ -4361,6 +4361,13 @@ class WeatherRepository:
             ).all()
         if not pairs:
             return result
+        return self._hydrate_current_pairs(session, pairs, result)
+
+    def _hydrate_current_pairs(
+        self, session: Session, pairs: Sequence[Any], result: dict[str, list[WeatherValue]],
+    ) -> dict[str, list[WeatherValue]]:
+        if not pairs:
+            return result
         # UUID만 조회하면 모든 날짜 partition을 탐색하고 다른 revision도 섞인다.
         # 배열의 같은 인덱스가 정확한 복합 키이며, 범위 조건은 partition을 제거한다.
         keys = func.unnest(
@@ -5284,15 +5291,60 @@ class WeatherRepository:
         원본 행 수로 자르면 해제·만료·중복이 다른 특보의 자리를 차지한다.
         장기 특보의 과거 해제도 필요하므로 보존 중인 타 제공처 특보만 위치별로 접는다.
         """
-        if not location_ids:
+        result = {}
+        for loc, rows in self._other_alert_groups(location_ids, providers=providers):
+            selected = active_alert_values(rows, now=now)
+            if include_scheduled:
+                selected.extend(scheduled_alert_values(rows, now=now))
+            result[loc] = selected
+        return result
+
+    def legacy_kma_alerts_many(
+        self, location_ids: Sequence[str], *, providers: Sequence[str] | None,
+        locations: Mapping[str, WeatherLocation] | None = None,
+    ) -> dict[str, list[WeatherValue]]:
+        """구역 수집 전의 복제 자료도 구역과 해제를 판정하기 전에 자르지 않는다."""
+        kma = sorted(KMA_ALERT_PROVIDERS.intersection(
+            providers if providers is not None else KMA_ALERT_PROVIDERS,
+        ))
+        if not location_ids or not kma:
             return {}
+        # 미확인 위치는 구역과 일치할 수 없어 표식용 한 행만 읽는다.
+        uncoded = {
+            key for key in location_ids if locations is not None and key in locations
+            and not has_alert_area_codes(locations[key])
+        }
+        result = self.alert_values_many(
+            sorted(uncoded), limit_per_location=1, providers=kma,
+        ) if uncoded else {}
+        coded = sorted(set(location_ids) - uncoded)
+        if not coded:
+            return result
+        current = WeatherCurrentValueRow
+        stmt = select(current.location_id, current.value_id, current.known_at).where(
+            current.location_id.in_(coded), current.provider.in_(kma),
+            text(f"({_ALERT_PROJECTION_PREDICATE})"),
+        )
+        with self._session_factory() as session:
+            pairs = [(k, v, t) for k, v, t in session.execute(stmt)]
+            if locations and pairs:
+                pairs, _ = self._scope_alert_pairs(session, pairs, locations, budget=len(pairs))
+            result.update({key: [] for key in coded})
+            return self._hydrate_current_pairs(session, pairs, result)
+
+    def _other_alert_groups(
+        self, location_ids: Sequence[str], *, providers: Sequence[str] | None,
+    ) -> Iterator[tuple[str, list[WeatherValue]]]:
+        if not location_ids:
+            return
         current = WeatherCurrentValueRow
         fact = WeatherValueRow
-        # 복합 키로 해당 시점의 fact만 찾는다. KMA 복제 행은 이 조회에 들어오지 않는다.
+        # 위치별 현재 포인터가 가리키는 관측만 복합 키로 읽는다.
         candidates = select(
             current.location_id, current.value_id, current.known_at,
         ).where(
-            current.location_id.in_(location_ids), text(_OTHER_ALERT_PREDICATE),
+            current.location_id.in_(location_ids),
+            text(_OTHER_ALERT_PREDICATE),
         )
         if providers is not None:
             candidates = candidates.where(current.provider.in_(providers))
@@ -5304,15 +5356,9 @@ class WeatherRepository:
         query = select(row).select_from(keys.join(value, true())).order_by(
             keys.c.location_id,
         ).execution_options(yield_per=512)
-        result = {}
         with self._session_factory() as session:
             for loc, group in groupby(session.scalars(query), key=lambda r: r.location_id):
-                rows = [self._value_model(item) for item in group]
-                selected = active_alert_values(rows, now=now)
-                if include_scheduled:
-                    selected.extend(scheduled_alert_values(rows, now=now))
-                result[loc] = selected
-        return result
+                yield loc, [self._value_model(item) for item in group]
 
     def alert_values_many(
         self,

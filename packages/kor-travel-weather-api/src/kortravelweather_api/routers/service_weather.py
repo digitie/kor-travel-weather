@@ -79,8 +79,6 @@ from ..response import Problem, request_id
 from .weather import (
     WeatherValueOut,
     _area_alerts,
-    _legacy_location_alerts,
-    value_out,
 )
 
 logger = logging.getLogger(__name__)
@@ -912,19 +910,16 @@ def _alerts(
             }
             areas = _area_alerts(
                 repository, list(locations), include_partial, limit=ALERT_ROWS_PER_LOCATION,
+                locations=locations,
             )
-            if areas is not None:
-                return {
-                    key: DetailAlertSection(
-                        status="ok", alert_scope_unverified=projection.unverified,
-                        alert_context=projection.public_context,
-                        items=[WeatherValueOut(**item) for item in projection.items],
-                    )
-                    for key, projection in areas.items()
-                }
-            legacy = _legacy_location_alerts(
-                repository, locations, limit=ALERT_ROWS_PER_LOCATION,
-            )
+            return {
+                key: DetailAlertSection(
+                    status="ok", alert_scope_unverified=projection.unverified,
+                    alert_context=projection.public_context,
+                    items=[WeatherValueOut(**item) for item in projection.items],
+                )
+                for key, projection in (areas or {}).items()
+            }
     except (SQLAlchemyError, PublicReadTimeout) as exc:
         logger.warning("weather_detail_alerts_unavailable reason=%s", type(exc).__name__)
         return {
@@ -933,13 +928,6 @@ def _alerts(
             )
             for location_id in ids
         }
-    return {
-        key: DetailAlertSection(
-            status="ok", alert_scope_unverified=alerts.unverified,
-            items=[value_out(row) for row in alerts.active],
-        )
-        for key, alerts in legacy.items()
-    }
 
 
 @router.post(

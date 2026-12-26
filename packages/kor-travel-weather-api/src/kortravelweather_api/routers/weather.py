@@ -23,6 +23,7 @@ from kortravelweather.alerts import (
     KMA_ALERT_PROVIDERS,
     active_alert_values,
     alert_location_scope,
+    scheduled_alert_values,
 )
 from kortravelweather.detail_markers import (
     CURRENT_KINDS,
@@ -36,10 +37,7 @@ from kortravelweather.export_conditional import matches_etag
 from kortravelweather.models import SyncRun, WeatherKind, WeatherLocation, WeatherValue, kst_now
 from kortravelweather.providers import PROVIDER_CATALOG, catalog_dicts
 from kortravelweather.providers.kma import KMA_METRIC_NAMES
-from kortravelweather.repository import (
-    _ALERT_SCAN_MAX,
-    WeatherRepository,
-)
+from kortravelweather.repository import WeatherRepository
 
 from ..auth import admin_actor, require_admin
 from ..public_response import (
@@ -565,94 +563,60 @@ def _other_alert_out(row: WeatherValue, now: datetime) -> dict[str, Any]:
     return item
 
 
-def _kma_providers(providers: list[str] | None) -> list[str]:
-    kma = KMA_ALERT_PROVIDERS
-    return sorted(kma if providers is None else kma & set(providers))
-
-
 @dataclass(frozen=True)
-class _LegacyLocationAlerts:
-    active: list[WeatherValue]
-    unverified: bool
+class _LegacyProjection(AlertProjection):
+    scope_unverified: bool = False
+
+    @property
+    def unverified(self) -> bool:
+        return self.extended or self.scope_unverified
 
 
 def _legacy_location_alerts(
-    repo: WeatherRepository, locations: dict[str, WeatherLocation], *, limit: int,
-) -> dict[str, _LegacyLocationAlerts]:
-    """수집 전 기본 nearby·PinVi도 공급자별로 발효를 판정한 뒤 응답을 자른다."""
-    if not locations:
-        return {}
-    ids = list(locations)
-    now = kst_now()
-    native = isinstance(repo, WeatherRepository)
-    others = repo.other_alerts_many(
-        ids, now=now, providers=None, include_scheduled=False,
-    ) if native else {}
-    result = {}
-    budget = limit
-    while ids:
-        # 타 제공처는 해제를 이미 접었다. KMA도 해제 행이 한도를 채운 위치만
-        # 저장소의 후보 상한까지 묶어서 더 읽는다. 이전 어댑터는 통합 후보를 준다.
-        if native:
-            rows = repo.alert_values_many(
-                ids, locations=locations, limit_per_location=budget,
-                providers=_kma_providers(None), now=now,
-            )
-        else:
-            rows = repo.alert_values_many(ids, locations=locations, limit_per_location=budget)
-        more = []
-        for key in ids:
-            location = locations[key]
-            candidates = rows.get(key, [])
-            _, _, active = _split_weather_values(candidates, location)
-            if len(candidates) >= budget and len(active) < limit and budget < _ALERT_SCAN_MAX:
-                more.append(key)
-                continue
-            result[key] = _LegacyLocationAlerts(
-                active=(active + others.get(key, []))[:limit],
-                unverified=_unverified_alert_scope(candidates, location),
-            )
-        ids = more
-        budget = min(budget * 4, _ALERT_SCAN_MAX)
-    return result
-
-
-def _legacy_admin_alerts(
-    repo: WeatherRepository, ids: list[str], *, providers: list[str] | None,
-    same_point: bool, now: datetime, limit: int,
+    repo: WeatherRepository, ids: list[str], locations: dict[str, WeatherLocation], *,
+    providers: list[str] | None, same_point: bool, now: datetime, limit: int,
+    include_partial: bool, source_ids: list[str] | None,
 ) -> dict[str, AlertProjection]:
-    """지역 수집 전에는 구역 검증이 필요한 KMA 행과 다른 원천을 따로 읽는다."""
-    locations = {
-        row.location_id: row for row in repo.get_locations_by_ids(ids, enabled_only=True)
-    }
-    kma = _kma_providers(providers)
-    rows = repo.alert_values_many(
-        ids, locations=locations, providers=kma, now=now, limit_per_location=limit,
-    ) if kma else {}
+    """수집 전에는 대상 구역을 먼저 확인하고 해제·만료를 모두 접은 뒤 응답만 자른다."""
+    rows = repo.legacy_kma_alerts_many(
+        source_ids or ids, providers=providers,
+        locations=locations if source_ids is None else None,
+    )
     others = repo.other_alerts_many(
-        ids, providers=providers, now=now, include_scheduled=True,
+        ids, providers=providers, now=now, include_scheduled=include_partial,
     ) if providers is None or set(providers) - KMA_ALERT_PROVIDERS else {}
-    result = {}
-    for key, location in locations.items():
+    result: dict[str, AlertProjection] = {}
+    for key in ids:
+        location = locations[key]
         if not same_point:
             location = location.model_copy(update={"metadata": {}})
-        _, _, active = _split_weather_values(rows.get(key, []), location)
-        items = [value_out(row).model_dump() for row in active]
-        other = others.get(key, [])
-        items.extend(_other_alert_out(row, now) for row in other[:limit])
-        total = len(active) + len(other)
+        # resolve는 후보 관측소의 복제행도 요청 지점의 구역으로 판정한다.
+        candidates = rows.get(key, []) if source_ids is None else [
+            row for source in source_ids for row in rows.get(source, [])
+        ]
+        matched = [row for row in candidates if alert_location_scope(row, location) == "matched"]
+        active = active_alert_values(matched, now=now)
+        combined = active + others.get(key, [])
+        if include_partial:
+            combined.extend(scheduled_alert_values(matched, now=now))
+        total = len(combined)
         context = AlertContext(
             mapping_status="unknown", collection_status="unavailable", last_success_at=None,
             evaluated_at=now, total_count=total, truncated=total > limit,
         )
-        result[key] = AlertProjection(context, items[:limit])
+        result[key] = _LegacyProjection(
+            context, [_other_alert_out(row, now) for row in combined[:limit]],
+            extended=include_partial,
+            scope_unverified=_unverified_alert_scope(candidates, location),
+        )
     return result
 
 
 def _area_alerts(
     repo: WeatherRepository, ids: list[str], include_partial: bool, *,
     providers: list[str] | None = None, kinds: list[WeatherKind] | None = None,
-    limit: int, same_point: bool = True,
+    limit: int, locations: dict[str, WeatherLocation], same_point: bool = True,
+    source_ids: list[str] | None = None,
 ) -> dict[str, AlertProjection] | None:
     if not isinstance(repo, WeatherRepository):
         return None
@@ -664,10 +628,9 @@ def _area_alerts(
         repo, ids, include_partial=include_partial, now=now, limit=regional_limit,
     )
     if areas is None:
-        if not include_partial:
-            return None
-        return _legacy_admin_alerts(
-            repo, ids, providers=providers, same_point=same_point, now=now, limit=regional_limit,
+        return _legacy_location_alerts(
+            repo, ids, locations, providers=providers, same_point=same_point, now=now,
+            limit=regional_limit, include_partial=include_partial, source_ids=source_ids,
         )
     # 지역 발표로 대체하는 대상은 KMA뿐이다. 다른 제공처는 0070의 부분 색인으로
     # 위치 묶음 전체를 한 번에 읽고 기존 해제·만료 판정을 적용한다.
@@ -876,29 +839,16 @@ async def latest(
                 raise _not_found()
             areas = _area_alerts(
                 repo, [location_id], include_partial, providers=providers, kinds=kinds,
-                limit=limit,
+                limit=limit, locations={location_id: location},
             )
-            legacy = areas is None and isinstance(repo, WeatherRepository)
             if kinds and set(kinds) == {"alert"} and isinstance(repo, WeatherRepository):
                 rows = []
             else:
                 rows = repo.latest_values(
                     location_id, limit=limit,
-                    **_exclude_alert_kwargs(areas is not None or legacy),
+                    **_exclude_alert_kwargs(areas is not None),
                     **_provider_kwargs(providers), **_kind_kwargs(kinds),
                 )
-            if legacy:
-                # 구역 수집 전에도 응답 한도는 발효 판정 뒤에만 적용한다.
-                now = kst_now()
-                if kma := _kma_providers(providers):
-                    rows.extend(repo.alert_values_many(
-                        [location_id], limit_per_location=limit, providers=kma, now=now,
-                        locations={location_id: location},
-                    ).get(location_id, []))
-                if providers is None or set(providers) - KMA_ALERT_PROVIDERS:
-                    rows.extend(repo.other_alerts_many(
-                        [location_id], providers=providers, now=now, include_scheduled=False,
-                    ).get(location_id, [])[:limit])
         # 구역별 읽기가 없을 때만 기존 행을 같은 활성 판정에 통과시킨다.
         scope_unverified = _unverified_alert_scope(rows, location)
         current_rows, forecast_rows, alert_rows = _split_weather_values(rows, location)
@@ -991,6 +941,12 @@ async def nearby(
 
 
 @dataclass(frozen=True)
+class _LegacyLocationAlerts:
+    active: list[WeatherValue]
+    unverified: bool
+
+
+@dataclass(frozen=True)
 class _NearbyReads:
     rows: list[tuple[WeatherLocation, float]]
     latest: dict[str, list[WeatherValue]]
@@ -1009,6 +965,7 @@ def _nearby_reads(
     location_ids = [location.location_id for location, _ in rows]
     areas = _area_alerts(
         repo, location_ids, include_partial, limit=_NEARBY_ALERT_PER_LOCATION,
+        locations={location.location_id: location for location, _ in rows},
     )
     latest_per_location = _per_location_rows(
         len(location_ids),
@@ -1052,10 +1009,17 @@ def _nearby_reads(
     # Warnings are read on their own budget. Sharing the current-value cap drops
     # them as soon as enough observations arrive after the announcement.
     if areas is None and callable(alert_many):
-        alert_by_location = _legacy_location_alerts(
-            repo, {location.location_id: location for location, _ in rows},
-            limit=_NEARBY_ALERT_PER_LOCATION,
+        locations = {location.location_id: location for location, _ in rows}
+        raw = alert_many(
+            location_ids, locations=locations, limit_per_location=_NEARBY_ALERT_PER_LOCATION,
         )
+        alert_by_location = {
+            key: _LegacyLocationAlerts(
+                _split_weather_values(raw.get(key, []), location)[2],
+                _unverified_alert_scope(raw.get(key, []), location),
+            )
+            for key, location in locations.items()
+        }
     else:
         alert_by_location = {}
     return _NearbyReads(
@@ -1195,14 +1159,15 @@ def _resolve_reads(
     if resolved is None:
         raise HTTPException(status_code=404, detail="요청 좌표 주변에 위치가 없습니다.")
     (location, distance), candidates = resolved
+    source_rows = [(location, distance), *candidates]
+    source_ids = [candidate.location_id for candidate, _ in source_rows]
     areas = _area_alerts(
         repo, [location.location_id], include_partial,
-        limit=_RESOLVE_ALERT_PER_LOCATION,
+        limit=_RESOLVE_ALERT_PER_LOCATION, source_ids=source_ids,
+        locations={location.location_id: location},
         same_point=(round(lat, 6), round(lon, 6)) == (location.latitude, location.longitude),
     )
     projection = areas.get(location.location_id) if areas else None
-    source_rows = [(location, distance), *candidates]
-    source_ids = [candidate.location_id for candidate, _ in source_rows]
     latest_many = getattr(repo, "latest_values_many", None)
     timeline_many = getattr(repo, "timeline_many", None)
     alert_many = getattr(repo, "alert_values_many", None)
@@ -1402,7 +1367,7 @@ def _marker_summaries(
         )
     with read_scope(repo):
         areas = _area_alerts(
-            repo, valid_ids, include_partial, providers=providers, kinds=kinds,
+            repo, valid_ids, include_partial, providers=providers, kinds=kinds, locations=by_id,
             limit=_marker_group_limit(kinds),
         )
         latest_by_location, alert_by_location = _marker_values(
@@ -1508,7 +1473,7 @@ def _summary_markers(
     rows: dict[str, list[WeatherValue]] = {location_id: [] for location_id in valid_ids}
     with read_scope(repo):
         areas = _area_alerts(
-            repo, valid_ids, include_partial, providers=providers, kinds=kinds,
+            repo, valid_ids, include_partial, providers=providers, kinds=kinds, locations=by_id,
             limit=group_limit,
         )
         for group, ids in (

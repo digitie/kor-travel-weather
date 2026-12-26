@@ -189,9 +189,13 @@ def _select_alerts(
     def value_id(row: WeatherValue) -> str:
         return row.identity_key()
 
+    # 예약의 target_at은 발효 예정 시각일 수 있다. 발표 뒤 즉시 취소된
+    # 예약이 발효 시각 순서 때문에 취소보다 앞서지 않게 한다.
     prepared.sort(
         key=lambda row: (
-            row.target_at or row.issued_at or row.observed_at or row.collected_at,
+            row.issued_at or row.observed_at or (
+                row.known_at if row.valid_from is not None else None
+            ) or row.target_at or row.collected_at,
             row.known_at or datetime.min.replace(tzinfo=UTC),
             row.source_record_key,
             value_id(row),
