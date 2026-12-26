@@ -5286,7 +5286,7 @@ class WeatherRepository:
         self, location_ids: Sequence[str], *, now: datetime, providers: Sequence[str] | None,
         include_scheduled: bool,
     ) -> dict[str, list[WeatherValue]]:
-        """0070 색인에서 타 제공처 후보를 읽고 위치별 해제·발효를 접는다.
+        """관측·현재값 색인에서 타 제공처 후보를 읽고 위치별 해제·발효를 접는다.
 
         원본 행 수로 자르면 해제·만료·중복이 다른 특보의 자리를 차지한다.
         장기 특보의 과거 해제도 필요하므로 보존 중인 타 제공처 특보만 위치별로 접는다.
@@ -5339,16 +5339,48 @@ class WeatherRepository:
             return
         current = WeatherCurrentValueRow
         fact = WeatherValueRow
-        # 위치별 현재 포인터가 가리키는 관측만 복합 키로 읽는다.
+        # 같은 시각의 서로 다른 관서·발표 순번은 현재 포인터 하나에 합쳐진다.
+        # 표준 특보는 관측 색인에서 발표별 최신 수정본을, 그 밖의 형식은 포인터에서 읽는다.
+        canonical = text("(weather_domain = 'weather_alert' OR metric_key = 'ALERT')")
+        revisions = select(
+            fact.location_id, fact.value_id, fact.known_at,
+            func.row_number().over(
+                partition_by=(
+                    fact.location_id, fact.provider, fact.dataset_key, fact.weather_domain,
+                    fact.metric_key, fact.target_at,
+                    func.coalesce(
+                        fact.payload["stn_id"].as_string(), fact.payload["stnId"].as_string(),
+                        fact.value_id,
+                    ),
+                    func.coalesce(
+                        fact.payload["seq"].as_string(), fact.payload["tmSeq"].as_string(),
+                        fact.value_id,
+                    ),
+                ),
+                order_by=(
+                    fact.known_at.desc(), fact.source_record_key.desc(), fact.value_id.desc(),
+                ),
+            ).label("revision_rank"),
+        ).where(
+            fact.location_id.in_(location_ids), canonical,
+            fact.provider.not_in(sorted(KMA_ALERT_PROVIDERS)),
+        )
         candidates = select(
             current.location_id, current.value_id, current.known_at,
         ).where(
-            current.location_id.in_(location_ids),
-            text(_OTHER_ALERT_PREDICATE),
+            current.location_id.in_(location_ids), text(_OTHER_ALERT_PREDICATE),
+            text("NOT (weather_domain = 'weather_alert' OR metric_key = 'ALERT')"),
         )
         if providers is not None:
+            revisions = revisions.where(fact.provider.in_(providers))
             candidates = candidates.where(current.provider.in_(providers))
-        keys = candidates.subquery()
+        ranked = revisions.subquery()
+        keys = union_all(
+            candidates,
+            select(ranked.c.location_id, ranked.c.value_id, ranked.c.known_at).where(
+                ranked.c.revision_rank == 1,
+            ),
+        ).subquery()
         value = select(fact).where(
             fact.value_id == keys.c.value_id, fact.known_at == keys.c.known_at,
         ).limit(1).lateral()
