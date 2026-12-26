@@ -169,7 +169,7 @@ export const locationStateLabels: Record<WeatherLocationGroup["state"], string> 
 };
 /** 세 낱말의 뜻. 표를 읽는 사람이 다른 문서를 찾지 않게 한 줄로 적는다. */
 export const locationStateHelp =
-  "지연은 늦었지만 값이 있는 곳, 끊김은 만료해 값이 없는 곳, 원천 미제공은 원천이 주지 않거나 결측만 주는 곳과 사흘 넘게 받지 못한 곳입니다.";
+  "지연은 늦었지만 값이 있는 곳, 끊김은 만료해 값이 없는 곳, 원천 미제공은 원천이 주지 않거나 결측만 주는 곳과 만료 시간의 세 배 넘게 받지 못한 곳입니다. 최근 회차에 없음은 아직 늦지 않았지만 마지막 회차에서 빠진 곳입니다.";
 
 /** 제때 받지 못한 지점이 있는 데이터셋. */
 export function locationChecks(items: readonly WeatherDataset[]) {

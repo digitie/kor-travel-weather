@@ -194,7 +194,7 @@ function Datasets({ live }: ViewProps) {
       </AlertDescription>
     </Alert>}
     <DatasetFreshness {...screenProps(query)} items={query.data?.data.items.map(item => datasetView(item, wide)) ?? null} listSources={POSTGRES} />
-    {checks.length > 0 && <section aria-labelledby="location-checks" className="space-y-2">
+    {checks.length > 0 && <section aria-labelledby="location-checks" className="flex flex-col gap-2">
       <h2 id="location-checks" className="text-base font-semibold">제때 받지 못한 지점</h2>
       {!wide && <p className="text-sm text-muted-foreground">{locationStateHelp}</p>}
       {checks.map((dataset) => <details key={dataset.key} className="rounded-md border px-3 py-2 text-sm">

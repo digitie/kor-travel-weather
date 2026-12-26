@@ -132,10 +132,20 @@ def test_groups_name_the_oldest_locations_of_each_state():
 def test_a_grid_that_only_reports_missing_values_is_not_lost():
     counts = count_locations(
         "kma_ultra_short_nowcast", total=5, newest=NOW, late=_times(a=5, b=25, c=25), now=NOW,
-        rotation=CohortRotation(4, frozenset()), missing={"a", "b"},
+        rotation=CohortRotation(4, frozenset()), missing={"a": True, "b": True},
     )
     # 결측만 주는 격자도 만료하기 전에는 값을 내므로 지연으로 센다.
     assert counts == LocationCounts(4, delayed=1, lost=1, unsupplied=1, received=2)
+
+
+def test_a_location_whose_values_still_arrive_stays_lost():
+    """응답에 값이 있으면 우리 쪽에서 끊긴 것이다. 아무리 오래돼도 원천 미제공으로 옮기지 않는다."""
+    counts = count_locations(
+        "airkorea_realtime_measurement", total=3, newest=NOW, late=_times(ours=80, theirs=80),
+        now=NOW, targets=[{"location_id": key} for key in ("ours", "theirs")],
+        missing={"ours": False},
+    )
+    assert counts == LocationCounts(2, lost=1, unsupplied=1, received=1)
 
 
 @pytest.mark.parametrize(("received", "unsupplied", "shrunk"), [

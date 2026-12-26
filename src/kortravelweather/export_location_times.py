@@ -115,6 +115,7 @@ NETWORK_ROUND = timedelta(minutes=30)
 MAX_MISSING_CHECKS = 50
 #: 다른 지점은 오는데 만료의 이 배수보다 오래 받지 못한 지점은 원천이 주지 않는 것으로 본다. 까닭을
 #: 가리지 못해도 한두 곳 때문에 끊김 경보가 끝없이 울리지 않게 한다. 화면에는 계속 남는다.
+#: 최근 응답에 값이 있는 지점은 우리 쪽에서 끊긴 것이라 옮기지 않는다.
 UNSUPPLIED_AFTER = 3
 #: 화면에 이름을 보일 지점 상한(묶음마다).
 MAX_GROUP_LOCATIONS = 10
@@ -146,15 +147,16 @@ def _gone(
 def count_locations(
     dataset: str, *, total: int, newest: datetime | None, late: Mapping[str, LocationTime],
     now: datetime, targets: list[dict] | None = None, rotation: CohortRotation | None = None,
-    missing: Collection[str] = (), names: Mapping[str, str] | None = None,
+    missing: Mapping[str, bool] | None = None, names: Mapping[str, str] | None = None,
 ) -> LocationCounts:
     """``late``는 고정 상한을 넘었거나 최근 회차에 없던 지점이다. 나머지는 제때 받은 것이다.
 
-    ``missing``은 원천이 응답은 하지만 필수 값을 결측으로만 주는 지점이다.
+    ``missing``은 최근 응답이 있는 지점마다 필수 값이 결측인지다. 응답을 모르는 지점은 없다.
     """
     expiry = source_expiry(dataset)
     expired = {key: at for key, at in late.items() if now - at.collected_at > expiry}
-    unsupplied = expired.keys() & missing
+    missing = missing or {}
+    unsupplied = {key for key in expired if missing.get(key)}
     gone = _gone(dataset, expired, newest, targets, rotation)
     if dataset in SDK_NETWORKS:
         unsupplied |= gone
@@ -167,7 +169,8 @@ def count_locations(
         if newest is not None and now - newest <= expiry:
             unsupplied |= {
                 key for key, at in expired.items()
-                if now - at.collected_at > UNSUPPLIED_AFTER * expiry
+                if missing.get(key) is not False
+                and now - at.collected_at > UNSUPPLIED_AFTER * expiry
             }
     lost = len(expired) - len(unsupplied)
     waiting = {key for key, at in late.items() if key not in expired and at.delayed(now)}
@@ -270,14 +273,16 @@ _MISSING_CHECKS = {
 }
 
 
-def _missing_only(connection, provider: str, dataset: str, rows, now: datetime) -> set[str]:
-    """만료한 지점 가운데, 응답은 최근에도 왔지만 필수 값이 결측인 지점.
+def _missing_values(
+    connection, provider: str, dataset: str, rows, now: datetime,
+) -> dict[str, bool]:
+    """만료했지만 응답은 최근에도 온 지점마다, 그 응답의 필수 값이 결측인지.
 
     기상청은 일부 섬과 해안 격자에 실황을 만들지 않고 결측 표시만 준다. 에어코리아는 측정소가 통신
     장애나 점검이면 값 없이 상태만 준다. 수집이 끊긴 것이 아니다.
     """
     if dataset not in _MISSING_CHECKS:
-        return set()
+        return {}
     kind, is_empty = _MISSING_CHECKS[dataset]
     expiry = source_expiry(dataset)
     asked: dict[str, list] = {}
@@ -289,16 +294,16 @@ def _missing_only(connection, provider: str, dataset: str, rows, now: datetime) 
         elif row.nx is not None:
             asked.setdefault(f"grid:{row.nx}:{row.ny}", []).append(row)
     if not asked:
-        return set()
-    found: set[str] = set()
+        return {}
+    found: dict[str, bool] = {}
     for entity, fetched_at, payload in connection.execute(_LAST_RESPONSES, {
         "entities": sorted(asked)[:MAX_MISSING_CHECKS], "provider": provider, "dataset": dataset,
         "type": kind, "since": now - RECENT_RESPONSES,
     }):
-        if is_empty(payload):
-            found |= {
-                row.location_id for row in asked[entity] if fetched_at > row.collected_at
-            }
+        empty = is_empty(payload)
+        found |= {
+            row.location_id: empty for row in asked[entity] if fetched_at > row.collected_at
+        }
     return found
 
 
@@ -367,7 +372,7 @@ def read_location_counts(
                 or source_max_age(dataset),
             ) for row in late},
             targets=targets.get(key), rotation=rotation,
-            missing=_missing_only(connection, *key, late, now),
+            missing=_missing_values(connection, *key, late, now),
             names={row.location_id: row.name for row in late},
         )
     return counts

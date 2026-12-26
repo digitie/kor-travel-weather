@@ -11,7 +11,8 @@
 ## 1. 어느 지점인지 본다
 
 운영 콘솔의 "데이터셋 신선도" 아래 "제때 받지 못한 지점"에서 데이터셋을 펼친다. 까닭별로 오래된 10곳의 이름과
-마지막 수신 시각이 나온다. 모두 보려면 읽기 전용으로 아래를 실행한다. `:dataset`은 경보의 `dataset`이다.
+마지막 수신 시각이 나온다. 모두 보려면 읽기 전용으로 아래를 실행한다. psql에서 먼저
+`\set dataset <경보의 dataset>`으로 값을 넣는다.
 
 ```sql
 SET default_transaction_read_only = on;
@@ -29,7 +30,7 @@ ORDER BY a.source_collected_at;
 ## 2. 원천이 준 응답과 견준다
 
 원천을 새로 부르지 않고 저장된 마지막 응답을 본다. 대기질과 지역 관측은 `entity`가 `location_id`이고, 기상청 격자는
-`grid:<nx>:<ny>`다.
+`grid:<nx>:<ny>`다. `\set provider <경보의 provider>`와 `\set entity <값>`을 먼저 넣는다.
 
 ```sql
 SELECT fetched_at, payload FROM weather_source_records
@@ -48,7 +49,8 @@ ORDER BY fetched_at DESC LIMIT 3;
 | 원천이 철에 따라 통째로 쉰다 | 쉬는 동안 그 위치들을 끈다. 모두 함께 끊긴 것은 원천 미제공으로 옮겨지지 않는다 |
 | 데이터셋의 상태가 SLA 초과나 실패다 | 지점이 아니라 수집이 멈춘 것이다. [dagster-recovery.md](dagster-recovery.md)를 따른다 |
 
-까닭을 가리지 못한 지점도 다른 지점이 오는데 사흘을 넘기면 "원천 미제공"으로 옮겨져 `Lost`에서 빠진다. 화면에는 계속 남는다.
+까닭을 가리지 못한 지점도 다른 지점이 오는데 만료의 세 배를 넘기면 "원천 미제공"으로 옮겨져 `Lost`에서 빠진다. 화면에는 계속 남는다.
+초단기실황과 대기질은 최근 응답에 값이 있으면 우리 쪽 문제이므로 옮기지 않는다.
 한꺼번에 많이 옮겨지면 `Shrunk`가 울린다.
 
 ## `KorTravelWeatherLocationsUnknown`

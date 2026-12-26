@@ -165,7 +165,7 @@ groups:
           description: "{{ $labels.provider }}/{{ $labels.dataset }} supplied only {{ $value }} locations in time, under 70% of the locations it has supplied before, for an hour. Runs may still be succeeding. The operations console datasets screen lists the locations. Follow docs/runbooks/location-alerts.md."
 
       # 일부 지점만 만료했다. 원천이 더는 주지 않거나 결측만 주는 지점(unsupplied)과 차례를 기다리는
-      # 격자는 lost가 아니다. 까닭을 가리지 못한 지점도 다른 지점이 오는데 사흘을 넘기면 unsupplied로
+      # 격자는 lost가 아니다. 까닭을 가리지 못한 지점도 다른 지점이 오는데 만료의 세 배를 넘기면 unsupplied로
       # 옮겨 가므로, 한두 곳 때문에 끝없이 울리지 않는다. 화면에는 계속 남는다.
       - alert: KorTravelWeatherLocationsLost
         expr: |
