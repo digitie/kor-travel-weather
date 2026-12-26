@@ -51,3 +51,12 @@ export function weatherRepresentatives(locations: Location[], zoom: number, init
     return { label, location: representative };
   }).sort((a, b) => a.label.localeCompare(b.label));
 }
+
+/** 상세 제목 아래에 적는 지역. 지도 카드에는 지역 이름이 나오므로, 그 지역의 대표 지점이면 그렇다고 적는다. */
+export function weatherRegionNote(selected: Location, locations: Location[], initialProjection?: WeatherRegionProjection | null): string | null {
+  const region = selected.sigungu_name;
+  if (!region) return null;
+  // 지도 배율이 바뀌어도 문구가 바뀌지 않게 늘 시군구의 대표로 판정한다.
+  if (weatherRepresentatives(locations, 9, initialProjection).some(row => row.location.location_id === selected.location_id)) return `${region} 대표 지점`;
+  return region === selected.name ? null : region;
+}

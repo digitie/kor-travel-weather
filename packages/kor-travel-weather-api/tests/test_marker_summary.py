@@ -26,6 +26,14 @@ def reads(monkeypatch):
     seen = []
     original = WeatherRepository.marker_values_many
 
+    legacy = WeatherRepository.legacy_kma_alerts_many
+
+    def spy_legacy(self, location_ids, **kwargs):
+        seen.append((["alert"], list(location_ids)))
+        return legacy(self, location_ids, **kwargs)
+
+    monkeypatch.setattr(WeatherRepository, "legacy_kma_alerts_many", spy_legacy)
+
     def spy(self, location_ids, **kwargs):
         seen.append(([str(kind) for kind in kwargs["kinds"]], list(location_ids)))
         return original(self, location_ids, **kwargs)
@@ -72,7 +80,8 @@ def _assert_same(actual, expected):
 def test_summary_markers_match_the_database(repository, tmp_path, store, reads):  # noqa: F811
     _state(repository, tmp_path, store)
     database = _markers(_client(repository, tmp_path))
-    assert len(reads) == 1 and set(reads[0][0]) == set(WeatherKind)
+    assert reads[0] == (["alert"], ["a", "b", "c"])
+    assert len(reads) == 2 and set(reads[1][0]) == set(WeatherKind)
     reads.clear()
     summary = _markers(_client(repository, tmp_path, store))
     _assert_same(summary, database)
@@ -93,21 +102,21 @@ def test_old_or_lost_summary_returns_to_the_database(
     assert store.client.hdel(store.gen_key("current", generation, "items"), "b") == 1
     reads.clear()
     _assert_same(_markers(client), expected)
-    assert reads == [(["nowcast", "observed"], ["b"]), (["alert"], ["a", "b", "c"])]
+    assert reads == [(["alert"], ["a", "b", "c"]), (["nowcast", "observed"], ["b"])]
 
     # writer가 오래 확인하지 않은 묶음은 모두 DB에서 읽는다.
     store.clock = lambda: datetime.now(UTC) - timedelta(hours=4)
     _write_state(repository, tmp_path, store)
     reads.clear()
     _assert_same(_markers(client), expected)
-    assert reads[0] == (["nowcast", "observed"], ["a", "b", "c"])
+    assert reads[1] == (["nowcast", "observed"], ["a", "b", "c"])
 
     # Valkey가 비면 예전처럼 모두 DB에서 읽는다.
     store.client.flushdb()
     reads.clear()
     _assert_same(_markers(client), expected)
     assert [kinds for kinds, _ in reads] == [
-        ["nowcast", "observed"], ["ultra_short", "short", "mid"], ["alert"],
+        ["alert"], ["nowcast", "observed"], ["ultra_short", "short", "mid"],
     ]
 
 

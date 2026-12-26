@@ -36,6 +36,7 @@ from kortravelcommon.feature.markers import WEATHER_LOCATION, WeatherFeatureFiel
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
+from kortravelweather.alert_projection import AlertContext
 from kortravelweather.detail_fallback import (
     daily_progress_at,
     fallback_current,
@@ -68,7 +69,8 @@ from kortravelweather.detail_state import (
     usable_daily_slots,
 )
 from kortravelweather.detail_store import DetailStateStore, DetailStoreError, GenerationMeta
-from kortravelweather.models import kst_now
+from kortravelweather.models import WeatherLocation, kst_now
+from kortravelweather.repository import WeatherRepository
 
 from ..auth import require_service_reader
 from ..public_response import accepts_gzip, record_queue_wait
@@ -76,9 +78,7 @@ from ..read_limits import PublicReadTimeout, public_read_deadline
 from ..response import Problem, request_id
 from .weather import (
     WeatherValueOut,
-    _split_weather_values,
-    _unverified_alert_scope,
-    value_out,
+    _area_alerts,
 )
 
 logger = logging.getLogger(__name__)
@@ -254,6 +254,7 @@ class DetailAlertSection(BaseModel):
 
     status: Literal["ok", "unavailable"]
     served_from: Literal["database"] = "database"
+    alert_context: AlertContext | None = Field(default=None, exclude_if=lambda v: v is None)
     alert_scope_unverified: bool = Field(
         description="행정구역 근거를 확인하지 못한 특보가 있어 빈 목록을 해제로 읽으면 안 된다.",
     )
@@ -605,7 +606,7 @@ def _delay(
     """값을 낸 원천마다 이 위치의 시각으로 판단한다. 시각이 없는 원천은 모름이다."""
     # DB 경로의 값은 Valkey 세대와 다른 회차일 수 있어 그 시각을 붙이지 않는다.
     known = entry.sources.get(location_id, []) if entry.served_from == "valkey" else []
-    sources = []
+    sources: list[DetailSourceDelay] = []
     for provider in sorted(set(providers)):
         matched = [source for source in known if source.provider == provider]
         sources.extend(DetailSourceDelay(
@@ -749,7 +750,7 @@ def _etag(data: dict[str, Any]) -> str:
         if isinstance(value, dict):
             database = value.get("served_from") == "database"
             return {k: strip(v) for k, v in value.items()
-                    if k not in {"age_seconds", "writer_lag_seconds"}
+                    if k not in {"age_seconds", "writer_lag_seconds", "evaluated_at"}
                     and not (database and k == "loaded_at")}
         if isinstance(value, list):
             return [strip(v) for v in value]
@@ -896,6 +897,7 @@ def _bundle(
 
 def _alerts(
     repository: Any, ids: Sequence[str], *, timeout: float,
+    include_partial: bool = False,
 ) -> dict[str, DetailAlertSection]:
     """요청 위치의 지금 유효한 특보(``/markers``·``/resolve``와 같은 투영). 캐시하지 않는다."""
     from kortravelweather.read_scope import shared_read
@@ -906,10 +908,18 @@ def _alerts(
                 row.location_id: row
                 for row in repository.get_locations_by_ids(list(ids), enabled_only=True)
             }
-            rows = repository.alert_values_many(
-                list(locations), limit_per_location=ALERT_ROWS_PER_LOCATION,
+            areas = _area_alerts(
+                repository, list(locations), include_partial, limit=ALERT_ROWS_PER_LOCATION,
                 locations=locations,
-            ) if locations else {}
+            )
+            return {
+                key: DetailAlertSection(
+                    status="ok", alert_scope_unverified=projection.unverified,
+                    alert_context=projection.public_context,
+                    items=[WeatherValueOut(**item) for item in projection.items],
+                )
+                for key, projection in (areas or {}).items()
+            }
     except (SQLAlchemyError, PublicReadTimeout) as exc:
         logger.warning("weather_detail_alerts_unavailable reason=%s", type(exc).__name__)
         return {
@@ -918,15 +928,6 @@ def _alerts(
             )
             for location_id in ids
         }
-    out: dict[str, DetailAlertSection] = {}
-    for location_id, location in locations.items():
-        values = rows.get(location_id, [])
-        _, _, active = _split_weather_values(values, location)
-        out[location_id] = DetailAlertSection(
-            status="ok", alert_scope_unverified=_unverified_alert_scope(values, location),
-            items=[value_out(row) for row in active],
-        )
-    return out
 
 
 @router.post(
@@ -935,7 +936,9 @@ def _alerts(
     summary="weather 위치 최대 50곳의 상세 묶음(관측·예보·세 구간 요약·선택적 특보)",
     responses=_PROBLEM_RESPONSES,
 )
-async def detail_batch(request: Request, body: DetailBatchRequest) -> Response:
+async def detail_batch(
+    request: Request, body: DetailBatchRequest, include_partial: bool = False,
+) -> Response:
     started = perf_counter()
     settings = request.app.state.settings
     repository = request.app.state.repository
@@ -966,6 +969,7 @@ async def detail_batch(request: Request, body: DetailBatchRequest) -> Response:
         found = [i for i in ids if isinstance(locations_entry.values.get(i), DetailLocation)]
         alerts = await _run(request, lambda: _alerts(
             repository, found, timeout=settings.public_read_timeout_seconds,
+            include_partial=include_partial,
         ), db=True)
 
     def build() -> Response:
@@ -1511,11 +1515,11 @@ async def markers(
     except ValueError:
         raise HTTPException(422, "지도 범위의 네 값과 순서를 확인하세요.") from None
 
-    repository = request.app.state.repository
+    repository: WeatherRepository = request.app.state.repository
     settings = request.app.state.settings
     timeout = settings.public_read_timeout_seconds
 
-    def read() -> list[Any]:
+    def read() -> list[WeatherLocation]:
         with public_read_deadline(timeout), shared_read(repository.engine):
             return repository.marker_locations(west, south, east, north, limit + 1)
 
@@ -1525,7 +1529,7 @@ async def markers(
         return _unavailable(request)
     ids = [row.location_id for row in rows[:limit]]
     try:
-        fields = [WEATHER_LOCATION.fields(key) for key in ids]
+        fields: list[dict[str, Any]] = [WEATHER_LOCATION.fields(key) for key in ids]
     except ValueError:
         # 식별자를 바꾸거나 일부 위치만 누락한 정상 응답을 만들지 않는다.
         return _unavailable(request)

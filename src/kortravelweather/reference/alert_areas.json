@@ -1,26 +1,157 @@
 {
-  "version": "official-260601-juso-202605-v1",
+  "version": "official-261125-juso-202605-v2",
   "namespace": "kr_bjd",
   "mapping_valid_from": "2026-11-05T07:13:19.899391+00:00",
   "mapping_valid_until": null,
   "sources": {
     "registry": {
-      "sha256": "a7cca3779f81e1c86b9761c63f4b51fdbb6ac4917cbc41373579093a78488693",
-      "url": "https://www.data.go.kr/data/15000415/openapi.do"
+      "sha256": "ae83ed379516c20b2385fed8bb0aef14c39a59392269aee644057986493a3eaa",
+      "url": "https://www.data.go.kr/data/15000415/openapi.do",
+      "credit": "기상청 기상특보 조회서비스 특보구역코드안내(261125), 공공누리 제1유형, 제3자 권리 포함"
     },
     "zones": {
       "sha256": "9e79115c1a56759c4434c7c2a3e210c1ac099b3bec0c9b99e66a3ca48fa055b7",
-      "url": "https://www.data.go.kr/data/15043573/fileData.do"
+      "url": "https://www.data.go.kr/data/15043573/fileData.do",
+      "credit": "기상청 기상특보구역정보(20260601), 공공누리 제0유형"
     },
-    "guide": {
-      "sha256": "81ca3c6ca75e8e7cc46c3510c18307e78eb9a3cc21b17805b8e14b42c109deb2",
-      "url": "https://www.weather.go.kr/w/forecast/guide/wrn-area.do"
+    "previous": {
+      "version": "official-260601-juso-202605-v1",
+      "sha256": "cb0ebb337af7dda227ae7d347cecae43ed963e2a599da85b486bbcd507400657",
+      "fields": [
+        "parent_code",
+        "scope_status",
+        "bjd_prefixes"
+      ],
+      "registry_sha256": "a7cca3779f81e1c86b9761c63f4b51fdbb6ac4917cbc41373579093a78488693"
     },
     "juso": {
       "file": "202605_도로명주소 한글_전체분.zip",
       "sha256": "901afdd83f1a2dfdbd85eca4223aae2cef8fceb7692277c067d8779613d23039",
       "url": "https://business.juso.go.kr/addrlink/elctrnMapProvd/geoDBDwldList.do"
     }
+  },
+  "changes": {
+    "added": [
+      "L1000000",
+      "L1180000",
+      "L1180100",
+      "L1180110",
+      "L1180120",
+      "L1180200",
+      "L1180300",
+      "L1180400",
+      "L1180500",
+      "L1180600",
+      "L1180700",
+      "L1180800",
+      "L1180900",
+      "L1181000",
+      "L1181100",
+      "L1181200",
+      "L1181300",
+      "L1181400",
+      "L1181500",
+      "L1181600",
+      "L1181700",
+      "L1181710",
+      "L1181720",
+      "L1181800",
+      "L1181810",
+      "L1181820",
+      "L1181900",
+      "L1181910",
+      "L1181920",
+      "L1182000",
+      "L1182010",
+      "L1182020",
+      "L1182100",
+      "L1182110",
+      "L1182120",
+      "L1182200",
+      "L1182210",
+      "L1182220",
+      "L1182300",
+      "L1182310",
+      "L1182320",
+      "L1182400",
+      "L1182410",
+      "L1182420",
+      "L1182500",
+      "S1252110",
+      "S1252120",
+      "S1252210",
+      "S1252220",
+      "S1312030",
+      "S1312040",
+      "S1324120",
+      "S1324220"
+    ],
+    "removed": [
+      "L1050000",
+      "L1050300",
+      "L1050600",
+      "L1050700",
+      "L1050900",
+      "L1051000",
+      "L1051100",
+      "L1051200",
+      "L1051300",
+      "L1051400",
+      "L1051700",
+      "L1051900",
+      "L1052100",
+      "L1052200",
+      "L1052300",
+      "L1052400",
+      "L1052500",
+      "L1052600",
+      "L1052700",
+      "L1052710",
+      "L1052720",
+      "L1052800",
+      "L1052810",
+      "L1052820",
+      "L1052900",
+      "L1052910",
+      "L1052920",
+      "L1053000",
+      "L1053010",
+      "L1053020",
+      "L1053100",
+      "L1053110",
+      "L1053120",
+      "L1053200",
+      "L1053210",
+      "L1053220",
+      "L1053300",
+      "L1053310",
+      "L1053320",
+      "L1053400",
+      "L1053410",
+      "L1053420",
+      "L1130000",
+      "L1130100",
+      "L1130110",
+      "L1130120",
+      "S1252010",
+      "S1252020",
+      "S1312010",
+      "S1324020"
+    ],
+    "changed": [
+      "S1231300",
+      "S1231400",
+      "S1231500",
+      "S1321100",
+      "S1321200",
+      "S2210300",
+      "S2210500",
+      "S2211300",
+      "S2211400",
+      "S2310700",
+      "S2310800",
+      "S2310900"
+    ]
   },
   "known_province_codes": [
     "11",
@@ -557,14 +688,19 @@
   },
   "areas": [
     {
+      "area_code": "L1000000",
+      "area_name": "전국",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "200507010000",
+      "code_valid_until": "210012310000"
+    },
+    {
       "area_code": "L1010000",
       "area_name": "경기도",
       "scope_status": "verified",
       "bjd_prefixes": [
         "41"
-      ],
-      "guide_coverage": [
-        "경기도"
       ],
       "parent_code": "L1000000",
       "code_valid_from": "200507010000",
@@ -577,9 +713,6 @@
       "bjd_prefixes": [
         "41210"
       ],
-      "guide_coverage": [
-        "광명시"
-      ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -590,9 +723,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "41290"
-      ],
-      "guide_coverage": [
-        "과천시"
       ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
@@ -606,9 +736,6 @@
         "41271",
         "41273"
       ],
-      "guide_coverage": [
-        "안산시"
-      ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -619,9 +746,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "41390"
-      ],
-      "guide_coverage": [
-        "시흥시"
       ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
@@ -636,9 +760,6 @@
         "41194",
         "41196"
       ],
-      "guide_coverage": [
-        "부천시"
-      ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -650,9 +771,6 @@
       "bjd_prefixes": [
         "41570"
       ],
-      "guide_coverage": [
-        "김포시"
-      ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -662,7 +780,6 @@
       "area_name": "강화",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1110000",
       "code_valid_from": "200907010000",
       "code_valid_until": "210012310000"
@@ -673,9 +790,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "41250"
-      ],
-      "guide_coverage": [
-        "동두천시"
       ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
@@ -688,9 +802,6 @@
       "bjd_prefixes": [
         "41800"
       ],
-      "guide_coverage": [
-        "연천군"
-      ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -702,9 +813,6 @@
       "bjd_prefixes": [
         "41650"
       ],
-      "guide_coverage": [
-        "포천시"
-      ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -715,9 +823,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "41820"
-      ],
-      "guide_coverage": [
-        "가평군"
       ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
@@ -732,9 +837,6 @@
         "41285",
         "41287"
       ],
-      "guide_coverage": [
-        "고양시"
-      ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -746,9 +848,6 @@
       "bjd_prefixes": [
         "41630"
       ],
-      "guide_coverage": [
-        "양주시"
-      ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -759,9 +858,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "41150"
-      ],
-      "guide_coverage": [
-        "의정부시"
       ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
@@ -777,9 +873,6 @@
         "41115",
         "41117"
       ],
-      "guide_coverage": [
-        "수원시"
-      ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -793,9 +886,6 @@
         "41133",
         "41135"
       ],
-      "guide_coverage": [
-        "성남시"
-      ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -808,9 +898,6 @@
         "41171",
         "41173"
       ],
-      "guide_coverage": [
-        "안양시"
-      ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -821,9 +908,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "41310"
-      ],
-      "guide_coverage": [
-        "구리시"
       ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
@@ -836,9 +920,6 @@
       "bjd_prefixes": [
         "41360"
       ],
-      "guide_coverage": [
-        "남양주시"
-      ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -849,9 +930,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "41370"
-      ],
-      "guide_coverage": [
-        "오산시"
       ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
@@ -864,9 +942,6 @@
       "bjd_prefixes": [
         "41220"
       ],
-      "guide_coverage": [
-        "평택시"
-      ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -877,9 +952,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "41410"
-      ],
-      "guide_coverage": [
-        "군포시"
       ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
@@ -892,9 +964,6 @@
       "bjd_prefixes": [
         "41430"
       ],
-      "guide_coverage": [
-        "의왕시"
-      ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -905,9 +974,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "41450"
-      ],
-      "guide_coverage": [
-        "하남시"
       ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
@@ -920,9 +986,6 @@
       "bjd_prefixes": [
         "41500"
       ],
-      "guide_coverage": [
-        "이천시"
-      ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -933,9 +996,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "41550"
-      ],
-      "guide_coverage": [
-        "안성시"
       ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
@@ -951,9 +1011,6 @@
         "41595",
         "41597"
       ],
-      "guide_coverage": [
-        "화성시"
-      ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -965,9 +1022,6 @@
       "bjd_prefixes": [
         "41610"
       ],
-      "guide_coverage": [
-        "광주시"
-      ],
       "parent_code": "L1010000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -977,7 +1031,6 @@
       "area_name": "옹진",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1110000",
       "code_valid_from": "201305290000",
       "code_valid_until": "210012310000"
@@ -987,7 +1040,6 @@
       "area_name": "파주",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1010000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -997,7 +1049,6 @@
       "area_name": "파주동북부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1013700",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1007,7 +1058,6 @@
       "area_name": "파주서북부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1013700",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1017,7 +1067,6 @@
       "area_name": "파주남부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1013700",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1031,9 +1080,6 @@
         "41463",
         "41465"
       ],
-      "guide_coverage": [
-        "용인시"
-      ],
       "parent_code": "L1010000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1043,7 +1089,6 @@
       "area_name": "용인동북부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1013800",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1053,7 +1098,6 @@
       "area_name": "용인서북부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1013800",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1063,7 +1107,6 @@
       "area_name": "용인남부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1013800",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1075,9 +1118,6 @@
       "bjd_prefixes": [
         "41670"
       ],
-      "guide_coverage": [
-        "여주시"
-      ],
       "parent_code": "L1010000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1087,7 +1127,6 @@
       "area_name": "여주동남부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1013900",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1097,7 +1136,6 @@
       "area_name": "여주서부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1013900",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1107,7 +1145,6 @@
       "area_name": "서해5도",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -1117,7 +1154,6 @@
       "area_name": "백령도.대청도",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1014000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1127,7 +1163,6 @@
       "area_name": "연평도.우도",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1014000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1137,7 +1172,6 @@
       "area_name": "양평",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1010000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1147,7 +1181,6 @@
       "area_name": "양평동부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1014400",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1157,7 +1190,6 @@
       "area_name": "양평서부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1014400",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1168,9 +1200,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "51"
-      ],
-      "guide_coverage": [
-        "강원특별자치도"
       ],
       "parent_code": "L1000000",
       "code_valid_from": "200507010000",
@@ -1183,9 +1212,6 @@
       "bjd_prefixes": [
         "51190"
       ],
-      "guide_coverage": [
-        "태백시"
-      ],
       "parent_code": "L1020000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -1196,9 +1222,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "51750"
-      ],
-      "guide_coverage": [
-        "영월군"
       ],
       "parent_code": "L1020000",
       "code_valid_from": "200507010000",
@@ -1211,9 +1234,6 @@
       "bjd_prefixes": [
         "51730"
       ],
-      "guide_coverage": [
-        "횡성군"
-      ],
       "parent_code": "L1020000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -1224,9 +1244,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "51130"
-      ],
-      "guide_coverage": [
-        "원주시"
       ],
       "parent_code": "L1020000",
       "code_valid_from": "200507010000",
@@ -1239,9 +1256,6 @@
       "bjd_prefixes": [
         "51780"
       ],
-      "guide_coverage": [
-        "철원군"
-      ],
       "parent_code": "L1020000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -1252,9 +1266,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "51790"
-      ],
-      "guide_coverage": [
-        "화천군"
       ],
       "parent_code": "L1020000",
       "code_valid_from": "200507010000",
@@ -1267,9 +1278,6 @@
       "bjd_prefixes": [
         "51110"
       ],
-      "guide_coverage": [
-        "춘천시"
-      ],
       "parent_code": "L1020000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -1281,9 +1289,6 @@
       "bjd_prefixes": [
         "51170"
       ],
-      "guide_coverage": [
-        "동해시"
-      ],
       "parent_code": "L1020000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1293,7 +1298,6 @@
       "area_name": "동해평지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1021900",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1303,7 +1307,6 @@
       "area_name": "동해산지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1021900",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1315,9 +1318,6 @@
       "bjd_prefixes": [
         "51230"
       ],
-      "guide_coverage": [
-        "삼척시"
-      ],
       "parent_code": "L1020000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1327,7 +1327,6 @@
       "area_name": "삼척평지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1022000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1337,7 +1336,6 @@
       "area_name": "삼척산지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1022000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1349,9 +1347,6 @@
       "bjd_prefixes": [
         "51210"
       ],
-      "guide_coverage": [
-        "속초시"
-      ],
       "parent_code": "L1020000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1361,7 +1356,6 @@
       "area_name": "속초평지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1022100",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1371,7 +1365,6 @@
       "area_name": "속초산지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1022100",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1383,9 +1376,6 @@
       "bjd_prefixes": [
         "51820"
       ],
-      "guide_coverage": [
-        "강원도 고성군"
-      ],
       "parent_code": "L1020000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1395,7 +1385,6 @@
       "area_name": "고성평지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1022200",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1405,7 +1394,6 @@
       "area_name": "고성산지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1022200",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1417,9 +1405,6 @@
       "bjd_prefixes": [
         "51830"
       ],
-      "guide_coverage": [
-        "양양군"
-      ],
       "parent_code": "L1020000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1429,7 +1414,6 @@
       "area_name": "양양평지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1022300",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1439,7 +1423,6 @@
       "area_name": "양양산지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1022300",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1451,9 +1434,6 @@
       "bjd_prefixes": [
         "51760"
       ],
-      "guide_coverage": [
-        "평창군"
-      ],
       "parent_code": "L1020000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1463,7 +1443,6 @@
       "area_name": "평창평지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1022400",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1473,7 +1452,6 @@
       "area_name": "평창산지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1022400",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1485,9 +1463,6 @@
       "bjd_prefixes": [
         "51150"
       ],
-      "guide_coverage": [
-        "강릉시"
-      ],
       "parent_code": "L1020000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1497,7 +1472,6 @@
       "area_name": "강릉평지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1022500",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1507,7 +1481,6 @@
       "area_name": "강릉산지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1022500",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1519,9 +1492,6 @@
       "bjd_prefixes": [
         "51770"
       ],
-      "guide_coverage": [
-        "정선군"
-      ],
       "parent_code": "L1020000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1531,7 +1501,6 @@
       "area_name": "정선평지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1022600",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1541,7 +1510,6 @@
       "area_name": "정선산지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1022600",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1553,9 +1521,6 @@
       "bjd_prefixes": [
         "51720"
       ],
-      "guide_coverage": [
-        "홍천군"
-      ],
       "parent_code": "L1020000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1565,7 +1530,6 @@
       "area_name": "홍천평지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1022700",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1575,7 +1539,6 @@
       "area_name": "홍천산지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1022700",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1587,9 +1550,6 @@
       "bjd_prefixes": [
         "51800"
       ],
-      "guide_coverage": [
-        "양구군"
-      ],
       "parent_code": "L1020000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1599,7 +1559,6 @@
       "area_name": "양구평지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1022800",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1609,7 +1568,6 @@
       "area_name": "양구산지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1022800",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1621,9 +1579,6 @@
       "bjd_prefixes": [
         "51810"
       ],
-      "guide_coverage": [
-        "인제군"
-      ],
       "parent_code": "L1020000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1633,7 +1588,6 @@
       "area_name": "인제평지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1022900",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1643,7 +1597,6 @@
       "area_name": "인제산지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1022900",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1655,9 +1608,6 @@
       "bjd_prefixes": [
         "44"
       ],
-      "guide_coverage": [
-        "충청남도"
-      ],
       "parent_code": "L1000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -1668,9 +1618,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "30"
-      ],
-      "guide_coverage": [
-        "대전광역시"
       ],
       "parent_code": "L1120000",
       "code_valid_from": "200507010000",
@@ -1684,9 +1631,6 @@
         "44131",
         "44133"
       ],
-      "guide_coverage": [
-        "천안시"
-      ],
       "parent_code": "L1030000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -1697,9 +1641,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "44150"
-      ],
-      "guide_coverage": [
-        "공주시"
       ],
       "parent_code": "L1030000",
       "code_valid_from": "200507010000",
@@ -1712,9 +1653,6 @@
       "bjd_prefixes": [
         "44200"
       ],
-      "guide_coverage": [
-        "아산시"
-      ],
       "parent_code": "L1030000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -1725,9 +1663,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "44230"
-      ],
-      "guide_coverage": [
-        "논산시"
       ],
       "parent_code": "L1030000",
       "code_valid_from": "200507010000",
@@ -1740,9 +1675,6 @@
       "bjd_prefixes": [
         "44710"
       ],
-      "guide_coverage": [
-        "금산군"
-      ],
       "parent_code": "L1030000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -1753,9 +1685,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "44760"
-      ],
-      "guide_coverage": [
-        "부여군"
       ],
       "parent_code": "L1030000",
       "code_valid_from": "200507010000",
@@ -1768,9 +1697,6 @@
       "bjd_prefixes": [
         "44790"
       ],
-      "guide_coverage": [
-        "청양군"
-      ],
       "parent_code": "L1030000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -1781,9 +1707,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "44810"
-      ],
-      "guide_coverage": [
-        "예산군"
       ],
       "parent_code": "L1030000",
       "code_valid_from": "200507010000",
@@ -1796,9 +1719,6 @@
       "bjd_prefixes": [
         "44825"
       ],
-      "guide_coverage": [
-        "태안군"
-      ],
       "parent_code": "L1030000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -1809,9 +1729,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "44270"
-      ],
-      "guide_coverage": [
-        "당진시"
       ],
       "parent_code": "L1030000",
       "code_valid_from": "201201020100",
@@ -1824,9 +1741,6 @@
       "bjd_prefixes": [
         "44210"
       ],
-      "guide_coverage": [
-        "서산시"
-      ],
       "parent_code": "L1030000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -1837,9 +1751,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "44770"
-      ],
-      "guide_coverage": [
-        "서천군"
       ],
       "parent_code": "L1030000",
       "code_valid_from": "200507010000",
@@ -1852,9 +1763,6 @@
       "bjd_prefixes": [
         "44250"
       ],
-      "guide_coverage": [
-        "계룡시"
-      ],
       "parent_code": "L1030000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -1866,9 +1774,6 @@
       "bjd_prefixes": [
         "44180"
       ],
-      "guide_coverage": [
-        "보령시"
-      ],
       "parent_code": "L1030000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1878,7 +1783,6 @@
       "area_name": "보령(도서제외)",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1031900",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1888,7 +1792,6 @@
       "area_name": "보령도서",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1031900",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1900,9 +1803,6 @@
       "bjd_prefixes": [
         "44800"
       ],
-      "guide_coverage": [
-        "홍성군"
-      ],
       "parent_code": "L1030000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1912,7 +1812,6 @@
       "area_name": "홍성동부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1032000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1922,7 +1821,6 @@
       "area_name": "홍성서부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1032000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1933,9 +1831,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "43"
-      ],
-      "guide_coverage": [
-        "충청북도"
       ],
       "parent_code": "L1000000",
       "code_valid_from": "200507010000",
@@ -1948,9 +1843,6 @@
       "bjd_prefixes": [
         "43720"
       ],
-      "guide_coverage": [
-        "보은군"
-      ],
       "parent_code": "L1040000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -1961,9 +1853,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "43760"
-      ],
-      "guide_coverage": [
-        "괴산군"
       ],
       "parent_code": "L1040000",
       "code_valid_from": "200507010000",
@@ -1976,9 +1865,6 @@
       "bjd_prefixes": [
         "43730"
       ],
-      "guide_coverage": [
-        "옥천군"
-      ],
       "parent_code": "L1040000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -1989,9 +1875,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "43740"
-      ],
-      "guide_coverage": [
-        "영동군"
       ],
       "parent_code": "L1040000",
       "code_valid_from": "200507010000",
@@ -2004,9 +1887,6 @@
       "bjd_prefixes": [
         "43130"
       ],
-      "guide_coverage": [
-        "충주시"
-      ],
       "parent_code": "L1040000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -2017,9 +1897,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "43150"
-      ],
-      "guide_coverage": [
-        "제천시"
       ],
       "parent_code": "L1040000",
       "code_valid_from": "200507010000",
@@ -2032,9 +1909,6 @@
       "bjd_prefixes": [
         "43750"
       ],
-      "guide_coverage": [
-        "진천군"
-      ],
       "parent_code": "L1040000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -2045,9 +1919,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "43770"
-      ],
-      "guide_coverage": [
-        "음성군"
       ],
       "parent_code": "L1040000",
       "code_valid_from": "200507010000",
@@ -2060,9 +1931,6 @@
       "bjd_prefixes": [
         "43800"
       ],
-      "guide_coverage": [
-        "단양군"
-      ],
       "parent_code": "L1040000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -2073,9 +1941,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "43745"
-      ],
-      "guide_coverage": [
-        "증평군"
       ],
       "parent_code": "L1040000",
       "code_valid_from": "200507010000",
@@ -2091,9 +1956,6 @@
         "43113",
         "43114"
       ],
-      "guide_coverage": [
-        "청주시"
-      ],
       "parent_code": "L1040000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -2103,7 +1965,6 @@
       "area_name": "청주동부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1041400",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -2113,512 +1974,7 @@
       "area_name": "청주서부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1041400",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1050000",
-      "area_name": "전라남도",
-      "scope_status": "verified",
-      "bjd_prefixes": [
-        "46"
-      ],
-      "guide_coverage": [
-        "전라남도"
-      ],
-      "parent_code": "L1000000",
-      "code_valid_from": "200507010000",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1050300",
-      "area_name": "담양",
-      "scope_status": "verified",
-      "bjd_prefixes": [
-        "46710"
-      ],
-      "guide_coverage": [
-        "담양군"
-      ],
-      "parent_code": "L1050000",
-      "code_valid_from": "200507010000",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1050600",
-      "area_name": "장성",
-      "scope_status": "verified",
-      "bjd_prefixes": [
-        "46880"
-      ],
-      "guide_coverage": [
-        "장성군"
-      ],
-      "parent_code": "L1050000",
-      "code_valid_from": "200507010000",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1050700",
-      "area_name": "화순",
-      "scope_status": "verified",
-      "bjd_prefixes": [
-        "46790"
-      ],
-      "guide_coverage": [
-        "화순군"
-      ],
-      "parent_code": "L1050000",
-      "code_valid_from": "200507010000",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1050900",
-      "area_name": "보성",
-      "scope_status": "verified",
-      "bjd_prefixes": [
-        "46780"
-      ],
-      "guide_coverage": [
-        "보성군"
-      ],
-      "parent_code": "L1050000",
-      "code_valid_from": "200507010000",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1051000",
-      "area_name": "여수",
-      "scope_status": "verified",
-      "bjd_prefixes": [
-        "46130"
-      ],
-      "guide_coverage": [
-        "여수시"
-      ],
-      "parent_code": "L1050000",
-      "code_valid_from": "200507010000",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1051100",
-      "area_name": "광양",
-      "scope_status": "verified",
-      "bjd_prefixes": [
-        "46230"
-      ],
-      "guide_coverage": [
-        "광양시"
-      ],
-      "parent_code": "L1050000",
-      "code_valid_from": "200507010000",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1051200",
-      "area_name": "순천",
-      "scope_status": "verified",
-      "bjd_prefixes": [
-        "46150"
-      ],
-      "guide_coverage": [
-        "순천시"
-      ],
-      "parent_code": "L1050000",
-      "code_valid_from": "200507010000",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1051300",
-      "area_name": "장흥",
-      "scope_status": "verified",
-      "bjd_prefixes": [
-        "46800"
-      ],
-      "guide_coverage": [
-        "장흥군"
-      ],
-      "parent_code": "L1050000",
-      "code_valid_from": "200507010000",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1051400",
-      "area_name": "강진",
-      "scope_status": "verified",
-      "bjd_prefixes": [
-        "46810"
-      ],
-      "guide_coverage": [
-        "강진군"
-      ],
-      "parent_code": "L1050000",
-      "code_valid_from": "200507010000",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1051700",
-      "area_name": "영암",
-      "scope_status": "verified",
-      "bjd_prefixes": [
-        "46830"
-      ],
-      "guide_coverage": [
-        "영암군"
-      ],
-      "parent_code": "L1050000",
-      "code_valid_from": "200507010000",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1051900",
-      "area_name": "함평",
-      "scope_status": "verified",
-      "bjd_prefixes": [
-        "46860"
-      ],
-      "guide_coverage": [
-        "함평군"
-      ],
-      "parent_code": "L1050000",
-      "code_valid_from": "200507010000",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1052100",
-      "area_name": "목포",
-      "scope_status": "verified",
-      "bjd_prefixes": [
-        "46110"
-      ],
-      "guide_coverage": [
-        "목포시"
-      ],
-      "parent_code": "L1050000",
-      "code_valid_from": "200507010000",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1052200",
-      "area_name": "신안(흑산면제외)",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "L1050000",
-      "code_valid_from": "200507010000",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1052300",
-      "area_name": "진도",
-      "scope_status": "verified",
-      "bjd_prefixes": [
-        "46900"
-      ],
-      "guide_coverage": [
-        "진도군"
-      ],
-      "parent_code": "L1050000",
-      "code_valid_from": "200507010000",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1052400",
-      "area_name": "흑산도.홍도",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "L1000000",
-      "code_valid_from": "200507010000",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1052500",
-      "area_name": "흑산도.홍도",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "L1052400",
-      "code_valid_from": "200507010000",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1052600",
-      "area_name": "거문도.초도",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "L1050000",
-      "code_valid_from": "201512281100",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1052700",
-      "area_name": "영광",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "L1050000",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1052710",
-      "area_name": "영광(낙월면 제외)",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "L1052700",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1052720",
-      "area_name": "영광낙월면",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "L1052700",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1052800",
-      "area_name": "나주",
-      "scope_status": "verified",
-      "bjd_prefixes": [
-        "46170"
-      ],
-      "guide_coverage": [
-        "나주시"
-      ],
-      "parent_code": "L1050000",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1052810",
-      "area_name": "나주동남부",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "L1052800",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1052820",
-      "area_name": "나주서북부",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "L1052800",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1052900",
-      "area_name": "곡성",
-      "scope_status": "verified",
-      "bjd_prefixes": [
-        "46720"
-      ],
-      "guide_coverage": [
-        "곡성군"
-      ],
-      "parent_code": "L1050000",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1052910",
-      "area_name": "곡성북부",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "L1052900",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1052920",
-      "area_name": "곡성남부",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "L1052900",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1053000",
-      "area_name": "구례",
-      "scope_status": "verified",
-      "bjd_prefixes": [
-        "46730"
-      ],
-      "guide_coverage": [
-        "구례군"
-      ],
-      "parent_code": "L1050000",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1053010",
-      "area_name": "구례평지",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "L1053000",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1053020",
-      "area_name": "구례산간",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "L1053000",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1053100",
-      "area_name": "고흥",
-      "scope_status": "verified",
-      "bjd_prefixes": [
-        "46770"
-      ],
-      "guide_coverage": [
-        "고흥군"
-      ],
-      "parent_code": "L1050000",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1053110",
-      "area_name": "고흥북부",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "L1053100",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1053120",
-      "area_name": "고흥남부",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "L1053100",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1053200",
-      "area_name": "해남",
-      "scope_status": "verified",
-      "bjd_prefixes": [
-        "46820"
-      ],
-      "guide_coverage": [
-        "해남군"
-      ],
-      "parent_code": "L1050000",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1053210",
-      "area_name": "해남북부",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "L1053200",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1053220",
-      "area_name": "해남남부",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "L1053200",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1053300",
-      "area_name": "완도",
-      "scope_status": "verified",
-      "bjd_prefixes": [
-        "46890"
-      ],
-      "guide_coverage": [
-        "완도군"
-      ],
-      "parent_code": "L1050000",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1053310",
-      "area_name": "완도(여서도 제외)",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "L1053300",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1053320",
-      "area_name": "완도여서도",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "L1053300",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1053400",
-      "area_name": "무안",
-      "scope_status": "verified",
-      "bjd_prefixes": [
-        "46840"
-      ],
-      "guide_coverage": [
-        "무안군"
-      ],
-      "parent_code": "L1050000",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1053410",
-      "area_name": "무안북부",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "L1053400",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1053420",
-      "area_name": "무안남부",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "L1053400",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
     },
@@ -2628,9 +1984,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "52"
-      ],
-      "guide_coverage": [
-        "전북특별자치도"
       ],
       "parent_code": "L1000000",
       "code_valid_from": "202405301100",
@@ -2643,9 +1996,6 @@
       "bjd_prefixes": [
         "52790"
       ],
-      "guide_coverage": [
-        "고창군"
-      ],
       "parent_code": "L1060000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -2656,9 +2006,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "52210"
-      ],
-      "guide_coverage": [
-        "김제시"
       ],
       "parent_code": "L1060000",
       "code_valid_from": "200507010000",
@@ -2671,9 +2018,6 @@
       "bjd_prefixes": [
         "52710"
       ],
-      "guide_coverage": [
-        "완주군"
-      ],
       "parent_code": "L1060000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -2684,9 +2028,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "52720"
-      ],
-      "guide_coverage": [
-        "진안군"
       ],
       "parent_code": "L1060000",
       "code_valid_from": "200507010000",
@@ -2699,9 +2040,6 @@
       "bjd_prefixes": [
         "52730"
       ],
-      "guide_coverage": [
-        "무주군"
-      ],
       "parent_code": "L1060000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -2712,9 +2050,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "52740"
-      ],
-      "guide_coverage": [
-        "장수군"
       ],
       "parent_code": "L1060000",
       "code_valid_from": "200507010000",
@@ -2727,9 +2062,6 @@
       "bjd_prefixes": [
         "52750"
       ],
-      "guide_coverage": [
-        "임실군"
-      ],
       "parent_code": "L1060000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -2740,9 +2072,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "52770"
-      ],
-      "guide_coverage": [
-        "순창군"
       ],
       "parent_code": "L1060000",
       "code_valid_from": "200507010000",
@@ -2755,9 +2084,6 @@
       "bjd_prefixes": [
         "52140"
       ],
-      "guide_coverage": [
-        "익산시"
-      ],
       "parent_code": "L1060000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -2768,9 +2094,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "52180"
-      ],
-      "guide_coverage": [
-        "정읍시"
       ],
       "parent_code": "L1060000",
       "code_valid_from": "200507010000",
@@ -2784,9 +2107,6 @@
         "52111",
         "52113"
       ],
-      "guide_coverage": [
-        "전주시"
-      ],
       "parent_code": "L1060000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -2797,9 +2117,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "52190"
-      ],
-      "guide_coverage": [
-        "남원시"
       ],
       "parent_code": "L1060000",
       "code_valid_from": "200507010000",
@@ -2812,9 +2129,6 @@
       "bjd_prefixes": [
         "52800"
       ],
-      "guide_coverage": [
-        "부안군"
-      ],
       "parent_code": "L1060000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -2824,7 +2138,6 @@
       "area_name": "부안(위도면 제외)",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1061500",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -2834,7 +2147,6 @@
       "area_name": "부안위도면",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1061500",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -2846,9 +2158,6 @@
       "bjd_prefixes": [
         "52130"
       ],
-      "guide_coverage": [
-        "군산시"
-      ],
       "parent_code": "L1060000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -2858,7 +2167,6 @@
       "area_name": "군산(옥도면 제외)",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1061600",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -2868,7 +2176,6 @@
       "area_name": "군산옥도면(어청도 제외)",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1061600",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -2878,7 +2185,6 @@
       "area_name": "군산어청도",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1061600",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -2889,9 +2195,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "47"
-      ],
-      "guide_coverage": [
-        "경상북도"
       ],
       "parent_code": "L1000000",
       "code_valid_from": "200507010000",
@@ -2904,9 +2207,6 @@
       "bjd_prefixes": [
         "27720"
       ],
-      "guide_coverage": [
-        "군위군"
-      ],
       "parent_code": "L1140000",
       "code_valid_from": "202311300930",
       "code_valid_until": "210012310000"
@@ -2917,9 +2217,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "47190"
-      ],
-      "guide_coverage": [
-        "구미시"
       ],
       "parent_code": "L1070000",
       "code_valid_from": "200507010000",
@@ -2932,9 +2229,6 @@
       "bjd_prefixes": [
         "47230"
       ],
-      "guide_coverage": [
-        "영천시"
-      ],
       "parent_code": "L1070000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -2945,9 +2239,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "47290"
-      ],
-      "guide_coverage": [
-        "경산시"
       ],
       "parent_code": "L1070000",
       "code_valid_from": "200507010000",
@@ -2960,9 +2251,6 @@
       "bjd_prefixes": [
         "47820"
       ],
-      "guide_coverage": [
-        "청도군"
-      ],
       "parent_code": "L1070000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -2973,9 +2261,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "47830"
-      ],
-      "guide_coverage": [
-        "고령군"
       ],
       "parent_code": "L1070000",
       "code_valid_from": "200507010000",
@@ -2988,9 +2273,6 @@
       "bjd_prefixes": [
         "47840"
       ],
-      "guide_coverage": [
-        "성주군"
-      ],
       "parent_code": "L1070000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -3001,9 +2283,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "47850"
-      ],
-      "guide_coverage": [
-        "칠곡군"
       ],
       "parent_code": "L1070000",
       "code_valid_from": "200507010000",
@@ -3016,9 +2295,6 @@
       "bjd_prefixes": [
         "47250"
       ],
-      "guide_coverage": [
-        "상주시"
-      ],
       "parent_code": "L1070000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -3029,9 +2305,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "47280"
-      ],
-      "guide_coverage": [
-        "문경시"
       ],
       "parent_code": "L1070000",
       "code_valid_from": "200507010000",
@@ -3044,9 +2317,6 @@
       "bjd_prefixes": [
         "47900"
       ],
-      "guide_coverage": [
-        "예천군"
-      ],
       "parent_code": "L1070000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -3057,9 +2327,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "47210"
-      ],
-      "guide_coverage": [
-        "영주시"
       ],
       "parent_code": "L1070000",
       "code_valid_from": "200507010000",
@@ -3072,9 +2339,6 @@
       "bjd_prefixes": [
         "47730"
       ],
-      "guide_coverage": [
-        "의성군"
-      ],
       "parent_code": "L1070000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -3086,9 +2350,6 @@
       "bjd_prefixes": [
         "47750"
       ],
-      "guide_coverage": [
-        "청송군"
-      ],
       "parent_code": "L1070000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -3098,7 +2359,6 @@
       "area_name": "울릉도.독도",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1600000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -3109,9 +2369,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "47770"
-      ],
-      "guide_coverage": [
-        "영덕군"
       ],
       "parent_code": "L1070000",
       "code_valid_from": "200507010000",
@@ -3125,9 +2382,6 @@
         "47111",
         "47113"
       ],
-      "guide_coverage": [
-        "포항시"
-      ],
       "parent_code": "L1070000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -3139,9 +2393,6 @@
       "bjd_prefixes": [
         "47150"
       ],
-      "guide_coverage": [
-        "김천시"
-      ],
       "parent_code": "L1070000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3151,7 +2402,6 @@
       "area_name": "김천북부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1072600",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3161,7 +2411,6 @@
       "area_name": "김천남부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1072600",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3173,9 +2422,6 @@
       "bjd_prefixes": [
         "47170"
       ],
-      "guide_coverage": [
-        "안동시"
-      ],
       "parent_code": "L1070000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3185,7 +2431,6 @@
       "area_name": "안동북부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1072700",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3195,7 +2440,6 @@
       "area_name": "안동동남부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1072700",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3205,7 +2449,6 @@
       "area_name": "안동서부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1072700",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3217,9 +2460,6 @@
       "bjd_prefixes": [
         "47760"
       ],
-      "guide_coverage": [
-        "영양군"
-      ],
       "parent_code": "L1070000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3229,7 +2469,6 @@
       "area_name": "영양평지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1072800",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3239,7 +2478,6 @@
       "area_name": "영양산지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1072800",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3251,9 +2489,6 @@
       "bjd_prefixes": [
         "47920"
       ],
-      "guide_coverage": [
-        "봉화군"
-      ],
       "parent_code": "L1070000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3263,7 +2498,6 @@
       "area_name": "봉화평지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1072900",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3273,7 +2507,6 @@
       "area_name": "봉화산지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1072900",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3285,9 +2518,6 @@
       "bjd_prefixes": [
         "47930"
       ],
-      "guide_coverage": [
-        "울진군"
-      ],
       "parent_code": "L1070000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3297,7 +2527,6 @@
       "area_name": "울진평지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1073000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3307,7 +2536,6 @@
       "area_name": "울진산지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1073000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3319,9 +2547,6 @@
       "bjd_prefixes": [
         "47130"
       ],
-      "guide_coverage": [
-        "경주시"
-      ],
       "parent_code": "L1070000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3331,7 +2556,6 @@
       "area_name": "경주중북부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1073100",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3341,7 +2565,6 @@
       "area_name": "경주동부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1073100",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3351,7 +2574,6 @@
       "area_name": "경주남부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1073100",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3361,7 +2583,6 @@
       "area_name": "경주서부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1073100",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3373,9 +2594,6 @@
       "bjd_prefixes": [
         "48"
       ],
-      "guide_coverage": [
-        "경상남도"
-      ],
       "parent_code": "L1000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -3386,9 +2604,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "48330"
-      ],
-      "guide_coverage": [
-        "양산시"
       ],
       "parent_code": "L1080000",
       "code_valid_from": "200507010000",
@@ -3405,9 +2620,6 @@
         "48127",
         "48129"
       ],
-      "guide_coverage": [
-        "창원시"
-      ],
       "parent_code": "L1080000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -3418,9 +2630,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "48250"
-      ],
-      "guide_coverage": [
-        "김해시"
       ],
       "parent_code": "L1080000",
       "code_valid_from": "200507010000",
@@ -3433,9 +2642,6 @@
       "bjd_prefixes": [
         "48270"
       ],
-      "guide_coverage": [
-        "밀양시"
-      ],
       "parent_code": "L1080000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -3446,9 +2652,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "48720"
-      ],
-      "guide_coverage": [
-        "의령군"
       ],
       "parent_code": "L1080000",
       "code_valid_from": "200507010000",
@@ -3461,9 +2664,6 @@
       "bjd_prefixes": [
         "48730"
       ],
-      "guide_coverage": [
-        "함안군"
-      ],
       "parent_code": "L1080000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -3474,9 +2674,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "48740"
-      ],
-      "guide_coverage": [
-        "창녕군"
       ],
       "parent_code": "L1080000",
       "code_valid_from": "200507010000",
@@ -3489,9 +2686,6 @@
       "bjd_prefixes": [
         "48170"
       ],
-      "guide_coverage": [
-        "진주시"
-      ],
       "parent_code": "L1080000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -3502,9 +2696,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "48220"
-      ],
-      "guide_coverage": [
-        "통영시"
       ],
       "parent_code": "L1080000",
       "code_valid_from": "200507010000",
@@ -3517,9 +2708,6 @@
       "bjd_prefixes": [
         "48240"
       ],
-      "guide_coverage": [
-        "사천시"
-      ],
       "parent_code": "L1080000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -3530,9 +2718,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "48310"
-      ],
-      "guide_coverage": [
-        "거제시"
       ],
       "parent_code": "L1080000",
       "code_valid_from": "200507010000",
@@ -3545,9 +2730,6 @@
       "bjd_prefixes": [
         "48820"
       ],
-      "guide_coverage": [
-        "경상남도 고성군"
-      ],
       "parent_code": "L1080000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -3558,9 +2740,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "48840"
-      ],
-      "guide_coverage": [
-        "남해군"
       ],
       "parent_code": "L1080000",
       "code_valid_from": "200507010000",
@@ -3575,9 +2754,6 @@
         "26350",
         "26500",
         "26710"
-      ],
-      "guide_coverage": [
-        "기장군.해운대구.수영구.남구"
       ],
       "parent_code": "L1150000",
       "code_valid_from": "202405301100",
@@ -3595,9 +2771,6 @@
         "26470",
         "26530"
       ],
-      "guide_coverage": [
-        "금정구.북구.동래구.연제구.부산진구.사상구"
-      ],
       "parent_code": "L1150000",
       "code_valid_from": "202405301100",
       "code_valid_until": "210012310000"
@@ -3614,9 +2787,6 @@
         "26380",
         "26440"
       ],
-      "guide_coverage": [
-        "강서구.사하구.영도구.서구.동구.중구"
-      ],
       "parent_code": "L1150000",
       "code_valid_from": "202405301100",
       "code_valid_until": "210012310000"
@@ -3631,9 +2801,6 @@
         "31170",
         "31200"
       ],
-      "guide_coverage": [
-        "북구.동구.중구.남구"
-      ],
       "parent_code": "L1160000",
       "code_valid_from": "202405301100",
       "code_valid_until": "210012310000"
@@ -3644,9 +2811,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "31710"
-      ],
-      "guide_coverage": [
-        "울주군"
       ],
       "parent_code": "L1160000",
       "code_valid_from": "202405301100",
@@ -3659,9 +2823,6 @@
       "bjd_prefixes": [
         "48850"
       ],
-      "guide_coverage": [
-        "하동군"
-      ],
       "parent_code": "L1080000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3671,7 +2832,6 @@
       "area_name": "하동북부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1083000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3681,7 +2841,6 @@
       "area_name": "하동남부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1083000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3693,9 +2852,6 @@
       "bjd_prefixes": [
         "48860"
       ],
-      "guide_coverage": [
-        "산청군"
-      ],
       "parent_code": "L1080000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3705,7 +2861,6 @@
       "area_name": "산청북부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1083100",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3715,7 +2870,6 @@
       "area_name": "산청서남부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1083100",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3725,7 +2879,6 @@
       "area_name": "산청동남부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1083100",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3737,9 +2890,6 @@
       "bjd_prefixes": [
         "48870"
       ],
-      "guide_coverage": [
-        "함양군"
-      ],
       "parent_code": "L1080000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3749,7 +2899,6 @@
       "area_name": "함양중부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1083200",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3759,7 +2908,6 @@
       "area_name": "함양서북부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1083200",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3771,9 +2919,6 @@
       "bjd_prefixes": [
         "48880"
       ],
-      "guide_coverage": [
-        "거창군"
-      ],
       "parent_code": "L1080000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3783,7 +2928,6 @@
       "area_name": "거창북부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1083300",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3793,7 +2937,6 @@
       "area_name": "거창남부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1083300",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3805,9 +2948,6 @@
       "bjd_prefixes": [
         "48890"
       ],
-      "guide_coverage": [
-        "합천군"
-      ],
       "parent_code": "L1080000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3817,7 +2957,6 @@
       "area_name": "합천서북부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1083400",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3827,7 +2966,6 @@
       "area_name": "합천중부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1083400",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3837,7 +2975,6 @@
       "area_name": "합천남부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1083400",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3849,9 +2986,6 @@
       "bjd_prefixes": [
         "50"
       ],
-      "guide_coverage": [
-        "제주특별자치도"
-      ],
       "parent_code": "L1000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -3861,7 +2995,6 @@
       "area_name": "제주도산지",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1090000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -3871,7 +3004,6 @@
       "area_name": "추자도",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1090000",
       "code_valid_from": "201512281100",
       "code_valid_until": "210012310000"
@@ -3881,7 +3013,6 @@
       "area_name": "제주시(산지 제외)",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1090000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3891,7 +3022,6 @@
       "area_name": "제주시서부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1091300",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3901,7 +3031,6 @@
       "area_name": "제주시북부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1091300",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3911,7 +3040,6 @@
       "area_name": "제주시동부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1091300",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3921,7 +3049,6 @@
       "area_name": "제주시중산간",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1091300",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3931,7 +3058,6 @@
       "area_name": "서귀포시(산지 제외)",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1090000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3941,7 +3067,6 @@
       "area_name": "서귀포시서부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1091400",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3951,7 +3076,6 @@
       "area_name": "서귀포시남부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1091400",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3961,7 +3085,6 @@
       "area_name": "서귀포시동부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1091400",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3971,7 +3094,6 @@
       "area_name": "서귀포시중산간",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1091400",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -3982,9 +3104,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "11"
-      ],
-      "guide_coverage": [
-        "서울특별시"
       ],
       "parent_code": "L1000000",
       "code_valid_from": "200507010000",
@@ -3999,9 +3118,6 @@
         "11680",
         "11710",
         "11740"
-      ],
-      "guide_coverage": [
-        "강동구.송파구.강남구.서초구"
       ],
       "parent_code": "L1100000",
       "code_valid_from": "202005141100",
@@ -4021,9 +3137,6 @@
         "11320",
         "11350"
       ],
-      "guide_coverage": [
-        "도봉구.노원구.강북구.성북구.동대문구.중랑구.성동구.광진구"
-      ],
       "parent_code": "L1100000",
       "code_valid_from": "202005141100",
       "code_valid_until": "210012310000"
@@ -4041,9 +3154,6 @@
         "11590",
         "11620"
       ],
-      "guide_coverage": [
-        "강서구.양천구.구로구.영등포구.동작구.관악구.금천구"
-      ],
       "parent_code": "L1100000",
       "code_valid_from": "202005141100",
       "code_valid_until": "210012310000"
@@ -4060,9 +3170,6 @@
         "11410",
         "11440"
       ],
-      "guide_coverage": [
-        "은평구.종로구.마포구.서대문구.중구.용산구"
-      ],
       "parent_code": "L1100000",
       "code_valid_from": "202005141100",
       "code_valid_until": "210012310000"
@@ -4072,7 +3179,6 @@
       "area_name": "인천",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4082,7 +3188,6 @@
       "area_name": "인천",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1110000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -4092,7 +3197,6 @@
       "area_name": "인천영종",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1110100",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -4102,7 +3206,6 @@
       "area_name": "인천남부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1110100",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -4116,9 +3219,6 @@
         "28245",
         "28260"
       ],
-      "guide_coverage": [
-        "서구.부평구.계양구"
-      ],
       "parent_code": "L1110100",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -4130,70 +3230,8 @@
       "bjd_prefixes": [
         "30"
       ],
-      "guide_coverage": [
-        "대전광역시"
-      ],
       "parent_code": "L1000000",
       "code_valid_from": "200507010000",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1130000",
-      "area_name": "광주",
-      "scope_status": "verified",
-      "bjd_prefixes": [
-        "29"
-      ],
-      "guide_coverage": [
-        "광주광역시"
-      ],
-      "parent_code": "L1000000",
-      "code_valid_from": "200507010000",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1130100",
-      "area_name": "광주",
-      "scope_status": "verified",
-      "bjd_prefixes": [
-        "29"
-      ],
-      "guide_coverage": [
-        "광주광역시"
-      ],
-      "parent_code": "L1130000",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1130110",
-      "area_name": "광주서부",
-      "scope_status": "verified",
-      "bjd_prefixes": [
-        "29200"
-      ],
-      "guide_coverage": [
-        "광산구"
-      ],
-      "parent_code": "L1130100",
-      "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "L1130120",
-      "area_name": "광주동부",
-      "scope_status": "verified",
-      "bjd_prefixes": [
-        "29110",
-        "29140",
-        "29155",
-        "29170"
-      ],
-      "guide_coverage": [
-        "동구.서구.남구.북구"
-      ],
-      "parent_code": "L1130100",
-      "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
     },
     {
@@ -4202,9 +3240,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "27"
-      ],
-      "guide_coverage": [
-        "대구광역시"
       ],
       "parent_code": "L1000000",
       "code_valid_from": "200507010000",
@@ -4223,9 +3258,6 @@
         "27260",
         "27290"
       ],
-      "guide_coverage": [
-        "중구.동구.서구.남구.북구.수성구.달서구"
-      ],
       "parent_code": "L1140000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -4237,9 +3269,6 @@
       "bjd_prefixes": [
         "27710"
       ],
-      "guide_coverage": [
-        "달성군"
-      ],
       "parent_code": "L1140000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -4249,7 +3278,6 @@
       "area_name": "달성북부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1140200",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -4259,7 +3287,6 @@
       "area_name": "달성남부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1140200",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -4270,9 +3297,6 @@
       "scope_status": "verified",
       "bjd_prefixes": [
         "26"
-      ],
-      "guide_coverage": [
-        "부산광역시"
       ],
       "parent_code": "L1000000",
       "code_valid_from": "200507010000",
@@ -4285,9 +3309,6 @@
       "bjd_prefixes": [
         "31"
       ],
-      "guide_coverage": [
-        "울산광역시"
-      ],
       "parent_code": "L1000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4297,7 +3318,6 @@
       "area_name": "세종",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1000000",
       "code_valid_from": "201206210000",
       "code_valid_until": "210012310000"
@@ -4307,7 +3327,6 @@
       "area_name": "세종",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1170000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -4317,7 +3336,6 @@
       "area_name": "세종북부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1170100",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -4327,9 +3345,360 @@
       "area_name": "세종남부",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1170100",
       "code_valid_from": "202605311330",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1180000",
+      "area_name": "전남광주통합시",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1180100",
+      "area_name": "광주",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1180110",
+      "area_name": "광주서부",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1180120",
+      "area_name": "광주동부",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1180200",
+      "area_name": "담양",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1180300",
+      "area_name": "장성",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1180400",
+      "area_name": "화순",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1180500",
+      "area_name": "보성",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1180600",
+      "area_name": "여수",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1180700",
+      "area_name": "광양",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1180800",
+      "area_name": "순천",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1180900",
+      "area_name": "장흥",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1181000",
+      "area_name": "강진",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1181100",
+      "area_name": "영암",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1181200",
+      "area_name": "함평",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1181300",
+      "area_name": "목포",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1181400",
+      "area_name": "신안(흑산면 제외)",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1181500",
+      "area_name": "진도",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1181600",
+      "area_name": "거문도.초도",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1181700",
+      "area_name": "영광",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1181710",
+      "area_name": "영광(낙월면 제외)",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1181720",
+      "area_name": "영광낙월면",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1181800",
+      "area_name": "나주",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1181810",
+      "area_name": "나주동남부",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1181820",
+      "area_name": "나주서북부",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1181900",
+      "area_name": "곡성",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1181910",
+      "area_name": "곡성북부",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1181920",
+      "area_name": "곡성남부",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1182000",
+      "area_name": "구례",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1182010",
+      "area_name": "구례평지",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1182020",
+      "area_name": "구례산간",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1182100",
+      "area_name": "고흥",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1182110",
+      "area_name": "고흥북부",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1182120",
+      "area_name": "고흥남부",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1182200",
+      "area_name": "해남",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1182210",
+      "area_name": "해남북부",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1182220",
+      "area_name": "해남남부",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1182300",
+      "area_name": "완도",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1182310",
+      "area_name": "완도(여서도 제외)",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1182320",
+      "area_name": "완도여서도",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1182400",
+      "area_name": "무안",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1182410",
+      "area_name": "무안북부",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1182420",
+      "area_name": "무안남부",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "L1182500",
+      "area_name": "흑산도.홍도",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
       "code_valid_until": "210012310000"
     },
     {
@@ -4337,7 +3706,6 @@
       "area_name": "울릉도.독도",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "L1000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4347,8 +3715,6 @@
       "area_name": "전해상",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "0",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
     },
@@ -4357,7 +3723,6 @@
       "area_name": "동해전해상",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4367,7 +3732,6 @@
       "area_name": "동해남부전해상",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1100000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4377,7 +3741,6 @@
       "area_name": "동해남부앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1130000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4387,7 +3750,6 @@
       "area_name": "울산앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1131000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4397,7 +3759,6 @@
       "area_name": "경북남부앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1131000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4407,7 +3768,6 @@
       "area_name": "경북북부앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1131000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4417,7 +3777,6 @@
       "area_name": "동해남부남쪽안쪽먼바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1130000",
       "code_valid_from": "202107291100",
       "code_valid_until": "210012310000"
@@ -4427,7 +3786,6 @@
       "area_name": "동해남부남쪽바깥먼바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1130000",
       "code_valid_from": "202107291100",
       "code_valid_until": "210012310000"
@@ -4437,7 +3795,6 @@
       "area_name": "동해남부북쪽안쪽먼바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1130000",
       "code_valid_from": "202107291100",
       "code_valid_until": "210012310000"
@@ -4447,7 +3804,6 @@
       "area_name": "동해남부북쪽바깥먼바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1130000",
       "code_valid_from": "202107291100",
       "code_valid_until": "210012310000"
@@ -4457,7 +3813,6 @@
       "area_name": "동해중부전해상",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1100000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4467,7 +3822,6 @@
       "area_name": "동해중부앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1150000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4477,7 +3831,6 @@
       "area_name": "강원북부앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1151000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4487,7 +3840,6 @@
       "area_name": "강원중부앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1151000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4497,7 +3849,6 @@
       "area_name": "강원남부앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1151000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4507,7 +3858,6 @@
       "area_name": "동해중부안쪽먼바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1150000",
       "code_valid_from": "202107291100",
       "code_valid_until": "210012310000"
@@ -4517,7 +3867,6 @@
       "area_name": "동해중부바깥먼바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1150000",
       "code_valid_from": "202107291100",
       "code_valid_until": "210012310000"
@@ -4527,7 +3876,6 @@
       "area_name": "서해전해상",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4537,7 +3885,6 @@
       "area_name": "서해남부전해상",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1200000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4547,7 +3894,6 @@
       "area_name": "서해남부앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1230000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4557,7 +3903,6 @@
       "area_name": "전북북부앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1231000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4567,39 +3912,32 @@
       "area_name": "전북남부앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1231000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
     },
     {
       "area_code": "S1231300",
-      "area_name": "전남북부서해앞바다",
+      "area_name": "전남광주북부서해앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "S1231000",
-      "code_valid_from": "200507010000",
+      "code_valid_from": "202612211400",
       "code_valid_until": "210012310000"
     },
     {
       "area_code": "S1231400",
-      "area_name": "전남중부서해앞바다",
+      "area_name": "전남광주중부서해앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "S1231000",
-      "code_valid_from": "200507010000",
+      "code_valid_from": "202612211400",
       "code_valid_until": "210012310000"
     },
     {
       "area_code": "S1231500",
-      "area_name": "전남남부서해앞바다",
+      "area_name": "전남광주남부서해앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "S1231000",
-      "code_valid_from": "200507010000",
+      "code_valid_from": "202612211400",
       "code_valid_until": "210012310000"
     },
     {
@@ -4607,7 +3945,6 @@
       "area_name": "서해남부북쪽안쪽먼바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1230000",
       "code_valid_from": "202107291100",
       "code_valid_until": "210012310000"
@@ -4617,7 +3954,6 @@
       "area_name": "서해남부북쪽바깥먼바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1230000",
       "code_valid_from": "202107291100",
       "code_valid_until": "210012310000"
@@ -4627,7 +3963,6 @@
       "area_name": "서해남부남쪽안쪽먼바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1230000",
       "code_valid_from": "202107291100",
       "code_valid_until": "210012310000"
@@ -4637,7 +3972,6 @@
       "area_name": "서해남부남쪽바깥먼바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1230000",
       "code_valid_from": "202107291100",
       "code_valid_until": "210012310000"
@@ -4647,7 +3981,6 @@
       "area_name": "서해중부전해상",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1200000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4657,7 +3990,6 @@
       "area_name": "서해중부앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1250000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4667,7 +3999,6 @@
       "area_name": "인천·경기북부앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1251000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4677,7 +4008,6 @@
       "area_name": "인천·경기남부앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1251000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4687,7 +4017,6 @@
       "area_name": "충남북부앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1251000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4697,29 +4026,40 @@
       "area_name": "충남남부앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1251000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
     },
     {
-      "area_code": "S1252010",
-      "area_name": "서해중부안쪽먼바다",
+      "area_code": "S1252110",
+      "area_name": "서해중부북쪽안쪽먼바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "S1250000",
-      "code_valid_from": "202107291100",
+      "code_valid_from": "202611250900",
       "code_valid_until": "210012310000"
     },
     {
-      "area_code": "S1252020",
-      "area_name": "서해중부바깥먼바다",
+      "area_code": "S1252120",
+      "area_name": "서해중부북쪽바깥먼바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "S1250000",
-      "code_valid_from": "202107291100",
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "S1252210",
+      "area_name": "서해중부남쪽안쪽먼바다",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "S1252220",
+      "area_name": "서해중부남쪽바깥먼바다",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
       "code_valid_until": "210012310000"
     },
     {
@@ -4727,7 +4067,6 @@
       "area_name": "남해전해상",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4737,7 +4076,6 @@
       "area_name": "남해동부전해상",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1300000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4747,7 +4085,6 @@
       "area_name": "남해동부앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1310000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4757,7 +4094,6 @@
       "area_name": "부산앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1311000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4767,7 +4103,6 @@
       "area_name": "경남서부남해앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1311000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4777,7 +4112,6 @@
       "area_name": "경남중부남해앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1311000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4787,19 +4121,8 @@
       "area_name": "거제시동부앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1311000",
       "code_valid_from": "201312101100",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "S1312010",
-      "area_name": "남해동부안쪽먼바다",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "S1310000",
-      "code_valid_from": "202107291100",
       "code_valid_until": "210012310000"
     },
     {
@@ -4807,9 +4130,24 @@
       "area_name": "남해동부바깥먼바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1310000",
       "code_valid_from": "202107291100",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "S1312030",
+      "area_name": "남해동부안쪽먼바다",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "S1312040",
+      "area_name": "남해동부중간먼바다",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
       "code_valid_until": "210012310000"
     },
     {
@@ -4817,7 +4155,6 @@
       "area_name": "남해서부전해상",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1300000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4827,29 +4164,24 @@
       "area_name": "남해서부앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1320000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
     },
     {
       "area_code": "S1321100",
-      "area_name": "전남서부남해앞바다",
+      "area_name": "전남광주서부남해앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "S1321000",
-      "code_valid_from": "200507010000",
+      "code_valid_from": "202612211400",
       "code_valid_until": "210012310000"
     },
     {
       "area_code": "S1321200",
-      "area_name": "전남동부남해앞바다",
+      "area_name": "전남광주동부남해앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "S1321000",
-      "code_valid_from": "200507010000",
+      "code_valid_from": "202612211400",
       "code_valid_until": "210012310000"
     },
     {
@@ -4857,7 +4189,6 @@
       "area_name": "남해서부서쪽먼바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1320000",
       "code_valid_from": "201412101100",
       "code_valid_until": "210012310000"
@@ -4867,7 +4198,6 @@
       "area_name": "남해서부동쪽먼바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1320000",
       "code_valid_from": "201412101100",
       "code_valid_until": "210012310000"
@@ -4877,7 +4207,6 @@
       "area_name": "제주도앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1330000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4887,7 +4216,6 @@
       "area_name": "제주도북부앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1323000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4897,7 +4225,6 @@
       "area_name": "제주도동부앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1323000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4907,7 +4234,6 @@
       "area_name": "제주도남부앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1323000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4917,19 +4243,8 @@
       "area_name": "제주도서부앞바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1323000",
       "code_valid_from": "200507010000",
-      "code_valid_until": "210012310000"
-    },
-    {
-      "area_code": "S1324020",
-      "area_name": "제주도남쪽바깥먼바다",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "S1330000",
-      "code_valid_from": "202107291100",
       "code_valid_until": "210012310000"
     },
     {
@@ -4937,9 +4252,16 @@
       "area_name": "제주도남동쪽안쪽먼바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1330000",
       "code_valid_from": "202107291100",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "S1324120",
+      "area_name": "제주도남동쪽바깥먼바다",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
       "code_valid_until": "210012310000"
     },
     {
@@ -4947,9 +4269,16 @@
       "area_name": "제주도남서쪽안쪽먼바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1330000",
       "code_valid_from": "202107291100",
+      "code_valid_until": "210012310000"
+    },
+    {
+      "area_code": "S1324220",
+      "area_name": "제주도남서쪽바깥먼바다",
+      "scope_status": "unknown",
+      "bjd_prefixes": [],
+      "code_valid_from": "202611250900",
       "code_valid_until": "210012310000"
     },
     {
@@ -4957,7 +4286,6 @@
       "area_name": "제주도전해상",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S1300000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4967,7 +4295,6 @@
       "area_name": "연안바다/평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4977,7 +4304,6 @@
       "area_name": "경북남부앞바다중 평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4987,7 +4313,6 @@
       "area_name": "울산앞바다중 평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4997,7 +4322,6 @@
       "area_name": "경북북부앞바다중 연안바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -5007,7 +4331,6 @@
       "area_name": "경북북부앞바다중 영덕연안바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -5017,7 +4340,6 @@
       "area_name": "경북남부앞바다중 연안바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -5027,7 +4349,6 @@
       "area_name": "울산앞바다중 연안바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -5037,7 +4358,6 @@
       "area_name": "강원중부앞바다중 연안바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -5047,7 +4367,6 @@
       "area_name": "강원북부앞바다중 연안바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -5057,7 +4376,6 @@
       "area_name": "강원남부앞바다중 연안바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -5067,7 +4385,6 @@
       "area_name": "울릉도울릉읍연안바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "201204010000",
       "code_valid_until": "210012310000"
@@ -5077,7 +4394,6 @@
       "area_name": "울릉도서면연안바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "201204010000",
       "code_valid_until": "210012310000"
@@ -5087,7 +4403,6 @@
       "area_name": "울릉도북면연안바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "201204010000",
       "code_valid_until": "210012310000"
@@ -5097,7 +4412,6 @@
       "area_name": "전북북부앞바다중 평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -5107,29 +4421,24 @@
       "area_name": "전북남부앞바다중 평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
     },
     {
       "area_code": "S2210300",
-      "area_name": "전남북부서해앞바다중 평수구역",
+      "area_name": "전남광주북부서해앞바다중 평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "S2000000",
-      "code_valid_from": "200507010000",
+      "code_valid_from": "202612211400",
       "code_valid_until": "210012310000"
     },
     {
       "area_code": "S2210500",
-      "area_name": "전남남부서해앞바다중 평수구역",
+      "area_name": "전남광주남부서해앞바다중 평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "S2000000",
-      "code_valid_from": "200507010000",
+      "code_valid_from": "202612211400",
       "code_valid_until": "210012310000"
     },
     {
@@ -5137,7 +4446,6 @@
       "area_name": "충남남부앞바다중 평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -5147,7 +4455,6 @@
       "area_name": "인천·경기남부앞바다중 먼평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -5157,29 +4464,24 @@
       "area_name": "서해남부남쪽안쪽먼바다중 조도부근평수구",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "202107291100",
       "code_valid_until": "210012310000"
     },
     {
       "area_code": "S2211300",
-      "area_name": "전남중부서해앞바다중 먼평수구역",
+      "area_name": "전남광주중부서해앞바다중 먼평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "S2000000",
-      "code_valid_from": "201312101100",
+      "code_valid_from": "202612211400",
       "code_valid_until": "210012310000"
     },
     {
       "area_code": "S2211400",
-      "area_name": "전남중부서해앞바다중 앞평수구역",
+      "area_name": "전남광주중부서해앞바다중 앞평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "S2000000",
-      "code_valid_from": "201312101100",
+      "code_valid_from": "202612211400",
       "code_valid_until": "210012310000"
     },
     {
@@ -5187,7 +4489,6 @@
       "area_name": "천수만 평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "201512281100",
       "code_valid_until": "210012310000"
@@ -5197,7 +4498,6 @@
       "area_name": "인천·경기남부앞바다중 북부앞평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "201910011000",
       "code_valid_until": "210012310000"
@@ -5207,7 +4507,6 @@
       "area_name": "인천·경기남부앞바다중 남부앞평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "201910011000",
       "code_valid_until": "210012310000"
@@ -5217,7 +4516,6 @@
       "area_name": "안면도 서쪽 평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "202007011100",
       "code_valid_until": "210012310000"
@@ -5227,7 +4525,6 @@
       "area_name": "인천·경기북부앞바다중 평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "202107291100",
       "code_valid_until": "210012310000"
@@ -5237,7 +4534,6 @@
       "area_name": "당진 평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "202411251200",
       "code_valid_until": "210012310000"
@@ -5247,7 +4543,6 @@
       "area_name": "태안·서산 북쪽 평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "202411251200",
       "code_valid_until": "210012310000"
@@ -5257,7 +4552,6 @@
       "area_name": "부산앞바다중 동부평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -5267,7 +4561,6 @@
       "area_name": "부산앞바다중 서부평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -5277,7 +4570,6 @@
       "area_name": "경남중부남해앞바다중 평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -5287,7 +4579,6 @@
       "area_name": "경남서부남해앞바다중 동부평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -5297,7 +4588,6 @@
       "area_name": "경남서부남해앞바다중 서부평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -5307,39 +4597,32 @@
       "area_name": "경남서부남해앞바다중 남부평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
     },
     {
       "area_code": "S2310700",
-      "area_name": "전남서부남해앞바다중 평수구역",
+      "area_name": "전남광주서부남해앞바다중 평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "S2000000",
-      "code_valid_from": "200507010000",
+      "code_valid_from": "202612211400",
       "code_valid_until": "210012310000"
     },
     {
       "area_code": "S2310800",
-      "area_name": "전남동부남해앞바다중 서부평수구역",
+      "area_name": "전남광주동부남해앞바다중 서부평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "S2000000",
-      "code_valid_from": "200507010000",
+      "code_valid_from": "202612211400",
       "code_valid_until": "210012310000"
     },
     {
       "area_code": "S2310900",
-      "area_name": "전남동부남해앞바다중 동부평수구역",
+      "area_name": "전남광주동부남해앞바다중 동부평수구역",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
-      "parent_code": "S2000000",
-      "code_valid_from": "200507010000",
+      "code_valid_from": "202612211400",
       "code_valid_until": "210012310000"
     },
     {
@@ -5347,7 +4630,6 @@
       "area_name": "부산앞바다중 연안바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -5357,7 +4639,6 @@
       "area_name": "거제시동부앞바다중 연안바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "201312101100",
       "code_valid_until": "210012310000"
@@ -5367,7 +4648,6 @@
       "area_name": "경남서부남해앞바다중 남해군연안바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -5377,7 +4657,6 @@
       "area_name": "제주도북부앞바다중 연안바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -5387,7 +4666,6 @@
       "area_name": "제주도서부앞바다중 북서연안바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "201811011100",
       "code_valid_until": "210012310000"
@@ -5397,7 +4675,6 @@
       "area_name": "제주도서부앞바다중 남서연안바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "201811011100",
       "code_valid_until": "210012310000"
@@ -5407,7 +4684,6 @@
       "area_name": "제주도남부앞바다중 연안바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -5417,7 +4693,6 @@
       "area_name": "경남중부남해앞바다중 연안바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200911100000",
       "code_valid_until": "210012310000"
@@ -5427,7 +4702,6 @@
       "area_name": "제주도동부앞바다중 북동연안바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "201701181800",
       "code_valid_until": "210012310000"
@@ -5437,7 +4711,6 @@
       "area_name": "제주도동부앞바다중 남동연안바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "201701181800",
       "code_valid_until": "210012310000"
@@ -5447,7 +4720,6 @@
       "area_name": "남해서부서쪽먼바다중 추자도연안바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "201412101100",
       "code_valid_until": "210012310000"
@@ -5457,7 +4729,6 @@
       "area_name": "제주도동부앞바다중 우도연안바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -5467,10 +4738,293 @@
       "area_name": "제주도서부앞바다중 가파도연안바다",
       "scope_status": "unknown",
       "bjd_prefixes": [],
-      "guide_coverage": [],
       "parent_code": "S2000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
     }
-  ]
+  ],
+  "historical": {
+    "mapping_valid_until_kst": "202611250900",
+    "cutover_area_code": "L1180000",
+    "areas": [
+      {
+        "area_code": "L1050000",
+        "area_name": "전라남도",
+        "scope_status": "verified",
+        "bjd_prefixes": [
+          "46"
+        ],
+        "parent_code": "L1000000",
+        "code_valid_from": "200507010000",
+        "code_valid_until": "210012310000"
+      },
+      {
+        "area_code": "L1050300",
+        "area_name": "담양",
+        "scope_status": "verified",
+        "bjd_prefixes": [
+          "46710"
+        ],
+        "parent_code": "L1050000",
+        "code_valid_from": "200507010000",
+        "code_valid_until": "210012310000"
+      },
+      {
+        "area_code": "L1050600",
+        "area_name": "장성",
+        "scope_status": "verified",
+        "bjd_prefixes": [
+          "46880"
+        ],
+        "parent_code": "L1050000",
+        "code_valid_from": "200507010000",
+        "code_valid_until": "210012310000"
+      },
+      {
+        "area_code": "L1050700",
+        "area_name": "화순",
+        "scope_status": "verified",
+        "bjd_prefixes": [
+          "46790"
+        ],
+        "parent_code": "L1050000",
+        "code_valid_from": "200507010000",
+        "code_valid_until": "210012310000"
+      },
+      {
+        "area_code": "L1050900",
+        "area_name": "보성",
+        "scope_status": "verified",
+        "bjd_prefixes": [
+          "46780"
+        ],
+        "parent_code": "L1050000",
+        "code_valid_from": "200507010000",
+        "code_valid_until": "210012310000"
+      },
+      {
+        "area_code": "L1051000",
+        "area_name": "여수",
+        "scope_status": "verified",
+        "bjd_prefixes": [
+          "46130"
+        ],
+        "parent_code": "L1050000",
+        "code_valid_from": "200507010000",
+        "code_valid_until": "210012310000"
+      },
+      {
+        "area_code": "L1051100",
+        "area_name": "광양",
+        "scope_status": "verified",
+        "bjd_prefixes": [
+          "46230"
+        ],
+        "parent_code": "L1050000",
+        "code_valid_from": "200507010000",
+        "code_valid_until": "210012310000"
+      },
+      {
+        "area_code": "L1051200",
+        "area_name": "순천",
+        "scope_status": "verified",
+        "bjd_prefixes": [
+          "46150"
+        ],
+        "parent_code": "L1050000",
+        "code_valid_from": "200507010000",
+        "code_valid_until": "210012310000"
+      },
+      {
+        "area_code": "L1051300",
+        "area_name": "장흥",
+        "scope_status": "verified",
+        "bjd_prefixes": [
+          "46800"
+        ],
+        "parent_code": "L1050000",
+        "code_valid_from": "200507010000",
+        "code_valid_until": "210012310000"
+      },
+      {
+        "area_code": "L1051400",
+        "area_name": "강진",
+        "scope_status": "verified",
+        "bjd_prefixes": [
+          "46810"
+        ],
+        "parent_code": "L1050000",
+        "code_valid_from": "200507010000",
+        "code_valid_until": "210012310000"
+      },
+      {
+        "area_code": "L1051700",
+        "area_name": "영암",
+        "scope_status": "verified",
+        "bjd_prefixes": [
+          "46830"
+        ],
+        "parent_code": "L1050000",
+        "code_valid_from": "200507010000",
+        "code_valid_until": "210012310000"
+      },
+      {
+        "area_code": "L1051900",
+        "area_name": "함평",
+        "scope_status": "verified",
+        "bjd_prefixes": [
+          "46860"
+        ],
+        "parent_code": "L1050000",
+        "code_valid_from": "200507010000",
+        "code_valid_until": "210012310000"
+      },
+      {
+        "area_code": "L1052100",
+        "area_name": "목포",
+        "scope_status": "verified",
+        "bjd_prefixes": [
+          "46110"
+        ],
+        "parent_code": "L1050000",
+        "code_valid_from": "200507010000",
+        "code_valid_until": "210012310000"
+      },
+      {
+        "area_code": "L1052300",
+        "area_name": "진도",
+        "scope_status": "verified",
+        "bjd_prefixes": [
+          "46900"
+        ],
+        "parent_code": "L1050000",
+        "code_valid_from": "200507010000",
+        "code_valid_until": "210012310000"
+      },
+      {
+        "area_code": "L1052800",
+        "area_name": "나주",
+        "scope_status": "verified",
+        "bjd_prefixes": [
+          "46170"
+        ],
+        "parent_code": "L1050000",
+        "code_valid_from": "202605311330",
+        "code_valid_until": "210012310000"
+      },
+      {
+        "area_code": "L1052900",
+        "area_name": "곡성",
+        "scope_status": "verified",
+        "bjd_prefixes": [
+          "46720"
+        ],
+        "parent_code": "L1050000",
+        "code_valid_from": "202605311330",
+        "code_valid_until": "210012310000"
+      },
+      {
+        "area_code": "L1053000",
+        "area_name": "구례",
+        "scope_status": "verified",
+        "bjd_prefixes": [
+          "46730"
+        ],
+        "parent_code": "L1050000",
+        "code_valid_from": "202605311330",
+        "code_valid_until": "210012310000"
+      },
+      {
+        "area_code": "L1053100",
+        "area_name": "고흥",
+        "scope_status": "verified",
+        "bjd_prefixes": [
+          "46770"
+        ],
+        "parent_code": "L1050000",
+        "code_valid_from": "202605311330",
+        "code_valid_until": "210012310000"
+      },
+      {
+        "area_code": "L1053200",
+        "area_name": "해남",
+        "scope_status": "verified",
+        "bjd_prefixes": [
+          "46820"
+        ],
+        "parent_code": "L1050000",
+        "code_valid_from": "202605311330",
+        "code_valid_until": "210012310000"
+      },
+      {
+        "area_code": "L1053300",
+        "area_name": "완도",
+        "scope_status": "verified",
+        "bjd_prefixes": [
+          "46890"
+        ],
+        "parent_code": "L1050000",
+        "code_valid_from": "202605311330",
+        "code_valid_until": "210012310000"
+      },
+      {
+        "area_code": "L1053400",
+        "area_name": "무안",
+        "scope_status": "verified",
+        "bjd_prefixes": [
+          "46840"
+        ],
+        "parent_code": "L1050000",
+        "code_valid_from": "202605311330",
+        "code_valid_until": "210012310000"
+      },
+      {
+        "area_code": "L1130000",
+        "area_name": "광주",
+        "scope_status": "verified",
+        "bjd_prefixes": [
+          "29"
+        ],
+        "parent_code": "L1000000",
+        "code_valid_from": "200507010000",
+        "code_valid_until": "210012310000"
+      },
+      {
+        "area_code": "L1130100",
+        "area_name": "광주",
+        "scope_status": "verified",
+        "bjd_prefixes": [
+          "29"
+        ],
+        "parent_code": "L1130000",
+        "code_valid_from": "202605311330",
+        "code_valid_until": "210012310000"
+      },
+      {
+        "area_code": "L1130110",
+        "area_name": "광주서부",
+        "scope_status": "verified",
+        "bjd_prefixes": [
+          "29200"
+        ],
+        "parent_code": "L1130100",
+        "code_valid_from": "202605311330",
+        "code_valid_until": "210012310000"
+      },
+      {
+        "area_code": "L1130120",
+        "area_name": "광주동부",
+        "scope_status": "verified",
+        "bjd_prefixes": [
+          "29110",
+          "29140",
+          "29155",
+          "29170"
+        ],
+        "parent_code": "L1130100",
+        "code_valid_from": "202605311330",
+        "code_valid_until": "210012310000"
+      }
+    ]
+  }
 }

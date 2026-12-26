@@ -83,6 +83,7 @@ from .readiness import DependencyReadiness, DependencyReadinessOut
 from .response import Problem, ProblemError, request_id
 from .routers.admin_settings import settings_router as admin_settings_router
 from .routers.alert_events import router as alert_event_router
+from .routers.alert_schema import add_alert_schemas
 from .routers.region_boundary import router as region_boundary_router
 from .routers.service_exports import router as service_export_router
 from .routers.service_weather import router as service_weather_router
@@ -688,6 +689,7 @@ class _WeatherAPI(FastAPI):
         schemas.update(problem.pop("$defs"))
         schemas["Problem"] = problem
         add_marker_compact_schema(schema)
+        add_alert_schemas(schema)
 
         def problem_response(description: str) -> dict[str, object]:
             return {

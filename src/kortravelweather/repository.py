@@ -30,6 +30,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from functools import partial
+from itertools import groupby
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 from kma.exceptions import KmaError
@@ -105,6 +106,7 @@ from .alerts import (
     active_alert_values,
     alert_scope_of,
     has_alert_area_codes,
+    scheduled_alert_values,
 )
 from .export_artifacts import (
     MAX_CHUNK_POINTS,
@@ -409,6 +411,63 @@ class WeatherAlertEventRow(Base):
         ForeignKey("weather_source_records.source_record_key", ondelete="RESTRICT"),
         nullable=False,
     )
+
+
+class WeatherAlertAreaPendingRow(Base):
+    """NULL이면 대기 중이다. 매칭할 수 없는 위치도 처리한 판을 기록한다."""
+
+    __tablename__ = "weather_alert_area_pending"
+    location_id: Mapped[str] = mapped_column(
+        String(120), ForeignKey("weather_locations.location_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    mapping_version: Mapped[str | None] = mapped_column(String(128), index=True)
+
+
+class WeatherLocationAlertAreaRow(Base):
+    """확인된 대응만 저장한다. 대응을 모르는 위치는 행이 없다."""
+
+    __tablename__ = "weather_location_alert_areas"
+    __table_args__ = (
+        CheckConstraint("scope IN ('exact', 'partial')", name="ck_weather_alert_area_scope"),
+        Index("ix_weather_alert_area_locations", "area_code", "location_id"),
+    )
+
+    location_id: Mapped[str] = mapped_column(
+        String(120), ForeignKey("weather_locations.location_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    area_code: Mapped[str] = mapped_column(String(32), primary_key=True)
+    scope: Mapped[str] = mapped_column(String(12), nullable=False)
+    evidence: Mapped[str] = mapped_column(Text, nullable=False)
+    mapping_version: Mapped[str] = mapped_column(String(128), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(AwareDateTime(), default=kst_now, nullable=False)
+
+
+class WeatherAlertStateRow(Base):
+    """구역·종류별 파생 상태. 마지막 관측과 화면에 쓸 유효 발표는 다를 수 있다."""
+
+    __tablename__ = "weather_alert_states"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('active', 'released', 'unknown')", name="ck_weather_alert_state_status",
+        ),
+    )
+
+    area_code: Mapped[str] = mapped_column(String(32), primary_key=True)
+    warn_var: Mapped[str] = mapped_column(String(32), primary_key=True)
+    warn_stress: Mapped[str | None] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(12), nullable=False)
+    starts_at: Mapped[datetime | None] = mapped_column(AwareDateTime())
+    ends_at: Mapped[datetime | None] = mapped_column(AwareDateTime())
+    last_issued_at: Mapped[datetime | None] = mapped_column(AwareDateTime())
+    last_first_seen_at: Mapped[datetime] = mapped_column(AwareDateTime(), nullable=False)
+    last_event_id: Mapped[str] = mapped_column(
+        String(68), ForeignKey("weather_alert_events.event_id", ondelete="CASCADE"), nullable=False,
+    )
+    needs_review: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    event: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    issue_history: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False)
 
 
 #: Observed and nowcast rows describe now; forecast rows describe later.  A
@@ -1976,7 +2035,11 @@ class WeatherRepository:
         tests never exercise a real one.  The window is deliberately wide --
         fixtures date facts years out.
         """
+        from .location_alert_areas import install_area_tracking
+
         Base.metadata.create_all(self.engine)
+        with self.engine.begin() as connection:
+            install_area_tracking(connection)
         install_immutability_triggers(self.engine)
         today = kst_now().date()
         with self.engine.begin() as connection:
@@ -3613,10 +3676,14 @@ class WeatherRepository:
             requests_fetched=requests_fetched,
         )
 
-    def read_alert_events(self, *, bjd_code: str, since: datetime) -> dict[str, Any]:
+    def read_alert_events(
+        self, *, bjd_code: str, since: datetime, include_partial: bool = False,
+    ) -> dict[str, Any]:
         from .alert_event_store import read_alert_events
 
-        return read_alert_events(self, bjd_code=bjd_code, since=since)
+        return read_alert_events(
+            self, bjd_code=bjd_code, since=since, include_partial=include_partial,
+        )
 
     def upsert_values(self, values: list[WeatherValue]) -> int:
         # Historical method name is retained for callers; semantics are now
@@ -4294,6 +4361,13 @@ class WeatherRepository:
             ).all()
         if not pairs:
             return result
+        return self._hydrate_current_pairs(session, pairs, result)
+
+    def _hydrate_current_pairs(
+        self, session: Session, pairs: Sequence[Any], result: dict[str, list[WeatherValue]],
+    ) -> dict[str, list[WeatherValue]]:
+        if not pairs:
+            return result
         # UUID만 조회하면 모든 날짜 partition을 탐색하고 다른 revision도 섞인다.
         # 배열의 같은 인덱스가 정확한 복합 키이며, 범위 조건은 partition을 제거한다.
         keys = func.unnest(
@@ -4451,6 +4525,7 @@ class WeatherRepository:
 
     def latest_values(
         self, location_id: str, *, limit: int = 100, now: datetime | None = None,
+        exclude_alerts: bool = False,
         providers: Sequence[str] | None = None,
         kinds: Sequence[WeatherKind] | None = None,
     ) -> list[WeatherValue]:
@@ -4460,6 +4535,7 @@ class WeatherRepository:
                 [location_id],
                 limit_per_location=limit,
                 prefer_current=True,
+                exclude_alerts=exclude_alerts,
                 now=now,
                 providers=providers,
                 kinds=kinds,
@@ -4470,6 +4546,7 @@ class WeatherRepository:
         location_ids: Sequence[str],
         *,
         limit_per_location: int = 100,
+        exclude_alerts: bool = False,
         providers: Sequence[str] | None = None,
         weather_domain: str | None = None,
         metric_keys: Sequence[str] | None = None,
@@ -4486,6 +4563,7 @@ class WeatherRepository:
                 providers=providers,
                 limit_per_location=limit_per_location,
                 prefer_current=True,
+                exclude_alerts=exclude_alerts,
                 weather_domain=weather_domain,
                 metric_keys=metric_keys,
             )
@@ -4578,6 +4656,7 @@ class WeatherRepository:
         *,
         limit_per_location: int = 80,
         now: datetime | None = None,
+        exclude_alerts: bool = False,
         providers: Sequence[str] | None = None,
         kinds: Sequence[WeatherKind] | None = None,
         locations: Mapping[str, WeatherLocation] | None = None,
@@ -4604,7 +4683,7 @@ class WeatherRepository:
             groups = [
                 [kind for kind in kinds if kind in ("observed", "nowcast")],
                 [kind for kind in kinds if kind in ("ultra_short", "short", "mid")],
-                [kind for kind in kinds if kind == "alert"],
+                [kind for kind in kinds if kind == "alert" and not exclude_alerts],
             ]
             groups = [group for group in groups if group]
             result: dict[str, list[WeatherValue]] = {key: [] for key in location_ids}
@@ -4654,7 +4733,9 @@ class WeatherRepository:
                 return self.latest_values_many(
                     location_ids,
                     limit_per_location=limit_per_location,
-                    metric_keys=(*_MARKER_METRIC_KEYS, "ALERT"),
+                    metric_keys=(
+                        _MARKER_METRIC_KEYS if exclude_alerts else (*_MARKER_METRIC_KEYS, "ALERT")
+                    ),
                     providers=providers,
                 )
 
@@ -4918,6 +4999,11 @@ class WeatherRepository:
                     for row in selected_keys
                     if (row.value_id, row.known_at) in by_key
                 ]
+            if exclude_alerts:
+                current: dict[str, list[WeatherValue]] = {key: [] for key in location_ids}
+                for row in current_rows:
+                    current[row.location_id].append(self._value_model(row))
+                return current
             alert_station = func.coalesce(
                 WeatherValueRow.payload["stn_id"].as_string(),
                 WeatherValueRow.payload["stnId"].as_string(),
@@ -5147,7 +5233,8 @@ class WeatherRepository:
             return result
 
     def timeline_many(
-        self, location_ids: Sequence[str], *, limit_per_location: int = 500
+        self, location_ids: Sequence[str], *, limit_per_location: int = 500,
+        exclude_alerts: bool = False,
     ) -> dict[str, list[WeatherValue]]:
         """Return current projections for forecast/alert bundle queries in one SQL read.
 
@@ -5162,6 +5249,7 @@ class WeatherRepository:
                 session,
                 location_ids,
                 limit_per_location=limit_per_location,
+                exclude_alerts=exclude_alerts,
                 prefer_current=False,
             )
 
@@ -5194,12 +5282,124 @@ class WeatherRepository:
                 exclude_alerts=True,
             )
 
+    def other_alerts_many(
+        self, location_ids: Sequence[str], *, now: datetime, providers: Sequence[str] | None,
+        include_scheduled: bool,
+    ) -> dict[str, list[WeatherValue]]:
+        """관측·현재값 색인에서 타 제공처 후보를 읽고 위치별 해제·발효를 접는다.
+
+        원본 행 수로 자르면 해제·만료·중복이 다른 특보의 자리를 차지한다.
+        장기 특보의 과거 해제도 필요하므로 보존 중인 타 제공처 특보만 위치별로 접는다.
+        """
+        result = {}
+        for loc, rows in self._other_alert_groups(location_ids, providers=providers):
+            selected = active_alert_values(rows, now=now)
+            if include_scheduled:
+                selected.extend(scheduled_alert_values(rows, now=now))
+            result[loc] = selected
+        return result
+
+    def legacy_kma_alerts_many(
+        self, location_ids: Sequence[str], *, providers: Sequence[str] | None,
+        locations: Mapping[str, WeatherLocation] | None = None,
+    ) -> dict[str, list[WeatherValue]]:
+        """구역 수집 전의 복제 자료도 구역과 해제를 판정하기 전에 자르지 않는다."""
+        kma = sorted(KMA_ALERT_PROVIDERS.intersection(
+            providers if providers is not None else KMA_ALERT_PROVIDERS,
+        ))
+        if not location_ids or not kma:
+            return {}
+        # 미확인 위치는 구역과 일치할 수 없어 표식용 한 행만 읽는다.
+        uncoded = {
+            key for key in location_ids if locations is not None and key in locations
+            and not has_alert_area_codes(locations[key])
+        }
+        result = self.alert_values_many(
+            sorted(uncoded), limit_per_location=1, providers=kma,
+        ) if uncoded else {}
+        coded = sorted(set(location_ids) - uncoded)
+        if not coded:
+            return result
+        current = WeatherCurrentValueRow
+        stmt = select(current.location_id, current.value_id, current.known_at).where(
+            current.location_id.in_(coded), current.provider.in_(kma),
+            text(f"({_ALERT_PROJECTION_PREDICATE})"),
+        )
+        with self._session_factory() as session:
+            pairs = [(k, v, t) for k, v, t in session.execute(stmt)]
+            if locations and pairs:
+                pairs, _ = self._scope_alert_pairs(session, pairs, locations, budget=len(pairs))
+            result.update({key: [] for key in coded})
+            return self._hydrate_current_pairs(session, pairs, result)
+
+    def _other_alert_groups(
+        self, location_ids: Sequence[str], *, providers: Sequence[str] | None,
+    ) -> Iterator[tuple[str, list[WeatherValue]]]:
+        if not location_ids:
+            return
+        current = WeatherCurrentValueRow
+        fact = WeatherValueRow
+        # 같은 시각의 서로 다른 관서·발표 순번은 현재 포인터 하나에 합쳐진다.
+        # 표준 특보는 관측 색인에서 발표별 최신 수정본을, 그 밖의 형식은 포인터에서 읽는다.
+        canonical = text("(weather_domain = 'weather_alert' OR metric_key = 'ALERT')")
+        revisions = select(
+            fact.location_id, fact.value_id, fact.known_at,
+            func.row_number().over(
+                partition_by=(
+                    fact.location_id, fact.provider, fact.dataset_key, fact.weather_domain,
+                    fact.metric_key, fact.target_at,
+                    func.coalesce(
+                        fact.payload["stn_id"].as_string(), fact.payload["stnId"].as_string(),
+                        fact.value_id,
+                    ),
+                    func.coalesce(
+                        fact.payload["seq"].as_string(), fact.payload["tmSeq"].as_string(),
+                        fact.value_id,
+                    ),
+                ),
+                order_by=(
+                    fact.known_at.desc(), fact.source_record_key.desc(), fact.value_id.desc(),
+                ),
+            ).label("revision_rank"),
+        ).where(
+            fact.location_id.in_(location_ids), canonical,
+            fact.provider.not_in(sorted(KMA_ALERT_PROVIDERS)),
+        )
+        candidates = select(
+            current.location_id, current.value_id, current.known_at,
+        ).where(
+            current.location_id.in_(location_ids), text(_OTHER_ALERT_PREDICATE),
+            text("NOT (weather_domain = 'weather_alert' OR metric_key = 'ALERT')"),
+        )
+        if providers is not None:
+            revisions = revisions.where(fact.provider.in_(providers))
+            candidates = candidates.where(current.provider.in_(providers))
+        ranked = revisions.subquery()
+        keys = union_all(
+            candidates,
+            select(ranked.c.location_id, ranked.c.value_id, ranked.c.known_at).where(
+                ranked.c.revision_rank == 1,
+            ),
+        ).subquery()
+        value = select(fact).where(
+            fact.value_id == keys.c.value_id, fact.known_at == keys.c.known_at,
+        ).limit(1).lateral()
+        row = aliased(WeatherValueRow, value)
+        query = select(row).select_from(keys.join(value, true())).order_by(
+            keys.c.location_id,
+        ).execution_options(yield_per=512)
+        with self._session_factory() as session:
+            for loc, group in groupby(session.scalars(query), key=lambda r: r.location_id):
+                yield loc, [self._value_model(item) for item in group]
+
     def alert_values_many(
         self,
         location_ids: Sequence[str],
         *,
         limit_per_location: int = 20,
         now: datetime | None = None,
+        providers: Sequence[str] | None = None,
+        exclude_kma: bool = False,
         locations: Mapping[str, WeatherLocation] | None = None,
     ) -> dict[str, list[WeatherValue]]:
         """Return the newest alert rows per location, independent of any bundle budget.
@@ -5229,6 +5429,8 @@ class WeatherRepository:
                 location_ids,
                 limit_per_location=limit_per_location,
                 prefer_current=False,
+                providers=providers,
+                excluded_providers=KMA_ALERT_PROVIDERS if exclude_kma else frozenset(),
                 alerts_only=True,
                 alert_active_at=now or kst_now(),
                 alert_locations=locations,

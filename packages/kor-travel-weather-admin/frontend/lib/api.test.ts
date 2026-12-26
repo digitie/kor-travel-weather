@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { forecastWindowEnd, forecastWindowStart, getAdminIdentity, getAllPublicLocations, getPublicLocations, getLatest, getForecast, getMarkerSummaries, getReadiness, type ApiReadiness } from "./api";
+import { forecastWindowEnd, forecastWindowStart, getAdminIdentity, getAllPublicLocations, getPublicLocations, getLatest, getForecast, getMarkerSummaries, getCompactMarkers, getNearby, getWeatherResolve, getRegionalAlertEvents, getReadiness, type ApiReadiness } from "./api";
 
 function respond(body: string, init: ResponseInit) {
   const fetchMock = vi.fn(async () => new Response(body, init));
@@ -196,6 +196,23 @@ describe("날씨 종류 전달", () => {
     }
     controller.abort();
     expect(signals.every((signal) => signal?.aborted)).toBe(true);
+  });
+  it("관리자 특보 조회만 일부 구역을 명시적으로 요청한다", async () => {
+    const fetchMock = respond(JSON.stringify({ data: [], meta: {} }), {
+      status: 200, headers: { "content-type": "application/json" },
+    });
+    await getCompactMarkers(["a", "b"]);
+    await getMarkerSummaries(["a"]);
+    await getLatest("a", 1, undefined, undefined, ["alert"]);
+    await getNearby(37, 127);
+    await getWeatherResolve(37, 127);
+    await getRegionalAlertEvents("1100000000");
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+    const queries = vi.mocked(fetch).mock.calls.map(([url]) => new URL(String(url), "http://localhost").searchParams);
+    expect(queries).toHaveLength(6);
+    expect(queries[0].get("view")).toBe("compact");
+    expect(queries[0].getAll("location_id")).toEqual(["a", "b"]);
+    for (const query of queries) expect(query.getAll("include_partial")).toEqual(["true"]);
   });
   it("종류 전체 해제는 위치 요청을 보내지 않는다", async () => {
     const fetchMock = vi.fn();

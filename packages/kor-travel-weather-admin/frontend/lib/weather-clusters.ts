@@ -1,3 +1,4 @@
+import type { WeatherNotice } from "./weather-alerts";
 import type { Feature, FeatureCollection, Point } from "geojson";
 
 export type WeatherCondition = "sunny" | "cloudy" | "rainy" | "snowy" | "storm" | "unknown";
@@ -13,6 +14,7 @@ export type WeatherClusterMarker = {
   temperature: number | null;
   condition: WeatherCondition;
   alertCount?: number;
+  notice?: WeatherNotice;
   selected?: boolean;
   /** 카드 대신 점으로 그리는 까닭. 없으면 카드다. */
   dot?: WeatherMarkerDot | null;

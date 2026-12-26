@@ -16,15 +16,43 @@ event_id는 정규화한 공식 발표 식별 필드와 취소·발효시각 관
 
 namespace는 kr_bjd다. WeatherLocation.region_code의 예보구역 코드나 발행 관서를 BJD로 간주하지 않는다.
 
-[공식 특보구역 CSV](https://www.data.go.kr/data/15043573/fileData.do), 위 첨부 XLSX의 REG_UP·코드 유효기간, [기상청 primary 행정구역 안내](https://www.weather.go.kr/w/forecast/guide/wrn-area.do), 보존된 공식202605 Juso를 교차 확인했다. 결과와 원천 SHA256은 src/kortravelweather/reference/alert_areas.json에 있다.
+기상청 [기상특보구역정보 CSV](https://www.data.go.kr/data/15043573/fileData.do)(260601, 공공누리 제0유형)와 [기상특보 조회서비스 첨부 지점표](https://www.data.go.kr/data/15000415/openapi.do)(261125, 공공누리 제1유형)의 코드와 유효기간을 대조했다. 출처, 변환에 쓴 파일의 SHA-256과 변경 목록은 `src/kortravelweather/reference/alert_areas.json`에 기록한다. 원본과 안내 페이지의 읍면동 목록은 배포하지 않는다.
 
-시도·시군구 전체가 확인되는 관계만 verified다. 부산처럼 여러 구를 통째로 열거한 구역은 각 구와 연결한다. 광주·고성 동명이역은 공식 REG_UP 관계로 구분하며 코드 prefix로 특보구역의 부모를 추정하지 않는다. 산지·평지·제외·부분·모호한 안내는 unknown이다. 현재413구역 중178개가 검증됐으며 이것은 전국 지역 커버리지 비율이 아니다.
+261125 지점표에는 상위 코드 REG_UP이 없다. 기존 대응표에서 코드·이름·등록기간과 상위 관계가 유지되는 구역만 검증 결과를 이어받는다. 새 코드의 부모를 접두사 또는 동명 지역에서 추정하지 않는다. 전남·광주의 옛 코드로 발표한 이력은 통합 전 유효한 기간에만 허용한다. 현재 대응을 모른다는 사실은 그 지역에 특보가 없다는 뜻이 아니다.
 
 코드 등록기간과 매핑 근거의 적용기간은 다르다. 현재 매핑을 확인하기 전 시점의 관측은 검증된 과거 관계로 소급하지 않는다. mapping_valid_from과 개별 코드 유효기간을 모두 확인한다. 부분 매핑의 범위를 응답에 항상 명시한다.
 
 2자리 시도·5자리 시군구 집계를 지원한다. 10자리 개별 코드는 원천의 실제 동·리 suffix와 대조한다. 10자리 zero-padding 집계는 명시적으로 시도/시군구로 해석한다. 보존 원천에 없는 개별 코드는 unknown이지, 실제로 존재하지 않는다는 확정 판정이 아니다.
 
-매핑 재생성은 scripts/build_alert_area_mapping.py에 공식 입력 파일과 timezone-aware verified-at을 전달한다. 원본 파일은 읽기만 하고 저장소에 넣지 않는다. 패키지는 변환된 reference JSON만 포함한다.
+매핑 재생성은 scripts/build_alert_area_mapping.py에 이전 대응표와 공식 CSV, 지점표를 전달한다. 입력 판이 달라지면 구역 차이를 다시 검토한다. 원본 파일은 읽기만 하고 저장소에 넣지 않는다. 패키지는 변환된 reference JSON만 포함한다.
+
+## 위치별 현재 상태와 부분 일치 선택 (#437)
+
+기본값은 `include_partial=false`다. `GET /v1/weather/alert-events`는 이때
+`scope_status=verified`인 관측만 기존 모양으로 돌려준다. `include_partial=true`로
+조회하면 확인된 일부 구역의 관측도 포함한다. 이 경우 `scope_status=partial`이고
+행마다 `scope=exact|partial`을 더한다. 응답 전체의 `mapping_coverage=partial`은
+전국 대응표의 한계를 뜻한다. 개별 행의 범위와 구분한다. 두 모드 모두 공식 발표 시각에
+유효한 대응만 인정한다. 해제 알림은 이력에 있는 명시적 해제 발표에서만 만든다.
+
+현재 상태는 `/v1/weather/markers`(full·compact), `/v1/weather/locations/{location_id}/latest`,
+`/v1/weather/nearby`, `/v1/weather/resolve`와
+`POST /v1/service/weather/locations/batch`에서 같은 쿼리 옵션을 받는다.
+서비스 상세는 `sections`에 `alerts`를 넣는다. 기본 소비자는 정확히 일치하는 발효 중인
+지역 발표를 기존 행 모양으로 받는다. KMA 외 제공처의 위치별 특보는 별도로 읽는다.
+지역 발표 수집을 시작한 뒤에는 구역별 상태가 비어 있어도 기존 복제 특보를 쓰지 않는다.
+
+관리자는 명시적으로 선택한다. 확장 응답의 구역별 행은 `area_code`, `area_name`, `scope`,
+`event_id`, `issued_at`, `valid_from`, `valid_until`, `alert_state`를 사용한다.
+`active`만 발효 중이며 `scheduled`는 발효 예정, `needs_review`는 확인 필요,
+`expiry_unconfirmed`는 해제 확인 못 함이다. `alert_context`는 위치별 객체에 둔다.
+latest는 `meta`, 서비스 상세는 `alerts` 안에 둔다. `mapping_status=unknown`,
+`collection_status=delayed|unavailable`인 빈 목록으로 특보가 없다고 단정하지 않는다.
+확장 응답은 최대 세 행이며 `truncated`와 `total_count`로 생략 여부를 표시한다.
+해상 특보는 확인하지 않는다. PinVi와 Telegram은 일부 지역임을 명시할 수 있게 될 때까지 기본값을 쓴다.
+
+OpenAPI의 기본 200 응답과 `x-compact-schema`는 기존 소비자가 사용한다.
+선택 응답은 200의 `x-include-partial-schema`와 `x-compact-include-partial-schema`를 따른다.
 
 ## 조회와 최신성
 
@@ -52,7 +80,7 @@ kma_regional_alert_events_job을5분마다 실행한다. 기존 활성 카드의
 
 응답을 받은 후 원천 canonical key·이벤트·run-source 연결과 성공 종결을 같은 짧은 transaction으로 게시한다. 실행 행을 잠그고 running 소유권을 다시 확인하여 회수된 실행이 뒤늦게 게시하지 못한다. 시작 결과를 기다리는 중 취소돼도 DB thread의 결과를 회수하여 실행을 취소 상태로 닫는다. 한 관측은 최초 관측 시각과 원천 연결을 유지한다.
 
-이벤트는31일 보존한다. 기존 정리 작업에서 오래된 이벤트를 지운 뒤 어떤 이벤트도 참조하지 않는 원천만 정리한다. 기존 fact/run-source 참조 보호도 유지한다. 특보 cleanup은 종결 SQL의 lock/statement 대기를 각각5초로 제한하고 더 엄격한 기존 session 설정은 유지한다. DB 종결 실패는 고정 로그와 ktw_alert_cleanup_failures_total의 terminalize stage로 알리고 기존 lease/orchestrator 회수에 맡긴다. client_close 장애는 같은 지표의 별도 stage로 기록하며5초 정리 상한을 둔다. 정리 장애가 원래 취소·정제 오류·이미 커밋된 성공을 덮지 않는다. 같은 원천을 재조회한 시각으로 데이터의 최초 관측 시각을 덮지 않는다. source의 최초 fetched_at을 수집 성공 최신성으로 오용하지 않는다.
+조회 기간은 31일이다. 열린 상태를 재구성할 근거와 삭제로 인해 접기 결과가 바뀔 관측은 정리 대상에서 제외한다. 기존 정리 작업에서 오래된 이벤트를 지운 뒤 어떤 이벤트도 참조하지 않는 원천만 정리한다. 기존 fact/run-source 참조 보호도 유지한다. 특보 cleanup은 종결 SQL의 lock/statement 대기를 각각5초로 제한하고 더 엄격한 기존 session 설정은 유지한다. DB 종결 실패는 고정 로그와 ktw_alert_cleanup_failures_total의 terminalize stage로 알리고 기존 lease/orchestrator 회수에 맡긴다. client_close 장애는 같은 지표의 별도 stage로 기록하며5초 정리 상한을 둔다. 정리 장애가 원래 취소·정제 오류·이미 커밋된 성공을 덮지 않는다. 같은 원천을 재조회한 시각으로 데이터의 최초 관측 시각을 덮지 않는다. source의 최초 fetched_at을 수집 성공 최신성으로 오용하지 않는다.
 
 ## 오류 분류와 검증
 

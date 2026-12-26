@@ -8,8 +8,10 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 
+from kortravelweather.alerts import KMA_ALERT_PROVIDERS
 from kortravelweather.models import ForecastStyle, WeatherLocation, WeatherValue
 
 
@@ -207,43 +209,41 @@ def test_own_alerts_are_capped_at_the_budget_after_filtering(api_client: TestCli
     assert [r.value_text for r in own] == [f"강풍주의보{i} 발표" for i in range(26)]
 
 
-def test_uncoded_location_does_not_widen_kma_reads(api_client: TestClient) -> None:
+def _track_kma_hydration(
+    api_client: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> list[str]:
+    repo = api_client.app.state.repository
+    original = repo._value_model
+    hydrated: list[str] = []
+
+    def track(row):  # noqa: ANN001, ANN202
+        value = original(row)
+        if value.provider in KMA_ALERT_PROVIDERS:
+            hydrated.append(value.location_id)
+        return value
+
+    monkeypatch.setattr(repo, "_value_model", track)
+    return hydrated
+
+
+def test_uncoded_location_does_not_widen_kma_reads(
+    api_client: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """구역 정보가 없는 위치의 KMA 행은 모두 미확인이라 넓혀 읽어도 matched가 될 수 없다.
 
     넓게 읽기는 KMA 밖 제공처만 하고(여기서는 없음) 미확인 표식은 그대로다.
     """
-    from sqlalchemy import event
-
     repo = api_client.app.state.repository
     now = _crowd_location(repo, "nocode", coded=False)
     repo.upsert_values([
         _alert("nocode", i, f"sea-{i}", now, f"풍랑주의보{i} 발표") for i in range(130)
     ])
-    statements: list[tuple[str, dict]] = []
-
-    def before(_conn, _cursor, statement, parameters, _context, _many):  # noqa: ANN001
-        statements.append((statement, parameters))
-
-    event.listen(repo.engine, "before_cursor_execute", before)
-    try:
-        response = api_client.get(f"/v1/weather/markers?location_id=nocode&{_SIX}")
-    finally:
-        event.remove(repo.engine, "before_cursor_execute", before)
+    hydrated = _track_kma_hydration(api_client, monkeypatch)
+    response = api_client.get(f"/v1/weather/markers?location_id=nocode&{_SIX}")
     assert response.status_code == 200, response.text
     item = response.json()["data"][0]
     assert item["alerts"] == [] and item["alert_scope_unverified"] is True
-    kma = [
-        statement for statement, parameters in statements
-        if "active_alert_candidates" in statement and "NOT IN" not in statement.upper()
-    ]
-    assert len(kma) == 1  # 표식 조회 하나뿐, KMA를 포함한 넓은 재조회는 없다
-    # 130건이 있어도 fact는 표식 한 행만 읽는다. 구역 판정용 payload 조회도 없다.
-    facts = [
-        parameters["current_value_ids"] for statement, parameters in statements
-        if "current_fact_keys" in statement
-    ]
-    assert [len(found) for found in facts] == [1]
-    assert not any("scope_fact_keys" in statement for statement, _ in statements)
+    assert hydrated == ["nocode"]
 
 
 def _other_alert(key: str, at: datetime) -> WeatherValue:
@@ -388,10 +388,10 @@ def test_kindless_budget_applies_to_own_alerts_newest_first(api_client: TestClie
     assert sorted(row.value_text for row in own) == expected
 
 
-def test_kindless_uncoded_location_widens_only_other_providers(api_client: TestClient) -> None:
+def test_kindless_uncoded_location_widens_only_other_providers(
+    api_client: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """구역 없는 위치는 KMA 행을 넓혀 읽지 않는다. KMA 밖 특보는 넓혀서 찾는다."""
-    from sqlalchemy import event
-
     repo = api_client.app.state.repository
     now = _crowd_location(repo, "kindless-uncoded", coded=False)
     repo.record_source(
@@ -410,20 +410,10 @@ def test_kindless_uncoded_location_widens_only_other_providers(api_client: TestC
             payload={"stn_id": "x"}, source_record_key="other-src-kindless-uncoded",
         ),
     ])
-    statements: list[str] = []
-
-    def before(_conn, _cursor, statement, _parameters, _context, _many):  # noqa: ANN001
-        statements.append(statement)
-
-    event.listen(repo.engine, "before_cursor_execute", before)
-    try:
-        response = api_client.get("/v1/weather/markers?location_id=kindless-uncoded")
-    finally:
-        event.remove(repo.engine, "before_cursor_execute", before)
+    hydrated = _track_kma_hydration(api_client, monkeypatch)
+    response = api_client.get("/v1/weather/markers?location_id=kindless-uncoded")
     assert response.status_code == 200, response.text
     item = response.json()["data"][0]
     assert [a["value_text"] for a in item["alerts"]] == ["폭염경보"]
     assert item["alert_scope_unverified"] is True
-    ranked = [s for s in statements if "limited_marker_alert_values" in s]
-    assert len(ranked) == 2
-    assert "NOT IN" not in ranked[0].upper() and "NOT IN" in ranked[1].upper()
+    assert hydrated == ["kindless-uncoded"]

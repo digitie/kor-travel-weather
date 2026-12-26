@@ -1,5 +1,12 @@
 # Data model
 
+## 특보구역 상태와 위치 대응 (`0072_alert_states`)
+
+- `weather_alert_events`는 관측한 발표다. `weather_alert_states`는 구역과 특보 종류마다 한 행을 두고, 발표 순서대로 접은 결과와 근거 관측을 저장한다. 정정과 취소는 같은 발표 식별자 안에서 처리한다. 미래의 해제는 종료 시각부터 반영한다.
+- `weather_location_alert_areas`는 위치·구역을 키로 둔다. 좌표가 일치하는 주소에서 얻은 근거와 대응표 버전을 함께 보존한다. 대응을 확인하지 못한 위치는 구역 행을 임의로 만들지 않는다.
+- 발표 게시와 상태 갱신은 같은 트랜잭션에서 처리한다. 재구성에는 `rebuild_alert_states(session)`을 쓴다. 호출자가 커밋하거나 되돌린다. 조회 시각마다 달라지는 예정·만료 여부는 읽을 때 계산한다.
+- 위치 좌표·활성 여부나 역주소가 바뀌면 같은 트랜잭션에서 이전 연결을 지운다. 변경 추적용 표 `weather_alert_area_pending`에 처리할 위치를 남겨 수집할 때마다 전체 위치를 다시 계산하지 않는다. 기존 매시 수집과 복제 행은 유지한다. [조회 계약](pinvi-alert-events.md)을 참조한다.
+
 ## 저배율 대표 위치 참조 (`0040_region_locations`)
 
 `weather_region_locations`의 PK는 `(level, region_key)`이며, 실제 `weather_locations`의 FK·주소 좌표 키·

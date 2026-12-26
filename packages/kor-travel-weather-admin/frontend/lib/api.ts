@@ -29,6 +29,7 @@ export type ApiEnvelope<T> = {
     page?: PageMeta | null;
     bundle?: BundleMeta | null;
     alert_scope_unverified?: boolean;
+    alert_context?: AlertContext | null;
   };
 };
 
@@ -48,7 +49,25 @@ export type Location = {
 
 export type WeatherKind = "alert" | "nowcast" | "ultra_short" | "short" | "mid" | "observed";
 
-export type WeatherValue = {
+export type AlertContext = {
+  mapping_status: "exact" | "partial" | "unknown";
+  collection_status: "fresh" | "delayed" | "unavailable";
+  last_success_at: string | null;
+  evaluated_at: string;
+  marine_coverage: "not_checked";
+  total_count: number;
+  truncated: boolean;
+};
+
+type AlertFields = {
+  area_code?: string | null;
+  area_name?: string | null;
+  event_id?: string | null;
+  scope?: "exact" | "partial" | null;
+  alert_state?: "active" | "scheduled" | "needs_review" | "expiry_unconfirmed" | null;
+};
+
+export type WeatherValue = AlertFields & {
   value_id: string;
   location_id: string;
   provider: string;
@@ -89,6 +108,7 @@ export type MeasurementPoint = {
 
 export type NearbyWeather = Location & {
   alert_scope_unverified?: boolean;
+  alert_context?: AlertContext | null;
   distance_km: number;
   measurement_point: MeasurementPoint | null;
   latest: WeatherValue[];
@@ -98,6 +118,7 @@ export type NearbyWeather = Location & {
 
 export type ResolvedWeather = {
   alert_scope_unverified?: boolean;
+  alert_context?: AlertContext | null;
   requested: { latitude: number; longitude: number };
   location: Location;
   distance_km: number;
@@ -110,6 +131,7 @@ export type ResolvedWeather = {
 
 export type WeatherMarker = {
   alert_scope_unverified?: boolean;
+  alert_context?: AlertContext | null;
   location_id: string;
   measurement_point: MeasurementPoint | null;
   latest: WeatherValue[];
@@ -124,7 +146,9 @@ export type WeatherMarkerValue = Pick<
 >;
 
 /** `view=compact` 마커의 특보 행(OpenAPI `WeatherMarkerAlertOut`). */
-export type WeatherMarkerAlert = Pick<WeatherValue, "value_id" | "metric_name" | "value_text" | "severity">;
+export type WeatherMarkerAlert = AlertFields &
+  Pick<WeatherValue, "value_id" | "metric_name" | "value_text" | "severity"> &
+  Partial<Pick<WeatherValue, "issued_at" | "valid_from" | "valid_until">>;
 
 /**
  * `GET /v1/weather/markers?view=compact` 항목(OpenAPI `WeatherMarkerCompactOut`). full과 같은 행을
@@ -132,6 +156,7 @@ export type WeatherMarkerAlert = Pick<WeatherValue, "value_id" | "metric_name" |
  */
 export type WeatherMarkerCompact = {
   alert_scope_unverified?: boolean;
+  alert_context?: AlertContext | null;
   location_id: string;
   measurement_point: MeasurementPoint | null;
   latest: WeatherMarkerValue[];
@@ -582,6 +607,7 @@ export function getLatest(locationId: string, limit = 200, signal?: AbortSignal,
   const query = new URLSearchParams({ limit: String(limit) });
   appendProviders(query, providers);
   appendKinds(query, kinds);
+  query.set("include_partial", "true");
   return request<WeatherValue[]>(
     `/v1/weather/locations/${encodeURIComponent(locationId)}/latest?${query}`,
     { signal },
@@ -663,6 +689,7 @@ export function getNearby(
     radius_km: String(radiusKm),
     limit: String(limit),
   });
+  query.set("include_partial", "true");
   return request<NearbyWeather[]>(`/v1/weather/nearby?${query}`);
 }
 
@@ -676,6 +703,7 @@ export function getWeatherResolve(
     lon: String(longitude),
     radius_km: String(radiusKm),
   });
+  query.set("include_partial", "true");
   return request<ResolvedWeather>(`/v1/weather/resolve?${query}`);
 }
 
@@ -689,6 +717,7 @@ export function getMarkerSummaries(
   appendProviders(query, providers);
   appendKinds(query, kinds);
   for (const locationId of locationIds) query.append("location_id", locationId);
+  query.set("include_partial", "true");
   return request<WeatherMarker[]>(`/v1/weather/markers?${query.toString()}`, { signal });
 }
 
@@ -707,6 +736,7 @@ export function getCompactMarkers(
   appendKinds(query, kinds);
   for (const locationId of locationIds) query.append("location_id", locationId);
   query.set("view", "compact");
+  query.set("include_partial", "true");
   return request<WeatherMarkerCompact[]>(`/v1/weather/markers?${query.toString()}`, { signal });
 }
 
@@ -866,5 +896,6 @@ export function getRegionalAlertEvents(
 ): Promise<ApiEnvelope<RegionalAlertEvents>> {
   const query = new URLSearchParams({ bjd_code: bjdCode });
   if (since) query.set("since", since);
+  query.set("include_partial", "true");
   return request<RegionalAlertEvents>(`/v1/weather/alert-events?${query}`, { signal });
 }

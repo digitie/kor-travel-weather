@@ -5,6 +5,7 @@ import ts from "typescript";
 import { createElement, useEffect } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { weatherNotices } from "../lib/weather-alerts";
 import { weatherRepresentatives, weatherSelectionLoading } from "../lib/weather-regions";
 import { boundaryForSelection } from "../lib/weather-boundary";
 import { WeatherMarkerLabel, VWorldWeatherClusters } from "./vworld-map-view";
@@ -304,7 +305,7 @@ describe("마커 모델 참조 보존", () => {
     const render = new Function(
       "regionLevel", "regional", "useMemo", "mapLocations", "selectedId", "summaries", "setSelectedId",
       "markerState", "markerTemperature", "markerCondition", "setDetailOpen", "requestAnimationFrame", "detailRef",
-      "markerBoundaryLevel", "setBoundaryRequest", "setDetailCollapsed", "unavailable", "wide", "detailOpen", "missingDot", "DOT_LABELS",
+      "markerBoundaryLevel", "setBoundaryRequest", "setDetailCollapsed", "unavailable", "wide", "detailOpen", "missingDot", "DOT_LABELS", "weatherNotices", "kindFilter",
       ts.transpileModule("return " + markerMemo.getText(tree), {
         compilerOptions: { target: ts.ScriptTarget.ES2022 },
       }).outputText,
@@ -332,7 +333,7 @@ describe("마커 모델 참조 보존", () => {
       () => ({ kind: "clear", label: "맑음" }),
       (summary: { temperature?: number } | undefined) => summary?.temperature ?? null,
       (kind: string) => kind, vi.fn(), vi.fn(), { current: null },
-      "sigungu", boundary, collapse, states, !narrowOpen, narrowOpen, missingDot, DOT_LABELS,
+      "sigungu", boundary, collapse, states, !narrowOpen, narrowOpen, missingDot, DOT_LABELS, weatherNotices, undefined,
     ) as Array<{
       id: string; selected: boolean; dot: string | null; ariaLabel: string; temperature: number | null;
       lngLat: number[]; title: string; onClick: () => void;
@@ -348,6 +349,14 @@ describe("마커 모델 참조 보존", () => {
     const updated = view.call("a", { a: { temperature: 21, latest: [{ metric_key: "T1H", value_number: 21 }], alerts: [] } });
     expect(updated).not.toBe(initial);
     expect(updated[0].temperature).toBe(21);
+  });
+
+  it("마커 접근 이름에 잘리기 전 특보 건수와 발표 시각을 포함한다", () => {
+    const view = renderer();
+    const alert = { value_id: "1", value_text: "강풍주의보", issued_at: "2026-12-26T08:00:00Z" };
+    const summary = { latest: [], alerts: [alert], alert_context: { total_count: 5, collection_status: "fresh" } };
+    expect(view.call("a", { a: summary })[0].ariaLabel).toContain("특보 5건 · 강풍주의보 · 확인 필요 · 발표 시각 · 12.26 17:00");
+    expect(view.call("a", { a: { latest: [], alerts: [alert] } })[0].ariaLabel).toContain("특보 1건");
   });
 
   it("선택과 viewport·좌표·이름 변경을 반영하며 클릭 대상도 보존한다", () => {
@@ -383,8 +392,8 @@ describe("마커 모델 참조 보존", () => {
     expect(marker).toMatchObject({ dot: null, status: "loading" });
     const card = (status: "loading" | "failed" | "empty") => renderToStaticMarkup(createElement(WeatherMarkerLabel, { temperature: null, condition: "unknown", status }));
     expect(card("loading")).toContain("받는 중"); expect(card("loading")).toContain("animate-spin");
-    expect(card("failed")).toContain("받지 못함"); expect(card("empty")).toContain("자료 없음");
-    for (const status of ["loading", "failed", "empty"] as const) expect(card(status)).not.toContain("정보 없음");
+    expect(card("failed")).toContain("받지 못함"); expect(card("empty")).toContain("정보 없음");
+    for (const status of ["loading", "failed"] as const) expect(card(status)).not.toContain("정보 없음");
   });
 
   it("현재값이 없으면 앞으로의 예보를 지금 하늘 상태로 쓰지 않는다", () => {
@@ -475,14 +484,16 @@ describe("대표 캐시 로딩 오류 회귀", () => {
   });
   it("전체 목록 실패 뒤에도 무필터 저배율의 캐시 대표를 표시한다", () => {
     const expression = modelVariable("regional")?.initializer?.getText(tree);
-    if (!expression) throw new Error("실제 대표 memo가 필요합니다");
+    const projection = modelVariable("initialProjection")?.initializer?.getText(tree);
+    if (!expression || !projection) throw new Error("실제 대표 memo가 필요합니다");
     const evaluateMemo = (body: () => unknown) => body();
     expect(evaluateModelExpression(expression, {
       useMemo: evaluateMemo, weatherRepresentatives,
       visibleLocations: [], mapViewport: { zoom: 7 }, initialCamera: { zoom: 6 },
       regionLevel: "sido",
-      catalogLoading: false, needsSourceCatalog: false, query: "", regionProjection,
-      catalogError: "fixture failure",
+      initialProjection: evaluateModelExpression(projection, {
+        useMemo: evaluateMemo, catalogLoading: false, needsSourceCatalog: false, query: "", regionProjection, catalogError: "fixture failure",
+      }),
     })).toEqual([{ location: a, label: "경기도" }]);
   });
   it("같은 행정 단계의 작은 줌 변화는 대표 위치를 다시 구성하지 않는다", () => {
@@ -494,8 +505,7 @@ describe("대표 캐시 로딩 오류 회귀", () => {
       return value;
     };
     const visibleLocations = [a];
-    const scope = { useMemo: memoize, weatherRepresentatives, visibleLocations, regionLevel: "sido", catalogLoading: false,
-      catalogError: null, needsSourceCatalog: false, query: "", regionProjection: null, initialCamera: { zoom: 6 } };
+    const scope = { useMemo: memoize, weatherRepresentatives, visibleLocations, regionLevel: "sido", initialProjection: null, initialCamera: { zoom: 6 } };
     const first = evaluateModelExpression(expression, { ...scope, mapViewport: { zoom: 6.5 } });
     expect(evaluateModelExpression(expression, { ...scope, mapViewport: { zoom: 7.9 } })).toBe(first);
     expect(evaluateModelExpression(expression, { ...scope, regionLevel: "sigungu", mapViewport: { zoom: 8 } })).not.toBe(first);
