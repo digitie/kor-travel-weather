@@ -30,6 +30,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from functools import partial
+from itertools import groupby
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 from kma.exceptions import KmaError
@@ -105,6 +106,7 @@ from .alerts import (
     active_alert_values,
     alert_scope_of,
     has_alert_area_codes,
+    scheduled_alert_values,
 )
 from .export_artifacts import (
     MAX_CHUNK_POINTS,
@@ -5272,6 +5274,45 @@ class WeatherRepository:
                 from_at=from_at,
                 exclude_alerts=True,
             )
+
+    def other_alerts_many(
+        self, location_ids: Sequence[str], *, now: datetime, providers: Sequence[str] | None,
+        include_scheduled: bool,
+    ) -> dict[str, list[WeatherValue]]:
+        """0070 색인에서 타 제공처 후보를 읽고 위치별 해제·발효를 접는다.
+
+        원본 행 수로 자르면 해제·만료·중복이 다른 특보의 자리를 차지한다.
+        장기 특보의 과거 해제도 필요하므로 보존 중인 타 제공처 특보만 위치별로 접는다.
+        """
+        if not location_ids:
+            return {}
+        current = WeatherCurrentValueRow
+        fact = WeatherValueRow
+        # 복합 키로 해당 시점의 fact만 찾는다. KMA 복제 행은 이 조회에 들어오지 않는다.
+        candidates = select(
+            current.location_id, current.value_id, current.known_at,
+        ).where(
+            current.location_id.in_(location_ids), text(_OTHER_ALERT_PREDICATE),
+        )
+        if providers is not None:
+            candidates = candidates.where(current.provider.in_(providers))
+        keys = candidates.subquery()
+        value = select(fact).where(
+            fact.value_id == keys.c.value_id, fact.known_at == keys.c.known_at,
+        ).limit(1).lateral()
+        row = aliased(WeatherValueRow, value)
+        query = select(row).select_from(keys.join(value, true())).order_by(
+            keys.c.location_id,
+        ).execution_options(yield_per=512)
+        result = {}
+        with self._session_factory() as session:
+            for loc, group in groupby(session.scalars(query), key=lambda r: r.location_id):
+                rows = [self._value_model(item) for item in group]
+                selected = active_alert_values(rows, now=now)
+                if include_scheduled:
+                    selected.extend(scheduled_alert_values(rows, now=now))
+                result[loc] = selected
+        return result
 
     def alert_values_many(
         self,

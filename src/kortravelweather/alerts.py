@@ -153,10 +153,26 @@ def active_alert_values(
     historical projection.  The returned list is deterministic and contains
     at most one latest announcement for each active warning identity.
     """
-    instant = now or datetime.now(UTC)
+    return _select_alerts(rows, now or datetime.now(UTC), max_age, scheduled=False)
+
+
+def scheduled_alert_values(
+    rows: Iterable[WeatherValue], *, now: datetime,
+) -> list[WeatherValue]:
+    """예정 발표는 현재 발효 상태와 따로 접어 기존 발령을 가리지 않는다."""
+    return _select_alerts(rows, now, _DEFAULT_ALERT_MAX_AGE, scheduled=True)
+
+
+def _select_alerts(
+    rows: Iterable[WeatherValue], instant: datetime, max_age: timedelta | None, *, scheduled: bool,
+) -> list[WeatherValue]:
     prepared: list[WeatherValue] = []
     for row in rows:
+        future = row.valid_from is not None and row.valid_from > instant
         release = _is_release(row)
+        # 즉시 해제는 이미 발표된 예약도 닫는다. 미래 해제는 현재 발효에 적용하지 않는다.
+        if future != scheduled and not (scheduled and release):
+            continue
         event_at = row.target_at or row.issued_at or row.observed_at or row.collected_at
         expired = row.valid_until is not None and row.valid_until <= instant
         stale = (
@@ -183,12 +199,12 @@ def active_alert_values(
         reverse=True,
     )
 
-    state: dict[tuple[str, str], bool] = {}
-    selected: dict[tuple[str, str], WeatherValue] = {}
+    state: dict[tuple[str, str, str], bool] = {}
+    selected: dict[tuple[str, str, str], WeatherValue] = {}
     for row in prepared:
         action_release = _is_release(row)
         for name in _warning_names(_title(row)):
-            identity = (_station(row), name)
+            identity = (row.provider, _station(row), name)
             if identity in state:
                 continue
             state[identity] = not action_release

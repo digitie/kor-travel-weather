@@ -420,3 +420,85 @@ def test_latest_alert_only_skips_regular_values_and_batches_sql(stack, monkeypat
             assert len(sql) <= 2
     finally:
         event.remove(repo.engine, "before_cursor_execute", record)
+
+
+def _other_history(repo, titles, *, future=None, provider="other-provider"):
+    now = kst_now()
+    repo.record_source(
+        source_record_key="history-src", provider=provider,
+        dataset_key="other_weather_alerts", source_entity_type="weather_response",
+        source_entity_id="a", payload={"rows": []},
+    )
+    repo.upsert_values([WeatherValue(
+        location_id="a", provider=provider, dataset_key="other_weather_alerts",
+        weather_domain="weather_alert", forecast_style="observed", metric_key="ALERT",
+        target_at=now - timedelta(minutes=i), value_text=title, source_record_key="history-src",
+        valid_from=now + timedelta(hours=1) if i == future else None,
+        payload={"raw": {"areaCode": EXACT}},
+    ) for i, title in enumerate(titles)])
+
+
+@pytest.mark.parametrize("started", [True, False])
+def test_other_limit_applies_after_release_and_count(stack, started):  # noqa: F811
+    repo, client = stack
+    if started:
+        publish(repo, [])
+    _link(repo)
+    _other_history(repo, ["강풍주의보 해제"] * 25 + ["강풍주의보 발표", "호우경보", "대설주의보"])
+    for mode in ("", "&include_partial=true"):
+        rows, info = _read(client, LATEST, "kind=alert&limit=1" + mode)
+        assert [item["value_text"] for item in rows] == ["호우경보"]
+        if mode:
+            assert info["alert_context"]["total_count"] == 2
+            assert info["alert_context"]["truncated"]
+    for path in (LATEST, MARKERS + "&kind=alert&view=compact", NEARBY):
+        rows, info = _read(client, path, "include_partial=true")
+        assert [item["value_text"] for item in rows] == ["호우경보", "대설주의보"]
+        assert info["alert_context"]["total_count"] == 2
+        assert not info["alert_context"]["truncated"]
+
+
+@pytest.mark.parametrize("started", [True, False])
+def test_other_future_is_scheduled_and_cannot_hide_active(stack, started):  # noqa: F811
+    repo, client = stack
+    if started:
+        publish(repo, [])
+    _link(repo)
+    _other_history(repo, ["강풍경보", "폭염주의보"], future=0)
+    for path in (MARKERS, MARKERS + "&kind=alert&view=compact", LATEST, NEARBY, RESOLVE):
+        rows, _ = _read(client, path)
+        assert [item["value_text"] for item in rows] == ["폭염주의보"]
+        rows, info = _read(client, path, "include_partial=true")
+        assert [item["value_text"] for item in rows] == ["폭염주의보", "강풍경보"]
+        assert rows[1]["alert_state"] == "scheduled" and rows[1]["valid_from"]
+        assert info["alert_context"]["total_count"] == 2
+        assert not info["alert_context"]["truncated"]
+    rows, info = _read(client, LATEST, "kind=alert&limit=1&include_partial=true")
+    assert rows[0]["value_text"] == "폭염주의보"
+    assert info["alert_context"]["total_count"] == 2 and info["alert_context"]["truncated"]
+
+
+@pytest.mark.parametrize("provider", ["other-provider", "python-kma-api"])
+@pytest.mark.parametrize("surface", ["nearby", "pinvi"])
+def test_before_collection_releases_do_not_consume_default_budget(
+    stack, tmp_path, surface, provider,  # noqa: F811
+):
+    repo, client = stack
+    _link(repo)
+    _other_history(
+        repo, ["강풍주의보 해제"] * 20 + ["강풍주의보 발표", "호우경보", "대설주의보"],
+        provider=provider,
+    )
+    if surface == "nearby":
+        alerts, parent = _read(client, NEARBY)
+    else:
+        response = _client(repo, tmp_path).post(
+            BATCH, json={"location_ids": ["a"], "sections": ["alerts"]}, headers=HEADERS,
+        )
+        assert response.status_code == 200
+        parent = response.json()["data"]["items"][0]["alerts"]
+        assert parent["status"] == "ok"
+        alerts = parent["items"]
+    assert [alert["value_text"] for alert in alerts] == ["호우경보", "대설주의보"]
+    assert "alert_context" not in parent
+    assert all("alert_state" not in alert for alert in alerts)

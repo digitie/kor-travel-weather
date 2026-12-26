@@ -37,6 +37,7 @@ from kortravelweather.models import SyncRun, WeatherKind, WeatherLocation, Weath
 from kortravelweather.providers import PROVIDER_CATALOG, catalog_dicts
 from kortravelweather.providers.kma import KMA_METRIC_NAMES
 from kortravelweather.repository import (
+    _ALERT_SCAN_MAX,
     WeatherRepository,
 )
 
@@ -557,28 +558,94 @@ def _unverified_alert_scope(rows: list[WeatherValue], location: WeatherLocation)
     )
 
 
+def _other_alert_out(row: WeatherValue, now: datetime) -> dict[str, Any]:
+    item = value_out(row).model_dump()
+    if row.valid_from is not None and row.valid_from > now:
+        item["alert_state"] = "scheduled"
+    return item
+
+
+def _kma_providers(providers: list[str] | None) -> list[str]:
+    kma = KMA_ALERT_PROVIDERS
+    return sorted(kma if providers is None else kma & set(providers))
+
+
+@dataclass(frozen=True)
+class _LegacyLocationAlerts:
+    active: list[WeatherValue]
+    unverified: bool
+
+
+def _legacy_location_alerts(
+    repo: WeatherRepository, locations: dict[str, WeatherLocation], *, limit: int,
+) -> dict[str, _LegacyLocationAlerts]:
+    """수집 전 기본 nearby·PinVi도 공급자별로 발효를 판정한 뒤 응답을 자른다."""
+    if not locations:
+        return {}
+    ids = list(locations)
+    now = kst_now()
+    native = isinstance(repo, WeatherRepository)
+    others = repo.other_alerts_many(
+        ids, now=now, providers=None, include_scheduled=False,
+    ) if native else {}
+    result = {}
+    budget = limit
+    while ids:
+        # 타 제공처는 해제를 이미 접었다. KMA도 해제 행이 한도를 채운 위치만
+        # 저장소의 후보 상한까지 묶어서 더 읽는다. 이전 어댑터는 통합 후보를 준다.
+        if native:
+            rows = repo.alert_values_many(
+                ids, locations=locations, limit_per_location=budget,
+                providers=_kma_providers(None), now=now,
+            )
+        else:
+            rows = repo.alert_values_many(ids, locations=locations, limit_per_location=budget)
+        more = []
+        for key in ids:
+            location = locations[key]
+            candidates = rows.get(key, [])
+            _, _, active = _split_weather_values(candidates, location)
+            if len(candidates) >= budget and len(active) < limit and budget < _ALERT_SCAN_MAX:
+                more.append(key)
+                continue
+            result[key] = _LegacyLocationAlerts(
+                active=(active + others.get(key, []))[:limit],
+                unverified=_unverified_alert_scope(candidates, location),
+            )
+        ids = more
+        budget = min(budget * 4, _ALERT_SCAN_MAX)
+    return result
+
+
 def _legacy_admin_alerts(
     repo: WeatherRepository, ids: list[str], *, providers: list[str] | None,
     same_point: bool, now: datetime, limit: int,
 ) -> dict[str, AlertProjection]:
-    """지역 수집 전에도 기존 구역 검증을 통과한 특보를 관리자에게 제공한다."""
+    """지역 수집 전에는 구역 검증이 필요한 KMA 행과 다른 원천을 따로 읽는다."""
     locations = {
         row.location_id: row for row in repo.get_locations_by_ids(ids, enabled_only=True)
     }
+    kma = _kma_providers(providers)
     rows = repo.alert_values_many(
-        ids, locations=locations, providers=providers, now=now, limit_per_location=limit,
-    )
+        ids, locations=locations, providers=kma, now=now, limit_per_location=limit,
+    ) if kma else {}
+    others = repo.other_alerts_many(
+        ids, providers=providers, now=now, include_scheduled=True,
+    ) if providers is None or set(providers) - KMA_ALERT_PROVIDERS else {}
     result = {}
     for key, location in locations.items():
         if not same_point:
             location = location.model_copy(update={"metadata": {}})
         _, _, active = _split_weather_values(rows.get(key, []), location)
-        items = [value_out(row).model_dump() for row in active[:min(limit, 3)]]
+        items = [value_out(row).model_dump() for row in active]
+        other = others.get(key, [])
+        items.extend(_other_alert_out(row, now) for row in other[:limit])
+        total = len(active) + len(other)
         context = AlertContext(
             mapping_status="unknown", collection_status="unavailable", last_success_at=None,
-            evaluated_at=now, total_count=len(active), truncated=len(active) > len(items),
+            evaluated_at=now, total_count=total, truncated=total > limit,
         )
-        result[key] = AlertProjection(context, items)
+        result[key] = AlertProjection(context, items[:limit])
     return result
 
 
@@ -600,7 +667,7 @@ def _area_alerts(
         if not include_partial:
             return None
         return _legacy_admin_alerts(
-            repo, ids, providers=providers, same_point=same_point, now=now, limit=limit,
+            repo, ids, providers=providers, same_point=same_point, now=now, limit=regional_limit,
         )
     # 지역 발표로 대체하는 대상은 KMA뿐이다. 다른 제공처는 0070의 부분 색인으로
     # 위치 묶음 전체를 한 번에 읽고 기존 해제·만료 판정을 적용한다.
@@ -608,8 +675,8 @@ def _area_alerts(
     if (providers is None or set(providers) - KMA_ALERT_PROVIDERS) and any(
         area.has_other_providers for area in areas.values()
     ):
-        others = repo.alert_values_many(
-            ids, providers=providers, exclude_kma=True, now=now, limit_per_location=limit,
+        others = repo.other_alerts_many(
+            ids, providers=providers, now=now, include_scheduled=include_partial,
         )
     for key, projection in areas.items():
         context = projection.context
@@ -620,11 +687,11 @@ def _area_alerts(
             context = context.model_copy(update={"mapping_status": "unknown"})
         if not same_point or (providers is not None and ALERT_PROVIDER not in providers):
             items, count = [], 0
-        other = active_alert_values(others.get(key, []), now=now)
+        other = others.get(key, [])
         count += len(other)
-        combined = [*items, *(value_out(row).model_dump() for row in other)]
+        # 타 제공처도 발효가 먼저다. 응답에 들어갈 수 있는 행만 DTO로 변환한다.
+        combined = [*items, *(_other_alert_out(row, now) for row in other[:regional_limit])]
         if include_partial and other:
-            # 다른 제공처는 active_alert_values에서 이미 발효만 남겼다.
             combined.sort(key=lambda item: item.get("alert_state", "active") != "active")
         # 구버전은 잘림 표시를 모른다. 기존 위치별 타 제공처 특보를 함께 보존한다.
         rows = combined[:regional_limit]
@@ -808,31 +875,42 @@ async def latest(
             if location is None or not location.enabled:
                 raise _not_found()
             areas = _area_alerts(
-                repo, [location_id], include_partial, providers=providers, kinds=kinds, limit=limit,
+                repo, [location_id], include_partial, providers=providers, kinds=kinds,
+                limit=limit,
             )
+            legacy = areas is None and isinstance(repo, WeatherRepository)
             if kinds and set(kinds) == {"alert"} and isinstance(repo, WeatherRepository):
-                # 구역별 읽기가 현재 특보를 모두 제공한다. 초기 수집 전만 기존 특보 색인을 쓴다.
-                rows = [] if areas is not None else repo.alert_values_many(
-                    [location_id], limit_per_location=limit, providers=providers,
-                    locations={location_id: location},
-                ).get(location_id, [])
+                rows = []
             else:
                 rows = repo.latest_values(
                     location_id, limit=limit,
-                    **_exclude_alert_kwargs(areas is not None),
+                    **_exclude_alert_kwargs(areas is not None or legacy),
                     **_provider_kwargs(providers), **_kind_kwargs(kinds),
                 )
+            if legacy:
+                # 구역 수집 전에도 응답 한도는 발효 판정 뒤에만 적용한다.
+                now = kst_now()
+                if kma := _kma_providers(providers):
+                    rows.extend(repo.alert_values_many(
+                        [location_id], limit_per_location=limit, providers=kma, now=now,
+                        locations={location_id: location},
+                    ).get(location_id, []))
+                if providers is None or set(providers) - KMA_ALERT_PROVIDERS:
+                    rows.extend(repo.other_alerts_many(
+                        [location_id], providers=providers, now=now, include_scheduled=False,
+                    ).get(location_id, [])[:limit])
         # 구역별 읽기가 없을 때만 기존 행을 같은 활성 판정에 통과시킨다.
         scope_unverified = _unverified_alert_scope(rows, location)
         current_rows, forecast_rows, alert_rows = _split_weather_values(rows, location)
-        rows = [*current_rows, *forecast_rows, *alert_rows]
+        alerts = alert_rows[:limit]
+        rows = [*current_rows, *forecast_rows][:limit - len(alerts)] + alerts
         data = [value_out(row) for row in rows]
         meta = public.meta(
             limit=limit, returned=len(rows), alert_scope_unverified=scope_unverified,
         )
         if areas and (projection := areas.get(location_id)):
-            alerts = [WeatherValueOut(**item) for item in projection.items]
-            data = data[:limit - len(alerts)] + alerts
+            projected = [WeatherValueOut(**item) for item in projection.items]
+            data = data[:limit - len(projected)] + projected
             meta = public.meta(
                 limit=limit, returned=len(data), alert_scope_unverified=projection.unverified,
             )
@@ -917,8 +995,7 @@ class _NearbyReads:
     rows: list[tuple[WeatherLocation, float]]
     latest: dict[str, list[WeatherValue]]
     forecast: dict[str, list[WeatherValue]]
-    alerts: dict[str, list[WeatherValue]]
-    dedicated_alerts: bool
+    alerts: dict[str, _LegacyLocationAlerts]
     bundle: BundleMeta
     areas: dict[str, AlertProjection] | None = None
 
@@ -975,21 +1052,18 @@ def _nearby_reads(
     # Warnings are read on their own budget. Sharing the current-value cap drops
     # them as soon as enough observations arrive after the announcement.
     if areas is None and callable(alert_many):
-        alert_by_location = alert_many(
-            location_ids, limit_per_location=_NEARBY_ALERT_PER_LOCATION,
-            locations={location.location_id: location for location, _ in rows},
+        alert_by_location = _legacy_location_alerts(
+            repo, {location.location_id: location for location, _ in rows},
+            limit=_NEARBY_ALERT_PER_LOCATION,
         )
-        dedicated_alerts_available = True
     else:
         alert_by_location = {}
-        dedicated_alerts_available = False
     return _NearbyReads(
         areas=areas,
         rows=rows,
         latest=latest_by_location,
         forecast=forecast_by_location,
         alerts=alert_by_location,
-        dedicated_alerts=dedicated_alerts_available,
         bundle=BundleMeta(
             latest_per_location=latest_per_location,
             forecast_per_location=forecast_per_location,
@@ -1001,7 +1075,6 @@ def _nearby_render(public: PublicRequest, reads: _NearbyReads, *, limit: int) ->
     latest_by_location = reads.latest
     forecast_by_location = reads.forecast
     alert_by_location = reads.alerts
-    dedicated_alerts_available = reads.dedicated_alerts
     data = []
     for location, distance in reads.rows:
         latest_rows = latest_by_location.get(location.location_id, [])
@@ -1009,19 +1082,8 @@ def _nearby_render(public: PublicRequest, reads: _NearbyReads, *, limit: int) ->
             forecast_by_location.get(location.location_id, []), location,
         )
         current_rows, _, current_alerts = _split_weather_values(latest_rows, location)
-        if dedicated_alerts_available:
-            # Classify rather than trust the query: ``_split_weather_values``
-            # is what decides a row is a warning, and it also applies the
-            # active-state reduction. Feeding rows straight to the reducer
-            # would promote whatever the read returned -- a temperature row
-            # included -- into the alert list.
-            _, _, alert_rows = _split_weather_values(
-                alert_by_location.get(location.location_id, []), location,
-            )
-        else:
-            # No dedicated read: fall back to the shared batches, which is the
-            # behaviour this endpoint had before and is still budget-bound.
-            alert_rows = timeline_alerts or current_alerts
+        legacy = alert_by_location.get(location.location_id)
+        alert_rows = legacy.active if legacy is not None else timeline_alerts or current_alerts
         data.append(
             _weather_bundle(
                 location,
@@ -1029,9 +1091,9 @@ def _nearby_render(public: PublicRequest, reads: _NearbyReads, *, limit: int) ->
                 latest_rows=current_rows,
                 forecast_rows=forecast_rows,
                 alert_rows=alert_rows,
-                alert_scope_unverified=_unverified_alert_scope(
-                    [*latest_rows, *forecast_by_location.get(location.location_id, []),
-                     *alert_by_location.get(location.location_id, [])], location,
+                alert_scope_unverified=(legacy is not None and legacy.unverified)
+                or _unverified_alert_scope(
+                    [*latest_rows, *forecast_by_location.get(location.location_id, [])], location,
                 ),
             )
         )

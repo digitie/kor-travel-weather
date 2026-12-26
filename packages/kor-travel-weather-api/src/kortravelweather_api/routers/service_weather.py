@@ -79,8 +79,7 @@ from ..response import Problem, request_id
 from .weather import (
     WeatherValueOut,
     _area_alerts,
-    _split_weather_values,
-    _unverified_alert_scope,
+    _legacy_location_alerts,
     value_out,
 )
 
@@ -923,10 +922,9 @@ def _alerts(
                     )
                     for key, projection in areas.items()
                 }
-            rows = repository.alert_values_many(
-                list(locations), limit_per_location=ALERT_ROWS_PER_LOCATION,
-                locations=locations,
-            ) if locations else {}
+            legacy = _legacy_location_alerts(
+                repository, locations, limit=ALERT_ROWS_PER_LOCATION,
+            )
     except (SQLAlchemyError, PublicReadTimeout) as exc:
         logger.warning("weather_detail_alerts_unavailable reason=%s", type(exc).__name__)
         return {
@@ -935,15 +933,13 @@ def _alerts(
             )
             for location_id in ids
         }
-    out: dict[str, DetailAlertSection] = {}
-    for location_id, location in locations.items():
-        values = rows.get(location_id, [])
-        _, _, active = _split_weather_values(values, location)
-        out[location_id] = DetailAlertSection(
-            status="ok", alert_scope_unverified=_unverified_alert_scope(values, location),
-            items=[value_out(row) for row in active],
+    return {
+        key: DetailAlertSection(
+            status="ok", alert_scope_unverified=alerts.unverified,
+            items=[value_out(row) for row in alerts.active],
         )
-    return out
+        for key, alerts in legacy.items()
+    }
 
 
 @router.post(
