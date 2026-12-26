@@ -39,7 +39,7 @@ def _read(client, path, extra=""):
     response = client.get(path + (("&" if "?" in path else "?") + extra if extra else ""))
     assert response.status_code == 200
     result = response.json()
-    if path == LATEST:
+    if path.partition("?")[0] == LATEST:
         return result["data"], result["meta"]
     data = result["data"]
     row = data[0] if isinstance(data, list) else data
@@ -359,3 +359,64 @@ def test_visible_identity_survives_future_release_or_upgrade(stack, command):  #
         assert after["a"].items == []
     else:
         check(after["a"].items[0], changed)
+
+
+def test_before_first_run_admin_keeps_matched_legacy_kma(stack, tmp_path):  # noqa: F811
+    repo, client = stack
+    _link(repo)
+    _other(repo, "python-kma-api")
+    for path in (MARKERS, MARKERS + "&kind=alert&view=compact", LATEST + "?kind=alert",
+                 RESOLVE, NEARBY):
+        alerts, parent = _read(client, path, "include_partial=true")
+        assert [r["value_text"] for r in alerts] == ["강풍경보"]
+        assert parent["alert_context"]["collection_status"] == "unavailable"
+    response = _client(repo, tmp_path).post(
+        BATCH, json={"location_ids": ["a"], "sections": ["alerts"]},
+        params={"include_partial": True}, headers=HEADERS,
+    )
+    assert response.status_code == 200
+    assert response.json()["data"]["items"][0]["alerts"]["items"][0]["value_text"] == "강풍경보"
+    publish(repo, [])
+    assert not _read(client, MARKERS, "include_partial=true")[0]
+
+
+def test_other_active_precedes_three_scheduled_regional_alerts(stack):  # noqa: F811
+    repo, client = stack
+    tomorrow = (kst_now() + timedelta(days=1)).strftime("%Y%m%d%H%M")
+    publish(repo, [raw(warnVar=str(i), startTime=tomorrow) for i in (2, 3, 4)])
+    _link(repo)
+    _other(repo)
+    for path in (MARKERS, MARKERS + "&kind=alert&view=compact", LATEST, NEARBY, RESOLVE):
+        rows, parent = _read(client, path, "include_partial=true")
+        assert rows[0]["value_text"] == "강풍경보"
+        assert [r["alert_state"] for r in rows[1:]] == ["scheduled", "scheduled"]
+        assert parent["alert_context"]["total_count"] == 4
+        assert parent["alert_context"]["truncated"]
+    limited, _ = _read(client, LATEST, "include_partial=true&limit=1")
+    assert limited[0]["provider"] == "other-provider"
+
+
+def test_latest_alert_only_skips_regular_values_and_batches_sql(stack, monkeypatch):  # noqa: F811
+    repo, client = stack
+    publish(repo, [raw()])
+    _link(repo)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("alert-only request must not scan regular facts")
+
+    monkeypatch.setattr(repo, "latest_values", forbidden)
+    sql = []
+
+    def record(conn, cursor, statement, parameters, context, many):
+        if statement.lstrip().upper().startswith(("SELECT", "WITH")):
+            sql.append(statement)
+
+    event.listen(repo.engine, "before_cursor_execute", record)
+    try:
+        for opt in ("", "&include_partial=true"):
+            sql.clear()
+            rows, _ = _read(client, LATEST, "kind=alert" + opt)
+            assert [r["value_text"] for r in rows] == ["호우주의보"]
+            assert len(sql) <= 2
+    finally:
+        event.remove(repo.engine, "before_cursor_execute", record)

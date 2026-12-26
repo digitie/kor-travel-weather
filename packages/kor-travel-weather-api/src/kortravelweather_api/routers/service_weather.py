@@ -69,7 +69,8 @@ from kortravelweather.detail_state import (
     usable_daily_slots,
 )
 from kortravelweather.detail_store import DetailStateStore, DetailStoreError, GenerationMeta
-from kortravelweather.models import kst_now
+from kortravelweather.models import WeatherLocation, kst_now
+from kortravelweather.repository import WeatherRepository
 
 from ..auth import require_service_reader
 from ..public_response import accepts_gzip, record_queue_wait
@@ -608,7 +609,7 @@ def _delay(
     """값을 낸 원천마다 이 위치의 시각으로 판단한다. 시각이 없는 원천은 모름이다."""
     # DB 경로의 값은 Valkey 세대와 다른 회차일 수 있어 그 시각을 붙이지 않는다.
     known = entry.sources.get(location_id, []) if entry.served_from == "valkey" else []
-    sources = []
+    sources: list[DetailSourceDelay] = []
     for provider in sorted(set(providers)):
         matched = [source for source in known if source.provider == provider]
         sources.extend(DetailSourceDelay(
@@ -1530,11 +1531,11 @@ async def markers(
     except ValueError:
         raise HTTPException(422, "지도 범위의 네 값과 순서를 확인하세요.") from None
 
-    repository = request.app.state.repository
+    repository: WeatherRepository = request.app.state.repository
     settings = request.app.state.settings
     timeout = settings.public_read_timeout_seconds
 
-    def read() -> list[Any]:
+    def read() -> list[WeatherLocation]:
         with public_read_deadline(timeout), shared_read(repository.engine):
             return repository.marker_locations(west, south, east, north, limit + 1)
 
@@ -1544,7 +1545,7 @@ async def markers(
         return _unavailable(request)
     ids = [row.location_id for row in rows[:limit]]
     try:
-        fields = [WEATHER_LOCATION.fields(key) for key in ids]
+        fields: list[dict[str, Any]] = [WEATHER_LOCATION.fields(key) for key in ids]
     except ValueError:
         # 식별자를 바꾸거나 일부 위치만 누락한 정상 응답을 만들지 않는다.
         return _unavailable(request)

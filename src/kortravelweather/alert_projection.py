@@ -9,14 +9,16 @@ from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import select
+from sqlalchemy import func, select, text, true
 
 from .alert_area_mapping import area_mapping, scope_at
 from .alert_events import ALERT_DATASET, ALERT_PROVIDER, ALERT_VERSION
 from .alert_state_fold import AlertIssue, alert_issue_at, alert_state_at
 from .repository import (
+    _OTHER_ALERT_PREDICATE,
     SyncRunRow,
     WeatherAlertStateRow,
+    WeatherCurrentValueRow,
     WeatherLocationAlertAreaRow,
     WeatherRepository,
 )
@@ -38,6 +40,7 @@ class AlertProjection:
     context: AlertContext
     items: list[dict[str, Any]]
     extended: bool = True
+    has_other_providers: bool = False
 
     @property
     def public_context(self) -> AlertContext | None:
@@ -70,7 +73,7 @@ def read_alerts(
     repo: WeatherRepository, location_ids: Sequence[str], *, include_partial: bool, now: datetime,
     limit: int = 80,
 ) -> dict[str, AlertProjection] | None:
-    """최대 세 번의 일괄 조회. None은 지역 수집을 시작하지 않은 기존 설치에만 허용한다."""
+    """한 문장에서 같은 시점의 수집·대응·상태를 읽는다. None은 지역 수집 전이다."""
     if not location_ids:
         return {}
     if include_partial:
@@ -86,68 +89,81 @@ def read_alerts(
     success = select(run.finished_at).where(
         *filters, run.status == "success", run.finished_at.is_not(None),
     ).order_by(run.finished_at.desc()).limit(1)
-    links: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    # 0070 부분 색인의 조건을 그대로 쓴다. 후보가 없으면 타 공급자 본문 조회를 생략한다.
+    other = select(WeatherCurrentValueRow.location_id).where(
+        WeatherCurrentValueRow.location_id.in_(location_ids), text(_OTHER_ALERT_PREDICATE),
+    ).exists()
+    info = select(
+        latest.scalar_subquery().label("last_status"),
+        success.scalar_subquery().label("last_success"),
+        select(state.area_code).exists().label("has_state"),
+        other.label("has_other"),
+    ).subquery()
+    # 위치별로 상태 JSON을 복제하지 않도록 구역·범위별로 먼저 묶는다.
+    groups = select(
+        area.area_code, area.scope, func.array_agg(area.location_id).label("locations"),
+    ).where(
+        area.location_id.in_(location_ids), area.mapping_version == area_mapping()["version"],
+    ).group_by(area.area_code, area.scope).subquery()
+    match = state.area_code == groups.c.area_code
+    if not include_partial:
+        match = match & (groups.c.scope == "exact")
+    statement = select(info, groups, state).select_from(info).outerjoin(
+        groups, true(),
+    ).outerjoin(state, match)
+    scopes: dict[str, set[str]] = defaultdict(set)
     values: dict[str, list[dict[str, Any]]] = defaultdict(list)
     with repo._session_factory() as session:
-        status, last = session.execute(
-            select(latest.scalar_subquery(), success.scalar_subquery()),
-        ).one()
-        # 초기 대응표만 설치된 시점도 있다. 요청에 들어온 이웃의 주소에 따라
-        # 같은 위치가 복제 특보와 구역별 상태 사이를 오가지 않도록 설치 단위로 정한다.
-        if (not include_partial and status is None
-                and not session.scalar(select(select(state.area_code).exists()))):
-            return None
-        for loc, code, scope in session.execute(select(
-            area.location_id, area.area_code, area.scope,
-        ).where(
-            area.location_id.in_(location_ids), area.mapping_version == area_mapping()["version"],
-        )):
-            current = scope_at(code, now, include_partial=True)
-            if current:
-                if current["scope_status"] != "verified":
-                    scope = "partial"
-                if any(len(prefix) >= 5 for prefix in current["bjd_prefixes"]):
-                    detailed.add(loc)
-                links[loc].append((code, scope))
-        codes = {code for pairs in links.values() for code, scope in pairs
-                 if include_partial or scope == "exact"}
-        if codes:
-            # 마지막 관측은 해제·예약일 수 있다. 표시하는 발표의 근거는 한 벌로 고른다.
-            for row in session.scalars(select(state).where(state.area_code.in_(codes))):
-                if scope_at(row.area_code, row.last_issued_at, include_partial=True) is None:
-                    continue
-                issue = alert_issue_at(row, now)
-                area_info = scope_at(row.area_code, issue.issued_at, include_partial=True)
-                if area_info is None:
-                    continue
-                display = alert_state_at(row, now)
-                if display == "released" or (not include_partial and display != "active"):
-                    continue
-                label = {"unknown": "needs_review", "unconfirmed": "expiry_unconfirmed"}.get(
-                    display, display,
-                )
-                values[row.area_code].append(_fields(issue, area_info["area_name"], label))
+        records = session.execute(statement).all()
+    # 왼쪽은 설치 전체의 수집 상태 한 행이다. 대응이 전혀 없어도 결과가 있다.
+    status, last, has_state, has_other = records[0][:4]
+    if status is None and not has_state:
+        return None
+    for *_, code, scope, ids, row in records:
+        if code is None:
+            continue
+        current = scope_at(code, now, include_partial=True)
+        if not current:
+            continue
+        if current["scope_status"] != "verified":
+            scope = "partial"
+        if any(len(prefix) >= 5 for prefix in current["bjd_prefixes"]):
+            detailed.update(ids)
+        for loc in ids:
+            scopes[loc].add(scope)
+        if row is None or (not include_partial and scope != "exact"):
+            continue
+        if scope_at(code, row.last_issued_at, include_partial=True) is None:
+            continue
+        display = alert_state_at(row, now)
+        if display == "released" or (not include_partial and display != "active"):
+            continue
+        issue = alert_issue_at(row, now)
+        area_info = scope_at(code, issue.issued_at, include_partial=True)
+        if area_info is None:
+            continue
+        label = {"unknown": "needs_review", "unconfirmed": "expiry_unconfirmed"}.get(
+            display, display,
+        )
+        fields = _fields(issue, area_info["area_name"], label)
+        for loc in ids:
+            values[loc].append(dict(fields, location_id=loc, scope=scope))
     fresh = (last is not None and now - timedelta(minutes=15) <= last <= now
              and status in {"success", "running"})
     result = {}
     for loc in location_ids:
-        pairs = links[loc]
-        items = [
-            dict(item, location_id=loc, scope=scope)
-            for code, scope in pairs if include_partial or scope == "exact"
-            for item in values[code]
-        ]
+        items = values[loc]
         items.sort(key=lambda item: (
             item["alert_state"] != "active", item["scope"] != "exact",
             -(item["issued_at"] or item["known_at"]).timestamp(), item["event_id"],
         ))
         context = AlertContext(
             mapping_status="unknown" if loc not in detailed else (
-                "partial" if any(scope == "partial" for _, scope in pairs) else "exact"
+                "partial" if "partial" in scopes[loc] else "exact"
             ),
             collection_status="unavailable" if last is None else "fresh" if fresh else "delayed",
             last_success_at=last, evaluated_at=now, total_count=len(items),
             truncated=len(items) > limit,
         )
-        result[loc] = AlertProjection(context, items[:limit])
+        result[loc] = AlertProjection(context, items[:limit], has_other_providers=has_other)
     return result

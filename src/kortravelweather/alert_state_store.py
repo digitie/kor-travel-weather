@@ -95,6 +95,18 @@ def _expired_ids(observations: list[Observation], cutoff: datetime, now: datetim
     # 지금은 B가 최신이어도 훗날 B가 취소되면 A의 관측 전체가 다시 필요하다.
     # 발표별로 한 관측이라도 남기면 같은 발표의 취소·시각 정정도 함께 남긴다.
     retained = {o.event.announcement_id for o in observations if o.first_seen_at >= cutoff}
+    # 늦게 관측한 옛 발표가 남으면 그 뒤의 해제 및 해제 취소도 한 묶음이다.
+    # 최신 발표가 취소돼도 이미 해제된 특보가 다시 열리지 않아야 한다.
+    if retained:
+        first = min(
+            o.event.issued_at or o.first_seen_at
+            for o in observations if o.event.announcement_id in retained
+        )
+        retained.update(
+            o.event.announcement_id for o in observations
+            if o.event.action in ("released", "changed_release")
+            and (o.event.issued_at or o.first_seen_at) >= first
+        )
     state = fold_alert_events(observations)
     if state is not None:
         end = state.release.ends_at if state.release else None
@@ -120,8 +132,11 @@ def purge_expired_observations(session: Session, cutoff: datetime, now: datetime
     for batch in batched(session.execute(targets), 128, strict=False):
         keys = {(area, warn) for area, warn in batch}
         expired = set()
-        for observations in _history(session, keys).values():
-            expired.update(_expired_ids(observations, cutoff, now))
+        for key, observations in _history(session, keys).items():
+            if not all(0 < len(code) <= 32 for code in key):
+                expired.update(o.event.event_id for o in observations if o.first_seen_at < cutoff)
+            else:
+                expired.update(_expired_ids(observations, cutoff, now))
         for ids in batched(sorted(expired), 1000, strict=False):
             session.execute(delete(table).where(table.event_id.in_(ids)))
         count += len(expired)

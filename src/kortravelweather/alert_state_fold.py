@@ -111,8 +111,11 @@ def fold_alert_events(observations: Iterable[Observation]) -> FoldedAlert | None
                 continue
             release = event
             release_ids.add(event.event_id)
-            if periods:
-                periods[-1].ends_at = event.ends_at
+            # 새 등급의 발효 시각보다 앞선 해제는 예약뿐 아니라 현재 구간도 닫는다.
+            for period in reversed(periods):
+                if period.ends_at is not None and period.ends_at <= event.ends_at:
+                    break
+                period.ends_at = event.ends_at
             continue
 
         issue = event

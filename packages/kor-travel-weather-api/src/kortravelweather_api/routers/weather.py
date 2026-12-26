@@ -79,6 +79,11 @@ def _provider_kwargs(providers: list[str] | None) -> dict[str, Any]:
     return {"providers": providers} if providers is not None else {}
 
 
+def _exclude_alert_kwargs(exclude: bool) -> dict[str, Any]:
+    """기존 저장소 어댑터는 이 인자가 없으므로 구역별 읽기에만 넘긴다."""
+    return {"exclude_alerts": True} if exclude else {}
+
+
 router = APIRouter(prefix="/v1/weather", tags=["weather"])
 admin_router = APIRouter(prefix="/v1/admin", tags=["admin"])
 
@@ -552,6 +557,31 @@ def _unverified_alert_scope(rows: list[WeatherValue], location: WeatherLocation)
     )
 
 
+def _legacy_admin_alerts(
+    repo: WeatherRepository, ids: list[str], *, providers: list[str] | None,
+    same_point: bool, now: datetime, limit: int,
+) -> dict[str, AlertProjection]:
+    """지역 수집 전에도 기존 구역 검증을 통과한 특보를 관리자에게 제공한다."""
+    locations = {
+        row.location_id: row for row in repo.get_locations_by_ids(ids, enabled_only=True)
+    }
+    rows = repo.alert_values_many(
+        ids, locations=locations, providers=providers, now=now, limit_per_location=limit,
+    )
+    result = {}
+    for key, location in locations.items():
+        if not same_point:
+            location = location.model_copy(update={"metadata": {}})
+        _, _, active = _split_weather_values(rows.get(key, []), location)
+        items = [value_out(row).model_dump() for row in active[:min(limit, 3)]]
+        context = AlertContext(
+            mapping_status="unknown", collection_status="unavailable", last_success_at=None,
+            evaluated_at=now, total_count=len(active), truncated=len(active) > len(items),
+        )
+        result[key] = AlertProjection(context, items)
+    return result
+
+
 def _area_alerts(
     repo: WeatherRepository, ids: list[str], include_partial: bool, *,
     providers: list[str] | None = None, kinds: list[WeatherKind] | None = None,
@@ -567,11 +597,17 @@ def _area_alerts(
         repo, ids, include_partial=include_partial, now=now, limit=regional_limit,
     )
     if areas is None:
-        return None
+        if not include_partial:
+            return None
+        return _legacy_admin_alerts(
+            repo, ids, providers=providers, same_point=same_point, now=now, limit=limit,
+        )
     # 지역 발표로 대체하는 대상은 KMA뿐이다. 다른 제공처는 0070의 부분 색인으로
     # 위치 묶음 전체를 한 번에 읽고 기존 해제·만료 판정을 적용한다.
     others: dict[str, list[WeatherValue]] = {}
-    if providers is None or set(providers) - KMA_ALERT_PROVIDERS:
+    if (providers is None or set(providers) - KMA_ALERT_PROVIDERS) and any(
+        area.has_other_providers for area in areas.values()
+    ):
         others = repo.alert_values_many(
             ids, providers=providers, exclude_kma=True, now=now, limit_per_location=limit,
         )
@@ -587,6 +623,9 @@ def _area_alerts(
         other = active_alert_values(others.get(key, []), now=now)
         count += len(other)
         combined = [*items, *(value_out(row).model_dump() for row in other)]
+        if include_partial and other:
+            # 다른 제공처는 active_alert_values에서 이미 발효만 남겼다.
+            combined.sort(key=lambda item: item.get("alert_state", "active") != "active")
         # 구버전은 잘림 표시를 모른다. 기존 위치별 타 제공처 특보를 함께 보존한다.
         rows = combined[:regional_limit]
         context = context.model_copy(update={
@@ -771,11 +810,18 @@ async def latest(
             areas = _area_alerts(
                 repo, [location_id], include_partial, providers=providers, kinds=kinds, limit=limit,
             )
-            rows = repo.latest_values(
-                location_id, limit=limit,
-                **({"exclude_alerts": True} if areas is not None else {}),
-                **_provider_kwargs(providers), **_kind_kwargs(kinds),
-            )
+            if kinds and set(kinds) == {"alert"} and isinstance(repo, WeatherRepository):
+                # 구역별 읽기가 현재 특보를 모두 제공한다. 초기 수집 전만 기존 특보 색인을 쓴다.
+                rows = [] if areas is not None else repo.alert_values_many(
+                    [location_id], limit_per_location=limit, providers=providers,
+                    locations={location_id: location},
+                ).get(location_id, [])
+            else:
+                rows = repo.latest_values(
+                    location_id, limit=limit,
+                    **_exclude_alert_kwargs(areas is not None),
+                    **_provider_kwargs(providers), **_kind_kwargs(kinds),
+                )
         # 구역별 읽기가 없을 때만 기존 행을 같은 활성 판정에 통과시킨다.
         scope_unverified = _unverified_alert_scope(rows, location)
         current_rows, forecast_rows, alert_rows = _split_weather_values(rows, location)
@@ -903,7 +949,7 @@ def _nearby_reads(
     if callable(latest_many):
         latest_by_location = latest_many(
             location_ids, limit_per_location=latest_per_location,
-            **({"exclude_alerts": True} if areas is not None else {}),
+            **_exclude_alert_kwargs(areas is not None),
         )
     else:
         # 묶음 읽기가 없는 repository double은 위치마다 최근값 20행을 읽는다(예전과 같다).
@@ -1103,7 +1149,7 @@ def _resolve_reads(
     if callable(latest_many) and callable(timeline_many):
         latest_by_location = latest_many(
             source_ids, limit_per_location=500,
-            **({"exclude_alerts": True} if areas is not None else {}),
+            **_exclude_alert_kwargs(areas is not None),
         )
         latest_rows = [
             value
@@ -1119,7 +1165,7 @@ def _resolve_reads(
         # would drop the recent observations its consumers render.
         forecast_by_location = timeline_many(
             source_ids, limit_per_location=_RESOLVE_FORECAST_PER_LOCATION,
-            **({"exclude_alerts": True} if areas is not None else {}),
+            **_exclude_alert_kwargs(areas is not None),
         )
         timeline_rows = [
             value
@@ -1501,7 +1547,7 @@ def _marker_values(
         )
         marker_by_location = marker_many(
             valid_ids, limit_per_location=80,
-            **({"exclude_alerts": True} if exclude_alerts else {}),
+            **_exclude_alert_kwargs(exclude_alerts),
             **_provider_kwargs(providers), **_kind_kwargs(kinds), **same_catalog,
         )
         return marker_by_location, marker_by_location

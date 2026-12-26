@@ -120,3 +120,19 @@ def test_paired_change_beats_cross_announcement_receipt_order(late_command):
         assert folded.issue == change.event
         assert folded.release is None
         assert folded.latest.event == change.event
+
+
+def test_release_before_scheduled_grade_closes_both_periods():
+    issued = observation(hour=9, startTime="202612260900")
+    change = observation("7", hour=10, startTime="202612261200", warnStress="1")
+    release = observation("2", hour=11, endTime="202612261100")
+    end = release.event.ends_at
+    for items in permutations([issued, change, release]):
+        folded = fold_alert_events(items)
+        row = WeatherAlertStateRow(
+            status="active", last_issued_at=release.event.issued_at,
+            issue_history=[p.model_dump(mode="json") for p in folded.periods],
+        )
+        assert alert_state_at(row, end - timedelta(seconds=1)) == "active"
+        for minutes in (0, 30, 60, 61):
+            assert alert_state_at(row, end + timedelta(minutes=minutes)) == "released"

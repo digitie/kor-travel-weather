@@ -256,3 +256,23 @@ def test_gc_reads_only_expired_keys_and_keeps_announcement_revisions(repo, monke
         assert purge_alert_events(session, cutoff=now) == 0
         assert batches == [{("L1082500", "2")}]
         assert session.scalar(select(func.count()).select_from(WeatherAlertEventRow)) == 5
+
+
+def test_retention_keeps_hidden_release_but_expires_malformed_keys(repo, monkeypatch):
+    original = raw_row(tmFc="202612260900", startTime="202612260900")
+    released = raw_row(tmFc="202612261000", command="2", endTime="202612261000")
+    newer = raw_row(tmFc="202612261100", startTime="202612261100")
+    now = kst_now()
+    monkeypatch.setattr(alert_event_store, "kst_now", lambda: now - timedelta(days=32))
+    publish(repo, [source([released, raw_row(warnVar="X" * 33)])])
+    monkeypatch.setattr(alert_event_store, "kst_now", lambda: now)
+    publish(repo, [source([original, newer])])
+    with repo._session_factory.begin() as session:
+        session.execute(text("SET LOCAL kortravelweather.purge = 'on'"))
+        assert purge_alert_events(session, cutoff=now) == 1
+    publish(repo, [source([dict(newer, cancel="1")])])
+    with repo._session_factory.begin() as session:
+        assert rebuild_alert_states(session) == 1
+        row = session.scalar(select(WeatherAlertStateRow))
+        assert row.ends_at is not None
+        assert alert_state_at(row, row.ends_at) == "released"
