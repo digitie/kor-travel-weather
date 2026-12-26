@@ -1180,10 +1180,10 @@ def test_event_page_checks_signed_cursor_length_before_returning_it(scoped_clien
 def test_datasets_count_delayed_locations(ops_client, repository, tmp_path, monkeypatch):
     from datetime import timedelta
 
-    from kortravelweather_api import ops_query
     from sqlalchemy import text, update
     from test_frozen_service_exports import _collect
 
+    from kortravelweather import export_location_times
     from kortravelweather.export_artifacts import ExportArtifactError
     from kortravelweather.export_heads import ExportHeads
     from kortravelweather.export_inventory import export_inventory_table
@@ -1193,7 +1193,7 @@ def test_datasets_count_delayed_locations(ops_client, repository, tmp_path, monk
     client = ops_client[0]
 
     def locations():
-        response = client.get(f"{PREFIX}/datasets", headers=AUTH)
+        response = client.get(f"{PREFIX}/datasets?refresh=true", headers=AUTH)
         assert response.status_code == 200, response.text
         items = response.json()["data"]["items"]
         for item in items:
@@ -1240,11 +1240,12 @@ def test_datasets_count_delayed_locations(ops_client, repository, tmp_path, monk
     def over_limit(*args, **kwargs):
         raise ExportArtifactError("sample")
 
-    def slow(connection, *args, **kwargs):
+    def slow(connection, *args, before_statement, **kwargs):
+        before_statement()
         connection.execute(text("SELECT pg_sleep(3)"))
 
     # 읽지 못해도 나머지 화면은 그대로 보이고, 0곳이 아니라 모름이다.
     unknown = dict.fromkeys(before["kma_short_forecast"]) | {"status": "unknown", "groups": []}
     for failure in (over_limit, slow):
-        monkeypatch.setattr(ops_query, "read_location_counts", failure)
+        monkeypatch.setattr(export_location_times, "read_location_counts", failure)
         assert locations() == {key: None if key in unlocated else unknown for key in before}

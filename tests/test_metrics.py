@@ -886,6 +886,8 @@ def test_the_retention_stale_alert_is_retention_plus_two_days_on_the_api() -> No
 def test_location_counts_are_sampled_for_the_two_location_alerts() -> None:
     from types import SimpleNamespace
 
+    from kortravelweather_api import location_sample
+
     from kortravelweather.export_location_times import (
         SHRUNK_MIN_EXPECTED,
         SHRUNK_RATIO,
@@ -931,12 +933,12 @@ def test_location_counts_are_sampled_for_the_two_location_alerts() -> None:
     assert (KRFOREST, "krforest_dust") in calls[0]
     # 읽지 못하면 옛 표본을 이어 내지 않는다. 느린 동안 scrape마다 되풀이해 읽지도 않는다.
     with pytest.MonkeyPatch.context() as patch:
-        patch.setitem(create_app.__globals__, "LOCATIONS_SAMPLE_SECONDS", -1)
+        patch.setattr(location_sample, "SAMPLE_SECONDS", -1)
         assert samples() == {}
     assert samples() == {} and len(calls) == 2
     answers.append(answers[0])
     with pytest.MonkeyPatch.context() as patch:
-        patch.setitem(create_app.__globals__, "LOCATIONS_SAMPLE_SECONDS", -1)
+        patch.setattr(location_sample, "SAMPLE_SECONDS", -1)
         assert samples() == first
 
     alerts = _alert_rules()
