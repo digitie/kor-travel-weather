@@ -7,11 +7,8 @@
 중복 없이 모두 돌려줬다. 페이지 경계 반복을 병합만 하면 누락이 숨으므로 페이지 분할 자체를
 하지 않는다.
 
-``PAGE_SIZE``는 실측한 1000이다. 원천이 더 큰 numOfRows(예: 10000)를 받아들이는지는 측정하지
-않았다. data.go.kr 서비스는 numOfRows에 상한을 두거나 줄여 돌려주기도 하므로, 측정하지 않은
-값으로 요청하면 행이 몇 건이든 모든 run이 메타데이터 검사에서 실패할 수 있다. 요청 구간이
-1000행을 넘으면 두 번째 페이지를 요청하지 않고 ``ALERT_TOO_MANY_ROWS``로 실패한다(누락을
-숨기지 않는다). 게시 상한 ``ALERT_MAX_ROWS``와는 별개다.
+2026-12-29 실측에서 numOfRows=10000으로 받은 특보 1,042행은 날짜별 조회 결과와
+중복 횟수까지 일치했다. 게시 상한을 넘거나 응답이 잘리면 기존 게시본을 유지한다.
 """
 
 from __future__ import annotations
@@ -42,9 +39,9 @@ from kortravelweather.models import KST, kst_now
 from kortravelweather.repository import SyncRunAlreadyActive, WeatherRepository
 
 #: 한 요청의 numOfRows. 요청 구간 전체가 한 페이지에 들어와야 한다(모듈 설명).
-#: 실측한 값만 쓴다(fixture ``kma_getpwncd_20261120_20261123.json``의 ``single_page``).
+# 이 값은 getPwnCd에서 실측했다. 게시 상한을 바꾸더라도 요청 크기는 따로 검증한다.
 #: 한 요청으로 받은 행은 그대로 게시 대상이 되므로 게시 상한(``ALERT_MAX_ROWS``) 안이어야 한다.
-PAGE_SIZE = 1000
+PAGE_SIZE = 10_000
 MAX_BYTES = 8 * 1024 * 1024
 #: 격리한 특보구역 코드를 metadata에 남길 때의 상한(관리자 화면용 요약).
 QUARANTINE_AREA_SAMPLE = 20

@@ -256,11 +256,20 @@ WHERE provider = :provider AND dataset_key = :dataset
   AND started_at >= CAST(:since AS timestamptz)
 ORDER BY started_at DESC, run_id DESC
 """)
+_HISTORY_BATCH = 8
 _RUN_RESPONSES = text("""
-SELECT r.source_entity_id, r.payload
-FROM weather_sync_run_sources s JOIN weather_source_records r USING (source_record_key)
-WHERE s.run_id = :run_id AND r.source_entity_type = :type
-  AND r.source_entity_id = ANY(CAST(:entities AS text[]))
+SELECT run_id, source_entity_id, payload
+FROM (
+  SELECT s.run_id, r.source_entity_id, r.payload,
+         rank() OVER (
+           PARTITION BY r.source_entity_id
+           ORDER BY array_position(CAST(:runs AS text[]), s.run_id::text)
+         ) AS recency
+  FROM weather_sync_run_sources s JOIN weather_source_records r USING (source_record_key)
+  WHERE s.run_id = ANY(CAST(:runs AS text[])) AND r.source_entity_type = :type
+    AND r.source_entity_id = ANY(CAST(:entities AS text[]))
+) responses
+WHERE recency = 1
 """)
 
 
@@ -323,15 +332,20 @@ def _repeated_responses(
         "provider": provider, "dataset": dataset, "since": now - RECENT_RESPONSES,
     }).all()
     waiting = set(asked)
-    for run_id, started_at in runs:
-        if not waiting:
-            return
+    # 최신 실행만 먼저 읽는다. 빠진 측정소 때문에 이전 실행마다 왕복하지 않도록
+    # 이후에는 여덟 실행씩 묶고 측정소별 최신 실행에 속한 응답만 받는다.
+    started = dict(runs)
+    run_ids = list(started)
+    offset = 0
+    while waiting and offset < len(run_ids):
+        size = 1 if offset == 0 else _HISTORY_BATCH
         before_statement()
-        for entity, payload in connection.execute(_RUN_RESPONSES, {
-            "run_id": run_id, "type": kind, "entities": sorted(waiting),
+        for run_id, entity, payload in connection.execute(_RUN_RESPONSES, {
+            "runs": run_ids[offset:offset + size], "type": kind, "entities": sorted(waiting),
         }).all():
             waiting.discard(entity)
-            yield entity, started_at, payload
+            yield entity, started[run_id], payload
+        offset += size
 
 
 def _missing_values(
