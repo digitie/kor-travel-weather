@@ -414,3 +414,39 @@ def test_counting_stops_when_its_whole_budget_is_spent(repository, monkeypatch):
     monkeypatch.setattr(module, "LOCATION_COUNTS_BUDGET_SECONDS", 0)
     with pytest.raises(TimeoutError):
         repository.location_counts([SOURCE])
+
+
+@pytest.mark.parametrize(("asked", "statements"), [(["a"], 2), (["a", "b", "absent"], 4)])
+def test_station_history_batches_only_the_unanswered_stations(repository, asked, statements):
+    """최신 실행에서 찾으면 멈추고, 빠진 측정소만 앞선 실행을 묶어 찾는다."""
+    from kortravelweather.export_location_times import _repeated_responses
+    from kortravelweather.repository import SourceRecordRow, SyncRunRow, SyncRunSourceRow
+
+    provider, dataset = "python-airkorea-api", "airkorea_realtime_measurement"
+    checks = []
+    with repository.engine.begin() as connection:
+        for i in range(10):
+            started = NOW - timedelta(minutes=i)
+            connection.execute(insert(SyncRunRow).values(
+                run_id=str(i), provider=provider, dataset_key=dataset,
+                status="success", started_at=started,
+            ))
+            station = "a" if i in (0, 1) else "b"
+            connection.execute(insert(SourceRecordRow).values(
+                source_record_key=str(i), provider=provider, dataset_key=dataset,
+                source_entity_type="airkorea_station", source_entity_id=station,
+                raw_payload_hash=str(i) * 64, fetched_at=started, imported_at=NOW,
+                payload={"index": i},
+            ))
+            connection.execute(insert(SyncRunSourceRow).values(
+                run_id=str(i), source_record_key=str(i), recorded_at=started,
+            ))
+        rows = list(_repeated_responses(
+            connection, provider, dataset, "airkorea_station", asked, NOW,
+            lambda: checks.append(True),
+        ))
+    expected = [("a", NOW, {"index": 0})]
+    if "b" in asked:
+        expected.append(("b", NOW - timedelta(minutes=2), {"index": 2}))
+    assert sorted(rows) == expected
+    assert len(checks) == statements
