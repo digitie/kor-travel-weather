@@ -82,7 +82,7 @@ async def test_actual_public_sdk_collects_whole_window_in_one_request():
         assert request.url.path.endswith("/WthrWrnInfoService/getPwnCd")
         assert request.url.params["stnId"] == "108"
         # 실측한 크기만 요청한다(test_alert_events_real_fixture).
-        assert request.url.params["numOfRows"] == str(module.PAGE_SIZE) == "1000"
+        assert request.url.params["numOfRows"] == str(module.PAGE_SIZE) == "10000"
         page = int(request.url.params["pageNo"])
         calls.append(page)
         return response(body(rows))
@@ -149,12 +149,13 @@ async def test_incomplete_or_untrustworthy_provider_never_publishes(repo, kind, 
 @pytest.mark.parametrize(
     ("total", "returned", "size", "code"),
     [
-        # 날짜로 나눠도 하루가 상한을 넘으면 두 번째 페이지 없이 실패한다.
-        (1001, 1000, 1000, "ALERT_TOO_MANY_ROWS"),
+        # 나흘 합계가 게시 상한을 넘으면 실패한다.
+        (10001, 1000, 10000, "ALERT_TOO_MANY_ROWS"),
+        (1042, 1000, 10000, "ALERT_PAGE_ROWS"),
         # 원천이 numOfRows를 줄여 돌려주면 한 페이지가 전체라는 전제가 깨진다.
         (500, 500, 500, "ALERT_PAGE_METADATA"),
         # 요청보다 큰 numOfRows도 요청과 다른 응답이다.
-        (500, 500, 10000, "ALERT_PAGE_METADATA"),
+        (500, 500, 10001, "ALERT_PAGE_METADATA"),
     ],
 )
 async def test_page_size_boundary_fails_without_second_page_or_publication(
@@ -170,7 +171,7 @@ async def test_page_size_boundary_fails_without_second_page_or_publication(
     with pytest.raises(module.AlertCollectionError, match=code) as caught:
         async with sdk(handler) as client:
             await module.run_alert_event_sync_async(repository=repo, client=client)
-    assert calls == [("1", "1000")] * (2 if total > module.PAGE_SIZE else 1)
+    assert calls == [("1", "10000")]
     assert caught.value.diagnostics["page_size"] == size
     assert caught.value.diagnostics["total_count"] == total
     run = repo.list_sync_runs(provider=ALERT_PROVIDER, dataset_key=ALERT_DATASET)[0]
@@ -296,7 +297,7 @@ def test_metadata_failure_carries_safe_stage_and_actual_counts():
         module._page(body([], total=1, page=2), 1)
     assert caught.value.diagnostics == {
         "error_code": "ALERT_PAGE_METADATA", "stage": "page_validation",
-        "requested_page": 1, "returned_page": 2, "page_size": 1000, "total_count": 1,
+        "requested_page": 1, "returned_page": 2, "page_size": 10000, "total_count": 1,
     }
 
 
@@ -653,43 +654,23 @@ async def test_row_locked_terminalization_returns_original_outcome_before_lock_r
             original_finish(runs[0].run_id, status="failed", error="fixture_cleanup")
 
 
-@pytest.mark.parametrize("case", ["complete", "missing", "wrong_day"])
-async def test_overflow_collects_disjoint_kst_days_before_publication(repo, monkeypatch, case):
-    from datetime import datetime, timedelta
-
-    from kortravelweather.models import KST
-
-    start = datetime(2026, 12, 28, 23, 20, tzinfo=KST)
-    monkeypatch.setattr(module, "kst_now", lambda: start)
-    dates = [(start - timedelta(days=n)).strftime("%Y%m%d") for n in (3, 2, 1, 0)]
+@pytest.mark.parametrize("count", [1000, 1001, 1042, 4001, 10000])
+async def test_single_day_overflow_publishes_every_observation_once(repo, count):
+    timestamp = kst_now().strftime("%Y%m%d1200")
+    rows = [raw_row(i, tmFc=timestamp) for i in range(1, count + 1)]
     calls = []
 
     def handler(request):
         params = request.url.params
-        assert (params["pageNo"], params["numOfRows"]) == ("1", "1000")
-        span = params["fromTmFc"], params["toTmFc"]
-        calls.append(span)
-        if span == (dates[0], dates[-1]):
-            return response(body([raw_row(9999)] * 1000, total=1042))
-        assert span[0] == span[1]
-        count = 260 if span[0] != dates[-1] else 262 - int(case == "missing")
-        day = dates[0] if case == "wrong_day" and span[0] == dates[-1] else span[0]
-        return response(body([raw_row(i + 1, tmFc=day + "1200") for i in range(count)]))
+        calls.append((params["pageNo"], params["numOfRows"]))
+        size = int(params["numOfRows"])
+        return response(body(rows[:size], total=count, size=size))
 
     async with sdk(handler) as client:
-        if case == "complete":
-            result = await module.run_alert_event_sync_async(repository=repo, client=client)
-            assert result["events_loaded"] == result["observations"] == 1042
-            assert result["requests_fetched"] == 5 and result["duplicates_merged"] == 0
-            payload = _stored_payload(repo, result["run_id"])
-            assert len(payload["rows"]) == 1042
-            assert [d["totalCount"] for d in payload["pagination"]["days"]] == [260] * 3 + [262]
-        else:
-            with pytest.raises(module.AlertCollectionError, match="ALERT_PAGE_ROWS") as error:
-                await module.run_alert_event_sync_async(repository=repo, client=client)
-            if case == "missing":
-                assert error.value.diagnostics["returned_rows"] == 1041
-            assert _stored_events(repo) == set()
-            run = repo.list_sync_runs(provider=ALERT_PROVIDER, dataset_key=ALERT_DATASET)[0]
-            assert repo.list_sync_run_sources(run.run_id) == []
-    assert calls == [(dates[0], dates[-1]), *((day, day) for day in dates)]
+        result = await module.run_alert_event_sync_async(repository=repo, client=client)
+    assert calls == [("1", "10000")]
+    assert result["events_loaded"] == result["observations"] == count
+    assert result["duplicates_merged"] == 0
+    payload = _stored_payload(repo, result["run_id"])
+    assert len(payload["rows"]) == count
+    assert {int(r["tmSeq"]) for r in payload["rows"]} == set(range(1, count + 1))

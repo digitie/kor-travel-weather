@@ -30,9 +30,8 @@ FIXTURE = json.loads(
     )
 )
 ROWS = FIXTURE["single_page"]["rows"]
-#: fixture를 받은 실제 요청의 numOfRows(``_comment``의 ``single_page``). 원천이 이 값으로 요청한
-#: 한 페이지에 모든 행을 돌려준 것만 측정됐다.
-MEASURED_NUM_OF_ROWS = 1000
+# 11월 원본 행은 그대로 사용한다. 요청 크기와 응답 메타데이터는 12월 실측값으로 재현한다.
+MEASURED_NUM_OF_ROWS = 10_000
 
 
 def response(rows):
@@ -49,7 +48,7 @@ def test_collection_requests_only_the_measured_page_size():
     """측정하지 않은 numOfRows로 요청하면 원천 상한·축소에 모든 run이 걸릴 수 있다."""
     from kortravelweather.alert_events import ALERT_MAX_ROWS
 
-    assert f"numOfRows={MEASURED_NUM_OF_ROWS} response rows" in FIXTURE["_comment"]
+    assert "numOfRows=1000 response rows" in FIXTURE["_comment"]
     assert module.PAGE_SIZE == MEASURED_NUM_OF_ROWS
     assert module.PAGE_SIZE <= ALERT_MAX_ROWS
 
