@@ -1,6 +1,6 @@
 """공개 SDK의 getPwnCd 응답을 완결 검사한 뒤 짧은 transaction으로 게시한다.
 
-한 번의 요청(pageNo=1, numOfRows=``PAGE_SIZE``)으로 요청 구간 전체를 받는다.
+기본적으로 한 번의 요청(pageNo=1, numOfRows=``PAGE_SIZE``)으로 요청 구간 전체를 받는다.
 2026-11-24 실측: getPwnCd는 같은 발표 시각(tmFc) 행 사이의 순서가 요청마다 고정되지 않아
 100행 페이지로 나누면 페이지 경계의 행이 다음 페이지에 다시 나오고 그만큼 다른 행이 빠졌다
 (381행 중 33행 반복·33행 누락). numOfRows=1000 한 페이지 요청은 같은 구간에서 381행을
@@ -10,8 +10,7 @@
 ``PAGE_SIZE``는 실측한 1000이다. 원천이 더 큰 numOfRows(예: 10000)를 받아들이는지는 측정하지
 않았다. data.go.kr 서비스는 numOfRows에 상한을 두거나 줄여 돌려주기도 하므로, 측정하지 않은
 값으로 요청하면 행이 몇 건이든 모든 run이 메타데이터 검사에서 실패할 수 있다. 요청 구간이
-1000행을 넘으면 두 번째 페이지를 요청하지 않고 ``ALERT_TOO_MANY_ROWS``로 실패한다(누락을
-숨기지 않는다). 게시 상한 ``ALERT_MAX_ROWS``와는 별개다.
+1000행을 넘으면 KST 날짜별로 한 번씩 다시 요청한다. 하루도 한도를 넘으면 게시하지 않는다.
 """
 
 from __future__ import annotations
@@ -135,8 +134,7 @@ def _page(body: Mapping[str, Any], page_no: int) -> tuple[list[dict[str, Any]], 
     if returned_page != page_no or size != PAGE_SIZE and not (total == 0 and size == 0):
         raise AlertCollectionError("ALERT_PAGE_METADATA", diagnostics=metadata)
     if total > PAGE_SIZE:
-        # 두 번째 페이지는 요청하지 않는다. 원천 순서가 고정되지 않아 페이지를 나누면
-        # 행이 반복·누락된다(모듈 설명). 상한을 넘으면 일부만 게시하지 않고 실패한다.
+        # 이 응답의 일부만 쓰거나 다음 페이지로 이어 받지 않는다.
         raise AlertCollectionError("ALERT_TOO_MANY_ROWS", diagnostics=metadata)
     raw = items.get("item") if isinstance(items, Mapping) else None
     if raw in (None, "") or raw == {}:
@@ -164,34 +162,69 @@ async def collect_alert_pages(
     if when.tzinfo is None:
         raise ValueError("특보 조회 시각은 timezone-aware여야 합니다.")
     when = when.astimezone(KST)
+    days = [(when - timedelta(days=n)).strftime("%Y%m%d") for n in (3, 2, 1, 0)]
     query = {
         "stnId": "108",
-        "fromTmFc": (when - timedelta(days=3)).strftime("%Y%m%d"),
-        "toTmFc": when.strftime("%Y%m%d"),
+        "fromTmFc": days[0],
+        "toTmFc": days[-1],
     }
-    if heartbeat:
-        await heartbeat()
+    fetched = 0
+
+    async def fetch(params: dict[str, str]) -> tuple[list[dict[str, Any]], int]:
+        nonlocal fetched
+        if heartbeat:
+            await heartbeat()
+        try:
+            body, _metadata = await client.request_with_metadata(
+                "WthrWrnInfoService", "getPwnCd", params, page_no=1, num_of_rows=PAGE_SIZE,
+            )
+        except KmaError as exc:
+            raise AlertCollectionError(safe_collection_error(exc), diagnostics={
+                "stage": "page_request", "requested_page": 1, "requests_fetched": fetched,
+                **({"http_status": exc.status_code} if type(exc.status_code) is int else {}),
+                **_rate_limit_diagnostics(exc),
+            }) from None
+        fetched += 1
+        try:
+            return _page(body, 1)
+        except AlertCollectionError as exc:
+            raise AlertCollectionError(exc.code, diagnostics={
+                **exc.diagnostics, "requested_page": 1, "requests_fetched": fetched,
+            }) from None
+
+    daily = []
+    expected = None
     try:
-        body, _metadata = await client.request_with_metadata(
-            "WthrWrnInfoService",
-            "getPwnCd",
-            query,
-            page_no=1,
-            num_of_rows=PAGE_SIZE,
-        )
-    except KmaError as exc:
-        raise AlertCollectionError(safe_collection_error(exc), diagnostics={
-            "stage": "page_request", "requested_page": 1, "requests_fetched": 0,
-            **({"http_status": exc.status_code} if type(exc.status_code) is int else {}),
-            **_rate_limit_diagnostics(exc),
-        }) from None
-    progress = {"stage": "page_validation", "requested_page": 1, "requests_fetched": 1}
-    try:
-        rows, total = _page(body, 1)
+        rows, total = await fetch(query)
     except AlertCollectionError as exc:
-        raise AlertCollectionError(exc.code, diagnostics={
-            **exc.diagnostics, "requested_page": 1, "requests_fetched": 1,
-        }) from None
+        if exc.code != "ALERT_TOO_MANY_ROWS":
+            raise
+        expected = exc.diagnostics.get("total_count")
+        if type(expected) is not int or expected > len(days) * PAGE_SIZE:
+            raise
+
+    if expected is not None:
+        rows = []
+        # 잘린 첫 응답은 버린다. 양 끝을 포함하는 날짜 구간을 겹치지 않게 나누고
+        # 갱신 중인 오늘을 마지막에 읽는다. 하루치도 넘치면 그대로 실패한다.
+        for day in days:
+            params = {**query, "fromTmFc": day, "toTmFc": day}
+            part, count = await fetch(params)
+            # 날짜 필터가 무시된 응답은 합계가 맞더라도 다른 날의 누락을 숨길 수 있다.
+            if any(not str(row.get("tmFc", "")).strip().startswith(day) for row in part):
+                raise AlertCollectionError("ALERT_PAGE_ROWS", diagnostics={
+                    "stage": "page_validation", "requests_fetched": fetched,
+                })
+            daily.append({**params, "totalCount": count})
+            rows.extend(part)
+        total = len(rows)
+        if total < expected:
+            raise AlertCollectionError("ALERT_PAGE_ROWS", diagnostics={
+                "stage": "page_validation", "requests_fetched": fetched,
+                "expected_rows": expected, "returned_rows": total,
+            })
+
+    progress = {"stage": "page_validation", "requested_page": 1, "requests_fetched": fetched}
     reconciled = reconcile_alert_rows(rows)
     limit = quarantine_limit(len(rows))
     if reconciled.quarantined_rows > limit:
@@ -212,6 +245,10 @@ async def collect_alert_pages(
         "pagination": {"totalCount": total, "pageNo": 1, "numOfRows": PAGE_SIZE},
         "normalization_version": ALERT_VERSION,
     }
+    if daily:
+        payload["pagination"] = {
+            "totalCount": total, "initialTotalCount": expected, "days": daily,
+        }
     if len(json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()) > MAX_BYTES:
         raise AlertCollectionError("ALERT_RESPONSE_TOO_LARGE", diagnostics=progress)
     record = {
@@ -229,7 +266,7 @@ async def collect_alert_pages(
     })
     return AlertCollection(
         [record],
-        1,
+        fetched,
         len(reconciled.events),
         sum(event.action == "unknown" for event in reconciled.events),
         duplicates_merged=reconciled.duplicates_merged,
