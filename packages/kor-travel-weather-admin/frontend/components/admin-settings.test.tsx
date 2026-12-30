@@ -122,8 +122,10 @@ it("감사 전용 화면은 조회 권한이 없으면 안내만 보이고 키 �
   // 관리자는 계정 구역에서 자기 비밀번호를 바꾼다. 같은 구역을 두 번 그리지 않는다.
   expect(credentials).toContain('data-slot="admin-accounts"');
   expect(credentials).not.toContain("내 비밀번호");
+  expect(credentials).toContain('data-slot="external-keys"');
   const own = render(operator, settings, operator, "credentials");
   expect(own).not.toContain('data-slot="admin-accounts"');
   expect(own).toContain("내 비밀번호");
+  expect(own).not.toContain('data-slot="external-keys"');
   expect(credentials).not.toContain('data-slot="auth-event-row"');
 });

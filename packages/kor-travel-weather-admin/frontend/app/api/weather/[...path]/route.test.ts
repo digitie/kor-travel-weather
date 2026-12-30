@@ -3,6 +3,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DELETE, GET, PATCH, POST, PUT } from "./route";
 
+// 전송·재시도 단위 시험의 로그인 대역. 실제 서명·폐기·출처 경계는 session.test.ts에서 검사한다.
+vi.mock("@/lib/route-session", async (load) => ({
+  ...await load<typeof import("@/lib/route-session")>(),
+  authenticatedAdmin: async () => ({ ok: true, actor: "reader", roles: ["viewer"] }),
+}));
+
 const context = (path = ["v1", "weather", "locations"]) => ({ params: Promise.resolve({ path }) });
 const request = (method = "GET", signal?: AbortSignal) => new NextRequest(
   "http://localhost/api/weather/v1/weather/locations?limit=1000&location_id=a&location_id=b",
