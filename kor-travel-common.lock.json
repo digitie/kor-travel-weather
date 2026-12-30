@@ -3,14 +3,14 @@
   "repo": "kor-travel-weather",
   "app": "packages/kor-travel-weather-admin/frontend",
   "tokens": {
-    "version": "1.18.1",
+    "version": "1.18.2",
     "override": null
   },
   "ui": {
-    "version": "1.18.1"
+    "version": "1.18.2"
   },
   "python": {
-    "version": "1.19.2"
+    "version": "1.19.3"
   },
   "lockfiles": [
     {
