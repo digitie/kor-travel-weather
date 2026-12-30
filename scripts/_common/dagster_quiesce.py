@@ -54,7 +54,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import NamedTuple
+from typing import Any, NamedTuple, TypeVar
 import urllib.error
 from urllib.parse import urlsplit
 import urllib.request
@@ -550,6 +550,86 @@ def refuse_others_changed(changed: list[str]) -> None:
         raise OthersChanged("다른 앱의 일정이나 감지기가 바뀌어 배포할 수 없다. 그 앱의 작업이 끝난 뒤 다시 한다. " + "; ".join(changed[:5]))
 
 
+# BEGIN common dagster_quiesce observer transitions
+_Item = TypeVar("_Item")
+
+
+def pause_with_observers(
+    launchers: list[_Item],
+    *,
+    stop: Callable[[list[_Item]], bool],
+    drain: Callable[[], bool],
+    observers: Callable[[], list[_Item]],
+    catch_up: Callable[[list[_Item]], bool],
+    active: Callable[[], bool],
+    recover: Callable[[list[_Item]], None],
+) -> bool:
+    """실행 결과를 받는 감지기는 맨 뒤에 멈춘다. 호출자가 같은 기한으로 기다리고 최종 목록을 확인한다.
+
+    stop은 모두 멈춘 때만 참이다. drain은 실행이 없어진 뒤, catch_up은 그 뒤의 사건까지
+    반영한 뒤에만 참이다. 감지기가 완료 작업을 내면 새 기준 시각부터 다시 확인한다.
+    마지막 정지 중 실행이 생기거나 확인에 실패하면 감지기만 복구한다. 실행은 끊지 않는다.
+    """
+    if not stop(launchers):
+        return False
+    while drain():
+        watching = observers()
+        if watching:
+            if not catch_up(watching):
+                return False
+            if active():
+                continue
+        confirmed = False
+        try:
+            stopped = stop(watching) if watching else True
+            confirmed = not active() and stopped
+            return confirmed
+        finally:
+            if watching and not confirmed:
+                recover(watching)
+    return False
+
+
+def default_lowered(before: str | None, after: str | None) -> bool:
+    """새 정의가 켜짐 기본값을 꺼짐으로 내렸다."""
+    return before == "RUNNING" and after == "STOPPED"
+
+
+def restore_plan(
+    saved: dict[str, dict[str, Any]],
+    current: dict[str, _Item],
+    *,
+    running: Callable[[_Item], bool],
+    default: Callable[[_Item], str | None],
+    observer: Callable[[_Item], bool],
+) -> tuple[list[str], list[str], list[str]]:
+    """저장한 켜짐 중 사라진 이름, 코드가 내린 이름, 되살릴 이름을 순서대로 나눈다.
+
+    키는 종류를 포함한 schedule:이름 또는 sensor:이름이다. 저장 행이 없었다고 확인한
+    경우에만 코드의 강등을 따른다. 직접 켠 예외와 옛 스냅샷은 유지한다. 실제 start와
+    reset의 선택 및 사라진 이름을 허용할지는 앱이 정한다.
+    """
+    missing: list[str] = []
+    lowered: list[str] = []
+    restart: list[str] = []
+    for name, old in sorted(saved.items()):
+        if old["status"] != "RUNNING":
+            continue
+        if name not in current:
+            missing.append(name)
+            continue
+        item = current[name]
+        if old.get("stored") is False and default_lowered(old.get("default_status"), default(item)):
+            lowered.append(name)
+        elif not running(item):
+            restart.append(name)
+    restart.sort(key=lambda k: (not observer(current[k]), not k.startswith("sensor:"), k))
+    return missing, lowered, restart
+
+
+# END common dagster_quiesce observer transitions
+
+
 def stop_all(dagster: Dagster, state: dict, path: Path, *, timeout: float, settle: float, interval: float,
              keep: set[tuple[str, str]] = frozenset(), short_jobs: set[str] = frozenset()) -> None:
     """`keep` 말고 모두 멈추고 조용해질 때까지 기다린다.
@@ -782,7 +862,7 @@ class Restored:
     def lowered(self) -> list[dict]:
         """켜져 있었지만 새 버전이 기본값을 꺼짐으로 내린 것. 코드의 결정을 따라 켜지 않는다."""
         return [new for old, new in self._both("RUNNING")
-                if old["default_status"] == "RUNNING" and new["default_status"] == "STOPPED"]
+                if default_lowered(old["default_status"], new["default_status"])]
 
     def lowered_but_on(self) -> list[dict]:
         return [r for r in self.lowered() if r["status"] == "RUNNING"]
