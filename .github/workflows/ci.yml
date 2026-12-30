@@ -34,7 +34,7 @@ jobs:
 
   policy:
     # 의존성 버전, 문서, 작업 기록, 할 일, 사본, migration, 경보 규칙. 설정은 kor-travel-common.policy.toml.
-    uses: digitie/kor-travel-common/.github/workflows/policy-check.yml@7835473e45c9df50eedd7a1fabc6caa1a7c7735d
+    uses: digitie/kor-travel-common/.github/workflows/policy-check.yml@9cc2902c0d8eb3f15f148e09b9aed5fdad452b30
 
   python-static:
     # 시험 shard와 별개로 한 번만 도는 정적 검사(lint, Prometheus 설정, shard 분할).
@@ -261,7 +261,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: digitie/kor-travel-common/.github/actions/gate@7835473e45c9df50eedd7a1fabc6caa1a7c7735d
+      - uses: digitie/kor-travel-common/.github/actions/gate@9cc2902c0d8eb3f15f148e09b9aed5fdad452b30
         with:
           needs: ${{ toJSON(needs) }}
           skippable: |
