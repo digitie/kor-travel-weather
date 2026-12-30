@@ -2,12 +2,16 @@
 
 | consumer | reads | owns | does not own |
 | --- | --- | --- | --- |
-| PinVi | public weather REST/OpenAPI (`/resolve`, `/markers`, `/latest`, `/forecast`, `/nearby`). 상세 화면은 PinVi **서버**가 `/v1/service/weather/{resolve,locations/batch,status}`(전용 읽기 token `x-kor-travel-weather-service-token`, ADR-107 — Map ADR-135·PinVi ADR-086)로 읽는다. 기본 화면(마커·배지·날짜 칩)은 Map을 읽는다 | UI presentation, 장소별 `source_location_ids` 보관 | KMA credentials/ETL, weather Valkey(상세 상태 세대는 weather writer만 쓴다) |
-| kor-travel-map | service export `GET /v1/service/exports/{locations,current,forecasts,daily-summaries}`(W1·W2·W3·W5, `X-Admin-Token`; W5는 Map `weather.daily_summaries` 퇴역 뒤 지운다 — [순서](design/weather-detail-state-cache.md#9-daily_summaries-퇴역-순서-2026-12-05)). Map Dagster `weather_state_*` job 일곱이 첫 페이지 `If-None-Match`·cursor로 끝까지 읽어 **Valkey에 세대 단위로 교체**한다 | Valkey의 weather 상태 세대, Map REST `/v1/service/weather/*`(PinVi용) | weather 수집·승인·export 계약, Map PG의 날씨 저장(Map ADR-105 — Map DB에 날씨를 **저장하지 않는다**는 결정이며 Map ADR-114가 Valkey로 부분 대체) |
+| PinVi | public weather REST/OpenAPI (`/resolve`, `/markers`, `/latest`, `/forecast`, `/nearby`). 상세 화면은 PinVi **서버**가 `/v1/service/weather/{resolve,locations/batch,status}`(전용 읽기 token `x-kor-travel-weather-service-token`, ADR-107 — Map ADR-135·PinVi ADR-086)로 읽는다. 기본 화면도 Map 중계가 종료되어 [원천 직접 호출의 인증](#호출자와-인증)을 확인한다 | UI presentation, 장소별 `source_location_ids` 보관 | KMA credentials/ETL, weather Valkey(상세 상태 세대는 weather writer만 쓴다) |
+| kor-travel-map | Map ADR-137에서 Weather export 호출과 날씨 중계를 종료했다. [호출자와 인증](#호출자와-인증) 참고 | 과거 자료 해석용 종류·원천 기록 | 날씨 수집, 상태 적재, 중계, Weather 전용 자격 |
 | Dagster | WeatherLocation catalog, KMA | source/fact publication, sync runs | consumer UI |
 | admin UI | admin REST proxy | location enablement, run observation | direct DB/raw SQL |
 
-kor-travel-map 행의 근거(kor-travel-map `origin/main@ac45ce883`, 2026-11-24): 호출 경로 상수
+**이전 Map 연동 이력** · Map ADR-137 적용 전에는 Map Dagster가 관리자 전용
+`GET /v1/service/exports/{locations,current,forecasts,daily-summaries}`를 읽어 Valkey에 적재하고
+Map REST로 중계했다. [일별 요약 퇴역 순서](design/weather-detail-state-cache.md#9-daily_summaries-퇴역-순서-2026-12-05)는 당시 계약의 기록이다.
+
+과거 연동의 근거(kor-travel-map `origin/main@ac45ce883`, 2026-11-24): 호출 경로 상수
 `src/kortravelmap/providers/kor_travel_weather.py:63-66`, job·schedule 정의
 `packages/kor-travel-map-dagster/src/kortravelmap/dagster/weather_state.py:1-10`(module docstring — "PG를 읽지도
 쓰지도 않는다")·`:915-980`(`WEATHER_STATE_SPECS`)·`:982`(공용 읽기 자리 `weather.export_read`), 값 변환
@@ -37,9 +41,9 @@ identity를 소유하지 않지만 weather alerts를 KMA `alerts` bundle로 소�
 | 호출자 | 전환할 내용 |
 | --- | --- |
 | PinVi API | `210f5dcc`의 `apps/api/app/clients/kor_travel_weather.py`는 상세 시계열·특보·좌표 해석·마커·주변 조회에 인증을 붙이지 않는다. 같은 디렉터리의 `kor_travel_weather_detail.py`가 쓰는 서비스 헤더를 기존 조회에도 서버에서만 넣고 리디렉션을 따르지 않는다. 여행자 세션·외부 키를 내부 자격으로 바꾸지 않는다. |
-| Map | `94097308f`의 서버 전용 export는 기존 관리자 토큰을 유지한다. 공개 키는 export와 `/v1/service/weather/`에 쓸 수 없다. |
+| Map | Map `c22efba53`에서 Weather 수집기·일정·전용 자격을 제거했다. `94097308f`와 `75e57b88` 모두 서비스 헤더를 추가할 호출이 없다. 복귀 시 구버전의 export는 기존 관리자 전용이다. 외부 키로 export나 `/v1/service/weather/`를 읽을 수 없다. |
 | 관리 웹 | `/api/weather/`가 세션과 계정 권한, 변경 요청의 출처를 확인한다. 서버가 관리자 프록시 헤더·역할·계정을 구성한다. 조회는 viewer 이상, 키 목록·발급·변경·폐기·사용량은 admin만 가능하다. |
-| 기타 | 로컬 Map·Geo·Forest·Transport·Concierge·Manager의 Python·TypeScript 소스에서 `/v1/weather/` 직접 호출을 찾지 못했다. Weather 자체 MCP 경로는 없다. 동적 URL·사설 호출자나 운영 트래픽은 미확인이다. |
+| 기타 | 로컬 Geo·Forest·Transport·Concierge·Manager의 Python·TypeScript 소스에서 `/v1/weather/` 직접 호출을 찾지 못했다. Weather 자체 MCP 경로는 없다. 동적 URL·사설 호출자나 운영 트래픽은 미확인이다. |
 
 `/v1/weather/` 아래 **GET·HEAD** 중 `regions`, `locations`, `locations/{location_id}`, 해당 위치의 `latest`·`forecast`, `nearby`, `resolve`, `markers`, `alert-events`만 대상으로 한다. 기존 공개 응답 필드와 필터를 유지한다. 내부 경로, 쓰기, 임의의 접두사 일치, 접속 IP 예외는 허용하지 않는다.
 
