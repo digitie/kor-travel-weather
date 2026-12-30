@@ -29,17 +29,32 @@ const ACCOUNT_ROLES: readonly AdminRoleOption[] = [
   { id: "operator", label: "운영자", description: "조회, 위치 추가와 수정, 수집과 작업 실행" },
 ];
 
+type SettingsView = "audit" | "credentials";
+
+function settingsSections(view: SettingsView | undefined, isAdmin: boolean) {
+  return {
+    accounts: view === "credentials",
+    providers: view !== "audit",
+    // 비밀번호·키 화면의 관리자는 계정 구역에서 자기 비밀번호를 바꾼다.
+    password: view === undefined || (view === "credentials" && !isAdmin),
+    records: view !== "credentials" && isAdmin,
+    denied: view === "audit" && !isAdmin,
+    externalKeys: view === "credentials" && isAdmin,
+  };
+}
+
 /** 관리자 "설정": 계정, provider 키 상태·쓰기와 로그인·작업 기록. 공용 설정 구역(`@kor-travel/ui/settings`)을 쓴다. */
-export function AdminSettingsView({ view }: { view?: "audit" | "credentials" } = {}) {
+export function AdminSettingsView({ view }: { view?: SettingsView } = {}) {
   const client = useQueryClient();
   const access = useSettingsSession();
   const { sessionKey, isAdmin } = access;
+  const show = settingsSections(view, isAdmin);
   const pageKey = ["weather-admin", "settings", sessionKey] as const;
   const settingsKey = [...pageKey, "provider-keys"] as const;
   const fetching = useIsFetching({ queryKey: pageKey }) > 0;
   const settings = useQuery({
     queryKey: settingsKey,
-    enabled: sessionKey !== null && view !== "audit",
+    enabled: sessionKey !== null && show.providers,
     queryFn: async () => (await getAdminSettings()).data,
     retry: false,
     gcTime: 0,
@@ -71,24 +86,23 @@ export function AdminSettingsView({ view }: { view?: "audit" | "credentials" } =
     >
       <div className="grid min-w-0 gap-4">
         {/* 창에 돌아와도 열린 임시 비밀번호 창이 남도록 세션 경계 밖에 둔다. */}
-        {view === "credentials" ? <AdminAccountsSection session={access} roles={ACCOUNT_ROLES} /> : null}
+        {show.accounts ? <AdminAccountsSection session={access} roles={ACCOUNT_ROLES} /> : null}
         <SettingsBoundary sessionKey={sessionKey} state={access.state}
           errorFallback={<Button variant="outline" onClick={() => void access.retry()}>권한 확인 다시 시도</Button>}>
           <SettingsWorkspace sections={{
-            providers: view !== "audit" && (
+            providers: show.providers && (
               <ProviderFields access={access} settings={settings} save={save} />
             ),
-            // "비밀번호·키"에서 관리자의 비밀번호는 위의 계정 구역에 있다.
-            credentials: view !== "audit" && (view === undefined || !isAdmin) && (
+            credentials: show.password && (
               <div onSubmitCapture={access.guardPasswordSubmit}>
                 <AdminPasswordSection sessionKey={sessionKey} title="내 비밀번호" />
               </div>
             ),
-            audit: view !== "credentials" && (isAdmin
+            audit: show.records
               ? <AdminRecords sessionKey={sessionKey} pageKey={pageKey} />
-              : view === "audit" && <p role="status">로그인과 작업 기록은 관리자만 볼 수 있습니다.</p>),
+              : show.denied && <p role="status">로그인과 작업 기록은 관리자만 볼 수 있습니다.</p>,
           }}>
-            {view === "credentials" && isAdmin && sessionKey && (
+            {show.externalKeys && sessionKey && (
               <ExternalReadKeys key={sessionKey} access={access} />
             )}
           </SettingsWorkspace>
