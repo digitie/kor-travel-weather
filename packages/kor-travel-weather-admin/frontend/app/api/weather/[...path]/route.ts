@@ -89,7 +89,10 @@ function browserProxyPathAllowed(path: string[], method: string): boolean {
 
 async function proxy(request: NextRequest, context: { params: Promise<{ path: string[] }> }) {
   const { path } = await context.params;
-  if (!browserProxyPathAllowed(path, request.method)) {
+  // 외부·서비스 인증과 로그인 세션을 섞거나 키가 든 주소를 API로 전달하지 않는다.
+  if (request.nextUrl.searchParams.has("key") || request.headers.has("x-ktw-api-key")
+      || request.headers.has("x-kor-travel-weather-service-token")
+      || !browserProxyPathAllowed(path, request.method)) {
     return Response.json({ detail: "요청 경로를 찾을 수 없습니다." }, {
       status: 404, headers: { "cache-control": "no-store, private" },
     });

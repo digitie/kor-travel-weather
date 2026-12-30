@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 "use client";
 
+import { ExternalKeysScreen } from "@kor-travel/ui/public-api-keys";
 import { ErrorText } from "@kor-travel/ui/request-id-note";
 import { formatDateTime } from "@kor-travel/ui/admin-format";
 import { AdminPasswordSection, SettingsWorkspace, AuthEventSection, SettingsBoundary, SettingsSection, SecretSettingsForm, providerKeyField } from "@kor-travel/ui/settings";
@@ -20,7 +21,7 @@ import {
   providerKeyReadOnlyReason,
   toAuthEventRows,
 } from "@/lib/admin-settings";
-import { getAdminSettings, getAuditEvents, getAuthEvents, updateAdminSettings, type AdminSettings, type AuditEventRecord, type AuthEventRecord } from "@/lib/api";
+import { externalKeyApi, getAdminSettings, getAuditEvents, getAuthEvents, updateAdminSettings, type AdminSettings, type AuditEventRecord, type AuthEventRecord } from "@/lib/api";
 
 // 백엔드가 나눈 권한(`roles.py`, `ops_access.py`)을 그대로 적는다. id는 서버의 계정 권한과 같아야 한다.
 const ACCOUNT_ROLES: readonly AdminRoleOption[] = [
@@ -86,7 +87,11 @@ export function AdminSettingsView({ view }: { view?: "audit" | "credentials" } =
             audit: view !== "credentials" && (isAdmin
               ? <AdminRecords sessionKey={sessionKey} pageKey={pageKey} />
               : view === "audit" && <p role="status">로그인과 작업 기록은 관리자만 볼 수 있습니다.</p>),
-          }} />
+          }}>
+            {view === "credentials" && isAdmin && sessionKey && (
+              <ExternalReadKeys key={sessionKey} access={access} />
+            )}
+          </SettingsWorkspace>
         </SettingsBoundary>
       </div>
     </AdminShell>
@@ -189,5 +194,36 @@ function ProviderFields({ access, settings, save }: {
         </div>
       ) : null}
     </SettingsBoundary>
+  );
+}
+
+function ExternalReadKeys({ access }: { access: ReturnType<typeof useSettingsSession> }) {
+  const keys = useQuery({
+    queryKey: ["weather-admin", "settings", access.sessionKey, "public-api-keys"],
+    queryFn: async ({ signal }) => (await externalKeyApi.list(signal)).data,
+    retry: false,
+    gcTime: 0,
+  });
+  // 발급 원문은 쿼리·변경 캐시에 넣지 않는다. 늦은 응답도 새 계정에 넘기지 않는다.
+  async function guarded<T>(send: () => Promise<{ data: T }>) {
+    if (!access.isAdmin || !access.isCurrent()) throw new Error("세션이 만료되었습니다.");
+    const { data } = await send();
+    if (!access.isCurrent()) throw new Error("세션이 만료되었습니다.");
+    return data;
+  }
+  const refresh = () => access.isCurrent() && keys.refetch();
+  return (
+    <ExternalKeysScreen
+      keys={keys.data}
+      loading={keys.isFetching}
+      error={keys.isError ? "외부 API 키를 읽지 못했습니다." : null}
+      onRetry={refresh}
+      canEdit={access.isAdmin}
+      onRefresh={refresh}
+      onIssue={(body) => guarded(() => externalKeyApi.issue(body))}
+      onChange={(id, changes) => guarded(() => externalKeyApi.change(id, changes))}
+      onRevoke={(id) => guarded(() => externalKeyApi.revoke(id))}
+      loadUsage={(id, signal) => guarded(() => externalKeyApi.usage(id, signal))}
+    />
   );
 }

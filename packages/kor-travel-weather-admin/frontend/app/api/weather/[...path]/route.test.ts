@@ -512,3 +512,17 @@ describe("관리자 역할 전달", () => {
     expect(fetcher.mock.calls[0][1].headers.get("x-kor-travel-weather-actor")).toBe("kim");
   });
 });
+
+it.each([
+  ["?k%65y=browser-test", ""],
+  ["", "X-KTW-API-Key"],
+  ["", "X-Kor-Travel-Weather-Service-Token"],
+])("외부·서버 키를 세션 인증으로 바꾸지 않는다 %s %s", async (query, name) => {
+  const send = vi.fn();
+  vi.stubGlobal("fetch", send);
+  const req = new NextRequest(`http://localhost/api/weather/v1/weather/locations${query}`, {
+    headers: name ? { [name]: "fixture" } : {},
+  });
+  expect((await GET(req, context())).status).toBe(404);
+  expect(send).not.toHaveBeenCalled();
+});

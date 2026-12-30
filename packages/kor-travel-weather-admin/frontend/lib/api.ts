@@ -1,3 +1,6 @@
+import type {
+  ExternalKey, ExternalKeyChanges, ExternalKeyIssue, ExternalKeyIssued, ExternalKeyUsage,
+} from "@kor-travel/ui/public-api-keys";
 import type { ProviderKeyItem } from "@kor-travel/ui/settings";
 import type { RegionalAlertEvents } from "@/lib/alert-event-types";
 import { readRequestId } from "@kor-travel/ui/request-id";
@@ -899,3 +902,14 @@ export function getRegionalAlertEvents(
   query.set("include_partial", "true");
   return request<RegionalAlertEvents>(`/v1/weather/alert-events?${query}`, { signal });
 }
+
+const publicKeysPath = "/v1/admin/public-api-keys";
+const publicKeyPath = (id: string) => `${publicKeysPath}/${encodeURIComponent(id)}`;
+
+export const externalKeyApi = {
+  list: (signal: AbortSignal) => request<ExternalKey[]>(publicKeysPath, { signal }),
+  issue: (body: ExternalKeyIssue) => request<ExternalKeyIssued>(publicKeysPath, { method: "POST", body }),
+  change: (id: string, body: ExternalKeyChanges) => request<ExternalKey>(publicKeyPath(id), { method: "PATCH", body }),
+  revoke: (id: string) => request<ExternalKey>(publicKeyPath(id), { method: "DELETE" }),
+  usage: (id: string, signal: AbortSignal) => request<ExternalKeyUsage[]>(`${publicKeyPath(id)}/usage`, { signal }),
+};
