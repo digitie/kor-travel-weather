@@ -214,6 +214,7 @@ function ExternalReadKeys({ access }: { access: ReturnType<typeof useSettingsSes
   const refresh = () => access.isCurrent() && keys.refetch();
   return (
     <ExternalKeysScreen
+      dialogClassName="weather-external-key-dialog"
       keys={keys.data}
       loading={keys.isFetching}
       error={keys.isError ? "외부 API 키를 읽지 못했습니다." : null}

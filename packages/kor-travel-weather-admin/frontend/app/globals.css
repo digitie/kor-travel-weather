@@ -419,12 +419,18 @@ textarea::placeholder {
   color: var(--text-tertiary);
 }
 
-code,
+/* 외부 키 화면과 포털은 Common의 서체를 쓴다. 앱 전체의 Geist 별칭은 유지한다. */
+[data-slot="external-keys"],
+.weather-external-key-dialog {
+  --kt-font-sans: "Pretendard Variable", Pretendard, "Noto Sans KR", "Apple SD Gothic Neo", system-ui, sans-serif;
+  --kt-font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+code:not(:where(.weather-external-key-dialog code)),
 pre {
   font-family: var(--font-mono);
 }
 
-code {
+code:not(:where(.weather-external-key-dialog code)) {
   font-size: 0.8125rem;
 }
 
@@ -432,8 +438,9 @@ small {
   color: var(--text-secondary);
 }
 
+/* 외부 키 창은 포털에 열린다. 공용 제목 서체·크기를 유지하고 다른 제목의 특이도는 그대로 둔다. */
 h1,
-h2,
+h2:not(:where(.weather-external-key-dialog h2)),
 h3 {
   margin: 0;
   color: var(--text-primary);
@@ -447,7 +454,7 @@ h1 {
   line-height: 1.25;
 }
 
-h2 {
+h2:not(:where(.weather-external-key-dialog h2)) {
   font-size: 1.125rem;
   font-weight: 600;
   letter-spacing: -0.015em;
@@ -541,17 +548,18 @@ h3 {
   color: var(--brand);
 }
 
-table {
+/* 외부 키 사용량 표의 열 정렬·간격·경계는 공용 표가 정한다. */
+table:not(:where([data-slot="external-keys"] *)) {
   width: 100%;
   border-collapse: collapse;
 }
 
-thead {
+thead:not(:where([data-slot="external-keys"] *)) {
   background: var(--surface-subtle);
 }
 
-th,
-td {
+th:not(:where([data-slot="external-keys"] *)),
+td:not(:where([data-slot="external-keys"] *)) {
   border-bottom: 1px solid var(--surface-muted);
   text-align: left;
   vertical-align: middle;
@@ -565,7 +573,7 @@ td {
   }
 }
 
-th {
+th:not(:where([data-slot="external-keys"] *)) {
   height: 2.25rem;
   padding: 0 0.75rem;
   color: var(--text-secondary);
@@ -573,17 +581,17 @@ th {
   font-weight: 600;
 }
 
-td {
+td:not(:where([data-slot="external-keys"] *)) {
   padding: 0.625rem 0.75rem;
   color: var(--text-primary);
   font-size: 0.875rem;
 }
 
-tbody tr:last-child td {
+tbody:not(:where([data-slot="external-keys"] *)) tr:last-child td {
   border-bottom: 0;
 }
 
-tbody tr:hover {
+tbody:not(:where([data-slot="external-keys"] *)) tr:hover {
   background: var(--surface-subtle);
 }
 
