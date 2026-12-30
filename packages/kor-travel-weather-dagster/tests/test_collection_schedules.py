@@ -9,10 +9,12 @@ from kortravelcommon.cron_period import cron_key
 from kortravelcommon.dagster_schedule_settings import (
     DEFAULT_CRON_KEY,
     LABEL_KEY,
+    REVISION_KEY,
+    SOURCE_KEY,
     load_schedule_settings,
 )
 from kortravelcommon.schedule_settings import ScheduleSetting
-from kortravelweather_dagster import location_schedules
+from kortravelweather_dagster import definitions, location_schedules
 from kortravelweather_dagster.definitions import defs
 from kortravelweather_dagster.location_schedules import CATALOG
 
@@ -45,7 +47,7 @@ def test_only_external_collections_can_be_changed():
     } == set(EDITABLE_DATASETS)
 
 
-def _saved(cron: str) -> ScheduleSetting:
+def _saved(cron: str | None) -> ScheduleSetting:
     now = datetime(2026, 12, 23, tzinfo=UTC)
     return ScheduleSetting(
         schedule=NAME, cron=cron, base_cron=DEFAULT_CRONS[NAME], revision=3, applied_cron=None,
@@ -74,3 +76,21 @@ def test_saved_cron_is_loaded_and_unknown_settings_skip_the_run(monkeypatch, rea
     context = SimpleNamespace(log=SimpleNamespace(warning=lambda *_: None, info=lambda *_: None))
     assert built.cron_schedule == ("47 0,6,12,18 * * *" if readable else DEFAULT_CRONS[NAME])
     assert built.should_execute(context) is readable
+
+
+@pytest.mark.parametrize(("cron", "source"), [(DEFAULT_CRONS[NAME], "setting"), (None, "default")])
+def test_explicit_default_and_restore_load_different_sources(monkeypatch, cron, source):
+    """같은 시각도 명시적 저장과 복원을 구분하고, 복원한 판을 0으로 되돌리지 않는다."""
+    settings = load_schedule_settings(
+        lambda: {NAME: _saved(cron)}, CATALOG.specs, is_code_server=lambda: True,
+    )
+    monkeypatch.setattr(location_schedules, "SCHEDULE_SETTINGS", settings)
+    original = next(s for s in defs.schedules if s.name == NAME)
+    built = definitions._weather_schedule(
+        name=NAME, job=original.job, cron_schedule=DEFAULT_CRONS[NAME],
+        execution_timezone=original.execution_timezone, default_status=original.default_status,
+    )
+    assert built.cron_schedule == DEFAULT_CRONS[NAME]
+    assert built.metadata[DEFAULT_CRON_KEY].value == DEFAULT_CRONS[NAME]
+    assert built.metadata[SOURCE_KEY].value == source
+    assert built.metadata[REVISION_KEY].value == "3"

@@ -12,6 +12,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from kortravelcommon.dagster_schedule_settings import SOURCE_KEY, load_schedule_settings
 from kortravelcommon.ops.collection_console import CollectionConsole
 from kortravelweather_api import ops_bridge, ops_graphql
 from kortravelweather_api.app import create_app
@@ -21,7 +22,7 @@ from kortravelweather_api.roles import ADMIN_ROLES_HEADER
 from sqlalchemy import text
 
 from kortravelweather.address_refresh import address_source
-from kortravelweather.collection_catalog import ADDRESS_REFRESH, DEFAULT_CRONS
+from kortravelweather.collection_catalog import ADDRESS_REFRESH, DEFAULT_CRONS, collection_catalog
 from kortravelweather.models import WeatherLocation
 from kortravelweather.settings import WeatherSettings
 
@@ -38,9 +39,34 @@ def collections(monkeypatch, repository):
     with repository.engine.begin() as connection:
         connection.execute(text("TRUNCATE dagster_schedule_settings"))
     state = {"reload": True, "unavailable": False, "reloads": 0}
-    loaded = {name: (cron, 0) for name, cron in DEFAULT_CRONS.items()}
+
+    def load_location():
+        # 실제 코드 서버처럼 로드할 때만 DB를 읽는다. 복원한 판도 번호는 남지만 출처는 default다.
+        def read():
+            if state.get("read_error"):
+                raise ConnectionError("fixture")
+            return repository.schedule_settings()
+
+        snapshot = load_schedule_settings(
+            read, collection_catalog(settings).specs, attempts=1, is_code_server=lambda: True,
+        )
+        schedules = []
+        for name, default in DEFAULT_CRONS.items():
+            cron = snapshot.cron(name, default)
+            metadata = snapshot.metadata(name)
+            if name == NAME and state.get("wrong_source"):
+                metadata[SOURCE_KEY] = "setting"
+            schedules.append({
+                "name": name, "cronSchedule": cron, "executionTimezone": "Asia/Seoul",
+                "pipelineName": f"{name}_job", "scheduleState": {"status": "RUNNING"},
+                "metadataEntries": [
+                    {"label": key, "text": value} for key, value in metadata.items()
+                ],
+            })
+        return schedules
 
     async def graphql(_client, method, url, *, json, **options):
+        nonlocal loaded
         request, query = httpx.Request(method, url), json["query"]
         if state["unavailable"]:
             return httpx.Response(503, request=request)
@@ -49,12 +75,7 @@ def collections(monkeypatch, repository):
             assert options["total_timeout_seconds"] == 25
             state["reloads"] += 1
             if state["reload"]:
-                saved = repository.schedule_settings()
-                for name, cron in DEFAULT_CRONS.items():
-                    found = saved.get(name)
-                    loaded[name] = (
-                        (found.cron or cron, found.revision) if found is not None else (cron, 0)
-                    )
+                loaded = load_location()
             kind = "RepositoryLocation" if state["reload"] else "PythonError"
             data = {"change": {
                 "__typename": "WorkspaceLocationEntry", "name": LOCATION,
@@ -64,19 +85,7 @@ def collections(monkeypatch, repository):
             assert options["total_timeout_seconds"] == 8
             data = {"repositoriesOrError": {"__typename": "RepositoryConnection", "nodes": [{
                 "name": REPOSITORY, "location": {"name": LOCATION},
-                "schedules": [
-                    {
-                        "name": name, "cronSchedule": cron, "executionTimezone": "Asia/Seoul",
-                        "pipelineName": f"{name}_job", "scheduleState": {"status": "RUNNING"},
-                        "metadataEntries": [
-                            {"label": "kortravel/default_cron", "text": DEFAULT_CRONS[name]},
-                            {"label": "kortravel/cron_source",
-                             "text": "setting" if revision else "default"},
-                            {"label": "kortravel/cron_revision", "text": str(revision)},
-                        ],
-                    }
-                    for name, (cron, revision) in loaded.items()
-                ],
+                "schedules": loaded,
                 "sensors": [
                     {"name": "weather_address_refresh", "sensorState": {"status": "RUNNING"}},
                 ],
@@ -97,6 +106,7 @@ def collections(monkeypatch, repository):
         provider_location_caps={"open_meteo": 10},
         vworld_api_key="fixture",
     )
+    loaded = load_location()
     with TestClient(create_app(settings, repository)) as client:
         yield client, state
     with repository.engine.begin() as connection:
@@ -233,7 +243,25 @@ def test_saved_cron_is_applied_judged_and_restored(collections, repository):
     assert _change(client, revision=0).json()["code"] == "REVISION_CONFLICT"
     restored = _change(client, cron=None, revision=1, shown=SLOWER)
     assert restored.status_code == 200, restored.text
+    assert restored.json()["data"]["effect"]["applied"] is True and state["reloads"] == 2
+    setting = repository.schedule_settings()[NAME]
+    assert (setting.cron, setting.revision) == (None, 2)
+    assert (setting.applied_cron, setting.applied_revision) == (DEFAULT_CRONS[NAME], 2)
     assert interval()["open_meteo_current"] == 3 * hour
+
+
+def test_restore_with_wrong_source_is_not_marked_applied(collections, repository):
+    """주기와 판이 같아도 기본값 복원을 저장값으로 보고하면 확인되지 않은 상태다."""
+    client, state = collections
+    assert _change(client).status_code == 200
+    state["wrong_source"] = True
+    restored = _change(client, cron=None, revision=1, shown=SLOWER)
+    assert restored.status_code == 202
+    assert restored.json()["data"]["effect"]["applied"] is False
+    setting = repository.schedule_settings()[NAME]
+    assert (setting.cron, setting.revision) == (None, 2)
+    assert (setting.applied_cron, setting.applied_revision) == (SLOWER, 1)
+    assert not _item(client)["applied"]
 
 
 @pytest.mark.parametrize(
@@ -279,12 +307,35 @@ def test_failed_reload_keeps_the_change_and_dagster_outage_refuses_new_ones(
     assert saved.status_code == 202, saved.text
     assert saved.json()["data"]["effect"]["applied"] is False
     assert repository.schedule_settings()[NAME].applied_cron is None
-    assert not _item(client)["applied"]
+    item = _item(client)
+    assert not item["applied"] and item["current"]["cron"] == DEFAULT_CRONS[NAME]
     state["unavailable"] = True
-    refused = _change(client, cron="47 0,12 * * *", revision=1, shown=SLOWER)
+    # 화면은 저장했지만 아직 반영하지 못한 값 대신 실제로 돌던 주기를 보낸다.
+    refused = _change(
+        client, cron="47 0,12 * * *", revision=item["revision"], shown=item["current"]["cron"],
+    )
     assert (refused.status_code, refused.json()["code"]) == (409, "LOCATION_LOAD_FAILED")
+    assert state["reloads"] == 1 and repository.schedule_settings()[NAME].cron == SLOWER
     # Dagster가 멈춰도 설명과 저장한 값은 보인다.
     assert _item(client)["revision"] == 1
+
+
+def test_unverified_location_refuses_stale_cron_before_new_change(collections, repository):
+    """코드 서버가 저장값을 못 읽으면 기본값으로 뜬다. 저장값을 현재값으로 보내면 충돌이다."""
+    client, state = collections
+    state["read_error"] = True
+    assert _change(client).status_code == 202
+    item = _item(client)
+    assert item["revision"] == 1 and item["current"]["cron"] == DEFAULT_CRONS[NAME]
+    assert not item["applied"]
+    for shown, code in (
+        (SLOWER, "REVISION_CONFLICT"), (DEFAULT_CRONS[NAME], "LOCATION_LOAD_FAILED"),
+    ):
+        refused = _change(client, cron="47 0,12 * * *", revision=1, shown=shown)
+        assert (refused.status_code, refused.json()["code"]) == (409, code)
+    setting = repository.schedule_settings()[NAME]
+    assert (setting.cron, setting.revision, setting.applied_revision) == (SLOWER, 1, None)
+    assert state["reloads"] == 1
 
 
 async def test_slow_reload_is_not_cut_by_the_client_default():
