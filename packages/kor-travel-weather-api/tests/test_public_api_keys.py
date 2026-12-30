@@ -143,3 +143,56 @@ def test_bad_issuance_does_not_create_keys(client):
     ):
         assert client.post(KEYS, headers=ADMIN, json=BODY | field).status_code == 422
     assert not client.get(KEYS, headers=ADMIN).json()["data"]
+
+
+def test_usage_retention_and_default_grants(repository):
+    from uuid import uuid4
+
+    from kortravelweather.models import kst_now
+    from kortravelweather.repository import PUBLIC_API_KEY_TABLES as tables
+
+    today = kst_now().date()
+    key = uuid4()
+    with repository.engine.begin() as conn:
+        for table in (tables.keys, tables.counters, tables.usage):
+            assert not conn.scalar(text(
+                "SELECT EXISTS (SELECT 1 FROM pg_class, "
+                "aclexplode(coalesce(relacl, acldefault('r', relowner))) AS grants "
+                "WHERE oid=to_regclass(:name) AND grantee=0)"
+            ), {"name": table.name})
+        for days in (89, 90, 91):
+            conn.execute(tables.usage.insert().values(
+                key_id=key, day=today - timedelta(days=days), operation=READ,
+                requests=1, limited=0,
+            ))
+    repository.purge_expired_history(retention_days=2, purge_sources=False)
+    with repository.engine.connect() as conn:
+        rows = conn.scalars(text(
+            "SELECT day FROM weather_public_api_keys_usage WHERE key_id=:key"
+        ), {"key": key})
+        assert set(rows) == {today - timedelta(days=n) for n in (89, 90)}
+
+
+def test_disabled_proxy_or_service_never_opens_reads(repository):
+    settings = WeatherSettings(environment="development", admin_token=None, service_read_token=None)
+    http = TestClient(create_app(settings, repository))
+    assert http.get(READ).status_code == 401
+    assert http.get(READ, headers=ADMIN).status_code == 401
+    assert http.get(READ, headers={SERVICE_READ_TOKEN_HEADER: "arbitrary"}).status_code == 404
+    assert http.post(KEYS, headers=ADMIN, json=BODY).status_code == 401
+
+
+def test_audit_failure_rolls_back_issuance(client, repository, monkeypatch):
+    from kortravelweather_api.routers import public_api_keys
+    from sqlalchemy.exc import SQLAlchemyError
+
+    async def unavailable(*args):
+        raise SQLAlchemyError("fixture")
+
+    monkeypatch.setattr(public_api_keys, "_audit", unavailable)
+    response = client.post(KEYS, headers=ADMIN, json=BODY)
+    assert response.status_code == 503
+    assert "no-store" in response.headers["cache-control"]
+    assert "api_key" not in response.text
+    with repository.engine.connect() as conn:
+        assert conn.scalar(text("SELECT count(*) FROM weather_public_api_keys")) == 0

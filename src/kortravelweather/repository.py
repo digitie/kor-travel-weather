@@ -6251,6 +6251,9 @@ class WeatherRepository:
             from .alert_event_store import purge_alert_events
 
             alert_events_deleted = purge_alert_events(session, cutoff=cutoff)
+            # 공용 purge_public_api_key_usage의 동기식 등가 조건. 날씨 이력 기간과 독립이다.
+            usage = PUBLIC_API_KEY_TABLES.usage
+            session.execute(delete(usage).where(usage.c.day < today - timedelta(days=90)))
         sources = (
             self._purge_unreferenced_sources(
                 cutoff, after=sources_after, budget_seconds=sources_budget_seconds

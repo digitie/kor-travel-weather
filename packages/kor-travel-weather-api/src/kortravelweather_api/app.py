@@ -133,7 +133,6 @@ class RequestContextMiddleware:
         started = perf_counter()
         method = scope["method"]
         status_code = 500
-        change_http_in_flight(method, 1)
 
         async def send_with_context(message: Message) -> None:
             nonlocal status_code
@@ -151,11 +150,11 @@ class RequestContextMiddleware:
         if POLICY.presented(request) and (
             not public or path.endswith("/") or method not in {"GET", "HEAD", "OPTIONS"}
         ):
-            change_http_in_flight(method, -1)
             response = _problem(request, 403, "요청 거부", "공개 조회에만 키를 쓸 수 있습니다.",
                                 "API_KEY_SCOPE_FORBIDDEN")
             await response(scope, receive, send_with_context)
             return
+        change_http_in_flight(method, 1)
         trace = ReadTrace("public", "public") if public else None
         # 점검(/health·/ready·/readyz·/version·/metrics)과 문서는 세지 않는다.
         counted = self.activity if path.startswith("/v1/") else None
@@ -415,6 +414,12 @@ def create_app(
         if request.url.path.startswith(f"{OPS_PREFIX}/") and isinstance(exc, SQLAlchemyError):
             logger.warning("weather ops database unavailable type=%s", type(exc).__name__)
             return ops_problem(request, OpsHttpError(503, "UNAVAILABLE", "Service Unavailable"))
+        if request.url.path.startswith("/v1/admin/public-api-keys"):
+            # PostgreSQL의 DETAIL이나 바인딩 값은 서버 로그에도 남기지 않는다.
+            logger.error("weather key storage failure type=%s", type(exc).__name__)
+            return _problem(
+                request, 503, "요청 처리 실패", "외부 키 저장소를 확인하세요.", "KEY_STORAGE_ERROR"
+            )
         if not request.url.path.startswith("/v1/weather/"):
             raise exc
         if isinstance(exc, PublicReadBusy):

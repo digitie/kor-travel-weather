@@ -25,6 +25,7 @@ from kortravelcommon.external_keys.store import (
     revoke_public_api_key,
     update_public_api_key,
 )
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kortravelweather.repository import PUBLIC_API_KEY_TABLES as TABLES
@@ -40,13 +41,13 @@ async def _management(request: Request) -> None:
     if SERVICE_READ_TOKEN_HEADER in request.headers or "authorization" in request.headers:
         raise HTTPException(401, "관리자 인증만 허용합니다.")
     require_proxy(request)
-    await require_admin_role(request)
     if request.app.state.public_keys is None:
         raise HTTPException(503, "외부 키 저장소가 준비되지 않았습니다.")
 
 
 router = APIRouter(
-    prefix="/v1/admin/public-api-keys", tags=["admin"], dependencies=[Depends(_management)],
+    prefix="/v1/admin/public-api-keys", tags=["admin"],
+    dependencies=[Depends(require_admin_role), Depends(_management)],
 )
 
 
@@ -63,7 +64,9 @@ async def _audit(
 async def public_keys(request: Request):
     started = perf_counter()
     async with request.app.state.public_key_engine.connect() as conn:
-        records = await list_public_api_keys(conn, TABLES)
+        # 기본 100행 뒤로 밀린 활성 키도 목록에서 폐기할 수 있어야 한다.
+        count = await conn.scalar(select(func.count()).select_from(TABLES.keys))
+        records = await list_public_api_keys(conn, TABLES, limit=count)
     return envelope(request, started, [key_item(row) for row in records])
 
 
