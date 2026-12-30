@@ -34,7 +34,7 @@ jobs:
 
   policy:
     # 의존성 버전, 문서, 작업 기록, 할 일, 사본, migration, 경보 규칙. 설정은 kor-travel-common.policy.toml.
-    uses: digitie/kor-travel-common/.github/workflows/policy-check.yml@27b878aba72911037e67d093e4f17a7f1b2ff7be
+    uses: digitie/kor-travel-common/.github/workflows/policy-check.yml@a92853879305820c0739c729551750001382193d
 
   python-static:
     # 시험 shard와 별개로 한 번만 도는 정적 검사(lint, Prometheus 설정, shard 분할).
@@ -67,6 +67,7 @@ jobs:
         with:
           version: "0.14.0"
           enable-cache: true
+          save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - run: uv sync --locked --extra dev --extra dagster
       - name: Lint
         run: uv run --locked ruff check .
@@ -153,6 +154,7 @@ jobs:
         with:
           version: "0.14.0"
           enable-cache: true
+          save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - run: uv sync --locked --extra dev --extra dagster
       - name: Migrate PostgreSQL test database
         run: uv run --locked alembic upgrade head
@@ -170,7 +172,10 @@ jobs:
           PYTHONPATH: scripts
           SHARD: ${{ matrix.shard }}
         run: |
-          mapfile -t files < <(uv run --locked python scripts/ci_test_shards.py files --shards 3 --index "$SHARD")
+          # 프로세스 치환은 목록 생성 실패를 숨겨 pytest가 전체를 다시 실행할 수 있다.
+          plan=$(uv run --locked python scripts/ci_test_shards.py files --shards 3 --index "$SHARD") || exit 1
+          test -n "$plan" || exit 1
+          mapfile -t files <<< "$plan"
           echo "shard $SHARD: ${#files[@]} files"
           TMPDIR=/tmp uv run --locked --extra dev --extra dagster pytest -q -p ci_test_shards --durations=15 "${files[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -195,8 +200,12 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: packages/kor-travel-weather-admin/frontend/package-lock.json
+          package-manager-cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: npm_archive
+        with:
+          path: ~/.npm
+          key: ci-npm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/kor-travel-weather-admin/frontend/package-lock.json') }}
       - run: |
           npm install --global npm@12.2.3
           node --version
@@ -239,6 +248,11 @@ jobs:
         run: |
           image="$(jq -er .images.frontend "$RUNNER_TEMP/web-image/build-receipt.json")"
           docker run --rm -i --network none --entrypoint node "$image" --input-type=module - < scripts/check-image-login.mjs
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.npm_archive.outputs.cache-hit != 'true' && steps.npm_archive.outputs.cache-primary-key != ''
+        with:
+          path: ~/.npm
+          key: ${{ steps.npm_archive.outputs.cache-primary-key }}
 
   gate:
     # 필수 검사는 이것 하나다. 다른 job이 실패하거나 취소되거나, 까닭 없이 건너뛰어지면 막는다.
@@ -247,7 +261,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: digitie/kor-travel-common/.github/actions/gate@27b878aba72911037e67d093e4f17a7f1b2ff7be
+      - uses: digitie/kor-travel-common/.github/actions/gate@a92853879305820c0739c729551750001382193d
         with:
           needs: ${{ toJSON(needs) }}
           skippable: |

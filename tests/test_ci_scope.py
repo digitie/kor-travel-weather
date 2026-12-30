@@ -93,3 +93,49 @@ def test_gate_waits_for_every_job_and_only_frontend_may_skip() -> None:
     assert gate["steps"][0]["with"]["skippable"].split() == ["frontend:", "frontend"]
     assert [name for name, job in jobs.items() if "if" in job] == ["frontend", "gate"]
     assert jobs["frontend"]["if"] == "needs.changes.outputs.frontend == 'true'"
+
+
+def test_matrix_and_collection_use_the_same_shards(tmp_path: Path) -> None:
+    jobs = CI["jobs"]
+    static = next(
+        step["run"]
+        for step in jobs["python-static"]["steps"]
+        if "ci_test_shards.py check" in step.get("run", "")
+    )
+    count = int(static.split("--shards ")[1].split()[0])
+    job = jobs["python-test"]
+    assert job["strategy"]["matrix"]["shard"] == list(range(1, count + 1))
+    step = next(step for step in job["steps"] if step.get("name") == "Test")
+    assert step["env"]["SHARD"] == "${{ matrix.shard }}"
+    command = step["run"]
+    assert f'ci_test_shards.py files --shards {count} --index "$SHARD"' in command
+
+    # 목록 작성 중 오류가 나거나 빈 목록을 주면 pytest를 부르지 않는다.
+    marker = tmp_path / "called"
+    stub = r"""
+    uv() {
+      if [[ "$*" == *"ci_test_shards.py files"* ]]; then
+        printf '%s' "$PLAN"
+        return "$RC"
+      fi
+      printf '%s\n' "$@" > "$MARKER"
+    }
+    """
+    for rc, files in [(1, "tests/partial.py"), (0, ""), (0, "tests/a.py\ntests/b.py")]:
+        result = subprocess.run(
+            ["bash", "-e", "-c", stub + command],
+            env={
+                "PATH": "/usr/bin:/bin",
+                "SHARD": "1",
+                "RC": str(rc),
+                "PLAN": files,
+                "MARKER": str(marker),
+            },
+            check=False,
+        )
+        if rc or not files:
+            assert result.returncode != 0
+            assert not marker.exists()
+        else:
+            assert result.returncode == 0
+            assert marker.read_text().splitlines()[-2:] == files.splitlines()

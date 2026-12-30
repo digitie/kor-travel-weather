@@ -12,7 +12,7 @@ from kortravelcommon.ops.live import SCOPE_AUDIT, Principal
 ADMIN_ACTOR = "weather-admin"
 
 # 공용 실행기에 동작이 추가돼도 Weather가 검토한 대상만 등록한다.
-_TARGETS = {
+_TARGETS: dict[str, str] = {
     "job.launch": "job",
     **{
         name: DAGSTER_TARGETS[name]
@@ -41,7 +41,9 @@ ACTION_SPECS = {name: (kind, DEFAULT_ACTION_TIERS[name]) for name, kind in _TARG
 ACTION_SCOPES = {name: f"ops:action:{name}" for name in ACTION_SPECS}
 
 
-def action_access(principal: Principal, grants: frozenset[str] | None = None) -> ActionAccess:
+def action_access(
+    principal: Principal, grants: frozenset[str] | None = None, *, actor_name: str | None = None,
+) -> ActionAccess:
     # 주체와 권한은 admin token을 확인한 뒤 읽은 것만 받는다. 본문의 것은 쓰지 않는다.
     actions = frozenset(
         name
@@ -51,7 +53,7 @@ def action_access(principal: Principal, grants: frozenset[str] | None = None) ->
         and (grants is None or name in grants)
     )
     return ActionAccess(
-        principal.sub, principal.scopes, actions,
+        principal.sub, principal.scopes, actions, actor_name=actor_name,
         # 다른 계정의 동작 기록은 관리자만 본다. 나머지는 자기 것만 본다.
         all_actors=SCOPE_AUDIT in principal.scopes,
     )

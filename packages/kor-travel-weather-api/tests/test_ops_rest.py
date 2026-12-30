@@ -258,6 +258,40 @@ def test_lost_launch_status_finalizes_without_duplicate_and_replay_preserves_sta
     assert clash.status_code == 409 and clash.json()["code"] == "IDEMPOTENCY_KEY_MISMATCH"
 
 
+def test_action_keeps_verified_name_without_reporting_it_as_an_effect(ops_client, repository):
+    client, calls, _, _, _, state = ops_client
+    key = str(uuid4())
+    client.headers.update({
+        "x-kor-travel-weather-actor": "kim",
+        "x-weather-admin-actor": "kim",
+        "x-kor-travel-weather-roles": "operator",
+    })
+    state["unknown_launch"] = True
+
+    def launch():
+        return _action(
+            client, "job.launch", "job", f"{LOCATION}:{_JOB}", key=key, reason="maintenance"
+        )
+
+    first = launch()
+    assert first.status_code == 202 and first.json()["data"]["result"] == "unknown"
+    with repository.engine.connect() as connection:
+        row = connection.execute(
+            text("SELECT actor, effect FROM ops_console.ops_action WHERE action_id = :key"),
+            {"key": key},
+        ).one()
+    assert row == ("kim", {"actor_name": "kim"})
+    assert first.json()["data"]["effect"] is None
+    replay = launch()
+    assert replay.headers["Idempotency-Replayed"] == "true"
+    assert replay.json()["data"]["effect"] is None
+
+    resolved = client.get(f"{PREFIX}/actions/{key}", headers=AUTH)
+    assert resolved.json()["data"]["result"] == "accepted"
+    assert resolved.json()["data"]["effect"]["run_id"]
+    assert sum(op == "KtOpsWeatherLaunch" for op, _ in calls) == 1
+
+
 def test_reexecution_keeps_one_replacement_across_distinct_action_ids(ops_client):
     client, calls, _, local, _, _ = ops_client
     first = _action(client, "run.reexecute", "run", local)

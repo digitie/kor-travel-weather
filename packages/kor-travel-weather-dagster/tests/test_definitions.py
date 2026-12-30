@@ -346,7 +346,16 @@ def test_openweathermap_forecast_starts_well_before_the_short_forecast() -> None
 
     from dagster._utils.schedules import schedule_execution_time_iterator
 
+    from kortravelweather.collection_catalog import collection_catalog
+    from kortravelweather.settings import WeatherSettings
+
     schedule = _schedule("three_hourly_openweathermap_forecast_weather")
+    current = _schedule("three_hourly_openweathermap_current_weather")
+    assert current.execution_timezone == "Asia/Seoul"
+    catalog = collection_catalog(WeatherSettings(_env_file=None))
+    spec = next(item for item in catalog.specs if item.schedule == schedule.name)
+    assert spec.recommended.cron == schedule.cron_schedule
+    assert "30분" in spec.recommended.reason and "78분" in spec.recommended.reason
     assert schedule.cron_schedule == "57 0,3,6,9,12,15,18,21 * * *"
     assert schedule.execution_timezone == "Asia/Seoul"
     short = _schedule("kma_short_forecast_publish_hours")
@@ -354,8 +363,12 @@ def test_openweathermap_forecast_starts_well_before_the_short_forecast() -> None
     ticks = schedule_execution_time_iterator(
         start, schedule.cron_schedule, execution_timezone="Asia/Seoul"
     )
+    current_ticks = schedule_execution_time_iterator(
+        start, current.cron_schedule, execution_timezone=current.execution_timezone
+    )
     for _ in range(8):
         tick = next(ticks)
+        assert (tick - next(current_ticks)).total_seconds() == 30 * 60
         following = next(schedule_execution_time_iterator(
             tick.timestamp(), short.cron_schedule, execution_timezone="Asia/Seoul"
         ))

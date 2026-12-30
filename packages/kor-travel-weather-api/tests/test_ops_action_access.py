@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from kortravelcommon.ops.action_store import ActionBegin, ActionStore
 from kortravelcommon.ops.live import Principal
 from kortravelweather_api import ops_live, ops_rest
-from kortravelweather_api.auth import ADMIN_ACTOR_HEADER
+from kortravelweather_api.auth import ADMIN_ACTOR_HEADER, LEGACY_ADMIN_ACTOR_HEADER
 from kortravelweather_api.location_sample import LocationSampler
 from kortravelweather_api.ops_access import ACTION_SCOPES, ACTION_SPECS, ADMIN_ACTOR, action_access
 from kortravelweather_api.ops_actions import (
@@ -155,6 +155,7 @@ def test_new_action_keeps_weather_target_and_authenticated_actor(api):
     assert response.status_code == 200
     assert service.store.begin.await_args.kwargs["body"]["target"] == BODY["target"]
     assert service.store.begin.await_args.kwargs["actor"] == ADMIN_ACTOR
+    assert service.store.begin.await_args.kwargs["actor_name"] is None
     assert service.store.complete.await_args.kwargs["actor"] == ADMIN_ACTOR
     service.decide.assert_awaited_once_with(service.store.get.return_value, recover=False)
 
@@ -168,11 +169,43 @@ def test_each_account_owns_its_actions(api):
         response = client.post(URL, json=BODY, headers={ADMIN_ACTOR_HEADER: name})
         assert response.status_code == 200
         assert service.store.begin.await_args.kwargs["actor"] == name
+        assert service.store.begin.await_args.kwargs["actor_name"] == name
         assert service.store.get.await_args.args == (name, KEY)
     # 다른 계정이 시작한 동작은 이어서 다시 실행하지 못한다.
     kim = {ADMIN_ACTOR_HEADER: "kim"}
     assert client.get(f"{URL}/{KEY}", headers=kim).status_code == 404
     assert client.post(f"{URL}/{KEY}/recover", headers=kim).status_code == 404
+    service.store.reopen_for_recover.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {ADMIN_ACTOR_HEADER: "kim", "X-Admin-Token": "wrong"},
+        {ADMIN_ACTOR_HEADER: "kim", LEGACY_ADMIN_ACTOR_HEADER: "lee"},
+        {ADMIN_ACTOR_HEADER: "bad name"},
+        {ADMIN_ACTOR_HEADER: "kim", "x-kor-travel-weather-roles": "viewer"},
+    ],
+)
+def test_untrusted_or_unauthorized_actor_cannot_start_action(api, headers):
+    client, service = api
+    assert client.post(URL, headers=headers, json=BODY).status_code == 403
+    service.store.begin.assert_not_awaited()
+
+
+def test_legacy_account_name_alone_is_not_an_action_effect(api):
+    client, service = api
+    headers = {LEGACY_ADMIN_ACTOR_HEADER: "kim"}
+    row = _record(actor="kim", result="accepted", http_status=200, effect={"actor_name": "kim"})
+    service.store.get.return_value = row
+    service.store.begin.return_value = ActionBegin("replay", row, None)
+    replay = client.post(URL, json=BODY, headers=headers)
+    assert service.store.begin.await_args.kwargs["actor_name"] == "kim"
+    read = client.get(f"{URL}/{KEY}", headers=headers)
+    recover = client.post(f"{URL}/{KEY}/recover", headers=headers)
+    for response in (replay, read, recover):
+        assert response.status_code == 200
+        assert response.json()["data"]["effect"] is None
     service.store.reopen_for_recover.assert_not_awaited()
 
 

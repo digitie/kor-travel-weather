@@ -134,7 +134,7 @@ def _external(settings: WeatherSettings) -> tuple[CollectionSpec, ...]:
              "current": ("https://openweathermap.org/current", "",
                          "다른 외부 날씨와 떨어져 있다"),
              "forecast": ("https://openweathermap.org/forecast5", "",
-                          "18분 뒤 시작하는 단기예보와 떨어진다"),
+                          "현재 날씨 수집 30분 뒤에 시작하고 단기예보까지 78분을 둔다"),
          }),
         ("open_meteo", "Open-Meteo", "CC BY 4.0, 무료 API는 비상업용", 10_000, NOT_REQUIRED, {
             "current": ("https://open-meteo.com/en/docs", "모델마다 1~6시간 등 다름",
