@@ -400,7 +400,11 @@ for (const [scenario, label, width] of [
   await expect(chip).toContainText(label);
   await expect(page.locator('.weather-region-marker [aria-live]')).toHaveCount(0);
   if (scenario === "partial") await expect(chip.locator("..")).toHaveAccessibleName(/특보 4건/);
-  if (scenario !== "marine") await expect(chip).toContainText("12.26 17:00");
+  if (scenario !== "marine") {
+    const issued = chip.locator(".weather-issued");
+    await expect(issued).toContainText("12.26 17:00");
+    expect(await issued.evaluate(el => parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(12);
+  }
   await chip.locator("..").press("Enter");
   const detail = page.getByRole("region", { name: "기상특보", exact: true });
   await expect(detail).toContainText(label);
@@ -419,6 +423,42 @@ for (const [scenario, label, width] of [
   await expect(detail).toBeVisible();
   await expect.poll(() => detail.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test("특보 시각은 글자를 두 배로 키워도 상태와 같은 크기로 카드 안에 남고 상세와 일치한다", async ({ page }) => {
+  await open(page, { width: 390, height: 844 }, { alert: "partial" });
+  await login(page);
+  const chip = page.locator(".weather-region-marker .weather-alert-chip");
+  const issued = chip.locator(".weather-issued");
+  await expect(issued).toHaveText("발표 시각 · 12.26 17:00");
+  const initial = await issued.evaluate(el => parseFloat(getComputedStyle(el).fontSize));
+  expect(initial).toBeGreaterThanOrEqual(12);
+  await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+  await expect.poll(() => issued.evaluate(el => parseFloat(getComputedStyle(el).fontSize))).toBeCloseTo(initial * 2, 1);
+  await expect.poll(() => issued.evaluate(el => {
+    const parent = el.parentElement!;
+    const chip = el.closest(".weather-alert-chip")!;
+    const button = el.closest("button")!;
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const lines = Array.from(range.getClientRects());
+    return getComputedStyle(el).fontSize === getComputedStyle(parent).fontSize && lines.length > 0 &&
+      [chip, button].every(container => {
+        const box = container.getBoundingClientRect();
+        return lines.every(line => line.width > 0 && line.height > 0 &&
+          line.left >= box.left - 1 && line.right <= box.right + 1 &&
+          line.top >= box.top - 1 && line.bottom <= box.bottom + 1);
+      });
+  })).toBe(true);
+  await expect(chip.locator("..")).toHaveAccessibleName(/특보 4건/);
+  await chip.locator("..").press("Enter");
+  const detail = sheet(page).getByRole("region", { name: "기상특보", exact: true });
+  await expect(detail).toContainText("발표 시각 · 12.26 17:00");
+  await sheet(page).getByRole("button", { name: "상세 크게 보기" }).click();
+  const time = detail.locator(".weather-alert-panel small").filter({ hasText: "12.26 17:00" }).first();
+  await time.scrollIntoViewIfNeeded();
+  await expect(time).toBeInViewport({ ratio: 0.95 });
+  await expect.poll(() => detail.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
 });
 
 for (const [width, height] of [[320, 640], [640, 360], [844, 390]]) {

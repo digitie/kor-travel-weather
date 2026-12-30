@@ -73,7 +73,7 @@ import { weatherNotices } from "@/lib/weather-alerts";
 import { WeatherNotices } from "./weather-notices";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
+import { Skeleton } from "@kor-travel/ui/skeleton";
 import { DetailList } from "@/components/detail-list";
 import { EmptyState } from "@/components/empty-state";
 import { HelpTip } from "@/components/help-tip";

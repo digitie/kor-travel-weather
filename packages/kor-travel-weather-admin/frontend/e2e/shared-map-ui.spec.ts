@@ -153,10 +153,49 @@ test("날씨 지점 묶음을 키보드로 펼치면 버튼이 사라진 뒤에�
   await expect(coordinates).toContainText("z 14.0");
   await expect(cluster).toHaveCount(0);
   await expect(points).toHaveCount(2);
+  await expect(page.getByRole("status").filter({ hasText: "확대했습니다." })).toHaveText("확대했습니다. 지점 2개가 보입니다.");
   const icon = page.locator(".vworld-weather-marker-icon").first();
   await expect(icon).toHaveCSS("width", "33px");
   await expect(icon).toHaveCSS("height", "33px");
   await expect(icon).toHaveCSS("font-size", "19.5px");
+  await expect(page.locator("canvas.maplibregl-canvas")).toBeFocused();
+});
+
+test("묶음 확대 안내는 투명한 버튼과 지도 밖 버튼을 빼고 다음 확대에서 다시 센다", async ({ page, baseURL }) => {
+  test.setTimeout(90_000);
+  const { coordinates, cluster, zoomOut, points } = await openWeatherPoints(page, baseURL, [127.8, 127.8025]);
+  const status = page.getByRole("status").filter({ hasText: "확대했습니다." });
+  async function expand(from: number) {
+    for (let zoom = from - 1; zoom >= 11; zoom--) {
+      await zoomOut.click();
+      await expect(coordinates).toContainText(`z ${zoom}.0`);
+    }
+    await expect(cluster).toHaveText("2곳");
+    await expect(points).toHaveCount(0);
+    await cluster.press("Enter");
+    await expect(coordinates).toContainText("z 14.0");
+    await expect(points).toHaveCount(2);
+  }
+  // 마커 풀에는 둘 다 존재한다. 지도 레이아웃과 낭독 결과의 차이를 재현한다.
+  const mask = await page.addStyleTag({ content: `
+    .weather-point-marker button[aria-label^="묶음 시험 위치 0:"] { opacity: 0 !important; }
+    .weather-point-marker button[aria-label^="묶음 시험 위치 1:"] { translate: 200vw 0 !important; }
+  ` });
+  await expand(13);
+  const first = page.locator('.weather-point-marker button[aria-label^="묶음 시험 위치 0:"]');
+  const second = page.locator('.weather-point-marker button[aria-label^="묶음 시험 위치 1:"]');
+  await expect(first).toHaveCSS("opacity", "0");
+  await expect(second).not.toBeInViewport();
+  await expect(status).toHaveText("확대했습니다. 보이는 지점과 묶음이 없습니다.", { timeout: 12_000 });
+  await mask.evaluate(el => {
+    if (!(el instanceof HTMLStyleElement)) throw new Error("시험용 스타일 요소가 아닙니다.");
+    el.remove();
+  });
+  await expand(14);
+  await expect(first).toHaveCSS("opacity", "1");
+  await expect(first).toBeInViewport();
+  await expect(second).toBeInViewport();
+  await expect(status).toHaveText("확대했습니다. 지점 2개가 보입니다.", { timeout: 12_000 });
   await expect(page.locator("canvas.maplibregl-canvas")).toBeFocused();
 });
 

@@ -18,6 +18,7 @@ import type {
 import {
   DEFAULT_MAPLIBRE_WORKER_URL, MapStatusOverlay, mapStatusFallback, useMapBasemap, useMapRetry,
 } from "@kor-travel/ui/map-engine";
+import { isMapMarkerVisible } from "@kor-travel/ui/cluster-zoom";
 import { MapMarkerSkipLink, MapMarkerSkipTarget, useClusterZoomAnnouncement } from "@kor-travel/ui/map-marker-skip";
 import { MAP_MARKERS, clusterFlyZoom } from "@kor-travel/ui/map-markers";
 import {
@@ -553,10 +554,7 @@ export function VWorldWeatherClusters({
         for (const [id, marker] of markerPool) {
           const element = marker.getElement();
           const control = element.querySelector("button") ?? element;
-          const rect = control.getBoundingClientRect();
-          if (!rect.width || !rect.height || rect.right <= view.left || rect.left >= view.right ||
-              rect.bottom <= view.top || rect.top >= view.bottom ||
-              control.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) === false) continue;
+          if (!isMapMarkerVisible(control, view)) continue;
           if (id.startsWith("cluster-")) clusters++;
           else points++;
         }

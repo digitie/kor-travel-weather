@@ -4,12 +4,11 @@ import { ErrorText } from "@kor-travel/ui/request-id-note";
 import { useCallback, useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import type { ColumnDef } from "@kor-travel/ui/virtual-table";
+import { type ColumnDef, VirtualTable } from "@kor-travel/ui/virtual-table";
 import { locationSchema, type LocationFields } from "@/lib/location-schema";
 import { NULL_GLYPH } from "@kor-travel/ui/admin-format";
 
 import { CursorPager } from "@/components/pagination-bar";
-import { DataTable } from "@/components/ui/data-table";
 import { errorText } from "@/lib/error-text";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -216,7 +215,7 @@ export function LocationAdmin() {
         ) : locations.length === 0 ? (
           loadFailed ? null : <EmptyState title="등록된 위치가 없습니다." />
         ) : (
-          <DataTable
+          <VirtualTable
             ariaLabel="등록된 위치 목록"
             data={locations}
             getRowId={(location) => location.location_id}

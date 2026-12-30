@@ -57,13 +57,21 @@ const location = {
 test("실패한 요청의 번호를 오류 문구 아래에 보인다", async ({ page }) => {
   test.skip(!process.env.E2E_UI_PASSWORD);
   const requestId = "0198f7a2-4c1e-7b3a-9d25-6f0e8a1b2c3d";
-  await page.route("**/api/weather/v1/admin/providers", (route) => route.fulfill({
-    status: 503,
-    contentType: "application/problem+json",
-    json: { detail: "시험 오류", request_id: requestId },
-  }));
+  let attempts = 0;
+  await page.route("**/api/weather/v1/admin/providers", route => {
+    attempts++;
+    return route.fulfill({
+      status: 503,
+      contentType: "application/problem+json",
+      json: { detail: "시험 오류", request_id: requestId },
+    });
+  });
   await login(page, "/datasets");
-  const note = page.getByRole("alert").locator('[data-slot="request-id-note"]');
+  // 503은 두 번 재시도한다. 화면 이동 완료와 마지막 응답 도착을 구분한다.
+  await expect.poll(() => attempts, { timeout: 15_000 }).toBe(3);
+  const error = page.getByRole("alert").filter({ hasText: "시험 오류" });
+  await expect(error).toBeVisible();
+  const note = error.locator('[data-slot="request-id-note"]');
   await expect(note).toContainText(requestId);
   await expect(note.getByRole("button")).toBeVisible();
 });
@@ -128,8 +136,10 @@ test("RHF·Zod 유효성 검사와 공통 위치 표·상태 변경", async ({ p
     await route.fulfill({
       json: {
         data:
-          request.method() === "GET" ? [{ ...location, enabled }] : location,
-        meta: { page: { total: 1 } },
+          request.method() === "GET"
+            ? [{ ...location, enabled }, ...(created ? [created] : [])]
+            : request.method() === "PATCH" ? { ...location, enabled } : created,
+        meta: { page: { total: created ? 2 : 1 } },
       },
     });
   });
@@ -160,7 +170,80 @@ test("RHF·Zod 유효성 검사와 공통 위치 표·상태 변경", async ({ p
   release();
   expect(created?.enabled).toBe(true);
   await expect(page.getByLabel("위치 ID", { exact: true })).toHaveValue("");
+  await expect(table.getByRole("row").filter({ hasText: "new-seoul" })).toHaveCount(1);
+  await expect(table.getByText("새 서울", { exact: true })).toBeVisible();
+  await expect(table.getByText("사용 안 함", { exact: true })).toBeVisible();
   expect(posts).toBe(1);
+});
+
+test("좁은 화면의 위치 등록은 경계 밖 좌표를 차단하고 저장 실패 후 값을 유지해 재시도한다", async ({ page, baseURL }) => {
+  test.skip(!process.env.E2E_UI_PASSWORD || !baseURL || !["localhost", "127.0.0.1", "[::1]"].includes(new URL(baseURL).hostname));
+  await page.setViewportSize({ width: 390, height: 844 });
+  const bodies: Record<string, unknown>[] = [];
+  const requestId = "0198f7a2-4c1e-7b3a-9d25-6f0e8a1b2c3e";
+  let saved = false;
+  await page.route("**/api/weather/v1/admin/locations**", async route => {
+    const request = route.request();
+    if (request.method() === "POST") {
+      bodies.push(request.postDataJSON());
+      if (bodies.length === 1) return route.fulfill({
+        status: 409, contentType: "application/problem+json",
+        json: { detail: "등록 충돌", request_id: requestId },
+      });
+      saved = true;
+      return route.fulfill({ status: 201, json: { data: bodies[1], meta: {} } });
+    }
+    expect(request.method()).toBe("GET");
+    const data = saved ? [bodies[1]] : [];
+    return route.fulfill({ json: { data, meta: { page: { total: data.length } } } });
+  });
+  await login(page, "/locations");
+  await expect(page.getByText("등록된 위치가 없습니다.")).toBeVisible();
+  const form = page.locator(".location-create-form");
+  const name = form.getByLabel("이름", { exact: true });
+  const id = form.getByLabel("위치 ID", { exact: true });
+  const latitude = form.getByLabel("위도", { exact: true });
+  const longitude = form.getByLabel("경도", { exact: true });
+  const save = form.getByRole("button", { name: "위치 추가" });
+  await id.fill("  edge-point  ");
+  await name.fill("경계 관측소");
+  const baseline = await name.evaluate(el => el.clientHeight);
+  await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+  await expect.poll(() => name.evaluate(el => el.clientHeight)).toBeGreaterThan(baseline);
+  for (const input of [id, name, latitude, longitude]) {
+    await expect.poll(() => input.evaluate(el => {
+      const css = getComputedStyle(el);
+      const inner = el.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom);
+      const box = el.getBoundingClientRect();
+      return inner >= parseFloat(css.lineHeight) - 1 && box.left >= -1 && box.right <= innerWidth + 1;
+    })).toBe(true);
+  }
+  await latitude.fill("-90");
+  await longitude.fill("180.01");
+  await save.click();
+  await expect(longitude).toHaveAttribute("aria-invalid", "true");
+  await expect(latitude).toHaveAttribute("aria-invalid", "false");
+  expect(bodies).toHaveLength(0);
+  await longitude.fill("180");
+  await save.click();
+  const conflict = page.getByRole("alert").filter({ hasText: "등록 충돌" });
+  await expect(conflict).toBeVisible();
+  await expect(conflict.locator('[data-slot="request-id-note"]')).toContainText(requestId);
+  await expect(name).toHaveValue("경계 관측소");
+  await expect(longitude).toHaveValue("180");
+  await expect(page.getByRole("table", { name: "등록된 위치 목록" })).toHaveCount(0);
+  expect(bodies).toEqual([{ location_id: "edge-point", name: "경계 관측소", latitude: -90, longitude: 180, nx: 60, ny: 127, enabled: true }]);
+  await save.click();
+  const row = page.getByRole("table", { name: "등록된 위치 목록" }).getByRole("row").filter({ hasText: "edge-point" });
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText("경계 관측소");
+  await expect(row).toContainText("사용 중");
+  await expect(conflict).toHaveCount(0);
+  await expect(page.getByText(requestId)).toHaveCount(0);
+  await expect(id).toHaveValue("");
+  await expect(name).toHaveValue("");
+  await expect(latitude).toHaveValue("37.5665");
+  expect(bodies).toEqual([bodies[0], bodies[0]]);
 });
 
 test("Zustand 실행 확장과 공통 원본 표는 해당 행 바로 아래 표시된다", async ({

@@ -5,7 +5,7 @@ import { createPaginationBar } from "@kor-travel/ui/pagination-bar";
 
 import { Button } from "@/components/ui/button";
 import { NULL_GLYPH, formatCount } from "@kor-travel/ui/admin-format";
-import { cn } from "@/lib/utils";
+import { cn } from "@kor-travel/ui/utils";
 
 export const { CursorPager, OffsetPager } = createPaginationBar({
   Button,

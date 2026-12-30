@@ -5,7 +5,11 @@ import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
-import { type ColumnDef } from "@kor-travel/ui/virtual-table";
+import {
+  type ColumnDef,
+  VirtualTable,
+  type DataTableColumnMeta,
+} from "@kor-travel/ui/virtual-table";
 
 import { AdminShell } from "@/components/admin-shell";
 import { DetailList, type DetailItem } from "@/components/detail-list";
@@ -15,7 +19,6 @@ import { errorText } from "@/lib/error-text";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { DataTable, type DataTableColumnMeta } from "@/components/ui/data-table";
 import {
   REGIONAL_ALERT_DATASET,
   REGIONAL_ALERT_LABEL,
@@ -111,7 +114,7 @@ function RunDetail({
       return <EmptyState size="sm" title="연결된 원본 데이터가 없습니다." />;
     }
     return (
-      <DataTable
+      <VirtualTable
         ariaLabel="실행 원본 데이터"
         data={sources}
         getRowId={(source) => source.source_record_key}
@@ -263,7 +266,7 @@ export default function SyncRunsPage() {
             <EmptyState title="아직 수집 실행이 없습니다." />
           </CardContent>
         ) : (
-          <DataTable
+          <VirtualTable
             ariaLabel="수집 실행 목록"
             data={runs}
             renderRowDetails={(run) =>
