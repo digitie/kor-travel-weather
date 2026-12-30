@@ -134,6 +134,9 @@ provider client는 모두 외부 라이브러리를 git SHA로 고정해 쓴다(
 
 ## 소비자 계약
 
+기상 조회는 등록한 키나 인증된 서버가 필요하다. [허용 경로와 전환 순서](docs/integration-map.md#외부-기상-조회-전환)를 먼저 확인한다.
+관리자는 **설정 → 비밀번호·키 → 외부에 발급한 키**에서 서버용 또는 브라우저용 키를 발급한다.
+
 - `GET /v1/weather/locations`: 위치 카탈로그
 - `GET /v1/weather/locations/{location_id}/latest`: 최신 metric 묶음
 - `GET /v1/weather/locations/{location_id}/forecast`: 시각·dataset·metric 필터가 있는 timeline

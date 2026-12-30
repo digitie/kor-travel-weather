@@ -54,7 +54,7 @@ router = APIRouter(
 async def _audit(
     conn: AsyncConnection, request: Request, action: str, key_id: str, payload: dict,
 ) -> None:
-    await conn.execute(AdminAuditEventRow.__table__.insert().values(
+    await conn.execute(AdminAuditEventRow.__table__.insert().inline().values(
         at=datetime.now(UTC), actor=admin_actor(request), action=f"public_api_key.{action}",
         target=key_id, payload=payload,
     ))

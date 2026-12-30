@@ -196,3 +196,69 @@ def test_audit_failure_rolls_back_issuance(client, repository, monkeypatch):
     assert "api_key" not in response.text
     with repository.engine.connect() as conn:
         assert conn.scalar(text("SELECT count(*) FROM weather_public_api_keys")) == 0
+
+
+async def test_split_roles_do_not_need_to_read_audit_or_keys(repository):
+    """감사 INSERT가 암묵적으로 RETURNING을 요구하거나 정리 역할에 키를 열지 않는다."""
+    from asyncio import to_thread
+    from pathlib import Path
+    from uuid import uuid4
+
+    from fastapi import Request
+    from kortravelcommon.external_keys.store import issue_public_api_key, purge_public_api_key_usage
+    from kortravelweather_api.routers.public_api_keys import _audit
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from kortravelweather.models import kst_now
+    from kortravelweather.repository import PUBLIC_API_KEY_TABLES as tables
+
+    api = "api_" + uuid4().hex
+    cleanup = "retention_" + uuid4().hex
+    script = Path(__file__).parents[3] / "scripts/grant_external_keys.sql"
+    sql = await to_thread(script.read_text, encoding="utf-8")
+    engine = create_async_engine(repository.engine.url, hide_parameters=True)
+    try:
+        async with engine.connect() as conn:
+            # 연결을 닫을 때 역할과 부여한 권한까지 함께 롤백한다.
+            for role in (api, cleanup):
+                await conn.exec_driver_sql(f"CREATE ROLE {role} NOLOGIN")
+                await conn.exec_driver_sql(f"GRANT USAGE ON SCHEMA public TO {role}")
+            grants = sql[sql.index("BEGIN;") + 6:sql.index("COMMIT;")]
+            for grant in grants.split(";"):
+                if grant.strip():
+                    await conn.exec_driver_sql(
+                        grant.replace(':"api_role"', api).replace(':"retention_role"', cleanup)
+                    )
+            await conn.exec_driver_sql(f"SET LOCAL ROLE {api}")
+            await issue_public_api_key(
+                conn, tables, label="fixture", created_by="fixture", per_minute=1, per_day=2,
+            )
+            await _audit(conn, Request({"type": "http"}), "issue", str(uuid4()), {})
+            await conn.exec_driver_sql("RESET ROLE")
+            await conn.exec_driver_sql(f"SET LOCAL ROLE {cleanup}")
+            assert not await conn.scalar(text(
+                "SELECT has_table_privilege('weather_public_api_keys', 'SELECT')"
+            ))
+            await purge_public_api_key_usage(
+                conn, tables, before=kst_now().date() - timedelta(days=90),
+            )
+    finally:
+        await engine.dispose()
+
+
+def test_all_read_templates_match_service_and_count_only_public_requests(client):
+    key, path = issue(client, per_minute=None)
+    for template in sorted(POLICY.paths):
+        target = template.replace("{location_id}", "not-in-catalog")
+        for method in ("GET", "HEAD"):
+            public = client.request(method, target, headers={POLICY.header: key})
+            internal = client.request(
+                method, target, headers={SERVICE_READ_TOKEN_HEADER: "fixture-service"},
+            )
+            # 빈 DB·필수 인자 누락도 인증 후 동일한 조회와 검증 경로를 거친다.
+            assert public.status_code == internal.status_code
+            assert public.status_code in {200, 404, 422}
+            assert "no-store" in public.headers["cache-control"]
+    assert client.portal.call(client.app.state.public_keys.flush)
+    usage = client.get(path + "/usage", headers=ADMIN).json()["data"]
+    assert {row["operation"]: row["requests"] for row in usage} == dict.fromkeys(POLICY.paths, 2)
