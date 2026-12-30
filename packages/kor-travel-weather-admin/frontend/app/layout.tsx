@@ -14,7 +14,7 @@ import { BackDismissRoot } from "@kor-travel/ui/back-dismiss";
 import { ConfirmDialogProvider } from "@/components/confirm-dialog";
 import { DrawerFocusProvider } from "@/components/weather-ops-menu";
 import { Toaster } from "@/components/ui/sonner";
-import { cn } from "@/lib/utils";
+import { cn } from "@kor-travel/ui/utils";
 import { AppQueryClientProvider } from "@/providers/query-client-provider";
 
 import "@kor-travel/tokens/font.css";

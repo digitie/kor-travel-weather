@@ -4,6 +4,7 @@
 # Origin: kor-travel-transport@87627e930900b75707c23c7622c94c2d59c37dd5 scripts/dagster-transport-quiesce.py
 # Derived-From: kor-travel-map@e8caa4662ad0606936622c87e92bb26a422668b1 scripts/n150/dagster-freeze.py
 # Modified: 2026-12-25 — 멈춤이 남을 때까지 확인하고, 실패하면 되살리며, reset을 쓰지 않는 한 도구로 고쳤다.
+# Modified: 2026-12-30 — Transport T-482b 재시도 감지기 교체와 복원 기록을 확인한다.
 """배포할 때 한 앱의 Dagster 일정과 감지기를 멈추고, 배포한 뒤 원래대로 되살린다.
 
     dagster_quiesce.py --location L status
@@ -15,6 +16,9 @@ pause    처음 상태를 파일에 적고 모두 멈춘 뒤, 돌던 실행과 �
          실패하거나 시간을 넘기거나 중단되면 멈춘 것을 바로 되살린다. 같은 파일로 다시 부르면 이어서 한다.
 check    교체하기 직전에 같은 조건을 한 번 본다.
 restore  공용 Dagster가 지금 도는 코드 서버의 목록을 읽었는지 확인하고, 원래 켜져 있던 것만 다시 켜고, 켜진 채 남았는지 두 번 이어서 본다. 끝나면 파일 이름을 바꿔 보관한다.
+
+Transport 재시도 감지기를 합치거나 되돌렸으면 Manager의 instigators_removed와 instigators_added를
+각각 --expect-removed와 --expect-added로 이름마다 하나씩 준다. 멈추기 전 상태와 정지 기록은 원본을 쓴다.
 
 원래 꺼져 있던 이름은 `--expect-stopped`로 모두 적는다. 다르면 앞 배포의 멈춤이 남은 것일 수 있어 거절한다.
 
@@ -50,6 +54,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import NamedTuple
 import urllib.error
 from urllib.parse import urlsplit
 import urllib.request
@@ -427,7 +432,16 @@ def turned_off_since(path: Path, result: Restored) -> list[dict]:
             row = json.loads(line)
             last[row["kind"], row["name"]] = row["action"]
     except (OSError, ValueError, KeyError, TypeError):
-        pass  # 모르면 운영자가 끈 것으로 본다. 말없이 켜지 않는다
+        last.clear()  # 일부만 읽은 기록으로는 켜지 않는다
+    if result.retry:
+        # 원본 기록은 그대로 둔다. 새 이름을 이미 켠 기록이 있으면 그 뒤 수동 정지를 존중한다.
+        stopped = all(last.get(("sensor", name)) == "stop" for name in result.retry.removed)
+        for name in result.retry.added:
+            place = ("sensor", name)
+            if stopped:
+                last.setdefault(place, "stop")
+            else:
+                last.pop(place, None)
     return [r for r in result.off() if last.get((r["kind"], r["name"])) != "stop"]
 
 
@@ -681,11 +695,76 @@ def cmd_check(dagster: Dagster, args) -> int:
 # --- 되살리기 ----------------------------------------------------------------------------------------------
 
 
+# T-482b 전용. Manager가 발행 뒤 돌려준 이름을 --expect-removed와 --expect-added로 받는다.
+_TRANSPORT = "kor-travel-transport"
+_RETRY = "transport_infra_retry"
+_JOBS = {"realtime_collection_job", "rest_area_reference_collection_job", "rest_area_food_collection_job"}
+_SPLIT = frozenset(f"{_RETRY}_{job}" for job in _JOBS)
+_MERGED = frozenset({_RETRY})
+
+
+class RetryMismatch(QuiesceError):
+    """정지 전 기록에 없는 교체가 보이면 더 켜지 않는다."""
+
+
+class RetryMigration(NamedTuple):
+    removed: frozenset[str]
+    added: frozenset[str]
+    status: str
+
+
+def retry_migration(state: dict, rows: list[dict]) -> RetryMigration | None:
+    """이름이 바뀐 경우에만 같은 저장소에서 세 감지기와 한 감지기 사이의 정확한 교체를 받는다."""
+    if state["location"] != _TRANSPORT:
+        return None
+    before = [r for r in state["instigators"] if r["location"] == _TRANSPORT]
+    after = [r for r in rows if r["location"] == _TRANSPORT]
+    old = frozenset(r["name"] for r in before) & (_SPLIT | _MERGED)
+    new = frozenset(r["name"] for r in after) & (_SPLIT | _MERGED)
+    if old == new:
+        return None
+    saved = {(r["kind"], r["name"]): r["status"] for r in state["saved"]}
+    statuses = {r["status"] for r in before if r["name"] in old}
+    if (
+        (old, new) not in ((_SPLIT, _MERGED), (_MERGED, _SPLIT))
+        or len(statuses) != 1 or not statuses <= {"RUNNING", "STOPPED"}
+        or len({r["repository"] for r in before + after}) != 1
+        or len(saved) != len(before) or len(saved) != len(state["saved"])
+        or saved != {(r["kind"], r["name"]): r["status"] for r in before}
+        or {key(r) for r in before if r["name"] not in old} != {key(r) for r in after if r["name"] not in new}
+        or others_changed(state, rows, _TRANSPORT)
+    ):
+        raise RetryMismatch("Transport 재시도 감지기의 교체 목록이나 정지 전 상태가 맞지 않는다")
+    status = statuses.pop()
+    for items, group in ((state["saved"], old), (after, new)):
+        for row in items:
+            name = row["name"]
+            if name not in group:
+                continue
+            jobs = _JOBS if name == _RETRY else {name.removeprefix(_RETRY + "_")}
+            if row["kind"] != "sensor" or set(row["jobs"]) != jobs:
+                raise RetryMismatch(f"{name} 감지기의 종류 또는 대상 작업이 맞지 않는다")
+            if group == new:
+                if row["default_status"] != "STOPPED":
+                    raise RetryMismatch(f"{name} 감지기의 기본 상태가 STOPPED가 아니다")
+                if status == "STOPPED" and row["status"] != "STOPPED":
+                    raise RetryMismatch(f"꺼져 있어야 할 감지기가 켜져 있다: {name}")
+    return RetryMigration(old, new, status)
+
+
 class Restored:
     """마지막으로 본 목록과 상태 파일의 차이."""
 
-    def __init__(self, state: dict) -> None:
+    def __init__(self, state: dict, retry: RetryMigration | None = None) -> None:
         self.saved = {(r["kind"], r["name"]): r for r in state["saved"]}
+        self.retry = retry
+        if retry:
+            for name in retry.removed:
+                del self.saved["sensor", name]
+            for name in sorted(retry.added):
+                self.saved["sensor", name] = {
+                    "kind": "sensor", "name": name, "status": retry.status, "default_status": "STOPPED",
+                }
         self.now: dict[tuple[str, str], dict] | None = None
         self.settled = False
         self.hold: set[tuple[str, str]] = set()  # 켜지 않기로 한 이름
@@ -753,26 +832,36 @@ class Restored:
 
 
 def revive(dagster: Dagster, state: dict, path: Path, *, timeout: float, settle: float, interval: float,
-           turn_on: list[str] = (), leave_off: list[str] = ()) -> Restored:
+           turn_on: list[str] = (), leave_off: list[str] = (), retry: RetryMigration | None = None) -> Restored:
     """원래 켜져 있던 것을 켜고, `settle`초 넘게 떨어진 두 번의 확인에서 켜져 있을 때까지 본다.
 
     일정을 확인하던 daemon이 전에 읽은 "꺼짐"을 다시 적을 수 있어, 켠 뒤에도 꺼지면 또 켠다.
     이 도구가 끄지 않았는데 꺼져 있던 것은 `turn_on`에 없으면 켜지 않고 `by_hand`로 돌려준다.
     """
-    result = Restored(state)
+    result = Restored(state, retry)
     first = True
     deadline = time.monotonic() + timeout
     clean_since = None
     started: set[tuple[str, str]] = set()
+
+    def observe() -> None:
+        rows = dagster.catalog()
+        if retry_migration(state, rows) != retry:
+            raise RetryMismatch("되살리는 동안 Transport 재시도 감지기 목록이 바뀌었다")
+        result.look(rows, dagster.location)
+
+    # 변경을 요청한 뒤 새 목록을 받아야만 실제로 남은 이름을 알 수 있다.
+    unconfirmed = False
     while True:
         try:
-            result.look(dagster.catalog(), dagster.location)
+            observe()
+            unconfirmed = False
             result.last_error = ""
             if first:  # 목록을 처음 읽은 때에만 정한다. 그 뒤에 꺼진 것은 덮인 것일 수 있어 다시 켠다
                 first = False
                 result.by_hand = [r for r in turned_off_since(path, result) if r["name"] not in {*turn_on, *leave_off}]
                 result.hold = {(r["kind"], r["name"]) for r in result.by_hand}
-                result.hold |= {(r["kind"], r["name"]) for r in state["saved"] if r["name"] in leave_off}
+                result.hold |= {(r["kind"], r["name"]) for r in result.saved.values() if r["name"] in leave_off}
             turned_on = []
             # 새 버전이 기본값을 켜짐으로 올려 저절로 켜진 것은 원래대로 끈다. 누가 직접 켠 것은 두고 알린다.
             # 코드 서버를 바꾼 직후의 옛 목록을 보고 켠 것이 기본값을 내린 일정이면 다시 끈다.
@@ -785,6 +874,7 @@ def revive(dagster: Dagster, state: dict, path: Path, *, timeout: float, settle:
                     asked = time.time()
                     if action == "start":
                         started.add(place)  # 응답을 잃어도 켜졌을 수 있으므로 먼저 적는다
+                    unconfirmed = True
                     dagster.change(action, row)
                     result.errors.pop(place, None)
                     say(f"  {'켬' if action == 'start' else '끔'}: {label(row)}")
@@ -797,7 +887,9 @@ def revive(dagster: Dagster, state: dict, path: Path, *, timeout: float, settle:
                     result.errors[place] = str(exc)
             for row, asked in turned_on:  # 켜는 일을 늦추지 않게 모두 켠 뒤에 알아본다
                 report_missed(dagster, row, state["taken_at"], asked)
-        except Exception as exc:  # noqa: BLE001 - 어떤 실패든 시간 안에서는 다시 해 본다
+        except RetryMismatch:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 일시적인 실패는 시간 안에서 다시 해 본다
             wrong = [exc]
             result.last_error = str(exc) or type(exc).__name__
             say(f"  다시 본다: {result.last_error}")
@@ -812,6 +904,17 @@ def revive(dagster: Dagster, state: dict, path: Path, *, timeout: float, settle:
             keep_record(path, "start", [r for _, r in result._both("RUNNING") if r["status"] == "RUNNING"])
             return result
         if now >= deadline:
+            if unconfirmed:
+                # 마지막 변경 도중 제한 시간이 지났다. 읽기만 한 번 더 하고
+                # 안정화 확인은 생략하지 않는다. 미확인은 여전히 복원 실패다.
+                result.now = None
+                try:
+                    observe()
+                except RetryMismatch:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - 변경 전 목록으로 오판하지 않는다
+                    result.last_error = str(exc) or type(exc).__name__
+                    say(f"  마지막 목록을 읽지 못했다: {result.last_error}")
             return result
         time.sleep(min(interval, max(0.0, deadline - now)))
 
@@ -819,15 +922,20 @@ def revive(dagster: Dagster, state: dict, path: Path, *, timeout: float, settle:
 def report_off(dagster: Dagster | None, path: Path) -> bool:
     """꺼진 것이 남았거나 확인하지 못했으면 참. 켜져 있어야 하는데 꺼진 이름을 알린다. 목록을 읽지 못하면 켜져 있던 이름을 모두 적는다."""
     try:
-        result = Restored(read_state(path, dagster.location if dagster else None))
+        state = read_state(path, dagster.location if dagster else None)
+        result = Restored(state)
     except QuiesceError as exc:
         say(str(exc))
         return True
     try:
         if dagster:
-            result.look(dagster.catalog(), dagster.location)
+            rows = dagster.catalog()
+            result = Restored(state, retry_migration(state, rows))
+            result.look(rows, dagster.location)
     except Exception as exc:  # noqa: BLE001 - 읽지 못한 까닭과 상관없이 이름을 알린다
         say(f"지금 목록을 읽지 못했다: {exc}")
+        if state["location"] == _TRANSPORT and not result.off():
+            return True
     if result.off():
         say(("꺼진 채 남았다: " if result.now is not None else "켜졌는지 확인하지 못했다: ") + names(result.off()))
     return bool(result.off())
@@ -848,16 +956,26 @@ def cmd_restore(dagster: Dagster, args) -> int:
     if dagster.code_server not in {None, state["code_server"]}:
         raise QuiesceError(f"상태 파일의 코드 서버({state['code_server']})와 다르다")
     dagster.code_server = state["code_server"]
-    unknown = (set(args.turn_on) | set(args.leave_off)) - {r["name"] for r in state["saved"]}
-    if unknown or set(args.turn_on) & set(args.leave_off):
-        raise QuiesceError("--turn-on과 --leave-off의 이름이 상태 파일에 없거나 겹친다: "
-                           + ", ".join(sorted(unknown or set(args.turn_on) & set(args.leave_off))))
     try:
         rows = current_rows(dagster, args.timeout, args.interval)
+        retry = retry_migration(state, rows)
+        removed, added = set(args.expect_removed), set(args.expect_added)
+        known = {r["name"] for r in state["saved"]}
+        if retry:
+            if removed != retry.removed or added != retry.added or args.expect_lowered:
+                raise QuiesceError("Manager가 확인한 교체 이름을 --expect-removed와 --expect-added에 모두 적는다")
+            known = (known - retry.removed) | retry.added
+            removed, added = set(), set()  # 아래의 일반 복원 검사는 새 이름으로 대조한다
+        elif dagster.location == _TRANSPORT and (removed | added) & (_SPLIT | _MERGED):
+            raise QuiesceError("예상한 Transport 재시도 감지기 교체가 보이지 않는다")
+        unknown = (set(args.turn_on) | set(args.leave_off)) - known
+        if unknown or set(args.turn_on) & set(args.leave_off):
+            raise QuiesceError("--turn-on과 --leave-off의 이름이 복원 목록에 없거나 겹친다: "
+                               + ", ".join(sorted(unknown or set(args.turn_on) & set(args.leave_off))))
         running = [r for r in rows if r["location"] == dagster.location and r["name"] in args.leave_off and r["status"] == "RUNNING"]
         if running:
             raise QuiesceError(f"--leave-off에 적은 것이 켜져 있다. 멈춘 뒤 다시 한다: {names(running)}")
-        result = revive(dagster, state, args.state, turn_on=args.turn_on, leave_off=args.leave_off, timeout=args.timeout,
+        result = revive(dagster, state, args.state, retry=retry, turn_on=args.turn_on, leave_off=args.leave_off, timeout=args.timeout,
                         settle=args.settle or RESTORE_SETTLE, interval=args.interval)
         ignore_signals()
     except (Interrupted, KeyboardInterrupt):
@@ -868,7 +986,7 @@ def cmd_restore(dagster: Dagster, args) -> int:
     if result.put_back:
         say("새 버전이 기본값을 켜짐으로 올렸지만 원래 꺼져 있어 끈 것: " + ", ".join(sorted(result.put_back)))
     report_by_hand(result)
-    problems = result.problems(removed=args.expect_removed, added=args.expect_added, lowered=args.expect_lowered)
+    problems = result.problems(removed=removed, added=added, lowered=args.expect_lowered)
     if problems:
         for line in problems:
             say(line)

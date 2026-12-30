@@ -15,7 +15,7 @@ import {
 import { WeatherNotices } from "./weather-notices";
 import type { WeatherNotice } from "@/lib/weather-alerts";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
+import { Skeleton } from "@kor-travel/ui/skeleton";
 import type { WeatherValue } from "@/lib/api";
 import { dateLabel, DETAIL_METRICS, hourLabel, hourlyWeather, kst, weatherDetailText, weatherMetric } from "@/lib/weather-detail-model";
 import { WEATHER_SHEET_COVERED, WEATHER_SHEET_COVERED_LEFT } from "@/lib/weather-viewport";

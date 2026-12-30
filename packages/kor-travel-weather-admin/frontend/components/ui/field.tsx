@@ -1,6 +1,6 @@
 "use client";
 import type { ComponentProps } from "react";
-import { cn } from "@/lib/utils";
+import { cn } from "@kor-travel/ui/utils";
 export {
   Field, FieldLabel, FieldDescription, FieldError, FieldGroup, FieldLegend,
   FieldSeparator, FieldSet, FieldContent, FieldTitle,

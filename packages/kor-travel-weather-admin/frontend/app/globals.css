@@ -41,38 +41,9 @@
 @import "@kor-travel/ui/ops-call-explorer.css";
 @source "../node_modules/@kor-travel/ui/dist";
 
-@custom-variant data-checked {
-  &:where([data-state="checked"]),
-  &:where([data-checked]:not([data-checked="false"])) {
-    @slot;
-  }
-}
-
-@custom-variant data-active {
-  &:where([data-state="active"]),
-  &:where([data-active]:not([data-active="false"])) {
-    @slot;
-  }
-}
-
-/* Card의 `data-interactive` opt-in(실제로 클릭되는 카드만) — 이름 있는 data variant는
-   shadcn 스타일시트를 import하지 않으므로 이 파일이 직접 소유한다
-   (`tests/unit/test_frontend_dependency_security.py::test_frontend_owns_every_named_shadcn_css_token_it_uses`).
-   `data-interactive="false"`는 opt-out으로 취급한다 — data-checked/data-active와 같은 규약. */
+/* checked·active·horizontal·vertical은 tokens/radix.css에서 가져온다. 카드의 클릭 가능 여부만 앱에서 정의한다. */
 @custom-variant data-interactive {
   &:where([data-interactive]:not([data-interactive="false"])) {
-    @slot;
-  }
-}
-
-@custom-variant data-horizontal {
-  &:where([data-orientation="horizontal"]) {
-    @slot;
-  }
-}
-
-@custom-variant data-vertical {
-  &:where([data-orientation="vertical"]) {
     @slot;
   }
 }
@@ -2587,4 +2558,4 @@ body:has(.weather-sheet[data-docked="true"]) .weather-workbench :is([data-slot="
   line-height:1.35;
   white-space:normal;
 }
-.weather-alert-chip .weather-issued { display:block; font-size:0.6875rem; font-weight:500; font-variant-numeric:tabular-nums; }
+.weather-alert-chip .weather-issued { display:block; font-weight:500; font-variant-numeric:tabular-nums; }

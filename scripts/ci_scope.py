@@ -12,7 +12,11 @@ from __future__ import annotations
 import argparse
 import os
 import re
-import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "_common"))
+from ci_changed_paths import changed_or_none as changed_files
 
 FRONTEND = re.compile(
     r"packages/kor-travel-weather-admin/"
@@ -25,22 +29,6 @@ FRONTEND = re.compile(
 )
 
 
-def changed_files(base: str) -> list[str] | None:
-    """base부터 HEAD까지 바뀐 파일. 비교하지 못하면 None."""
-    result = subprocess.run(
-        # 이름만 바꾼 파일도 옛 경로가 나와야 한다. 한글 경로는 -z로 그대로 읽는다.
-        ["git", "diff", "--name-only", "--no-renames", "-z", base, "HEAD"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-    )
-    if result.returncode != 0:
-        print(f"비교하지 못해 모두 돌린다: {result.stderr.strip()}")
-        return None
-    return [name for name in result.stdout.split("\0") if name]
-
-
 def needs_frontend(files: list[str] | None) -> bool:
     return not files or any(FRONTEND.match(name) for name in files)
 
@@ -51,7 +39,7 @@ def main() -> None:
     base = parser.parse_args().base
     files = changed_files(base) if base else None
     for name in files or []:
-        print(name)
+        print(repr(name))
     line = f"frontend={'true' if needs_frontend(files) else 'false'}"
     print(line)
     if output := os.environ.get("GITHUB_OUTPUT"):

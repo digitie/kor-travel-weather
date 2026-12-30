@@ -6,6 +6,8 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from kortravelcommon.dagster_runtime import escalate_run_tag
+from kortravelweather_dagster import collection_outcome
 from kortravelweather_dagster.collection_outcome import record_collection_outcome
 
 
@@ -26,3 +28,20 @@ def test_only_escalate_own_warning_and_hide_storage_errors():
     instance.get_run_by_id.assert_called_with("own")
     instance.add_run_tags.assert_called_once_with("own", {key: "partial"})
     context.log.warning.assert_called_once_with("COLLECTION_OUTCOME_TAG_DEFERRED")
+
+
+def test_weather_delegates_only_warning_tags_to_common(monkeypatch):
+    assert collection_outcome.escalate_run_tag is escalate_run_tag
+    delegate = Mock(wraps=escalate_run_tag)
+    monkeypatch.setattr(collection_outcome, "escalate_run_tag", delegate)
+    context = Mock(run_id="own")
+    context.instance.get_run_by_id.return_value = SimpleNamespace(tags={})
+    for outcome in ("success", "failed", "unknown", "deferred", "partial"):
+        record_collection_outcome(context, outcome)
+    assert delegate.call_count == 2
+    for call, outcome in zip(delegate.call_args_list, ("deferred", "partial"), strict=True):
+        assert call.args == (
+            context, "kortravel/collection-outcome", outcome,
+            {"success": 0, "deferred": 1, "partial": 2},
+        )
+        assert call.kwargs == {"deferred_warning": "COLLECTION_OUTCOME_TAG_DEFERRED"}

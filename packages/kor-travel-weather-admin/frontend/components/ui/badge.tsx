@@ -2,7 +2,7 @@
 import type { ComponentProps } from "react";
 import { Badge as CommonBadge } from "@kor-travel/ui/badge";
 import { badgeVariants, type BadgeVariant } from "./badge-variants";
-import { cn } from "@/lib/utils";
+import { cn } from "@kor-travel/ui/utils";
 export type { BadgeVariant } from "./badge-variants";
 
 /** common 상태 variant(ui 1.6.0). 나머지 variant는 Weather 레시피만 쓴다. */
