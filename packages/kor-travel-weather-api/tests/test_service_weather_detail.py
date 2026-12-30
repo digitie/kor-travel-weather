@@ -262,24 +262,40 @@ def test_bundle_freshness_follows_the_limits_of_its_sources(
 
 
 def test_stopped_daily_summary_is_delayed_although_the_source_is_fresh(
-    repository, tmp_path, store,
+    repository, tmp_path, store, monkeypatch,
 ):
     from datetime import UTC
 
+    import test_frozen_service_exports
+    from kortravelweather_api.routers import service_weather
     from sqlalchemy import update
 
+    from kortravelweather.export_daily import KST
     from kortravelweather.export_daily_store import daily_coverage_table, refresh_daily_summaries
     from kortravelweather.export_database_artifacts import export_artifact_store
     from kortravelweather.export_heads import ExportHeads
     from kortravelweather.export_inventory import export_inventory_table
 
+    # 새벽 실행에도 미래 관측이나 일별 요약에서 제외되는 23~05시 표본을 만들지 않는다.
+    # 모의 KMA 요청과 Valkey 갱신, API의 지연 판정은 같은 KST 기준 시각을 쓴다.
+    now = (datetime.now(KST) - timedelta(days=1)).replace(
+        hour=14, minute=45, second=0, microsecond=0,
+    )
+
+    class Fixed(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz or UTC)
+
+    monkeypatch.setattr(test_frozen_service_exports, "datetime", Fixed)
+    monkeypatch.setattr(service_weather, "datetime", Fixed)
+    monkeypatch.setattr(store, "clock", lambda: now.astimezone(UTC))
     _collect(repository, tmp_path)
     refresh_daily_summaries(repository, export_artifact_store(repository, tmp_path))
     metadata = ExportHeads(repository).metadata
     coverage, inventory = daily_coverage_table(metadata), export_inventory_table(metadata)
 
     def delay(age):
-        now = datetime.now(UTC)
         with repository.engine.begin() as connection:
             connection.execute(update(inventory).values(source_collected_at=now))
             connection.execute(update(coverage).values(source_collected_at=now - age))
@@ -287,6 +303,8 @@ def test_stopped_daily_summary_is_delayed_although_the_source_is_fresh(
         body = _batch(_client(repository, tmp_path, store), sections=["daily_summaries"]).json()
         section = body["data"]["items"][0]["daily_summaries"]
         assert section["status"] == "ok"
+        assert section["freshness"]["served_from"] == "valkey"
+        assert any(slot["slot"] == "noon" and slot["sample_count"] > 0 for slot in section["slots"])
         return section["delay"]["status"]
 
     assert delay(timedelta(minutes=10)) == "ok"

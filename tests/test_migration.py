@@ -18,6 +18,10 @@ TEST_DATABASE_URL = os.environ.get(
     "postgresql+psycopg://weather:weather@127.0.0.1:15432/weather_test",
 )
 
+_KEY_TABLES = {
+    "weather_public_api_keys", "weather_public_api_keys_counters", "weather_public_api_keys_usage",
+}
+
 
 def test_alembic_postgresql_schema_has_shared_safety_contract(monkeypatch) -> None:
     database_url = TEST_DATABASE_URL
@@ -82,10 +86,20 @@ def test_alembic_postgresql_schema_has_shared_safety_contract(monkeypatch) -> No
         try:
             repository.create_schema()  # ktwctl init-db와 개발 API startup이 쓰는 경로.
             assert not inspect(engine).has_schema("ops_console")
+            assert _KEY_TABLES.isdisjoint(inspect(engine).get_table_names())
         finally:
             repository.engine.dispose()
         command.upgrade(config, "head")
         assert inspect(engine).has_table("ops_event", schema="ops_console")
+        assert _KEY_TABLES.issubset(inspect(engine).get_table_names())
+        with engine.connect() as connection:
+            assert not connection.scalar(text("""
+                SELECT EXISTS (
+                    SELECT FROM pg_class c, LATERAL aclexplode(c.relacl) acl
+                    WHERE c.relnamespace = 'public'::regnamespace
+                      AND c.relname = ANY(:tables) AND acl.grantee = 0
+                )
+            """), {"tables": sorted(_KEY_TABLES)})
         # 재실행 시 이미 기록된 head는 no-op이다. CONCURRENTLY DDL과
         # revision 기록 사이 중단의 수동 정산은 migration 가이드를 따른다.
         command.upgrade(config, "head")
@@ -455,6 +469,7 @@ def test_create_all_and_alembic_build_identical_marker_indexes(monkeypatch) -> N
             connection.exec_driver_sql("DROP SCHEMA public CASCADE")
             connection.exec_driver_sql("CREATE SCHEMA public")
         repository.create_schema()
+        assert _KEY_TABLES.issubset(inspect(engine).get_table_names())
         with engine.connect() as connection:
             from_create_all = _index_definitions(connection)
             from_create_all.update(_index_definitions(connection, "weather_current_values"))

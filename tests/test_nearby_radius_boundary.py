@@ -1,7 +1,7 @@
 """반경 사전 필터가 실제 구면 거리 안의 동쪽 경계 지점을 버리지 않는다."""
 
-from fastapi.testclient import TestClient
 from kortravelweather_api.app import create_app
+from weather_reader import reader_client
 
 from kortravelweather.models import WeatherLocation
 from kortravelweather.repository import WeatherRepository
@@ -46,7 +46,7 @@ def test_exact_radius_boundary_survives_sql_prefilter_and_limit(weather_test_dat
 def test_nearby_api_returns_inside_edge_without_outside_point(weather_test_database_url):
     repo = seed(weather_test_database_url)
     try:
-        client = TestClient(
+        client = reader_client(
             create_app(
                 WeatherSettings(
                     environment="development",

@@ -2039,8 +2039,14 @@ class WeatherRepository:
         """
         from .location_alert_areas import install_area_tracking
 
-        Base.metadata.create_all(self.engine)
         with self.engine.begin() as connection:
+            # Alembic 관리 DB에서는 0073이 키 표와 PUBLIC 권한 회수를 함께 적용한다.
+            tables = None
+            if connection.scalar(text("SELECT to_regclass('public.alembic_version') IS NOT NULL")):
+                keys = PUBLIC_API_KEY_TABLES
+                managed = {keys.keys, keys.counters, keys.usage}
+                tables = [table for table in Base.metadata.tables.values() if table not in managed]
+            Base.metadata.create_all(connection, tables=tables)
             install_area_tracking(connection)
         install_immutability_triggers(self.engine)
         today = kst_now().date()

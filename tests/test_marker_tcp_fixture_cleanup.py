@@ -50,7 +50,7 @@ def test_tcp_startup_failure_releases_registered_resources(failure):
     # 실제 DB·소켓·서버·thread factory는 이 namespace에 존재하지 않는다.
     namespace = {
         "uuid4": uuid4, "make_url": make_url, "Event": Event, "Lock": Lock,
-        "ExitStack": ExitStack, "WeatherSettings": Mock(),
+        "ExitStack": ExitStack, "WeatherSettings": Mock(), "READER": object(),
         "create_engine": Mock(side_effect=[admin, engine]), "create_app": app_factory,
         "Thread": Mock(return_value=worker), "socket": SimpleNamespace(socket=socket_factory),
         "uvicorn": SimpleNamespace(Config=Mock(), Server=Mock(return_value=server)),
