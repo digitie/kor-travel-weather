@@ -51,6 +51,7 @@ class AlertEventsOut(BaseModel):
 AlertEventsResponse = Envelope[AlertEventsOut]
 
 
+@router.head("/alert-events", include_in_schema=False)
 @router.get(
     "/alert-events",
     response_model=AlertEventsResponse,

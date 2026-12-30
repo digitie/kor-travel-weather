@@ -21,6 +21,7 @@ from kortravelweather_api.prewarm import STEP_NAMES, ApiPrewarm
 from kortravelweather_api.read_limits import PublicReadTimeout
 from sqlalchemy import event, text
 from sqlalchemy.exc import OperationalError
+from weather_reader import reader_client
 
 from kortravelweather.models import WeatherKind, WeatherLocation
 from kortravelweather.repository import WeatherRepository
@@ -572,7 +573,7 @@ def test_two_user_requests_in_flight_skip_remaining_steps(repository, weather_te
     repository.region_locations = blocked_regions
     app = create_app(_settings(weather_test_database_url), repository)
     activity = app.state.request_activity
-    with TestClient(app) as client, ThreadPoolExecutor(2) as pool:
+    with reader_client(app) as client, ThreadPoolExecutor(2) as pool:
         assert prewarm_entered.wait(10)
         users = [pool.submit(client.get, "/v1/weather/regions") for _ in range(2)]
         _until(lambda: activity.active == 2)

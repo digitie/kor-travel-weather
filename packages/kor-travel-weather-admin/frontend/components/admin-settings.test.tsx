@@ -113,6 +113,14 @@ it("계정이나 권한이 바뀌면 이전 캐시의 로그인 기록과 설정
   }
 });
 
+it("관리자도 외부 키는 비밀번호·키 화면에서만 보고 감사 화면에서는 기록만 본다", () => {
+  expect(render(admin)).not.toContain('data-slot="external-keys"');
+  const audit = render(admin, settings, admin, "audit");
+  expect(audit).toContain('data-slot="auth-event-row"');
+  expect(audit).not.toContain('data-slot="external-keys"');
+  expect(audit).not.toContain('data-slot="secret-settings-form"');
+  expect(audit).not.toContain("내 비밀번호");
+});
 it("감사 전용 화면은 조회 권한이 없으면 안내만 보이고 키 전용 화면은 기록을 마운트하지 않는다", () => {
   const denied = render(operator, settings, admin, "audit");
   expect(denied).toContain("로그인과 작업 기록은 관리자만 볼 수 있습니다.");
@@ -122,8 +130,10 @@ it("감사 전용 화면은 조회 권한이 없으면 안내만 보이고 키 �
   // 관리자는 계정 구역에서 자기 비밀번호를 바꾼다. 같은 구역을 두 번 그리지 않는다.
   expect(credentials).toContain('data-slot="admin-accounts"');
   expect(credentials).not.toContain("내 비밀번호");
+  expect(credentials).toContain('data-slot="external-keys"');
   const own = render(operator, settings, operator, "credentials");
   expect(own).not.toContain('data-slot="admin-accounts"');
   expect(own).toContain("내 비밀번호");
+  expect(own).not.toContain('data-slot="external-keys"');
   expect(credentials).not.toContain('data-slot="auth-event-row"');
 });

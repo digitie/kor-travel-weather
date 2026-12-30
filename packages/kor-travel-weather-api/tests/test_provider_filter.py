@@ -2,8 +2,8 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from fastapi.testclient import TestClient
 from kortravelweather_api.app import create_app
+from weather_reader import reader_client
 
 from kortravelweather.models import WeatherLocation, WeatherValue
 from kortravelweather.repository import WeatherRepository
@@ -38,7 +38,7 @@ def filtered_client(weather_test_database_url):
                     ))
             repo.upsert_values(rows)
     settings = WeatherSettings(environment="development", database_url=weather_test_database_url)
-    with TestClient(create_app(settings, repo)) as client:
+    with reader_client(create_app(settings, repo)) as client:
         yield client
     repo.engine.dispose()
 

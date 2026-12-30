@@ -6,10 +6,10 @@ import random
 from types import SimpleNamespace
 
 import pytest
-from fastapi.testclient import TestClient
 from kortravelweather_api.app import create_app
 from kortravelweather_api.routers import weather
 from sqlalchemy import event
+from weather_reader import reader_client
 
 from kortravelweather import repository as repository_module
 from kortravelweather.models import WeatherLocation
@@ -139,7 +139,7 @@ def test_station_name_with_nul_escape_does_not_break_resolve(repository):
     # NUL은 공백이 아니므로 예전 Python 판정처럼 측정점이다.
     assert anchor.location_id == "st-nul"
     assert [candidate.location_id for candidate, _ in candidates] == ["kma"]
-    client = TestClient(create_app(WeatherSettings(environment="development"), repository))
+    client = reader_client(create_app(WeatherSettings(environment="development"), repository))
     response = client.get("/v1/weather/resolve", params={"lat": 37.5, "lon": 127.0})
     assert response.status_code == 200, response.text
     assert response.json()["data"]["location"]["location_id"] == "st-nul"
@@ -154,7 +154,7 @@ def test_resolve_endpoint_selects_in_one_statement_without_loading_the_radius(
     repository, monkeypatch,
 ):
     _seed_catalog(repository)
-    client = TestClient(create_app(WeatherSettings(environment="development"), repository))
+    client = reader_client(create_app(WeatherSettings(environment="development"), repository))
     expected = _python_selection(repository, 37.5, 127.0, 100)
 
     def unexpected(*args, **kwargs):

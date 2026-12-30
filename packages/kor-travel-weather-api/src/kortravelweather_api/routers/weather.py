@@ -717,6 +717,7 @@ def _not_found() -> HTTPException:
 # 읽기를 연결·transaction 하나로 묶는다(B9). 연결은 DTO 변환 전에 돌려준다.
 
 
+@router.head("/regions", include_in_schema=False)
 @router.get("/regions", response_model=RegionLocationsResponse)
 async def region_locations(
     request: Request,
@@ -734,6 +735,7 @@ async def region_locations(
     return await respond(build)
 
 
+@router.head("/locations", include_in_schema=False)
 @router.get(
     "/locations",
     response_model=LocationListResponse,
@@ -803,6 +805,7 @@ async def list_locations(
     return await respond(build)
 
 
+@router.head("/locations/{location_id}", include_in_schema=False)
 @router.get("/locations/{location_id}", response_model=LocationResponse)
 async def get_location(
     location_id: str, request: Request, repo: Annotated[WeatherRepository, Depends(repository)]
@@ -818,6 +821,7 @@ async def get_location(
     return await respond(build)
 
 
+@router.head("/locations/{location_id}/latest", include_in_schema=False)
 @router.get("/locations/{location_id}/latest", response_model=WeatherValueListResponse)
 async def latest(
     location_id: str,
@@ -870,6 +874,7 @@ async def latest(
     return await respond(build)
 
 
+@router.head("/locations/{location_id}/forecast", include_in_schema=False)
 @router.get("/locations/{location_id}/forecast", response_model=WeatherValueListResponse)
 async def forecast(
     location_id: str,
@@ -916,6 +921,7 @@ async def forecast(
     return await respond(build)
 
 
+@router.head("/nearby", include_in_schema=False)
 @router.get("/nearby", response_model=NearbyListResponse)
 async def nearby(
     request: Request,
@@ -1067,6 +1073,7 @@ def _nearby_render(public: PublicRequest, reads: _NearbyReads, *, limit: int) ->
     return render(public, NearbyListResponse, data, meta)
 
 
+@router.head("/resolve", include_in_schema=False)
 @router.get("/resolve", response_model=ResolvedWeatherResponse)
 async def resolve_weather(
     request: Request,
@@ -1279,6 +1286,7 @@ def _resolve_out(reads: _ResolveReads, lat: float, lon: float) -> ResolvedWeathe
     return result
 
 
+@router.head("/markers", include_in_schema=False)
 @router.get("/markers", response_model=WeatherMarkerListResponse)
 async def marker_summaries(
     request: Request,

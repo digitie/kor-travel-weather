@@ -2,8 +2,8 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-from fastapi.testclient import TestClient
 from kortravelweather_api.app import create_app
+from weather_reader import reader_client
 
 from kortravelweather.models import WeatherLocation, WeatherValue
 from kortravelweather.settings import WeatherSettings
@@ -42,7 +42,7 @@ def test_public_location_alerts_are_scoped(path, area, expected, unverified):
         forecast_values_many=lambda *a, **k: {"seoul": []},
         alert_values_many=lambda *a, **k: {"seoul": [alert]},
     )
-    with TestClient(create_app(WeatherSettings(environment="development"), repo)) as client:
+    with reader_client(create_app(WeatherSettings(environment="development"), repo)) as client:
         response = client.get(path)
     assert response.status_code == 200, response.text
     body = response.json()

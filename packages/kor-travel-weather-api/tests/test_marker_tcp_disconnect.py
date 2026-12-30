@@ -12,6 +12,7 @@ import uvicorn
 from kortravelweather_api.app import create_app
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
+from weather_reader import READ_HEADERS, READER
 
 from kortravelweather.models import WeatherLocation
 from kortravelweather.settings import WeatherSettings
@@ -61,7 +62,8 @@ def test_queued_tcp_disconnect_never_enters_database(weather_test_database_url):
                     with lock:
                         counts["active"] -= 1
 
-        app = create_app(WeatherSettings(env="development", database_url=str(url)), Repository())
+        app = create_app(WeatherSettings(
+            service_read_token=READER, env="development", database_url=str(url)), Repository())
         listener = socket.socket()
         cleanup.callback(listener.close)
         listener.bind(("127.0.0.1", 0))
@@ -83,7 +85,8 @@ def test_queued_tcp_disconnect_never_enters_database(weather_test_database_url):
             assert worker.is_alive() and time.monotonic() < deadline
             time.sleep(.01)
         with (
-            httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=10) as client,
+            httpx.Client(base_url=f"http://127.0.0.1:{port}",
+                         timeout=10, headers=READ_HEADERS) as client,
             ThreadPoolExecutor(max_workers=2) as pool,
         ):
             front = [pool.submit(client.get, "/v1/weather/markers",
@@ -94,7 +97,9 @@ def test_queued_tcp_disconnect_never_enters_database(weather_test_database_url):
                     query = "location_id=cancelled" + "".join("&kind=" + kind for kind in
                         ("observed", "nowcast", "ultra_short", "short", "mid", "alert"))
                     cancelled.sendall(("GET /v1/weather/markers?" + query
-                        + " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").encode())
+                        + " HTTP/1.1\r\nHost: localhost\r\n"
+                        + f"x-kor-travel-weather-service-token: {READER}\r\n"
+                        + "Connection: close\r\n\r\n").encode())
                     deadline = time.monotonic() + 3
                     while app.state.marker_limiter.statistics().tasks_waiting != 1:
                         assert time.monotonic() < deadline

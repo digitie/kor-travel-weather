@@ -3652,6 +3652,40 @@
         "title": "Envelope[ProviderKeySettings]",
         "type": "object"
       },
+      "Envelope_PublicApiKeyIssued_": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/PublicApiKeyIssued"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/Meta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[PublicApiKeyIssued]",
+        "type": "object"
+      },
+      "Envelope_PublicApiKeyItem_": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/PublicApiKeyItem"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/Meta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[PublicApiKeyItem]",
+        "type": "object"
+      },
       "Envelope_RegionLocationsOut_": {
         "additionalProperties": false,
         "properties": {
@@ -3789,6 +3823,48 @@
           "meta"
         ],
         "title": "Envelope[list[ProviderOut]]",
+        "type": "object"
+      },
+      "Envelope_list_PublicApiKeyItem__": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/PublicApiKeyItem"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/Meta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[list[PublicApiKeyItem]]",
+        "type": "object"
+      },
+      "Envelope_list_PublicApiKeyUsageItem__": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/PublicApiKeyUsageItem"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/Meta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[list[PublicApiKeyUsageItem]]",
         "type": "object"
       },
       "Envelope_list_SourceRecordSummary__": {
@@ -10972,6 +11048,359 @@
         "title": "ProviderOut",
         "type": "object"
       },
+      "PublicApiKeyIssue": {
+        "additionalProperties": false,
+        "description": "발급 요청. 한도는 반드시 보내며 ``null``은 제한 없음이다.",
+        "properties": {
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "label": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "per_day": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Per Day"
+          },
+          "per_minute": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Per Minute"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Scopes",
+            "type": "array"
+          },
+          "sites": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Sites",
+            "type": "array"
+          }
+        },
+        "required": [
+          "label",
+          "per_minute",
+          "per_day"
+        ],
+        "title": "PublicApiKeyIssue",
+        "type": "object"
+      },
+      "PublicApiKeyIssued": {
+        "properties": {
+          "api_key": {
+            "title": "Api Key",
+            "type": "string"
+          },
+          "item": {
+            "$ref": "#/components/schemas/PublicApiKeyItem"
+          }
+        },
+        "required": [
+          "api_key",
+          "item"
+        ],
+        "title": "PublicApiKeyIssued",
+        "type": "object"
+      },
+      "PublicApiKeyItem": {
+        "description": "목록의 한 줄. ``sites``가 ``null``이면 받는 방법에 제한이 없는 예전 키다.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "key_hint": {
+            "title": "Key Hint",
+            "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "per_day": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Per Day"
+          },
+          "per_minute": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Per Minute"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "revoked_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked By"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scopes",
+            "type": "array"
+          },
+          "sites": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sites"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "expired",
+              "revoked"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "today_limited": {
+            "title": "Today Limited",
+            "type": "integer"
+          },
+          "today_requests": {
+            "title": "Today Requests",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "key_hint",
+          "status",
+          "scopes",
+          "created_at",
+          "created_by",
+          "expires_at",
+          "revoked_at",
+          "revoked_by",
+          "per_minute",
+          "per_day",
+          "sites",
+          "last_used_at",
+          "today_requests",
+          "today_limited"
+        ],
+        "title": "PublicApiKeyItem",
+        "type": "object"
+      },
+      "PublicApiKeyUpdate": {
+        "additionalProperties": false,
+        "description": "발급한 뒤 바꾸는 요청. 보낸 항목만 바꾼다. ``null``은 제한 없음이나 만료 없음이다.",
+        "properties": {
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "per_day": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Per Day"
+          },
+          "per_minute": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Per Minute"
+          },
+          "sites": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sites"
+          }
+        },
+        "title": "PublicApiKeyUpdate",
+        "type": "object"
+      },
+      "PublicApiKeyUsageItem": {
+        "properties": {
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "key_id": {
+            "title": "Key Id",
+            "type": "string"
+          },
+          "limited": {
+            "title": "Limited",
+            "type": "integer"
+          },
+          "operation": {
+            "title": "Operation",
+            "type": "string"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key_id",
+          "day",
+          "operation",
+          "requests",
+          "limited"
+        ],
+        "title": "PublicApiKeyUsageItem",
+        "type": "object"
+      },
       "ReadinessComponentOut": {
         "additionalProperties": false,
         "properties": {
@@ -12333,6 +12762,17 @@
         "in": "header",
         "name": "x-kor-travel-weather-service-token",
         "type": "apiKey"
+      },
+      "WeatherBrowserKey": {
+        "description": "등록한 사이트에서만 쓰는 브라우저 전용 키",
+        "in": "query",
+        "name": "key",
+        "type": "apiKey"
+      },
+      "WeatherExternalKey": {
+        "in": "header",
+        "name": "X-KTW-API-Key",
+        "type": "apiKey"
       }
     }
   },
@@ -13104,6 +13544,333 @@
           }
         ],
         "summary": "Admin Providers",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/public-api-keys": {
+      "get": {
+        "operationId": "public_keys_v1_admin_public_api_keys_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_list_PublicApiKeyItem__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Admin authentication required"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "security": [
+          {
+            "AdminProxySecret": []
+          },
+          {
+            "AdminToken": []
+          }
+        ],
+        "summary": "Public Keys",
+        "tags": [
+          "admin"
+        ]
+      },
+      "post": {
+        "operationId": "create_public_key_v1_admin_public_api_keys_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublicApiKeyIssue"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_PublicApiKeyIssued_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Admin authentication required"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Resource conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "security": [
+          {
+            "AdminProxySecret": []
+          },
+          {
+            "AdminToken": []
+          }
+        ],
+        "summary": "Create Public Key",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/public-api-keys/{key_id}": {
+      "delete": {
+        "operationId": "delete_public_key_v1_admin_public_api_keys__key_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Key Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_PublicApiKeyItem_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Admin authentication required"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Resource conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "security": [
+          {
+            "AdminProxySecret": []
+          },
+          {
+            "AdminToken": []
+          }
+        ],
+        "summary": "Delete Public Key",
+        "tags": [
+          "admin"
+        ]
+      },
+      "patch": {
+        "operationId": "patch_public_key_v1_admin_public_api_keys__key_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Key Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublicApiKeyUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_PublicApiKeyItem_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Admin authentication required"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Resource conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "security": [
+          {
+            "AdminProxySecret": []
+          },
+          {
+            "AdminToken": []
+          }
+        ],
+        "summary": "Patch Public Key",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/public-api-keys/{key_id}/usage": {
+      "get": {
+        "operationId": "public_key_usage_v1_admin_public_api_keys__key_id__usage_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Key Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_list_PublicApiKeyUsageItem__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Admin authentication required"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "security": [
+          {
+            "AdminProxySecret": []
+          },
+          {
+            "AdminToken": []
+          }
+        ],
+        "summary": "Public Key Usage",
         "tags": [
           "admin"
         ]
@@ -17281,6 +18048,26 @@
               "$ref": "#/components/schemas/AreaEnvelope_AlertEventsOut_"
             }
           },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Scope or site denied"
+          },
           "422": {
             "content": {
               "application/problem+json": {
@@ -17290,8 +18077,45 @@
               }
             },
             "description": "Request validation failed"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Rate limit exceeded"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Temporarily unavailable"
           }
         },
+        "security": [
+          {
+            "WeatherExternalKey": []
+          },
+          {
+            "WeatherBrowserKey": []
+          },
+          {
+            "ServiceReadToken": []
+          },
+          {
+            "AdminProxySecret": []
+          },
+          {
+            "AdminToken": []
+          }
+        ],
         "summary": "공식 기상특보 발표 관측 조회",
         "tags": [
           "weather"
@@ -17450,6 +18274,26 @@
               }
             }
           },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Scope or site denied"
+          },
           "422": {
             "content": {
               "application/problem+json": {
@@ -17459,8 +18303,45 @@
               }
             },
             "description": "Request validation failed"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Rate limit exceeded"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Temporarily unavailable"
           }
         },
+        "security": [
+          {
+            "WeatherExternalKey": []
+          },
+          {
+            "WeatherBrowserKey": []
+          },
+          {
+            "ServiceReadToken": []
+          },
+          {
+            "AdminProxySecret": []
+          },
+          {
+            "AdminToken": []
+          }
+        ],
         "summary": "List Locations",
         "tags": [
           "weather"
@@ -17492,6 +18373,26 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Scope or site denied"
+          },
           "404": {
             "content": {
               "application/problem+json": {
@@ -17511,8 +18412,45 @@
               }
             },
             "description": "Request validation failed"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Rate limit exceeded"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Temporarily unavailable"
           }
         },
+        "security": [
+          {
+            "WeatherExternalKey": []
+          },
+          {
+            "WeatherBrowserKey": []
+          },
+          {
+            "ServiceReadToken": []
+          },
+          {
+            "AdminProxySecret": []
+          },
+          {
+            "AdminToken": []
+          }
+        ],
         "summary": "Get Location",
         "tags": [
           "weather"
@@ -17682,6 +18620,26 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Scope or site denied"
+          },
           "404": {
             "content": {
               "application/problem+json": {
@@ -17701,8 +18659,45 @@
               }
             },
             "description": "Request validation failed"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Rate limit exceeded"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Temporarily unavailable"
           }
         },
+        "security": [
+          {
+            "WeatherExternalKey": []
+          },
+          {
+            "WeatherBrowserKey": []
+          },
+          {
+            "ServiceReadToken": []
+          },
+          {
+            "AdminProxySecret": []
+          },
+          {
+            "AdminToken": []
+          }
+        ],
         "summary": "Forecast",
         "tags": [
           "weather"
@@ -17809,6 +18804,26 @@
               "$ref": "#/components/schemas/AreaEnvelope_list_WeatherValueOut__"
             }
           },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Scope or site denied"
+          },
           "404": {
             "content": {
               "application/problem+json": {
@@ -17828,8 +18843,45 @@
               }
             },
             "description": "Request validation failed"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Rate limit exceeded"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Temporarily unavailable"
           }
         },
+        "security": [
+          {
+            "WeatherExternalKey": []
+          },
+          {
+            "WeatherBrowserKey": []
+          },
+          {
+            "ServiceReadToken": []
+          },
+          {
+            "AdminProxySecret": []
+          },
+          {
+            "AdminToken": []
+          }
+        ],
         "summary": "Latest",
         "tags": [
           "weather"
@@ -17958,6 +19010,26 @@
               "$ref": "#/components/schemas/AreaEnvelope_list_WeatherMarkerOut__"
             }
           },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Scope or site denied"
+          },
           "422": {
             "content": {
               "application/problem+json": {
@@ -17967,8 +19039,45 @@
               }
             },
             "description": "Request validation failed"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Rate limit exceeded"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Temporarily unavailable"
           }
         },
+        "security": [
+          {
+            "WeatherExternalKey": []
+          },
+          {
+            "WeatherBrowserKey": []
+          },
+          {
+            "ServiceReadToken": []
+          },
+          {
+            "AdminProxySecret": []
+          },
+          {
+            "AdminToken": []
+          }
+        ],
         "summary": "Marker Summaries",
         "tags": [
           "weather"
@@ -18052,6 +19161,26 @@
               "$ref": "#/components/schemas/AreaEnvelope_list_NearbyOut__"
             }
           },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Scope or site denied"
+          },
           "422": {
             "content": {
               "application/problem+json": {
@@ -18061,8 +19190,45 @@
               }
             },
             "description": "Request validation failed"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Rate limit exceeded"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Temporarily unavailable"
           }
         },
+        "security": [
+          {
+            "WeatherExternalKey": []
+          },
+          {
+            "WeatherBrowserKey": []
+          },
+          {
+            "ServiceReadToken": []
+          },
+          {
+            "AdminProxySecret": []
+          },
+          {
+            "AdminToken": []
+          }
+        ],
         "summary": "Nearby",
         "tags": [
           "weather"
@@ -18084,6 +19250,26 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Scope or site denied"
+          },
           "422": {
             "content": {
               "application/problem+json": {
@@ -18093,8 +19279,45 @@
               }
             },
             "description": "Request validation failed"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Rate limit exceeded"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Temporarily unavailable"
           }
         },
+        "security": [
+          {
+            "WeatherExternalKey": []
+          },
+          {
+            "WeatherBrowserKey": []
+          },
+          {
+            "ServiceReadToken": []
+          },
+          {
+            "AdminProxySecret": []
+          },
+          {
+            "AdminToken": []
+          }
+        ],
         "summary": "Region Locations",
         "tags": [
           "weather"
@@ -18167,6 +19390,26 @@
               "$ref": "#/components/schemas/AreaEnvelope_ResolvedWeatherOut_"
             }
           },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Scope or site denied"
+          },
           "422": {
             "content": {
               "application/problem+json": {
@@ -18176,8 +19419,45 @@
               }
             },
             "description": "Request validation failed"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Rate limit exceeded"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Temporarily unavailable"
           }
         },
+        "security": [
+          {
+            "WeatherExternalKey": []
+          },
+          {
+            "WeatherBrowserKey": []
+          },
+          {
+            "ServiceReadToken": []
+          },
+          {
+            "AdminProxySecret": []
+          },
+          {
+            "AdminToken": []
+          }
+        ],
         "summary": "Resolve Weather",
         "tags": [
           "weather"

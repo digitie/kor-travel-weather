@@ -3,6 +3,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DELETE, GET, PATCH, POST, PUT } from "./route";
 
+// 전송·재시도 단위 시험의 로그인 대역. 실제 서명·폐기·출처 경계는 session.test.ts에서 검사한다.
+vi.mock("@/lib/route-session", async (load) => ({
+  ...await load<typeof import("@/lib/route-session")>(),
+  authenticatedAdmin: async () => ({ ok: true, actor: "reader", roles: ["viewer"] }),
+}));
+
 const context = (path = ["v1", "weather", "locations"]) => ({ params: Promise.resolve({ path }) });
 const request = (method = "GET", signal?: AbortSignal) => new NextRequest(
   "http://localhost/api/weather/v1/weather/locations?limit=1000&location_id=a&location_id=b",
@@ -511,4 +517,18 @@ describe("관리자 역할 전달", () => {
     expect(fetcher.mock.calls[0][1].headers.get("x-weather-admin-actor")).toBe("kim");
     expect(fetcher.mock.calls[0][1].headers.get("x-kor-travel-weather-actor")).toBe("kim");
   });
+});
+
+it.each([
+  ["?k%65y=browser-test", ""],
+  ["", "X-KTW-API-Key"],
+  ["", "X-Kor-Travel-Weather-Service-Token"],
+])("외부·서버 키를 세션 인증으로 바꾸지 않는다 %s %s", async (query, name) => {
+  const send = vi.fn();
+  vi.stubGlobal("fetch", send);
+  const req = new NextRequest(`http://localhost/api/weather/v1/weather/locations${query}`, {
+    headers: name ? { [name]: "fixture" } : {},
+  });
+  expect((await GET(req, context())).status).toBe(404);
+  expect(send).not.toHaveBeenCalled();
 });

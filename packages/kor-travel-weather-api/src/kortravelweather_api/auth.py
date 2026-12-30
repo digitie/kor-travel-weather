@@ -89,7 +89,7 @@ def _service_read_keys(request: Request) -> tuple[ServiceKey, ...]:
 
 #: ``/v1/service/weather/*``(ADR-107) 읽기 키. 지금 키와 다음 키를 받고 admin token은 받지 않는다.
 #: 맞지 않으면 401, production에서 키가 없으면 표면이 꺼진 것이라 404다.
-_check_service_read = service_token_dependency(
+require_configured_service_reader = service_token_dependency(
     _service_read_keys,
     header=SERVICE_READ_TOKEN_HEADER,
     usage=SERVICE_READ_USAGE,
@@ -107,6 +107,6 @@ _check_service_read_open = service_token_dependency(
 
 async def require_service_reader(request: Request) -> None:
     if request.app.state.settings.is_production:
-        await _check_service_read(request)
+        await require_configured_service_reader(request)
     else:
         await _check_service_read_open(request)

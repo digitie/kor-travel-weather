@@ -26,6 +26,7 @@ from kortravelweather_api.app import create_app
 from kortravelweather_api.routers import alert_events, weather
 from sqlalchemy import event
 from test_public_read_limits import _client, _seed
+from weather_reader import READ_HEADERS, READER
 
 from kortravelweather.models import WeatherLocation
 from kortravelweather.settings import WeatherSettings
@@ -218,6 +219,7 @@ class _GatedMarkers:
 def _marker_app(repo, database_url):
     return create_app(settings=WeatherSettings(
         env="development", database_url=database_url, admin_token="test-token",
+        service_read_token=READER,
     ), repository=repo)
 
 
@@ -238,7 +240,7 @@ async def test_marker_reads_and_serialization_share_one_worker_thread_off_the_lo
 
     monkeypatch.setattr(weather, "render", recording)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                base_url="http://test") as client:
+                                base_url="http://test", headers=READ_HEADERS) as client:
         response = await client.get("/v1/weather/markers", params={"location_id": "one"})
     assert response.status_code == 200
     assert response.json()["data"][0]["location_id"] == "one"

@@ -9,7 +9,7 @@ from kortravelweather_api.app import create_app
 
 from kortravelweather.settings import WeatherSettings
 
-#: 로그인 없이 여는 경로. 새 경로를 더하면 아래 시험이 내부 경로로 보고 막혔는지 확인한다.
+#: 공개 조회의 인증은 test_public_api_keys에서 별도로 검사한다.
 PUBLIC = (
     "/v1/weather/", "/health", "/ready", "/readyz", "/version", "/docs", "/redoc", "/openapi.json",
 )
@@ -33,7 +33,7 @@ def test_public_api_key_never_opens_an_internal_route(repository) -> None:
         carriers=[
             "X-Admin-Token", "X-Kor-Travel-Weather-Admin-Proxy-Secret",
             "X-Kor-Travel-Weather-Actor", "X-Kor-Travel-Weather-Service-Token", "X-Metrics-Token",
-            "X-Weather-Admin-Actor", "X-Kor-Travel-Weather-Roles", "X-Api-Key",
+            "X-Weather-Admin-Actor", "X-Kor-Travel-Weather-Roles", "X-Api-Key", "X-KTW-API-Key",
         ],
         queries=["key", "ticket"],
         checks_inside=lambda _method, path: path == "/metrics",

@@ -11,6 +11,7 @@ os.environ.setdefault("KOR_TRAVEL_WEATHER_ENV", "development")
 import pytest
 from fastapi.testclient import TestClient  # noqa: E402
 from kortravelweather_api.app import create_app  # noqa: E402
+from weather_reader import reader_client  # noqa: E402
 
 from kortravelweather.repository import WeatherRepository  # noqa: E402
 from kortravelweather.settings import WeatherSettings  # noqa: E402
@@ -25,7 +26,7 @@ TEST_DATABASE_URL = os.environ.get(
 def api_client() -> TestClient:
     settings = WeatherSettings(environment="development", database_url=TEST_DATABASE_URL)
     repository = WeatherRepository(settings.database_url)
-    return TestClient(create_app(settings, repository))
+    return reader_client(create_app(settings, repository))
 
 
 @pytest.fixture

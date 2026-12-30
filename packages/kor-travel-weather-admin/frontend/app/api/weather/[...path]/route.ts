@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 
 import { adminTokenHeaders } from "@/lib/admin-token-headers";
-import { adminHeaders, deniedResponse, routeAdmin } from "@/lib/route-session";
+import { adminHeaders, authenticatedAdmin, deniedResponse, routeAdmin } from "@/lib/route-session";
 
 const apiBase = () => process.env.WEATHER_API_INTERNAL_URL ?? "http://127.0.0.1:14101";
 const MAX_PROXY_BODY_BYTES = 1_048_576;
@@ -89,13 +89,17 @@ function browserProxyPathAllowed(path: string[], method: string): boolean {
 
 async function proxy(request: NextRequest, context: { params: Promise<{ path: string[] }> }) {
   const { path } = await context.params;
-  if (!browserProxyPathAllowed(path, request.method)) {
+  // 외부·서비스 인증과 로그인 세션을 섞거나 키가 든 주소를 API로 전달하지 않는다.
+  if (request.nextUrl.searchParams.has("key") || request.headers.has("x-ktw-api-key")
+      || request.headers.has("x-kor-travel-weather-service-token")
+      || !browserProxyPathAllowed(path, request.method)) {
     return Response.json({ detail: "요청 경로를 찾을 수 없습니다." }, {
       status: 404, headers: { "cache-control": "no-store, private" },
     });
   }
   if (request.signal.aborted) return unavailable(499);
-  const admin = await routeAdmin(request);
+  const protectedRead = path[1] === "weather" || (path[1] === "admin" && path[2] === "public-api-keys");
+  const admin = await (protectedRead ? authenticatedAdmin(request) : routeAdmin(request));
   if (!admin.ok) return deniedResponse(admin);
   const target = new URL(`${apiBase()}/${path.join("/")}`);
   // Preserve repeated query keys such as marker batches (`location_id`);

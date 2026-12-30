@@ -1,24 +1,24 @@
 {
   "status": "CANDIDATE_NOT_RELEASED",
-  "candidate": "ops-console-ui-1.18.1-main-dc906a64f1c2",
+  "candidate": "ops-console-ui-1.18.2-main-f7859f386244",
   "sources": {
-    "common": "dc906a64f1c22832e2639c882a563a2e117faf6c",
+    "common": "f7859f38624430f0a101bb69ff90ea9930060ec4",
     "maplibre-vworld-react": "579d692dc94140829d1c025744f3418cb25284e6",
     "lightningcss": "748651cbd845971e65c411166ddee101745dab21",
     "serde-content": "18e53fcf6f8ace093a292891b34fa3411192617d",
     "radix-ui-primitives": "1752a539c8d5ae57961a0fa2702d2573d48fefe7",
-    "kor-travel-toast": "dc906a64f1c22832e2639c882a563a2e117faf6c"
+    "kor-travel-toast": "f7859f38624430f0a101bb69ff90ea9930060ec4"
   },
   "packages": {
     "@kor-travel/tokens": {
-      "version": "1.18.1",
-      "filename": "kor-travel-tokens-1.18.1.tgz",
-      "integrity": "sha512-by9NEJHPK0leNglltt2td5CRBfIKaBTHAuHjrdX0sxfsK3EicpeMzCMlIj9kUfQfDBCg6IgZbfGeXRQcxts8Rg=="
+      "version": "1.18.2",
+      "filename": "kor-travel-tokens-1.18.2.tgz",
+      "integrity": "sha512-zAOltkJnc3cl4DcIeqLNrxmoYSrdtMQ07O3kdFTgOnUiq6b6JxNwjXAXFdxt+ZMQhDjHJCyV+zwCzQt0E65VLw=="
     },
     "@kor-travel/ui": {
-      "version": "1.18.1",
-      "filename": "kor-travel-ui-1.18.1.tgz",
-      "integrity": "sha512-55XTSAxm6SJ5mnZIzstoy4kUuiLvO9wlXpFL94D2JHrjSf8d4uglRKA22qiiEP+sLiQIpSCwmbR3fR1LEHntIQ=="
+      "version": "1.18.2",
+      "filename": "kor-travel-ui-1.18.2.tgz",
+      "integrity": "sha512-wr6sUgmUdwpDLcXS+hWrQXYPm5j6TzzSZMEKG5m9KsOF1K6HgHB141P8C+ntD2uBZ3GrbZT+3bgVm+wzkLBxiw=="
     },
     "lightningcss": {
       "version": "1.33.0+nativecss.fix.4",
@@ -46,9 +46,9 @@
       "integrity": "sha512-v3XweXrUSZ/QfrMVvYmsAkVNDnvcN21QKbSrViXYf0OQf5Ue9xSgqQIukgGjsYMEBQ5qxQW8fnOC9t1Y0ENPXw=="
     },
     "@kor-travel/toast": {
-      "version": "1.18.1",
-      "filename": "kor-travel-toast-1.18.1.tgz",
-      "integrity": "sha512-L8y83k0VEQwZMZZ496fKmh/3PTOQMTLGmef6jVJDwt9naDFtI2gFJCE3GuZrlyXKR6Iwy+z848k9ijyuqz183w=="
+      "version": "1.18.2",
+      "filename": "kor-travel-toast-1.18.2.tgz",
+      "integrity": "sha512-rS7vJFEHd+CUnmOrXYYzF7374ELHgekW15n0O+C2GEyzA/98BES845scVe/E5uHN93v2YlijHxkLN9pu/VVATQ=="
     }
   }
 }

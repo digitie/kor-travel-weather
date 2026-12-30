@@ -9,7 +9,7 @@ from time import perf_counter
 from typing import Any
 
 from anyio import CapacityLimiter, to_thread
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
@@ -25,6 +25,7 @@ from kortravelcommon.sync_freshness_metrics import collect_scrape_group
 from kortravelcommon.validation import safe_validation_errors
 from kortravelcommon.web.db_errors import driver_error_name, is_connection_loss, sqlstate
 from kortravelcommon.web.metrics_auth import matches_metrics_bearer, require_usable_metrics_token
+from kortravelcommon.web.problems import ProblemException
 from kortravelcommon.web.timing import ServerTimingMiddleware, observe_engine, route_label
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
@@ -66,6 +67,7 @@ from .auth import (
     SERVICE_READ_TOKEN_HEADER,
     SERVICE_READ_USAGE,
 )
+from .external_keys import POLICY, key_lifespan, require_weather_read
 from .location_sample import LocationSampler
 from .ops_actions import ACTION_SPECS
 from .ops_bridge import ops_bridge_lifespan
@@ -84,6 +86,7 @@ from .response import Problem, ProblemError, request_id
 from .routers.admin_settings import settings_router as admin_settings_router
 from .routers.alert_events import router as alert_event_router
 from .routers.alert_schema import add_alert_schemas
+from .routers.public_api_keys import router as public_key_router
 from .routers.region_boundary import router as region_boundary_router
 from .routers.service_exports import router as service_export_router
 from .routers.service_weather import router as service_weather_router
@@ -130,18 +133,28 @@ class RequestContextMiddleware:
         started = perf_counter()
         method = scope["method"]
         status_code = 500
-        change_http_in_flight(method, 1)
 
         async def send_with_context(message: Message) -> None:
             nonlocal status_code
             if message["type"] == "http.response.start":
                 status_code = message["status"]
                 headers = MutableHeaders(scope=message)
+                if public or path.startswith("/v1/admin/public-api-keys"):
+                    headers["cache-control"] = "private, no-store"
                 headers["x-duration-ms"] = str(max(0, int((perf_counter() - started) * 1000)))
             await send(message)
 
         path = scope.get("path", "")
         public = path.startswith("/v1/weather/")
+        request = Request(scope)
+        if POLICY.presented(request) and (
+            not public or path.endswith("/") or method not in {"GET", "HEAD", "OPTIONS"}
+        ):
+            response = _problem(request, 403, "요청 거부", "공개 조회에만 키를 쓸 수 있습니다.",
+                                "API_KEY_SCOPE_FORBIDDEN")
+            await response(scope, receive, send_with_context)
+            return
+        change_http_in_flight(method, 1)
         trace = ReadTrace("public", "public") if public else None
         # 점검(/health·/ready·/readyz·/version·/metrics)과 문서는 세지 않는다.
         counted = self.activity if path.startswith("/v1/") else None
@@ -271,6 +284,7 @@ def create_app(
         try:
             async with (
                 RuntimeWatch(in_flight=lambda: request_activity.active).lifespan(),
+                key_lifespan(app),
                 ops.lifespan(),
                 live.lifespan(),
                 rest.lifespan(),
@@ -293,6 +307,7 @@ def create_app(
         redoc_url=None if runtime_settings.is_production else "/redoc",
     )
     api.state.settings = runtime_settings
+    api.state.public_keys = None
     api.state.repository = runtime_repository
     if isinstance(runtime_repository, WeatherRepository):
         api.state.provider_keys = build_provider_keys(runtime_repository.engine, runtime_settings)
@@ -333,7 +348,7 @@ def create_app(
             CORSMiddleware,
             allow_origins=runtime_settings.cors_origins,
             allow_credentials=False,
-            allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
+            allow_methods=["GET", "HEAD", "POST", "PATCH", "PUT", "DELETE"],
             allow_headers=["*"],
             expose_headers=["ETag", "Retry-After", "X-Request-ID"],
         )
@@ -399,6 +414,12 @@ def create_app(
         if request.url.path.startswith(f"{OPS_PREFIX}/") and isinstance(exc, SQLAlchemyError):
             logger.warning("weather ops database unavailable type=%s", type(exc).__name__)
             return ops_problem(request, OpsHttpError(503, "UNAVAILABLE", "Service Unavailable"))
+        if request.url.path.startswith("/v1/admin/public-api-keys"):
+            # PostgreSQL의 DETAIL이나 바인딩 값은 서버 로그에도 남기지 않는다.
+            logger.error("weather key storage failure type=%s", type(exc).__name__)
+            return _problem(
+                request, 503, "요청 처리 실패", "외부 키 저장소를 확인하세요.", "KEY_STORAGE_ERROR"
+            )
         if not request.url.path.startswith("/v1/weather/"):
             raise exc
         if isinstance(exc, PublicReadBusy):
@@ -431,6 +452,11 @@ def create_app(
     @api.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException) -> JSONResponse:
         detail = exc.detail if isinstance(exc.detail, str) else "요청 처리 실패"
+        if isinstance(exc, ProblemException):
+            response = _problem(request, exc.status_code, "요청 처리 실패", detail, exc.code)
+            if exc.headers:
+                response.headers.update(exc.headers)
+            return response
         errors = safe_validation_errors(exc.detail, request=request, stringify_indices=True)
         return _problem(
             request,
@@ -617,6 +643,8 @@ def create_app(
             payload = (
                 await to_thread.run_sync(metrics_payload, limiter=metrics_limiter)
             ) + forward_sample + SERVICE_READ_USAGE.exposition()
+            if api.state.public_keys is not None:
+                payload += api.state.public_keys.exposition("ktw")
         except Exception:
             logger.exception("Prometheus metrics collection failed")
             return Response(
@@ -637,13 +665,14 @@ def create_app(
             },
         )
 
-    api.include_router(router)
+    api.include_router(router, dependencies=[Depends(require_weather_read)])
+    api.include_router(public_key_router)
     api.include_router(admin_router)
     api.include_router(region_boundary_router)
     api.include_router(admin_settings_router)
     api.include_router(service_export_router)
     api.include_router(service_weather_router)
-    api.include_router(alert_event_router)
+    api.include_router(alert_event_router, dependencies=[Depends(require_weather_read)])
     rest = install_ops_rest(api, runtime_settings, locations)
 
     return api
@@ -662,6 +691,11 @@ class _WeatherAPI(FastAPI):
         components = schema.setdefault("components", {})
         schemas = components.setdefault("schemas", {})
         components["securitySchemes"] = {
+            "WeatherExternalKey": {"type": "apiKey", "in": "header", "name": POLICY.header},
+            "WeatherBrowserKey": {
+                "type": "apiKey", "in": "query", "name": "key",
+                "description": "등록한 사이트에서만 쓰는 브라우저 전용 키",
+            },
             "AdminProxySecret": {
                 "type": "apiKey",
                 "in": "header",
@@ -733,7 +767,17 @@ class _WeatherAPI(FastAPI):
                     continue
                 responses["422"] = problem_response("Request validation failed")
                 detail_read = path.startswith("/v1/service/weather/")
-                if detail_read:
+                if path in POLICY.paths:
+                    operation["security"] = [
+                        {"WeatherExternalKey": []}, {"WeatherBrowserKey": []},
+                        {"ServiceReadToken": []}, *ADMIN_SECURITY,
+                    ]
+                    for code, reason in (
+                        ("401", "Authentication required"), ("403", "Scope or site denied"),
+                        ("429", "Rate limit exceeded"), ("503", "Temporarily unavailable"),
+                    ):
+                        responses[code] = problem_response(reason)
+                elif detail_read:
                     operation["security"] = [{"ServiceReadToken": []}]
                     responses["401"] = problem_response("Service read authentication required")
                     responses.setdefault("404", problem_response(

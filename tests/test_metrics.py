@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 import signal
 import socket
 import subprocess
@@ -16,6 +17,7 @@ import pytest
 from anyio.to_thread import current_default_thread_limiter
 from fastapi.testclient import TestClient
 from kortravelweather_api.app import create_app
+from kortravelweather_api.auth import SERVICE_READ_TOKEN_HEADER
 from prometheus_client.mmap_dict import MmapedDict
 
 from kortravelweather import metrics
@@ -28,7 +30,7 @@ from kortravelweather.metrics import (
 from kortravelweather.settings import WeatherSettings
 
 
-def _metrics_client() -> tuple[TestClient, str, str]:
+def _metrics_client(*, reader: str | None = None) -> tuple[TestClient, str, str]:
     admin_token = "admin-token-for-metrics-tests-1234"
     metrics_token = "metrics-token-for-scrape-tests-5678"
     settings = WeatherSettings(
@@ -37,6 +39,7 @@ def _metrics_client() -> tuple[TestClient, str, str]:
         database_url="postgresql+psycopg://weather@127.0.0.1:15432/weather_test",
         admin_token=admin_token,
         metrics_token=metrics_token,
+        service_read_token=reader,
     )
     # Liveness and metrics do not touch the repository.  Keeping this test
     # repository-free makes the scrape contract runnable without PostgreSQL.
@@ -169,7 +172,8 @@ def test_blocked_scrape_leaves_default_worker_pool_available(
         limiter.total_tokens = previous
 
     monkeypatch.setattr(sys.modules[create_app.__module__], "metrics_payload", blocked_metrics)
-    client, _, metrics_token = _metrics_client()
+    reader = secrets.token_urlsafe(32)
+    client, _, metrics_token = _metrics_client(reader=reader)
     client.app.state.repository = SimpleNamespace(
         list_locations=lambda **kwargs: [],
         count_locations=lambda **kwargs: 0,
@@ -183,7 +187,9 @@ def test_blocked_scrape_leaves_default_worker_pool_available(
         )
         try:
             assert entered.wait(timeout=5), "테스트 수집기 미진입"
-            catalog = executor.submit(client.get, "/v1/weather/locations")
+            catalog = executor.submit(
+                client.get, "/v1/weather/locations", headers={SERVICE_READ_TOKEN_HEADER: reader},
+            )
             response = catalog.result(timeout=0.5)
             assert response.status_code == 200
             assert response.json()["data"] == []

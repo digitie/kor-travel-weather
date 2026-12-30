@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { adminSession, SESSION_COOKIE } from "@/lib/session";
 
 import { GET as boundary } from "../../region-boundary/route";
-import { GET, PATCH } from "./route";
+import { GET, PATCH, POST } from "./route";
 
 // proxy를 거치지 않고 route만 부른다. 중계는 앞단의 확인에 기대지 않고 스스로 세션과 경로를 본다.
 const origin = "https://weather-admin.example.test";
@@ -113,4 +113,20 @@ describe("날씨 API 중계의 경로 허용 목록", () => {
     }
     expect(relayed).toEqual(["/health", "/ready"]);
   });
+});
+
+it.each(["production", "development"])("외부 키 경로는 %s에서도 세션·출처를 확인한다", async (env) => {
+  vi.stubEnv("NODE_ENV", env);
+  const relayed = upstream(false);
+  const path = ["v1", "admin", "public-api-keys"];
+  const url = "weather/" + path.join("/");
+  expect((await GET(request(url), context(path))).status).toBe(401);
+  expect((await GET(request("weather/v1/weather/locations"), context(["v1", "weather", "locations"]))).status).toBe(401);
+  const foreign = request(url, { method: "POST", cookie, origin: "https://other.example.test" });
+  expect((await POST(foreign, context(path))).status).toBe(403);
+  expect(relayed).toEqual([]);
+  const issued = await POST(request(url, { method: "POST", cookie }), context(path));
+  expect(issued.status).toBe(200);
+  expect(issued.headers.get("cache-control")).toContain("no-store");
+  expect(relayed).toEqual(["/v1/admin/public-api-keys"]);
 });

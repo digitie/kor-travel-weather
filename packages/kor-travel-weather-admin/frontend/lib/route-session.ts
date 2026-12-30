@@ -54,8 +54,14 @@ export async function routeAdmin(request: Request): Promise<SessionAdmin | Sessi
     const admin = await requestAdmin(request);
     return admin.ok ? admin : { ok: true, actor: adminUsername(), roles: ["admin", "operator"] };
   }
-  if (isStateChangingMethod(request.method) && !isAllowedOrigin(request)) return deny("INVALID_ORIGIN");
-  return requestAdmin(request);
+  return authenticatedAdmin(request);
+}
+
+/** 외부 키 관리와 인증된 기상 조회에는 개발 모드의 첫 계정 대입도 쓰지 않는다. */
+export async function authenticatedAdmin(request: Request): Promise<SessionAdmin | SessionDenied> {
+  const write = isStateChangingMethod(request.method);
+  if (write && !isAllowedOrigin(request)) return deny("INVALID_ORIGIN");
+  return requestAdmin(request, write);
 }
 
 /**

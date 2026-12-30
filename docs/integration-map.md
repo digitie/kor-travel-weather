@@ -2,12 +2,16 @@
 
 | consumer | reads | owns | does not own |
 | --- | --- | --- | --- |
-| PinVi | public weather REST/OpenAPI (`/resolve`, `/markers`, `/latest`, `/forecast`, `/nearby`). 상세 화면은 PinVi **서버**가 `/v1/service/weather/{resolve,locations/batch,status}`(전용 읽기 token `x-kor-travel-weather-service-token`, ADR-107 — Map ADR-135·PinVi ADR-086)로 읽는다. 기본 화면(마커·배지·날짜 칩)은 Map을 읽는다 | UI presentation, 장소별 `source_location_ids` 보관 | KMA credentials/ETL, weather Valkey(상세 상태 세대는 weather writer만 쓴다) |
-| kor-travel-map | service export `GET /v1/service/exports/{locations,current,forecasts,daily-summaries}`(W1·W2·W3·W5, `X-Admin-Token`; W5는 Map `weather.daily_summaries` 퇴역 뒤 지운다 — [순서](design/weather-detail-state-cache.md#9-daily_summaries-퇴역-순서-2026-12-05)). Map Dagster `weather_state_*` job 일곱이 첫 페이지 `If-None-Match`·cursor로 끝까지 읽어 **Valkey에 세대 단위로 교체**한다 | Valkey의 weather 상태 세대, Map REST `/v1/service/weather/*`(PinVi용) | weather 수집·승인·export 계약, Map PG의 날씨 저장(Map ADR-105 — Map DB에 날씨를 **저장하지 않는다**는 결정이며 Map ADR-114가 Valkey로 부분 대체) |
+| PinVi | public weather REST/OpenAPI (`/resolve`, `/markers`, `/latest`, `/forecast`, `/nearby`). 상세 화면은 PinVi **서버**가 `/v1/service/weather/{resolve,locations/batch,status}`(전용 읽기 token `x-kor-travel-weather-service-token`, ADR-107 — Map ADR-135·PinVi ADR-086)로 읽는다. 기본 화면도 Map 중계가 종료되어 [원천 직접 호출의 인증](#호출자와-인증)을 확인한다 | UI presentation, 장소별 `source_location_ids` 보관 | KMA credentials/ETL, weather Valkey(상세 상태 세대는 weather writer만 쓴다) |
+| kor-travel-map | Map ADR-137에서 Weather export 호출과 날씨 중계를 종료했다. [호출자와 인증](#호출자와-인증) 참고 | 과거 자료 해석용 종류·원천 기록 | 날씨 수집, 상태 적재, 중계, Weather 전용 자격 |
 | Dagster | WeatherLocation catalog, KMA | source/fact publication, sync runs | consumer UI |
 | admin UI | admin REST proxy | location enablement, run observation | direct DB/raw SQL |
 
-kor-travel-map 행의 근거(kor-travel-map `origin/main@ac45ce883`, 2026-11-24): 호출 경로 상수
+**이전 Map 연동 이력** · Map ADR-137 적용 전에는 Map Dagster가 관리자 전용
+`GET /v1/service/exports/{locations,current,forecasts,daily-summaries}`를 읽어 Valkey에 적재하고
+Map REST로 중계했다. [일별 요약 퇴역 순서](design/weather-detail-state-cache.md#9-daily_summaries-퇴역-순서-2026-12-05)는 당시 계약의 기록이다.
+
+과거 연동의 근거(kor-travel-map `origin/main@ac45ce883`, 2026-11-24): 호출 경로 상수
 `src/kortravelmap/providers/kor_travel_weather.py:63-66`, job·schedule 정의
 `packages/kor-travel-map-dagster/src/kortravelmap/dagster/weather_state.py:1-10`(module docstring — "PG를 읽지도
 쓰지도 않는다")·`:915-980`(`WEATHER_STATE_SPECS`)·`:982`(공용 읽기 자리 `weather.export_read`), 값 변환
@@ -29,6 +33,32 @@ PinVi의 소비 표면과 호출 순서는 PinVi 저장소의 `docs/integrations
 (`packages/kor-travel-weather-api/src/kortravelweather_api/routers/weather.py:145-155`
 `ResolvedWeatherOut`) — 별도 호출 순서가 아니다. 이 프로젝트는 `/v1/features/*` feature
 identity를 소유하지 않지만 weather alerts를 KMA `alerts` bundle로 소유한다.
+
+## 외부 기상 조회 전환
+
+### 호출자와 인증
+
+| 호출자 | 전환할 내용 |
+| --- | --- |
+| PinVi API | `210f5dcc`의 `apps/api/app/clients/kor_travel_weather.py`는 상세 시계열·특보·좌표 해석·마커·주변 조회에 인증을 붙이지 않는다. 같은 디렉터리의 `kor_travel_weather_detail.py`가 쓰는 서비스 헤더를 기존 조회에도 서버에서만 넣고 리디렉션을 따르지 않는다. 여행자 세션·외부 키를 내부 자격으로 바꾸지 않는다. |
+| Map | Map `c22efba53`에서 Weather 수집기·일정·전용 자격을 제거했다. `94097308f`와 `75e57b88` 모두 서비스 헤더를 추가할 호출이 없다. 복귀 시 구버전의 export는 기존 관리자 전용이다. 외부 키로 export나 `/v1/service/weather/`를 읽을 수 없다. |
+| 관리 웹 | `/api/weather/`가 세션과 계정 권한, 변경 요청의 출처를 확인한다. 서버가 관리자 프록시 헤더·역할·계정을 구성한다. 조회는 viewer 이상, 키 목록·발급·변경·폐기·사용량은 admin만 가능하다. |
+| 기타 | 로컬 Geo·Forest·Transport·Concierge·Manager의 Python·TypeScript 소스에서 `/v1/weather/` 직접 호출을 찾지 못했다. Weather 자체 MCP 경로는 없다. 동적 URL·사설 호출자나 운영 트래픽은 미확인이다. |
+
+`/v1/weather/` 아래 **GET·HEAD** 중 `regions`, `locations`, `locations/{location_id}`, 해당 위치의 `latest`·`forecast`, `nearby`, `resolve`, `markers`, `alert-events`만 대상으로 한다. 기존 공개 응답 필드와 필터를 유지한다. 내부 경로, 쓰기, 임의의 접두사 일치, 접속 IP 예외는 허용하지 않는다.
+
+- 서버·앱은 `X-KTW-API-Key` 헤더를 한 번 보낸다. 브라우저 지도는 발급 때 사이트를 등록하고 `?key=`를 쓸 수 있다. 헤더와 주소 혼용·중복은 거부한다. 사이트가 등록된 키는 헤더로 보내도 Origin(없으면 Referer)의 스킴·호스트·포트가 맞아야 한다. 주소에 쓰는 키는 사용자에게 보인다. 사이트는 브라우저 밖에서 위조 가능하므로 공개 자료 읽기만 허용한다. 교차 출처는 `KOR_TRAVEL_WEATHER_CORS_ORIGINS`와 사이트 설정을 각각 확인한다.
+- 내부 서버는 `X-Kor-Travel-Weather-Service-Token` 한 개를 보낸다. 기존 `KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN`과 교체용 `_NEXT`를 함께 인식한다. 상세 조회까지 신뢰하는 서버에만 준다. 잘못된 내부 인증을 외부 키로 보완하지 않는다.
+- `/v1/admin/public-api-keys`의 POST 응답에만 원문이 있다. 목록은 GET, 변경과 폐기는 `/{key_id}`의 PATCH와 DELETE, 한국 날짜 기준 오늘 포함 30일은 `/{key_id}/usage`의 GET이다. 권한은 `public:read` 하나다. 분·일 한도는 각각 필수 입력이고 null은 무제한이다. 서비스 토큰을 외부 키로 등록하지 않는다.
+- 공용 저장소는 프로세스마다 메모리에서 확인하고 2.5초 간격으로 동기화한다. 키를 확인할 때 DB 조회를 기다리지 않는다. 한도는 여러 프로세스에서 합산 전 오차가 있으므로 과금에 쓰지 않는다. 마지막 갱신 후 60초 초과 또는 최초 동기화 실패 시 외부 요청은 503이다. 401은 인증 누락·무효, 403은 권한·사이트·전달 방식 오류, 429는 한도 초과다. Retry-After를 따른다.
+
+### 설치와 복귀 순서
+
+1. 이용 조건과 대상별 공개 가능 필드를 확인한다. 게이트웨이·CDN·프록시와 호출자 로그는 쿼리·인증 헤더·응답 본문을 수집하지 않게 한다. 검증한 로그인은 세션 또는 신뢰한 백엔드를 거친다. 로그인 표시 헤더 자체를 신뢰하지 않는다.
+2. **PinVi 등 기존 호출자의 서비스 인증을 먼저 배포하고 검증한다.** 이전 API가 살아 있을 때 외부 진입을 제한하고 익명 사용처를 전환한다. 소비자 변경과 계정별 배포 확인 전에는 강제 인증 버전으로 전환하지 않는다.
+3. 공용 ExternalReadPolicy가 포함된 Python 패키지와 UI를 고정하고, 0072에서 `alembic upgrade head`를 실행한다. API 프로세스마다 키 전용 DB 연결 최대 2개를 예산에 넣는다. 세 표 모두 PUBLIC 권한을 회수한다. 실행 역할과 소유자가 다르면 [권한 스크립트](../scripts/grant_external_keys.sql)를 기존 DB의 배포 계정으로 `psql -v api_role=API역할 -v retention_role=정리역할 -f scripts/grant_external_keys.sql`로 적용한다. 정리 역할에는 사용량 날짜 조회와 삭제만 추가한다. 일반 수집기·외부 호출자에게 키 표를 열지 않는다.
+4. 새 API와 관리 웹에서 로그인 조회·내부 상세·export, 두 종류의 발급과 조회, 허용되지 않은 사이트·키 없는 요청·혼용 거부, 한도·폐기와 다른 프로세스 반영을 확인한다. 자격이나 실제 주소 대신 상태별 합계만 남긴다.
+5. 이전 API는 익명 조회를 허용한다. 복귀 전 외부 경로를 먼저 차단하고 신규 발급을 중지한다. 구버전과 신버전으로 외부 트래픽을 분산하지 않는다. DB 이력과 권한은 유지하고 사용 중인 키의 폐기·재발급 여부를 검토한다. 차단을 보장할 수 없으면 이전 API로 복귀하지 않는다.
 
 ## PinVi → weather 호출 호스트(계획, Manager ADR-58 proposed, 미구현)
 

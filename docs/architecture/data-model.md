@@ -1,5 +1,11 @@
 # Data model
 
+## 외부 읽기 키 (`0073_public_api_keys`)
+
+- [0073](../../alembic/versions/0073_public_api_keys.py)이 공용 저장소의 표 세 개를 만든다. `weather_public_api_keys`는 UUID, 지문·끝자리, 공개 권한, 만료·한도·사이트, 발급·폐기 이력을 저장한다. 발급 원문은 저장하지 않는다. 기상 공급자 키와 별개다.
+- `weather_public_api_keys_counters`는 재기동 뒤에도 이어 쓸 분·일별 계수, `weather_public_api_keys_usage`는 키·한국 날짜·경로 틀별 허용·제한 횟수다. 야간 이력 정리에서 오늘보다 90일 넘게 오래된 사용량만 지운다. 날씨 자료의 보존 기간을 적용하지 않는다.
+- 발급·수정·폐기와 `weather_admin_audit_events` 기록은 같은 트랜잭션이다. 원문·지문은 감사 대상에서 제외한다. 이력이 있으면 자동 downgrade를 중단한다. [실행 권한과 복귀 조건](../integration-map.md#외부-기상-조회-전환)을 따른다.
+
 ## 특보구역 상태와 위치 대응 (`0072_alert_states`)
 
 - `weather_alert_events`는 관측한 발표다. `weather_alert_states`는 구역과 특보 종류마다 한 행을 두고, 발표 순서대로 접은 결과와 근거 관측을 저장한다. 정정과 취소는 같은 발표 식별자 안에서 처리한다. 미래의 해제는 종료 시각부터 반영한다.

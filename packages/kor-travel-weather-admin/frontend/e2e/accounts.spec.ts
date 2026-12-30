@@ -103,3 +103,63 @@ for (const [width, height] of [[1440, 1000], [390, 844]] as const) {
     }
   });
 }
+
+test("관리자가 서버와 브라우저 키를 발급하고 사용량을 확인한 뒤 폐기한다", async ({ page }) => {
+  test.skip(!process.env.E2E_UI_PASSWORD, "전용 로컬 UI 암호 필요");
+  await mock(page, "admin", "admin");
+  const rows: Record<string, unknown>[] = [];
+  const writes: string[] = [];
+  await page.route("**/api/weather/v1/admin/public-api-keys**", async (route) => {
+    const request = route.request();
+    const method = request.method();
+    const path = new URL(request.url()).pathname;
+    const send = (data: unknown) => route.fulfill({ json: { data, meta: {} } });
+    if (method === "GET") return send(path.endsWith("/usage") ? [] : rows);
+    writes.push(method);
+    if (method === "POST") {
+      const input = request.postDataJSON();
+      expect(input.scopes).toEqual(["public:read"]);
+      expect(input.sites).toEqual(rows.length ? ["https://map.example"] : []);
+      const item = {
+        ...input, id: String(rows.length + 1), status: "active", key_hint: "demo",
+        created_at: new Date().toISOString(), created_by: "admin", last_used_at: null,
+        revoked_at: null, revoked_by: null, today_requests: 0, today_limited: 0,
+      };
+      rows.push(item);
+      return send({ item, api_key: "fixture-only-once" });
+    }
+    const item = rows.find((row) => path.endsWith(`/${row.id}`))!;
+    Object.assign(item, method === "DELETE" ? { status: "revoked" } : request.postDataJSON());
+    return send(item);
+  });
+  await login(page, "admin", process.env.E2E_UI_PASSWORD!, "/settings/credentials");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const modal = page.getByRole("dialog");
+  for (const label of ["서버 시험", "지도 시험"]) {
+    await button("키 발급").click();
+    await modal.getByLabel("이름", { exact: true }).fill(label);
+    const issue = modal.getByRole("button", { name: "발급", exact: true });
+    if (label === "지도 시험") {
+      await modal.getByRole("radio", { name: /브라우저 지도/ }).check();
+      await expect(issue).toBeDisabled();
+      await modal.getByLabel("쓸 수 있는 사이트").fill("https://map.example");
+    } else {
+      await expect(modal.getByRole("radio", { name: /서버나 앱/ })).toBeChecked();
+    }
+    await issue.click();
+    await expect(modal.locator("[data-slot=external-key-value]")).toHaveText("fixture-only-once");
+    await modal.getByRole("button", { name: "닫기", exact: true }).first().click();
+    await expect(page.getByText("fixture-only-once")).toHaveCount(0);
+  }
+  await button("지도 시험 키 사용량").click();
+  await button("목록으로").click();
+  await button("지도 시험 키 바꾸기").click();
+  await modal.getByLabel("쓸 수 있는 사이트").fill("https://new.example");
+  await button("저장").click();
+  await expect(modal).not.toBeVisible();
+  expect(rows[1].sites).toEqual(["https://new.example"]);
+  await button("서버 시험 키 폐기").click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "폐기", exact: true }).click();
+  await expect(button("서버 시험 키 폐기")).toHaveCount(0);
+  expect(writes).toEqual(["POST", "POST", "PATCH", "DELETE"]);
+});

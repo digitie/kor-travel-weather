@@ -271,12 +271,15 @@ def test_read_index_migrations_build_the_model_index(
         reset()
         command.upgrade(config, "head")
         assert shape() == model
-        # 미리 지어 둔 온전한 색인은 다시 짓지 않는다.
+        # 실제로 이전 버전까지 내리고 ORM과 같은 색인만 미리 지어 둔다.
+        # 버전 번호만 되돌리면 뒤따르는 키 표 등도 중복 생성하게 된다.
+        command.downgrade(config, before)
+        assert shape() is None
         with engine.begin() as connection:
+            index = next(i for i in Base.metadata.tables[table].indexes if i.name == name)
+            index.create(connection)
             built = connection.scalar(text("SELECT to_regclass(:name)::oid"), {"name": name})
-            connection.execute(
-                text("UPDATE alembic_version SET version_num = :before"), {"before": before},
-            )
+            assert built is not None
         command.upgrade(config, "head")
         with engine.connect() as connection:
             assert connection.scalar(

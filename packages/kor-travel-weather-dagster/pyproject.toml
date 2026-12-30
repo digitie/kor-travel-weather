@@ -9,7 +9,7 @@ description = "Dagster KMA ingestion assets for kor-travel-weather."
 requires-python = ">=3.14"
 license = { text = "GPL-3.0-or-later" }
 dependencies = [
-  "kor-travel-common[dagster,grpc-health,ops,pg,reverse-address,secrets,web] @ git+https://github.com/digitie/kor-travel-common.git@06c584f6d889920cc1ac115fda8741d6b702e321#subdirectory=packages/py/kor-travel-common",
+  "kor-travel-common[dagster,grpc-health,ops,pg,reverse-address,secrets,web] @ git+https://github.com/digitie/kor-travel-common.git@f7859f38624430f0a101bb69ff90ea9930060ec4#subdirectory=packages/py/kor-travel-common",
   "kor-travel-weather",
   "dagster>=1.9,<2",
   "dagster-webserver>=1.9,<2",

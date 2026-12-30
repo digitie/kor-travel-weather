@@ -10,6 +10,7 @@ import httpx
 import pytest
 from kortravelweather_api.app import create_app
 from starlette.requests import Request
+from weather_reader import READ_HEADERS, READER
 
 from kortravelweather.models import WeatherLocation
 from kortravelweather.settings import WeatherSettings
@@ -55,6 +56,7 @@ class Repository:
 def app_for(repo, database_url):
     return create_app(settings=WeatherSettings(
         env="development", database_url=database_url, admin_token="test-token",
+        service_read_token=READER,
     ), repository=repo)
 
 
@@ -75,7 +77,7 @@ async def test_marker_admission_reserves_auth_workers_and_skips_disconnected_que
     tasks = []
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                    base_url="http://test") as client:
+                                    base_url="http://test", headers=READ_HEADERS) as client:
             for key in ("one", "two"):
                 tasks.append(asyncio.create_task(client.get(
                     "/v1/weather/markers", params={"location_id": key},
@@ -119,7 +121,8 @@ async def test_marker_failure_releases_admission_for_the_next_batch(weather_test
     repo.fail = True
     app = app_for(repo, weather_test_database_url)
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test",
+        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+        base_url="http://test", headers=READ_HEADERS,
     ) as client:
         assert (await client.get("/v1/weather/markers?location_id=one")).status_code == 500
         repo.fail = False
@@ -150,14 +153,14 @@ async def test_real_disconnect_reaches_marker_admission_through_request_middlewa
     await app({
         "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET",
         "scheme": "http", "path": "/v1/weather/markers", "raw_path": b"/v1/weather/markers",
-        "root_path": "", "query_string": query.encode(), "headers": [(b"host", b"test")],
+        "root_path": "", "query_string": query.encode(), "headers": httpx.Headers(READ_HEADERS).raw,
         "client": ("127.0.0.1", 50000), "server": ("test", 80),
     }, receive, send)
     start = next(message for message in messages if message["type"] == "http.response.start")
     assert start["status"] == 499
     assert repo.calls == 0
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                base_url="http://test") as client:
+                                base_url="http://test", headers=READ_HEADERS) as client:
         health = await client.get("/health", headers={"x-request-id": "trace-echo"})
         generated = await client.get("/v1/weather/markers", params={"location_id": "one"})
     assert health.status_code == 200 and UUID(health.headers["x-request-id"]).version == 4
@@ -173,7 +176,7 @@ def marker_scope(key: str) -> dict:
     return {
         "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET",
         "scheme": "http", "path": "/v1/weather/markers", "raw_path": b"/v1/weather/markers",
-        "root_path": "", "query_string": query.encode(), "headers": [(b"host", b"test")],
+        "root_path": "", "query_string": query.encode(), "headers": httpx.Headers(READ_HEADERS).raw,
         "client": ("127.0.0.1", 50000), "server": ("test", 80),
     }
 
@@ -201,7 +204,7 @@ async def test_actual_six_kind_disconnect_queued_behind_two_batches_skips_db(
     tasks = []
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                    base_url="http://test") as client:
+                                    base_url="http://test", headers=READ_HEADERS) as client:
             tasks = [asyncio.create_task(client.get(
                 "/v1/weather/markers", params={"location_id": key},
             )) for key in ("one", "two")]
@@ -230,7 +233,7 @@ async def test_normal_third_batch_waits_for_two_slots_without_increasing_capacit
     tasks = []
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                    base_url="http://test") as client:
+                                    base_url="http://test", headers=READ_HEADERS) as client:
             tasks = [asyncio.create_task(client.get(
                 "/v1/weather/markers", params={"location_id": key},
             )) for key in ("one", "two")]

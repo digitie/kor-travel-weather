@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from test_frozen_service_exports import _collect, _collect_forecast
-from test_service_weather_detail import _client, _write_state, store  # noqa: F401
+from test_service_weather_detail import HEADERS, _client, _write_state, store  # noqa: F401
 
 from kortravelweather.detail_state import DATASET_FORECASTS
 from kortravelweather.models import WeatherKind
@@ -55,7 +55,7 @@ def _state(repository, tmp_path, store):  # noqa: F811
 
 
 def _markers(client):
-    response = client.get(URL)
+    response = client.get(URL, headers=HEADERS)
     assert response.status_code == 200, response.text
     return response.json()["data"]
 

@@ -3,7 +3,6 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from fastapi.testclient import TestClient
 from kortravelweather_api.app import create_app
 from sqlalchemy import select, text, update
 from test_frozen_service_exports import (
@@ -12,6 +11,7 @@ from test_frozen_service_exports import (
     _collect,
     _collect_forecast,
 )
+from weather_reader import reader_client
 
 from kortravelweather import export_snapshots
 from kortravelweather.export_database_artifacts import DatabaseExportArtifactStore
@@ -30,7 +30,7 @@ def test_public_statement_deadline_returns_503_and_releases_connection(repositor
 
     monkeypatch.setattr(repository, "region_locations", slow)
     settings = WeatherSettings(environment="development", public_read_timeout_seconds=.04)
-    client = TestClient(create_app(settings, repository))
+    client = reader_client(create_app(settings, repository))
     response = client.get("/v1/weather/regions")
     assert response.status_code == 503
     assert response.json()["code"] == "READ_TIMEOUT"
@@ -49,7 +49,7 @@ def test_public_multiple_statements_share_one_deadline(repository, monkeypatch):
         return {"ready": False, "items": []}
 
     monkeypatch.setattr(repository, "region_locations", slow)
-    client = TestClient(create_app(WeatherSettings(
+    client = reader_client(create_app(WeatherSettings(
         environment="development", public_read_timeout_seconds=.06,
     ), repository))
     assert client.get("/v1/weather/regions").status_code == 503
@@ -426,7 +426,7 @@ def test_public_pool_wait_uses_deadline_without_changing_collector_pool(reposito
 
     budget_seconds = 0.05
     monkeypatch.setattr(repository, "region_locations", read)
-    client = TestClient(create_app(WeatherSettings(
+    client = reader_client(create_app(WeatherSettings(
         environment="development", public_read_timeout_seconds=budget_seconds,
     ), repository))
     # 이 프로세스가 열 수 있는 접속을 실제 PostgreSQL 연결로 모두 채운다.

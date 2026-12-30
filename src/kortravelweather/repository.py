@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypeVar
 from kma.exceptions import KmaError
 from kortravelcommon.backoff import exponential_delay
 from kortravelcommon.collection_load import collection_load_tables
+from kortravelcommon.external_keys.store import public_api_key_tables
 from kortravelcommon.pg_errors import original_sqlstate
 from kortravelcommon.provider_keys import provider_key_table
 from kortravelcommon.reverse_address import reverse_address_tables
@@ -935,6 +936,7 @@ class SyncRunSourceRow(Base):
 
 
 #: 관리 화면에서 저장한 외부 API 키. 열과 읽기·쓰기 규칙은 common ``provider_keys``가 갖는다.
+PUBLIC_API_KEY_TABLES = public_api_key_tables(Base.metadata, name="weather_public_api_keys")
 PROVIDER_KEYS_TABLE = provider_key_table(Base.metadata, name="weather_provider_keys")
 
 #: 관리 화면에서 바꾼 수집 주기와, 실행마다 잰 CPU·메모리·DB 사용. 열과 규칙은 common이 갖는다.
@@ -2037,8 +2039,14 @@ class WeatherRepository:
         """
         from .location_alert_areas import install_area_tracking
 
-        Base.metadata.create_all(self.engine)
         with self.engine.begin() as connection:
+            # Alembic 관리 DB에서는 0073이 키 표와 PUBLIC 권한 회수를 함께 적용한다.
+            tables = None
+            if connection.scalar(text("SELECT to_regclass('public.alembic_version') IS NOT NULL")):
+                keys = PUBLIC_API_KEY_TABLES
+                managed = {keys.keys, keys.counters, keys.usage}
+                tables = [table for table in Base.metadata.tables.values() if table not in managed]
+            Base.metadata.create_all(connection, tables=tables)
             install_area_tracking(connection)
         install_immutability_triggers(self.engine)
         today = kst_now().date()
@@ -6249,6 +6257,9 @@ class WeatherRepository:
             from .alert_event_store import purge_alert_events
 
             alert_events_deleted = purge_alert_events(session, cutoff=cutoff)
+            # 공용 purge_public_api_key_usage의 동기식 등가 조건. 날씨 이력 기간과 독립이다.
+            usage = PUBLIC_API_KEY_TABLES.usage
+            session.execute(delete(usage).where(usage.c.day < today - timedelta(days=90)))
         sources = (
             self._purge_unreferenced_sources(
                 cutoff, after=sources_after, budget_seconds=sources_budget_seconds

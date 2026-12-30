@@ -12,6 +12,7 @@ from unittest.mock import Mock
 import pytest
 from fastapi.testclient import TestClient
 from kortravelweather_api.app import create_app
+from weather_reader import reader_client
 
 from kortravelweather.models import ForecastStyle, WeatherLocation, WeatherValue
 from kortravelweather.repository import WeatherRepository
@@ -792,7 +793,7 @@ def test_postgresql_repository_is_visible_to_testclient() -> None:
     repository.create_schema()
     response = create_app(settings, repository).state.repository.list_locations()
     assert response == []
-    client = TestClient(create_app(settings, repository))
+    client = reader_client(create_app(settings, repository))
     assert client.get("/v1/weather/locations").status_code == 200
 
 

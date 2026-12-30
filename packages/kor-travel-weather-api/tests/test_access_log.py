@@ -13,6 +13,7 @@ from kortravelcommon.web.access_log import REDACTED_LOGGERS, SecretQueryLogFilte
 from kortravelweather_api.access_log import REDACTOR
 from kortravelweather_api.app import create_app
 from sqlalchemy import create_engine
+from weather_reader import READ_HEADERS, READER
 from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
 
@@ -65,6 +66,7 @@ def test_the_shipped_server_writes_no_private_value(tmp_path, weather_test_datab
     port, output = _free_port(), tmp_path / "uvicorn.log"
     environment = os.environ | {
         "KOR_TRAVEL_WEATHER_ENV": "development",
+        "KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN": READER,
         "KOR_TRAVEL_WEATHER_DATABASE_URL": weather_test_database_url,
         "PYTHONUNBUFFERED": "1",
         # pytest가 더한 경로는 하위 프로세스로 넘어가지 않는다.
@@ -90,7 +92,7 @@ def test_the_shipped_server_writes_no_private_value(tmp_path, weather_test_datab
                         )
                         time.sleep(0.2)
                 found = client.get(f"/v1/weather/nearby?lat={lat}&lon={lon}&key={SECRET}&limit=3")
-                assert found.status_code == 200
+                assert found.status_code == 401
                 for query in (
                     f"LAT={lat}&LON={lon}&TOKEN={SECRET}",
                     f"l%61t={lat}&%6Con={lon}&to%6Ben={SECRET}",
@@ -111,7 +113,8 @@ def test_the_shipped_server_writes_no_private_value(tmp_path, weather_test_datab
                         for query in (f"nearby?lat={lat}&lon={lon}", f"locations?search={SECRET}"):
                             # 처리하지 못한 오류 뒤에는 uvicorn이 연결을 닫으므로 새 연결로 부른다.
                             failed = httpx.get(
-                                f"http://127.0.0.1:{port}/v1/weather/{query}", timeout=30
+                                f"http://127.0.0.1:{port}/v1/weather/{query}",
+                                headers=READ_HEADERS, timeout=30
                             )
                             assert failed.status_code == 500
                     finally:
