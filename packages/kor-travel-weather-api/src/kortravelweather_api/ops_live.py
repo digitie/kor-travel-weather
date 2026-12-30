@@ -151,7 +151,11 @@ async def require_ops_access(
 ) -> ActionAccess:
     if not principal.sub.strip() or "ops:read" not in principal.scopes:
         raise OpsHttpError(403, "FORBIDDEN", "Forbidden")
-    return action_access(principal, request.app.state.settings.ops_action_grants)
+    # bind_actor가 확인한 계정 이름만 표시한다. 토큰만 쓰는 요청의 ADMIN_ACTOR는 식별자다.
+    return action_access(
+        principal, request.app.state.settings.ops_action_grants,
+        actor_name=getattr(request.state, "actor", None),
+    )
 
 
 OpsAccess = Annotated[ActionAccess, Depends(require_ops_access)]

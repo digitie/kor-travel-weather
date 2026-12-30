@@ -13,7 +13,7 @@ from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse
 from kortravelcommon.dagster_diagnostics import UNFINISHED_RUN_STATUSES
 from kortravelcommon.dagster_ops import supports_full_reexecution
-from kortravelcommon.ops.action_handler import ActionAccess, ActionDecision
+from kortravelcommon.ops.action_handler import ActionAccess, ActionDecision, shown_effect
 from kortravelcommon.ops.action_store import REPLAY_HEADERS, ActionRecord, ActionStore
 from kortravelcommon.ops.actions import (
     check_confirmation,
@@ -548,7 +548,7 @@ def _respond(
             raise _in_progress(record.action_id)
         result, effect, code, status = (
             record.result,
-            record.effect,
+            shown_effect(record),
             record.reason_code,
             record.http_status,
         )
@@ -655,6 +655,7 @@ def install_actions(router: APIRouter, service: WeatherActions) -> None:
         validate(body, key, service.collections)
         begun = await service.store.begin(
             actor=access.actor,
+            actor_name=access.actor_name,
             action_id=key,
             body=body.model_dump(mode="json"),
             tier=ACTION_SPECS[body.action][1],

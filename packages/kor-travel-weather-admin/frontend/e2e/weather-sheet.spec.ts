@@ -85,6 +85,27 @@ async function select(page: Page, name = "서울특별시") {
   await expect.poll(() => sheet(page).evaluate((element) => Math.round(innerHeight - element.getBoundingClientRect().bottom))).toBe(0);
 }
 
+test("날씨 상세는 하단 안전 영역만큼 높이를 늘려 예보를 가리지 않는다", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "안전 영역 모의는 Chromium CDP에서 지원한다.");
+  await open(page, { width: 390, height: 844 });
+  await login(page);
+  await expect(page.locator('meta[name="viewport"]')).toHaveAttribute("content", /viewport-fit=cover/);
+  await select(page);
+  const detail = sheet(page);
+  const height = () => detail.evaluate((node) => node.getBoundingClientRect().height);
+  const initial = await height();
+  const client = await page.context().newCDPSession(page);
+  try {
+    await client.send("Emulation.setSafeAreaInsetsOverride", { insets: { bottom: 32 } });
+    await expect(detail).toHaveCSS("padding-bottom", "32px");
+    await expect.poll(height).toBeCloseTo(initial + 32, 0);
+    await expect(detail.getByText(/^\d\d:\d\d 수집$/)).toBeInViewport({ ratio: 1 });
+    expect(await detail.locator(".kt-detail-sheet-body").evaluate((node) => node.scrollHeight - node.clientHeight)).toBeLessThanOrEqual(0);
+  } finally {
+    await client.detach();
+  }
+});
+
 for (const [width, height] of [[360, 643], [390, 844]] as const) test(`접힌 시트에 지금 날씨와 여섯 시간 예보가 스크롤 없이 모두 보인다 ${width}x${height}`, async ({ page }) => {
   await open(page, { width, height });
   await login(page);

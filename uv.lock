@@ -887,8 +887,8 @@ wheels = [
 
 [[package]]
 name = "kor-travel-common"
-version = "1.19.0"
-source = { git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=87faca4454f0f3561c6d56c869acbaf27477e60c#87faca4454f0f3561c6d56c869acbaf27477e60c" }
+version = "1.19.1"
+source = { git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=dc906a64f1c22832e2639c882a563a2e117faf6c#dc906a64f1c22832e2639c882a563a2e117faf6c" }
 
 [package.optional-dependencies]
 cron = [
@@ -987,8 +987,8 @@ requires-dist = [
     { name = "httpx", specifier = "==0.29.0" },
     { name = "httpx", marker = "extra == 'dev'", specifier = "==0.29.0" },
     { name = "httpx2", marker = "extra == 'dev'", specifier = ">=2.18,<3" },
-    { name = "kor-travel-common", extras = ["cron", "ops", "pg", "prometheus", "reverse-address", "secrets", "web"], git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=87faca4454f0f3561c6d56c869acbaf27477e60c" },
-    { name = "kor-travel-common", extras = ["dagster", "grpc-health", "ops", "pg", "prometheus", "reverse-address", "secrets", "web"], marker = "extra == 'dagster'", git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=87faca4454f0f3561c6d56c869acbaf27477e60c" },
+    { name = "kor-travel-common", extras = ["cron", "ops", "pg", "prometheus", "reverse-address", "secrets", "web"], git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=dc906a64f1c22832e2639c882a563a2e117faf6c" },
+    { name = "kor-travel-common", extras = ["dagster", "grpc-health", "ops", "pg", "prometheus", "reverse-address", "secrets", "web"], marker = "extra == 'dagster'", git = "https://github.com/digitie/kor-travel-common.git?subdirectory=packages%2Fpy%2Fkor-travel-common&rev=dc906a64f1c22832e2639c882a563a2e117faf6c" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.13" },
     { name = "prometheus-client", specifier = ">=0.20,<1" },
     { name = "psycopg", extras = ["binary"], specifier = "==3.3.10" },
