@@ -1,8 +1,8 @@
 from datetime import timedelta
 
 import pytest
-from fastapi.testclient import TestClient
 from kortravelweather_api.app import create_app
+from weather_reader import reader_client
 
 from kortravelweather import alert_event_store
 from kortravelweather.alert_events import ALERT_DATASET, ALERT_PROVIDER, canonical_hash
@@ -15,7 +15,7 @@ from kortravelweather.settings import WeatherSettings
 def stack(weather_test_database_url):
     repo = WeatherRepository(weather_test_database_url)
     repo.create_schema()
-    client = TestClient(
+    client = reader_client(
         create_app(
             WeatherSettings(environment="development", database_url=weather_test_database_url),
             repo,

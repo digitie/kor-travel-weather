@@ -17,6 +17,7 @@ from kortravelweather_api.app import create_app
 from kortravelweather_api.read_limits import public_read_deadline
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
+from weather_reader import reader_client
 
 from kortravelweather.models import ForecastStyle, WeatherLocation, WeatherValue
 from kortravelweather.settings import WeatherSettings
@@ -74,7 +75,7 @@ def _seed(repository) -> None:
 
 def _client(repository, **settings) -> TestClient:
     settings = WeatherSettings(environment="development", **settings)
-    return TestClient(create_app(settings, repository))
+    return reader_client(create_app(settings, repository))
 
 
 def test_public_limits_are_transaction_local_bind_settings(repository):

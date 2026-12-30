@@ -1,6 +1,6 @@
-from fastapi.testclient import TestClient
 from kortravelweather_api.app import create_app
 from sqlalchemy import event
+from weather_reader import reader_client
 
 from kortravelweather.repository import WeatherRepository
 from kortravelweather.settings import WeatherSettings
@@ -12,7 +12,7 @@ def test_cold_projection_is_an_explicit_fallback_not_a_collection_request(
     repo = WeatherRepository(weather_test_database_url)
     repo.create_schema()
     try:
-        client = TestClient(
+        client = reader_client(
             create_app(
                 WeatherSettings(environment="development", database_url=weather_test_database_url),
                 repo,

@@ -412,7 +412,7 @@ def test_resolve_keeps_the_public_station_set_when_a_grid_point_is_nearer(
     params = {"lat": 37.5, "lon": 127.0}
     data = client.get("/v1/service/weather/resolve", params=params,
                       headers=HEADERS).json()["data"]
-    public = client.get("/v1/weather/resolve",
+    public = client.get("/v1/weather/resolve", headers=HEADERS,
                         params={**params, "radius_km": 20}).json()["data"]
     public_ids = [loc["location_id"] for loc in public["source_locations"]]
     assert public_ids == ["air-station", "grid-near"]

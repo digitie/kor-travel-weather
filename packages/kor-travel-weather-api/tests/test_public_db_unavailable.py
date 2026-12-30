@@ -17,6 +17,7 @@ from sqlalchemy.exc import (
     ProgrammingError,
     SQLAlchemyError,
 )
+from weather_reader import reader_client
 
 from kortravelweather.read_performance import ReadTrace
 from kortravelweather.settings import WeatherSettings
@@ -56,7 +57,7 @@ class FailingRepository:
 
 
 def _client(error: BaseException) -> TestClient:
-    return TestClient(
+    return reader_client(
         create_app(
             WeatherSettings(environment="development", admin_token="test-only-admin-token"),
             FailingRepository(error),
@@ -216,7 +217,7 @@ def test_real_backend_termination_returns_retryable_503(repository, monkeypatch)
         return {"ready": False, "items": []}
 
     monkeypatch.setattr(repository, "region_locations", terminated)
-    client = TestClient(create_app(WeatherSettings(environment="development"), repository))
+    client = reader_client(create_app(WeatherSettings(environment="development"), repository))
     response = client.get("/v1/weather/regions")
     assert response.status_code == 503, response.text
     assert response.json()["code"] == "DB_UNAVAILABLE"
@@ -240,7 +241,7 @@ class ConnectingRepository(FailingRepository):
 
 def _real_connect_client(url: URL) -> tuple[TestClient, ConnectingRepository]:
     repository = ConnectingRepository(url)
-    client = TestClient(
+    client = reader_client(
         create_app(WeatherSettings(environment="development"), repository),
         raise_server_exceptions=False,
     )

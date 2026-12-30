@@ -1,10 +1,10 @@
 from datetime import UTC, datetime
 
-from fastapi.testclient import TestClient
 from kortravelcommon.address_providers import VworldKakaoAddressResolver
 from kortravelcommon.reverse_address import AddressTarget
 from kortravelweather_api.app import create_app
 from sqlalchemy import event, insert
+from weather_reader import reader_client
 
 from kortravelweather.models import WeatherLocation
 from kortravelweather.repository import Base, WeatherRepository
@@ -42,7 +42,7 @@ def test_ready_projection_returns_public_location_dto_without_scanning_weather_f
                 },
             )
         assert repo.refresh_region_locations()
-        client = TestClient(
+        client = reader_client(
             create_app(
                 WeatherSettings(
                     environment="development",

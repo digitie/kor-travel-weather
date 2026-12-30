@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypeVar
 from kma.exceptions import KmaError
 from kortravelcommon.backoff import exponential_delay
 from kortravelcommon.collection_load import collection_load_tables
+from kortravelcommon.external_keys.store import public_api_key_tables
 from kortravelcommon.pg_errors import original_sqlstate
 from kortravelcommon.provider_keys import provider_key_table
 from kortravelcommon.reverse_address import reverse_address_tables
@@ -935,6 +936,7 @@ class SyncRunSourceRow(Base):
 
 
 #: 관리 화면에서 저장한 외부 API 키. 열과 읽기·쓰기 규칙은 common ``provider_keys``가 갖는다.
+PUBLIC_API_KEY_TABLES = public_api_key_tables(Base.metadata, name="weather_public_api_keys")
 PROVIDER_KEYS_TABLE = provider_key_table(Base.metadata, name="weather_provider_keys")
 
 #: 관리 화면에서 바꾼 수집 주기와, 실행마다 잰 CPU·메모리·DB 사용. 열과 규칙은 common이 갖는다.

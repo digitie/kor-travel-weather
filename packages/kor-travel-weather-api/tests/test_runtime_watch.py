@@ -14,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 from kortravelweather_api.app import create_app
 from kortravelweather_api.runtime_watch import RuntimeWatch
+from weather_reader import reader_client
 
 from kortravelweather import metrics
 from kortravelweather.settings import WeatherSettings
@@ -95,7 +96,7 @@ def slow_everything(monkeypatch):
 
 
 def test_slow_request_line_has_route_template_and_costs_but_no_values(slow_everything, caplog):
-    client = TestClient(create_app())
+    client = reader_client(create_app())
     with caplog.at_level(logging.WARNING, logger="kortravelcommon.web.timing"):
         client.get("/v1/weather/locations/private-place/latest?limit=7&secret=private-query")
         client.get("/v1/weather/markers?location_id=private-place")

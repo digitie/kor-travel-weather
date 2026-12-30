@@ -11,6 +11,7 @@ import httpx
 import pytest
 from kortravelweather_api.routers import weather
 from test_public_read_path import _GatedMarkers, _marker_app
+from weather_reader import READ_HEADERS
 
 
 @pytest.mark.asyncio
@@ -23,7 +24,7 @@ async def test_marker_admission_wait_is_bounded_with_503_retry_after(
     tasks = []
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                    base_url="http://test") as client:
+                                    base_url="http://test", headers=READ_HEADERS) as client:
             tasks = [asyncio.create_task(client.get(
                 "/v1/weather/markers", params={"location_id": key},
             )) for key in ("one", "two")]
@@ -60,7 +61,7 @@ async def test_marker_slot_freed_within_the_bound_is_still_served(
     tasks = []
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                    base_url="http://test") as client:
+                                    base_url="http://test", headers=READ_HEADERS) as client:
             tasks = [asyncio.create_task(client.get(
                 "/v1/weather/markers", params={"location_id": key},
             )) for key in ("one", "two")]
