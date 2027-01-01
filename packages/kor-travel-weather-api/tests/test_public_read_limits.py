@@ -22,7 +22,8 @@ from weather_reader import reader_client
 from kortravelweather.models import ForecastStyle, WeatherLocation, WeatherValue
 from kortravelweather.settings import WeatherSettings
 
-FUTURE = datetime(2027, 1, 1, tzinfo=UTC)
+# 고정한 날짜는 그날이 지나면 예보와 특보가 모두 지난 자료가 된다.
+FUTURE = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) + timedelta(days=30)
 PAST = datetime(2026, 11, 20, 3, tzinfo=UTC)
 
 
