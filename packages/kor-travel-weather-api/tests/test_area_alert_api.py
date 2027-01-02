@@ -133,6 +133,121 @@ def test_partial_events_and_detail_require_opt_in(stack, tmp_path):  # noqa: F81
             assert section["items"] == []
 
 
+YEOSU = "L1180600"
+
+
+def _unverified(repo, client, tmp_path, bjd="1213010100"):
+    """기본 응답을 읽는 모든 경로. 위치 경로의 표시가 서로 같은지도 본다."""
+    data = get(client, bjd).json()["data"]
+    assert data["region_status"] == "known" and data["fresh"]
+    flags, names = set(), set()
+    for path in (MARKERS, MARKERS + "&kind=alert&view=compact", LATEST, RESOLVE, NEARBY):
+        rows, info = _read(client, path)
+        flags.add(info["alert_scope_unverified"])
+        names.add(tuple(r["value_text"] for r in rows))
+    section = _client(repo, tmp_path).post(
+        BATCH, json={"location_ids": ["a"], "sections": ["alerts"]}, headers=HEADERS,
+    ).json()["data"]["items"][0]["alerts"]
+    flags.add(section["alert_scope_unverified"])
+    names.add(tuple(r["value_text"] for r in section["items"]))
+    flag, = flags
+    shown, = names
+    return data, flag, list(shown)
+
+
+@pytest.mark.parametrize("bjd", ["1213010100", "1213000000", "12130", "46130", "12"])
+@pytest.mark.parametrize("starts_in_days", [0, 1])
+def test_open_partial_alert_is_not_reported_as_empty(
+    stack, tmp_path, bjd, starts_in_days,  # noqa: F811
+):
+    repo, client = stack
+    start = (kst_now() + timedelta(days=starts_in_days)).strftime("%Y%m%d%H%M")
+    publish(repo, [raw(areaCode=YEOSU, areaName="여수", startTime=start)])
+    _link(repo, code=YEOSU, scope="partial")
+    data, flag, shown = _unverified(repo, client, tmp_path, bjd)
+    assert data["events"] == [] and not data["events_complete"]
+    assert data["unverified_scope_count"] == 1
+    assert flag and shown == []
+    data = get(client, bjd, include_partial=True).json()["data"]
+    assert data["events_complete"] and data["unverified_scope_count"] == 0
+    event_, = data["events"]
+    assert event_["area_code"] == YEOSU and event_["scope"] == "partial"
+    for path in (MARKERS, LATEST, RESOLVE, NEARBY):
+        row, = _read(client, path, "include_partial=true")[0]
+        assert row["scope"] == "partial"
+        assert row["alert_state"] == ("scheduled" if starts_in_days else "active")
+
+
+@pytest.mark.parametrize("case", ["none", "released", "elsewhere"])
+def test_partial_mapping_without_open_alert_is_plainly_empty(stack, tmp_path, case):  # noqa: F811
+    repo, client = stack
+    issued, ended = ((kst_now() - timedelta(minutes=m)).strftime("%Y%m%d%H%M") for m in (30, 5))
+    publish(repo, {
+        "none": [],
+        "released": [
+            raw(areaCode=YEOSU, tmFc=issued, startTime=issued),
+            raw(areaCode=YEOSU, tmFc=ended, command="2", endTime=ended),
+        ],
+        "elsewhere": [raw(areaCode="L1182400", areaName="무안")],
+    }[case])
+    _link(repo, code=YEOSU, scope="partial")
+    data, flag, shown = _unverified(repo, client, tmp_path)
+    assert data["events"] == [] and data["events_complete"]
+    assert data["unverified_scope_count"] == 0
+    assert not flag and shown == []
+
+
+@pytest.mark.parametrize("command", ["1", "2"])
+def test_open_partial_alert_survives_outside_the_history_window(stack, command):  # noqa: F811
+    """조회 기간 밖에서 발표했거나 종료 시각을 모르는 해제도 끝난 특보로 보지 않는다."""
+    repo, client = stack
+    publish(repo, [raw(areaCode=YEOSU, command=command)])
+    data = get(client, "12130", since=kst_now().isoformat()).json()["data"]
+    assert data["events"] == [] and not data["events_complete"]
+
+
+def test_undated_row_does_not_hide_an_open_partial_alert(stack, tmp_path):  # noqa: F811
+    repo, client = stack
+    publish(repo, [raw(areaCode=YEOSU), raw(areaCode=YEOSU, tmFc="", tmSeq="2")])
+    _link(repo, code=YEOSU, scope="partial")
+    data, flag, shown = _unverified(repo, client, tmp_path)
+    assert data["events"] == [] and not data["events_complete"]
+    assert flag and shown == []
+
+
+def _link_gangneung(repo):
+    _link(repo, code="L1022500")
+    with repo._session_factory.begin() as session:
+        session.add(WeatherLocationAlertAreaRow(
+            location_id="a", area_code=_mountain(), scope="partial", evidence="test",
+            mapping_version=area_mapping()["version"],
+        ))
+
+
+def test_scheduled_verified_alert_keeps_the_flag_on_a_split_district(stack, tmp_path):  # noqa: F811
+    repo, client = stack
+    tomorrow = (kst_now() + timedelta(days=1)).strftime("%Y%m%d%H%M")
+    publish(repo, [raw(areaCode="L1022500", areaName="강릉", startTime=tomorrow)])
+    _link_gangneung(repo)
+    data, flag, shown = _unverified(repo, client, tmp_path, "51150")
+    assert len(data["events"]) == 1 and data["events_complete"]
+    assert flag and shown == []
+
+
+def test_verified_alert_is_delivered_next_to_an_open_partial_alert(stack, tmp_path):  # noqa: F811
+    repo, client = stack
+    publish(repo, [
+        raw(areaCode="L1022500", areaName="강릉"),
+        raw(areaCode=_mountain(), areaName="강릉산지", warnVar="1"),
+    ])
+    _link_gangneung(repo)
+    data, flag, shown = _unverified(repo, client, tmp_path, "51150")
+    # 불완전으로 답하면 소비자가 확인된 시 전체 특보까지 버린다.
+    assert [e["area_code"] for e in data["events"]] == ["L1022500"]
+    assert data["events_complete"] and data["unverified_scope_count"] == 1
+    assert flag and shown == ["호우주의보"]
+
+
 def test_projection_checks_mapping_date_version_and_query_budget(stack):  # noqa: F811
     repo, _ = stack
     publish(repo, [raw(tmFc="202010010900", warnVar="1"), raw()])
@@ -261,15 +376,12 @@ def test_explicit_future_release_is_evaluated_at_read_time(stack):  # noqa: F811
     assert after["a"].items == []
 
 
-@pytest.mark.parametrize("district", ["41480", "41830", "47940"])
-def test_province_announcement_is_exact_but_district_coverage_unknown(stack, district):  # noqa: F811
-    from kortravelweather.alert_area_mapping import location_areas
-
+@pytest.mark.parametrize("province", ["L1010000", "L1070000"])
+def test_province_announcement_is_exact_but_district_coverage_unknown(stack, province):  # noqa: F811
     repo, client = stack
-    province, = [match for match in location_areas(district) if match.scope == "exact"
-                 and area_index()[match.area_code]["bjd_prefixes"] == [district[:2]]]
-    publish(repo, [raw(areaCode=province.area_code)])
-    _link(repo, code=province.area_code)
+    assert all(len(prefix) == 2 for prefix in area_index()[province]["bjd_prefixes"])
+    publish(repo, [raw(areaCode=province)])
+    _link(repo, code=province)
     for path in (MARKERS, LATEST, RESOLVE, NEARBY):
         plain, parent = _read(client, path)
         assert len(plain) == 1 and parent["alert_scope_unverified"]
