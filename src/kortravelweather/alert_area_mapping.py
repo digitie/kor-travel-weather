@@ -81,7 +81,6 @@ def _partial_prefixes() -> dict[str, list[str]]:
             if prefixes and all(len(p) == 5 for p in prefixes):
                 result[code] = prefixes
     # 제주 산지는 두 시에 걸친다. 시별 중산간·방위는 해당 시로만 한정한다.
-    # 추자도는 섬의 소속을 확인할 자료가 없어 연결하지 않는다.
     for code, area in area_index().items():
         if area.get("parent_code") == "L1090000" and area["area_name"] == "제주도산지":
             result[code] = ["50110", "50130"]

@@ -1121,7 +1121,10 @@
       "bjd_prefixes": [],
       "parent_code": "L1010000",
       "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
+      "code_valid_until": "210012310000",
+      "partial_bjd_prefixes": [
+        "41480"
+      ]
     },
     {
       "area_code": "L1013710",
@@ -1130,7 +1133,10 @@
       "bjd_prefixes": [],
       "parent_code": "L1013700",
       "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
+      "code_valid_until": "210012310000",
+      "partial_bjd_prefixes": [
+        "41480"
+      ]
     },
     {
       "area_code": "L1013720",
@@ -1139,7 +1145,10 @@
       "bjd_prefixes": [],
       "parent_code": "L1013700",
       "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
+      "code_valid_until": "210012310000",
+      "partial_bjd_prefixes": [
+        "41480"
+      ]
     },
     {
       "area_code": "L1013730",
@@ -1148,7 +1157,10 @@
       "bjd_prefixes": [],
       "parent_code": "L1013700",
       "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
+      "code_valid_until": "210012310000",
+      "partial_bjd_prefixes": [
+        "41480"
+      ]
     },
     {
       "area_code": "L1013800",
@@ -1258,8 +1270,10 @@
     {
       "area_code": "L1014400",
       "area_name": "양평",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
+      "scope_status": "verified",
+      "bjd_prefixes": [
+        "41830"
+      ],
       "parent_code": "L1010000",
       "code_valid_from": "202605311330",
       "code_valid_until": "210012310000"
@@ -1271,7 +1285,10 @@
       "bjd_prefixes": [],
       "parent_code": "L1014400",
       "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
+      "code_valid_until": "210012310000",
+      "partial_bjd_prefixes": [
+        "41830"
+      ]
     },
     {
       "area_code": "L1014420",
@@ -1280,7 +1297,10 @@
       "bjd_prefixes": [],
       "parent_code": "L1014400",
       "code_valid_from": "202605311330",
-      "code_valid_until": "210012310000"
+      "code_valid_until": "210012310000",
+      "partial_bjd_prefixes": [
+        "41830"
+      ]
     },
     {
       "area_code": "L1020000",
@@ -1705,7 +1725,11 @@
       "area_name": "대전",
       "scope_status": "verified",
       "bjd_prefixes": [
-        "30"
+        "30110",
+        "30140",
+        "30170",
+        "30200",
+        "30230"
       ],
       "parent_code": "L1120000",
       "code_valid_from": "200507010000",
@@ -3096,7 +3120,10 @@
       "bjd_prefixes": [],
       "parent_code": "L1090000",
       "code_valid_from": "201512281100",
-      "code_valid_until": "210012310000"
+      "code_valid_until": "210012310000",
+      "partial_bjd_prefixes": [
+        "50110"
+      ]
     },
     {
       "area_code": "L1091300",
@@ -3267,27 +3294,13 @@
     {
       "area_code": "L1110000",
       "area_name": "인천",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
+      "scope_status": "verified",
+      "bjd_prefixes": [
+        "28"
+      ],
       "parent_code": "L1000000",
       "code_valid_from": "200507010000",
-      "code_valid_until": "210012310000",
-      "partial_bjd_prefixes": [
-        "28110",
-        "28125",
-        "28140",
-        "28155",
-        "28177",
-        "28185",
-        "28200",
-        "28237",
-        "28245",
-        "28260",
-        "28275",
-        "28290",
-        "28710",
-        "28720"
-      ]
+      "code_valid_until": "210012310000"
     },
     {
       "area_code": "L1110100",
@@ -3409,7 +3422,11 @@
       "area_name": "대전",
       "scope_status": "verified",
       "bjd_prefixes": [
-        "30"
+        "30110",
+        "30140",
+        "30170",
+        "30200",
+        "30230"
       ],
       "parent_code": "L1000000",
       "code_valid_from": "200507010000",

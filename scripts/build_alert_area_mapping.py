@@ -198,10 +198,11 @@ def incheon_areas(annex, old_names, old_dongs, names, dongs):
     require(len(flat) == len(set(flat)), "인천 구역 중복")
     require({c[:5] for c in flat} == inland, "인천 구역 누락")
     result["L1110100"] = ("L1110000", "verified", sorted(inland))
+    # 다른 시도처럼 최상위 구역은 시도 전체로 둔다.
+    result["L1110000"] = ("L1000000", "verified", ["28"])
     # 강화는 서도면 우도, 옹진은 백령·대청·연평면을 뺀 구역이라 군 전체가 아니다.
     # 우도만 속한 서해5도 구역은 강화군에 잇지 않는다. 옹진군은 어느 면인지 나누지 않는다.
     ganghwa, ongjin = [current["강화군"]], [current["옹진군"]]
-    result["L1110000"] = ("L1000000", "partial", sorted(inland | {*ganghwa, *ongjin}))
     result["L1010900"] = ("L1110000", "partial", ganghwa)
     result["L1013600"] = ("L1110000", "partial", ongjin)
     result["L1014000"] = ("L1000000", "partial", ongjin)
@@ -220,15 +221,36 @@ def sejong_areas(annex, names, dongs):
     }
 
 
-def ulleung_areas(annex, names):
-    """울릉도·독도 구역은 울릉군 전체다."""
-    [coverage] = [text for _, _, leaf, text in annex if clean(leaf) == "울릉도.독도"]
-    require(coverage == "경북 울릉군", "울릉 대상 지역 변경")
-    [code] = [c for c, (sido, n) in names.items() if (sido, n) == ("경상북도", "울릉군")]
-    return {
-        "L1600000": ("L1000000", "verified", [code]),
-        "L1072100": ("L1600000", "verified", [code]),
+def other_areas(annex, names, dongs):
+    """이름이 시군과 바로 맞지 않아 앞 단계가 비워 둔 나머지 구역."""
+    district = {" ".join(name): code for code, name in names.items()}
+    coverage = {clean(leaf): text for _, _, leaf, text in annex}
+    require(coverage["울릉도.독도"] == "경북 울릉군", "울릉 대상 지역 변경")
+    require(coverage["대전"] == "대전광역시", "대전 대상 지역 변경")
+    require(coverage["추자도"] == "제주시 추자면", "추자도 대상 지역 변경")
+    ulleung = [district["경상북도 울릉군"]]
+    daejeon = sorted(code for name, code in district.items() if name.startswith("대전광역시 "))
+    result = {
+        "L1600000": ("L1000000", "verified", ulleung),
+        "L1072100": ("L1600000", "verified", ulleung),
+        # 대전은 시도이면서 나뉘지 않은 특보구역이다. 구까지 적어 위치의 구역임을 드러낸다.
+        "L1030100": ("L1120000", "verified", daejeon),
+        "L1120000": ("L1000000", "verified", daejeon),
+        "L1091000": ("L1090000", "partial", [district["제주특별자치도 제주시"]]),
     }
+    for middle, name, codes in (
+        ("양평", "경기도 양평군", ("L1014400", "L1014410", "L1014420")),
+        ("파주", "경기도 파주시", ("L1013700", "L1013710", "L1013720", "L1013730")),
+    ):
+        leaves = [text for group, city, _, text in annex if (group, city) == ("경기도", middle)]
+        require(len(leaves) == len(codes) - 1, f"{middle} 구역 수 변경")
+        home = [district[name]]
+        # 별표 9 원문은 파주남부의 동 목록이 중간에 끊겨 있다. 전체라고 보지 않고 일부로 둔다.
+        whole = covers_whole(dongs[home[0]], leaves)
+        result[codes[0]] = ("L1010000", "verified" if whole else "partial", home)
+        for code in codes[1:]:
+            result[code] = (codes[0], "partial", home)
+    return result
 
 
 def build(previous, annex, bjd, juso):
@@ -262,7 +284,7 @@ def build(previous, annex, bjd, juso):
         ),
         **incheon_areas(rows, old_names, old_dongs, names, dongs),
         **sejong_areas(rows, names, dongs),
-        **ulleung_areas(rows, names),
+        **other_areas(rows, names, dongs),
     }
     for area in base["areas"]:
         if area["area_code"] not in resolved:

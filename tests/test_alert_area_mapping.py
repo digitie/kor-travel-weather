@@ -35,7 +35,7 @@ def test_official_hierarchy_separates_same_named_gwangju_and_goseong():
 
 
 def test_partial_or_ambiguous_provincial_coverage_stays_unknown():
-    assert area_index()["L1110000"]["scope_status"] == "unknown"
+    assert area_index()["L1013700"]["scope_status"] == "unknown"
     for area in area_index().values():
         if any(word in area["area_name"] for word in ["산지", "평지"]):
             assert area["scope_status"] == "unknown"
@@ -111,7 +111,7 @@ def test_inherited_areas_are_traceable_to_previous_mapping():
     assert data["sources"]["previous"]["version"] == "official-260601-juso-202605-v1"
     assert len(area_index()) == len(data["areas"])
     verified = [a for a in data["areas"] if a["scope_status"] == "verified"]
-    assert len(verified) == 153 + 31
+    assert len(verified) == 153 + 33
     for area in verified:
         assert area["parent_code"] in area_index()
         assert area["area_code"].startswith("L")
@@ -246,13 +246,20 @@ def test_merged_jeonnam_gwangju_accepts_new_and_old_codes(new, old, name, expect
 
 
 def test_every_land_district_is_linked_except_the_split_old_junggu():
+    # 시도 구역 하나만 이어지면 위치의 대응으로 치지 않는다.
+    at = datetime(2027, 1, 2, tzinfo=KST)
     unlinked = {
         code
         for code in area_mapping()["known_district_codes"]
-        if not linked(code + "00000")
+        if not any(
+            len(prefix) >= 5
+            for m in location_areas(code + "00000", at=at)
+            for prefix in scope_at(m.area_code, at, include_partial=True)["bjd_prefixes"]
+        )
     }
     # 인천 옛 중구는 두 특보구역에 나뉜다.
     assert unlinked == {"28110"}
+    assert linked("3017010100") == {("대전", "exact")}
     assert linked("4794025021") == {("울릉도.독도", "exact")}
 
 
@@ -276,25 +283,40 @@ def test_every_land_district_is_linked_except_the_split_old_junggu():
 )
 def test_incheon_new_and_existing_districts(code, area):
     links = location_areas(code, at=datetime(2027, 1, 2, tzinfo=KST))
-    assert {m.area_code for m in links if m.scope == "exact"} == {
+    assert {m.scope for m in links} == {"exact"}
+    assert {m.area_code for m in links} == {
+        "L1110000",
         "L1110100",
         next(k for k, v in area_index().items() if v["area_name"] == area),
     }
-    # L1110000은 강화·옹진까지 묶은 상위 구역이다.
-    assert {m.area_code for m in links if m.scope == "partial"} == {"L1110000"}
 
 
 def test_incheon_names_and_islands():
     assert linked("3152001", "인천광역시", "서해구") == linked("2827510100")
     assert linked(None, "인천", "남동구") == linked("2820010100")
     assert linked("3152001", "인천광역시", "중구") == set()
-    assert linked("2871025021") == {("인천", "partial"), ("강화", "partial")}
-    assert linked("2872031021") == {
-        (name, "partial") for name in ("인천", "옹진", "서해5도", "백령도.대청도", "연평도.우도")
+    assert linked("2871025021") == {("인천", "exact"), ("강화", "partial")}
+    assert linked("2872031021") == {("인천", "exact")} | {
+        (name, "partial") for name in ("옹진", "서해5도", "백령도.대청도", "연평도.우도")
     }
 
 
-def test_split_junggu_is_not_exact_for_the_whole_district():
+def test_gyeonggi_split_cities_and_chuja_island_are_linked():
+    assert linked("4183025021") == {
+        ("경기도", "exact"),
+        ("양평", "exact"),
+        ("양평동부", "partial"),
+        ("양평서부", "partial"),
+    }
+    # 별표 9 원문은 파주남부의 동 목록이 끊겨 있어 시 전체 구역도 일부로 둔다.
+    assert linked("2220001", "경기도", "파주시") == {("경기도", "exact")} | {
+        (name, "partial") for name in ("파주", "파주동북부", "파주서북부", "파주남부")
+    }
+    assert ("추자도", "partial") in linked("5011032021")
+    assert ("추자도", "partial") in linked("2220001", "제주특별자치도", "제주시")
+
+
+def test_split_junggu_is_resolved_by_dong():
     assert "L1110110" in candidate_areas("2811014700")
     assert "L1110120" not in candidate_areas("2811014700")
     assert {"L1110110", "L1110120"} <= set(candidate_areas("28110"))
