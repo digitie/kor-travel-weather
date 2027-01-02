@@ -154,7 +154,7 @@ def test_late_observation_uses_issue_time_for_retired_muan(weather_test_database
             # 통합 뒤에는 옛 코드도 새 무안 구역에 잇는다. 구역을 나눈 북부와 남부는 일부다.
             assert current["muan"].context.mapping_status == "partial"
             body = repo.read_alert_events(bjd_code="46840", since=since, include_partial=opt_in)
-            assert body["unverified_scope_count"] == 1
+            assert body["unverified_scope_count"] == 2
             assert sorted((e["area_code"], e["bjd_prefixes"]) for e in body["events"]) == [
                 ("L1053400", ["46840"]),
                 ("L1182400", ["12810", "46840"]),
