@@ -648,6 +648,7 @@ def run_krforest_wildfire_sync(
         for what, codes in (
             ("뺀 시군구", [f"{key} {why}" for key, why in regions.regions_rejected.items()]),
             ("오지 않은 시군구", regions.regions_absent),
+            ("옛 줄만 온 시군구", regions.regions_stopped),
             ("분석이 없는 시군구", unanalyzed),
         )
         if codes
@@ -676,6 +677,7 @@ def run_krforest_wildfire_sync(
         "rows_conflicting": regions.rows_conflicting,
         "regions_rejected": len(regions.regions_rejected),
         "regions_absent": len(regions.regions_absent),
+        "regions_stopped": len(regions.regions_stopped),
         "regions_without_analysis": len(unanalyzed),
         **({"request_failures": note} if note else {}),
         **wildfire_location_coverage(repository),

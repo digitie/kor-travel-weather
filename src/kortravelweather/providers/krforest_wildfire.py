@@ -18,7 +18,7 @@
   저장된 이전 값은 그대로 두고 뺀 까닭을 수집 결과에 적는다.
 - **전국을 거절한다**: 줄 수가 ``totalCount``와 다르거나, 어느 시군구인지 모르는 줄이 있거나,
   이번에 쓰지 못할 시군구가 열에 하나를 넘을 때. 뺀 곳, 옛 줄만 온 곳, 저장돼 있는데 오지 않은
-  곳을 모두 센다.
+  곳을 모두 센다. 분석을 정하지 못한 시군구가 절반을 넘을 때도 거절한다.
 """
 
 from __future__ import annotations
@@ -50,6 +50,10 @@ KEEP_PAST = timedelta(hours=12)
 SHARE_ROUNDING = 2
 #: 쓰지 못할 시군구가 이 비율을 넘으면 전국을 거절한다.
 MAX_UNUSABLE_SHARE = 0.1
+#: 분석을 정하지 못한 시군구가 이 비율을 넘으면 전국을 거절한다. 정상 응답에서는 지금 값이 있는
+#: 229곳이 모두 분석 한 줄을 받았고(0%), 예보를 빼 달라는 요청이 통하지 않으면 모두 정하지
+#: 못한다(100%). 몇 곳만 모르는 것은 그곳을 예보로 두면 되므로 가운데를 잡는다.
+MAX_UNANALYZED_SHARE = 0.5
 #: 지금은 약 7,800줄(8쪽)이다. 끝없이 부르지 않게 막는 상한이다.
 MAX_PAGES = 20
 PAGE_SIZE = 1000
@@ -94,11 +98,13 @@ class WildfireRegions:
     rows_outdated: int
     #: 옛 줄만 와서 저장하지 못한 시군구.
     regions_outdated: list[str]
+    #: 그 가운데 저장돼 있는 곳. 받던 값이 새로 멈춘 것이다.
+    regions_stopped: list[str]
     #: 이번에 뺀 시군구 코드 → 까닭.
     regions_rejected: dict[str, str]
     #: 저장돼 있는데 이번에 한 줄도 오지 않은 시군구.
     regions_absent: list[str]
-    #: 같은 시각이 두 번 왔고 값이 달라 더 위험한 쪽을 고른 수.
+    #: 같은 시각에 다른 값이 와서 더 위험한 쪽을 고른 시각의 수.
     rows_conflicting: int
 
 
@@ -234,7 +240,9 @@ def wildfire_regions(
         try:
             if _missing_times(forecasts[code], common):
                 raise _RegionRejected("빠진 시각")
-            region, conflicting = _region(code, grouped[code], analysis_at=at, cutoff=cutoff)
+            region, conflicting = _region(
+                code, grouped[code], marks.get(code, ()), analysis_at=at, cutoff=cutoff,
+            )
         except _RegionRejected as exc:
             rejected[code] = str(exc)
         else:
@@ -248,12 +256,19 @@ def wildfire_regions(
             f"옛 줄뿐인 곳 {len(outdated)}, 오지 않은 곳 {len(absent)}입니다. "
             + ", ".join(f"{code} {reason}" for code, reason in list(rejected.items())[:5])
         )
+    unanalyzed = sum(1 for region in regions if region.analysis_at is None)
+    if unanalyzed > len(regions) * MAX_UNANALYZED_SHARE:
+        raise WildfireResponseError(
+            f"산불위험예보 시군구 {len(regions)}곳 가운데 {unanalyzed}곳의 분석을 "
+            "정하지 못했습니다. 예보를 뺀 응답이 예보를 담았거나 비어 있습니다."
+        )
     return WildfireRegions(
         regions=regions,
         rows_outdated=sum(
             1 for row in rows if row.analysis_at is not None and row.analysis_at < cutoff
         ),
         regions_outdated=outdated,
+        regions_stopped=sorted(set(outdated) & set(stored)),
         regions_rejected=rejected,
         regions_absent=absent,
         rows_conflicting=conflicts,
@@ -261,8 +276,10 @@ def wildfire_regions(
 
 
 def _region(
-    code: str, rows: Sequence[Any], *, analysis_at: datetime | None, cutoff: datetime,
+    code: str, rows: Sequence[Any], analyses: Sequence[Any], *,
+    analysis_at: datetime | None, cutoff: datetime,
 ) -> tuple[WildfireRegion, int]:
+    """``rows``에는 ``analyses``도 들어 있다."""
     if any(row.analysis_at is None for row in rows):
         raise _RegionRejected("시각 없음")
     # 라이브러리는 ``sigun``이 비면 시도 이름을 시군구 이름으로 준다. 세종시는 두 이름이 원래 같아
@@ -272,15 +289,18 @@ def _region(
     if len(names) != 1 or len(parents) != 1 or "" in names:
         raise _RegionRejected("시군구 이름")
     entries: dict[datetime, dict[str, Any]] = {}
-    conflicts = 0
+    conflicts: set[datetime] = set()
     for row in rows:
         if row.analysis_at < cutoff:
             continue
         entry = _entry(row)
         previous = entries.setdefault(row.analysis_at, entry)
         if previous != entry:
-            conflicts += 1
+            conflicts.add(row.analysis_at)
             entries[row.analysis_at] = max(previous, entry, key=_riskier)
+    if analysis_at in entries:
+        # 같은 시각의 예보 줄이 더 위험해도 분석이라고 하지 않는다.
+        entries[analysis_at] = max(map(_entry, analyses), key=_riskier)
     [name], [parent] = names, parents
     return WildfireRegion(
         sigungu_code=code,
@@ -288,7 +308,7 @@ def _region(
         sido_name=parent,
         analysis_at=analysis_at.astimezone(KST) if analysis_at else None,
         forecasts=[entries[at] for at in sorted(entries)],
-    ), conflicts
+    ), len(conflicts)
 
 
 def wildfire_source_record(fetched: WildfireFetch, *, fetched_at: datetime) -> dict[str, Any]:

@@ -151,15 +151,39 @@ def test_an_answer_for_part_of_the_country_is_refused():
         regions_of(*country(count=18), *YEONGWOL[:2], stored=stored)
 
 
+def test_an_answer_that_ignores_the_forecast_switch_is_refused():
+    """예보를 빼 달라는 요청이 통하지 않아 두 응답이 같은 회차."""
+    rows = [*country(), *YEONGWOL]
+    with pytest.raises(wildfire.WildfireResponseError, match="21곳 가운데 21곳의 분석"):
+        regions_of(*rows, analyses=rows)
+    with pytest.raises(wildfire.WildfireResponseError, match="분석을 정하지 못했습니다"):
+        regions_of(*rows, analyses=[])
+    # 절반까지는 그곳만 예보로 둔다.
+    half = regions_of(*country(), analyses=analyses_of(country(count=10)))
+    assert sum(region.analysis_at is None for region in half.regions) == 10
+
+
 def test_the_riskier_of_two_rows_for_the_same_time_is_kept():
-    low = raw(41110, "수원시", "경기도", "2027-01-02 08", mean=20)
+    low = raw(41110, "수원시", "경기도", "2027-01-02 12", mean=20)
     same_mean = {**low, "maxi": 60, "d1": 60, "d2": 40}
     high = {**low, "meanavg": 30}
     for rows, kept in (((low, high), high), ((high, low), high), ((low, same_mean), same_mean)):
-        result = regions_of(*rows, analyses=[])
-        [entry] = result.regions[0].forecasts
+        result = regions_of(SUWON, *rows)
+        [_, entry] = result.regions[0].forecasts
         assert (entry["mean"], entry["maximum"]) == (kept["meanavg"], kept["maxi"])
         assert result.rows_conflicting == 1
+
+
+def test_a_forecast_for_the_analysis_time_never_replaces_the_analysis():
+    now = datetime(2027, 1, 2, 15, 30, tzinfo=KST)
+    analysis = raw(41110, "수원시", "경기도", "2027-01-02 15", mean=16, maxi=27)
+    forecast = {**analysis, "meanavg": 30, "maxi": 60}
+    for rows in ((forecast,), (forecast, analysis), (analysis, forecast)):
+        result = regions_of(*rows, analyses=[analysis], now=now)
+        [region] = result.regions
+        [entry] = region.forecasts
+        assert region.analysis_at == datetime(2027, 1, 2, 15, tzinfo=KST)
+        assert (entry["mean"], entry["maximum"], result.rows_conflicting) == (16, 27, 1)
 
 
 @pytest.mark.parametrize("lost", [1, 2])
@@ -430,7 +454,9 @@ def test_a_past_forecast_is_not_called_an_analysis_when_the_analysis_is_missing(
     repo, monkeypatch
 ):
     now = datetime(2027, 1, 2, 12, 30, tzinfo=KST)
-    result = _collect_at(repo, monkeypatch, now, *YEONGWOL[1:], analyses=[])
+    result = _collect_at(
+        repo, monkeypatch, now, *country(), *YEONGWOL[1:], analyses=analyses_of(country())
+    )
     assert result["regions_without_analysis"] == 1
     read = read_wildfire_risk(repo, bjd_code="51750", now=now)
     assert (read["status"], read["analysis_at"], read["stale"]) == ("known", None, True)
@@ -446,6 +472,27 @@ def test_a_region_left_out_keeps_its_previous_value(repo, monkeypatch):
     assert result["request_failures"] == "뺀 시군구 1곳: 51750 빠진 시각"
     kept = read_wildfire_risk(repo, bjd_code="51750", now=NOW)
     assert kept["collected_at"] == NOW and len(kept["forecast"]) == 2
+
+
+def test_regions_that_newly_stopped_are_reported_until_their_rows_expire(repo, monkeypatch):
+    """229곳을 받다가 22곳이 한꺼번에 옛 줄만 보낸 회차. 상한 안이지만 조용히 넘기지 않는다."""
+    _collect_at(repo, monkeypatch, NOW, *country(count=229), ULLEUNG_OLD)
+
+    def later(**passed):
+        now = NOW + timedelta(**passed)
+        times = [_stamp(now.replace(hour=8) + timedelta(hours=hour)) for hour in (0, 4, 7)]
+        running = [row for row in country(*times, count=229) if row["sigucode"] >= 11022]
+        stopped = [row for row in country(count=22) if row["analdate"] == TIMES[0]]
+        return _collect_at(repo, monkeypatch, now, *running, *stopped, ULLEUNG_OLD)
+
+    result = later(days=1)
+    assert (result["regions_loaded"], result["regions_stopped"]) == (207, 22)
+    assert result["request_failures"].startswith("옛 줄만 온 시군구 22곳: 11000, 11001")
+    # 한 번도 저장하지 않은 곳은 늘 그런 곳이라 metadata에만 남긴다.
+    assert "47940" in result["regions_outdated"]
+    assert "47940" not in result["request_failures"]
+    result = later(days=5, hours=1)
+    assert result["regions_stopped"] == 0 and "request_failures" not in result
 
 
 def test_old_rows_do_not_block_the_country_forever(repo, monkeypatch):
