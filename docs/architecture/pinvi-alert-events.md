@@ -60,7 +60,16 @@ namespace는 kr_bjd다. WeatherLocation.region_code의 예보구역 코드나 �
 latest는 `meta`, 서비스 상세는 `alerts` 안에 둔다. `mapping_status=unknown`,
 `collection_status=delayed|unavailable`인 빈 목록으로 특보가 없다고 단정하지 않는다.
 확장 응답은 최대 세 행이며 `truncated`와 `total_count`로 생략 여부를 표시한다.
-해상 특보는 확인하지 않는다. PinVi와 Telegram은 일부 지역임을 명시할 수 있게 될 때까지 기본값을 쓴다.
+해상 특보는 확인하지 않는다.
+
+기본 응답은 일부 구역의 행을 빼지만, 그 구역에 발효 중이거나 발효 예정인 특보가 있으면 빈 목록만 주지 않는다.
+확인 필요와 해제 확인 못 함도 끝나지 않은 특보로 본다. 해제됐거나 특보가 없으면 정상적인 빈 목록이다.
+
+- 위치별 현재 상태는 `alert_scope_unverified=true`로 답한다. 확인된 특보 행은 그대로 준다.
+- 발표 이력은 `unverified_scope_count`에 구역 수를 더한다. 확인된 발표가 하나도 없으면 `events_complete=false`로 답한다.
+  확인된 발표가 함께 있으면 `events_complete`를 바꾸지 않는다. false로 답하면 소비자가 확인된 발표의 알림까지 버리기 때문이다.
+
+PinVi와 Telegram은 일부 지역임을 명시할 수 있게 될 때까지 기본값을 쓴다.
 
 OpenAPI의 기본 200 응답과 `x-compact-schema`는 기존 소비자가 사용한다.
 선택 응답은 200의 `x-include-partial-schema`와 `x-compact-include-partial-schema`를 따른다.
@@ -73,7 +82,7 @@ bjd_code는 필수다. since는 timezone-aware 최초 관측 시각 기준이며
 - mapping_valid_from 이전 또는 코드 유효기간 밖 관측은 알림용 verified 이벤트에서 빠지고 unverified_scope_count에 표시한다.
 - collection_status·last_attempt_at·last_success_at·last_error_code는 성공적인 빈 목록과 미수집/실패를 구분한다.
 - fresh는 최근15분 내 성공과 최신 실행의 상태를 확인한다. 최신 실패 또는 오래된 성공은 fresh=false다.
-- events_complete=false는5000행 조회 상한을 넘겼다는 뜻이다. 소비자는 이를 완전한 결과로 사용하면 안 된다.
+- events_complete=false는 5000행 조회 상한을 넘겼거나, 기본 응답에서 빠진 일부 구역에 특보가 있다는 뜻이다. 소비자는 이를 완전한 결과로 사용하면 안 된다.
 - absence_is_clear는 항상 false다. 해제 알림은 명시적 release 관측만으로 판단한다.
 - retained_since는 지원 보존 경계이며 history_available_since는 실제 성공 이력이 시작된 시각이다. DB가 그 이전부터 수집했다는 뜻이 아니다.
 

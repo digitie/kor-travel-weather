@@ -18,6 +18,7 @@ from .alert_events import (
     AlertEvent,
     normalize_alert,
 )
+from .alert_state_fold import alert_state_at
 from .alert_state_store import (
     lock_alert_states,
     project_alert_states,
@@ -162,6 +163,24 @@ def purge_alert_events(session: Session, *, cutoff: datetime) -> int:
     return purge_expired_observations(session, cutoff, now)
 
 
+def _open_partial_areas(
+    session: Session, bjd_code: str, verified: list[str], now: datetime
+) -> int:
+    """기본 응답에서 빠지는 일부 구역 가운데 특보가 끝나지 않은 구역 수."""
+    codes = set(candidate_areas(bjd_code, include_partial=True)) - set(verified)
+    if not codes:
+        return 0
+    states = session.scalars(
+        select(WeatherAlertStateRow).where(WeatherAlertStateRow.area_code.in_(codes))
+    )
+    return len({
+        row.area_code for row in states
+        if scope_at(row.area_code, now, include_partial=True)
+        and scope_at(row.area_code, row.last_issued_at, include_partial=True)
+        and alert_state_at(row, now) != "released"
+    })
+
+
 def read_alert_events(
     repo: WeatherRepository,
     *,
@@ -231,9 +250,10 @@ def read_alert_events(
             if codes
             else []
         )
+        omitted = 0 if include_partial else _open_partial_areas(session, bjd_code, codes, now)
         complete = len(rows) <= ALERT_QUERY_LIMIT
         events = []
-        unverified_scope_count = 0
+        unverified_scope_count = omitted
         for row in rows[:ALERT_QUERY_LIMIT]:
             event = AlertEvent.model_validate(row.event)
             scope = scope_at(row.area_code, event.issued_at, include_partial=include_partial)
@@ -253,6 +273,9 @@ def read_alert_events(
                     "bjd_prefixes": list(dict.fromkeys(p[:5] for p in scope["bjd_prefixes"])),
                 }
             )
+        # 빈 목록만 주면 특보가 없는 것으로 읽힌다. 확인된 발표가 있으면 그 알림까지 막지 않는다.
+        if omitted and not events:
+            complete = False
         return {
             "namespace": "kr_bjd",
             "bjd_code": bjd_code,

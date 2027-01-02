@@ -41,6 +41,8 @@ class AlertProjection:
     items: list[dict[str, Any]]
     extended: bool = True
     has_other_providers: bool = False
+    # 일부 구역에 끝나지 않은 특보가 있다. 기본 응답은 그 행을 빼므로 이 표시로만 알린다.
+    partial_alerts: bool = False
 
     @property
     def public_context(self) -> AlertContext | None:
@@ -48,7 +50,11 @@ class AlertProjection:
 
     @property
     def unverified(self) -> bool:
-        return self.context.mapping_status != "exact" or self.context.collection_status != "fresh"
+        return (
+            self.context.mapping_status == "unknown"
+            or self.context.collection_status != "fresh"
+            or self.partial_alerts
+        )
 
 
 def _fields(issue: AlertIssue, area_name: str, state: str) -> dict[str, Any]:
@@ -105,13 +111,11 @@ def read_alerts(
     ).where(
         area.location_id.in_(location_ids), area.mapping_version == area_mapping()["version"],
     ).group_by(area.area_code, area.scope).subquery()
-    match = state.area_code == groups.c.area_code
-    if not include_partial:
-        match = match & (groups.c.scope == "exact")
     statement = select(info, groups, state).select_from(info).outerjoin(
         groups, true(),
-    ).outerjoin(state, match)
+    ).outerjoin(state, state.area_code == groups.c.area_code)
     scopes: dict[str, set[str]] = defaultdict(set)
+    partial_alerts: set[str] = set()
     values: dict[str, list[dict[str, Any]]] = defaultdict(list)
     with repo._session_factory() as session:
         records = session.execute(statement).all()
@@ -131,12 +135,16 @@ def read_alerts(
             detailed.update(ids)
         for loc in ids:
             scopes[loc].add(scope)
-        if row is None or (not include_partial and scope != "exact"):
+        if row is None:
             continue
         if scope_at(code, row.last_issued_at, include_partial=True) is None:
             continue
         display = alert_state_at(row, now)
-        if display == "released" or (not include_partial and display != "active"):
+        if display == "released":
+            continue
+        if scope != "exact":
+            partial_alerts.update(ids)
+        if not include_partial and (scope != "exact" or display != "active"):
             continue
         issue = alert_issue_at(row, now)
         area_info = scope_at(code, issue.issued_at, include_partial=True)
@@ -165,5 +173,8 @@ def read_alerts(
             last_success_at=last, evaluated_at=now, total_count=len(items),
             truncated=len(items) > limit,
         )
-        result[loc] = AlertProjection(context, items[:limit], has_other_providers=has_other)
+        result[loc] = AlertProjection(
+            context, items[:limit], has_other_providers=has_other,
+            partial_alerts=loc in partial_alerts,
+        )
     return result

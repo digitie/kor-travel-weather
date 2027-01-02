@@ -133,6 +133,92 @@ def test_partial_events_and_detail_require_opt_in(stack, tmp_path):  # noqa: F81
             assert section["items"] == []
 
 
+YEOSU = "L1180600"
+
+
+def _unverified(repo, client, tmp_path, bjd="1213010100"):
+    """기본 응답을 읽는 모든 경로. 위치 경로의 표시가 서로 같은지도 본다."""
+    data = get(client, bjd).json()["data"]
+    assert data["region_status"] == "known" and data["fresh"]
+    flags, names = set(), set()
+    for path in (MARKERS, MARKERS + "&kind=alert&view=compact", LATEST, RESOLVE, NEARBY):
+        rows, info = _read(client, path)
+        flags.add(info["alert_scope_unverified"])
+        names.add(tuple(r["value_text"] for r in rows))
+    section = _client(repo, tmp_path).post(
+        BATCH, json={"location_ids": ["a"], "sections": ["alerts"]}, headers=HEADERS,
+    ).json()["data"]["items"][0]["alerts"]
+    flags.add(section["alert_scope_unverified"])
+    names.add(tuple(r["value_text"] for r in section["items"]))
+    flag, = flags
+    shown, = names
+    return data, flag, list(shown)
+
+
+@pytest.mark.parametrize("bjd", ["1213010100", "12130", "46130"])
+@pytest.mark.parametrize("starts_in_days", [0, 1])
+def test_open_partial_alert_is_not_reported_as_empty(
+    stack, tmp_path, bjd, starts_in_days,  # noqa: F811
+):
+    repo, client = stack
+    start = (kst_now() + timedelta(days=starts_in_days)).strftime("%Y%m%d%H%M")
+    publish(repo, [raw(areaCode=YEOSU, areaName="여수", startTime=start)])
+    _link(repo, code=YEOSU, scope="partial")
+    data, flag, shown = _unverified(repo, client, tmp_path, bjd)
+    assert data["events"] == [] and not data["events_complete"]
+    assert data["unverified_scope_count"] == 1
+    assert flag and shown == []
+    data = get(client, bjd, include_partial=True).json()["data"]
+    assert data["events_complete"] and data["unverified_scope_count"] == 0
+    event_, = data["events"]
+    assert event_["area_code"] == YEOSU and event_["scope"] == "partial"
+    for path in (MARKERS, LATEST, RESOLVE, NEARBY):
+        row, = _read(client, path, "include_partial=true")[0]
+        assert row["scope"] == "partial"
+        assert row["alert_state"] == ("scheduled" if starts_in_days else "active")
+
+
+@pytest.mark.parametrize("rows", [
+    [],
+    [raw(areaCode=YEOSU, command="2")],
+    [raw(areaCode="L1182400", areaName="무안")],
+])
+def test_partial_mapping_without_open_alert_is_plainly_empty(stack, tmp_path, rows):  # noqa: F811
+    repo, client = stack
+    publish(repo, rows)
+    _link(repo, code=YEOSU, scope="partial")
+    data, flag, shown = _unverified(repo, client, tmp_path)
+    assert data["events"] == [] and data["events_complete"]
+    assert data["unverified_scope_count"] == 0
+    assert not flag and shown == []
+
+
+def test_open_partial_alert_survives_outside_the_history_window(stack):  # noqa: F811
+    repo, client = stack
+    publish(repo, [raw(areaCode=YEOSU)])
+    data = get(client, "12130", since=kst_now().isoformat()).json()["data"]
+    assert data["events"] == [] and not data["events_complete"]
+
+
+def test_verified_alert_is_delivered_next_to_an_open_partial_alert(stack, tmp_path):  # noqa: F811
+    repo, client = stack
+    publish(repo, [
+        raw(areaCode="L1022500", areaName="강릉"),
+        raw(areaCode=_mountain(), areaName="강릉산지", warnVar="1"),
+    ])
+    _link(repo, code="L1022500")
+    with repo._session_factory.begin() as session:
+        session.add(WeatherLocationAlertAreaRow(
+            location_id="a", area_code=_mountain(), scope="partial", evidence="test",
+            mapping_version=area_mapping()["version"],
+        ))
+    data, flag, shown = _unverified(repo, client, tmp_path, "51150")
+    # 불완전으로 답하면 소비자가 확인된 시 전체 특보까지 버린다.
+    assert [e["area_code"] for e in data["events"]] == ["L1022500"]
+    assert data["events_complete"] and data["unverified_scope_count"] == 1
+    assert flag and shown == ["호우주의보"]
+
+
 def test_projection_checks_mapping_date_version_and_query_budget(stack):  # noqa: F811
     repo, _ = stack
     publish(repo, [raw(tmFc="202010010900", warnVar="1"), raw()])
