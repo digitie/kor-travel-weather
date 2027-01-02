@@ -23,7 +23,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from kortravelweather_api import public_response, read_limits
 from kortravelweather_api.app import create_app
-from kortravelweather_api.routers import alert_events, weather
+from kortravelweather_api.routers import alert_events, forest_forecasts, weather
 from sqlalchemy import event
 from test_public_read_limits import _client, _seed
 from weather_reader import READ_HEADERS, READER
@@ -47,6 +47,7 @@ ENDPOINTS = [
     ("/v1/weather/markers?location_id=air-a&location_id=kma-a&kind=observed&kind=short"
      "&kind=alert&view=compact", weather.WeatherMarkerCompactListResponse),
     ("/v1/weather/alert-events?bjd_code=11", alert_events.AlertEventsResponse),
+    ("/v1/weather/wildfire-risk?bjd_code=11110", forest_forecasts.WildfireRiskResponse),
 ]
 
 

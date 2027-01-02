@@ -54,6 +54,7 @@ from kortravelweather.providers.khoa import KHOA_BEACH_INDEX_DATASET, KHOA_PROVI
 from kortravelweather.providers.krex import KREX_PROVIDER, KREX_RESTAREA_DATASET, UpstreamBlocked
 from kortravelweather.providers.krforest import KRFOREST_MOUNTAIN_DATASET, KRFOREST_PROVIDER
 from kortravelweather.providers.krforest_dust import KRFOREST_DUST_DATASET
+from kortravelweather.providers.krforest_wildfire import KRFOREST_WILDFIRE_DATASET
 from kortravelweather.providers.sampling import spatially_even_subset
 from kortravelweather.repository import (
     COLLECTION_LOAD_TABLES,
@@ -108,6 +109,7 @@ from .regional_sources import (
     run_krex_restarea_sync,
     run_krforest_dust_sync,
     run_krforest_mountain_sync,
+    run_krforest_wildfire_sync,
     skipped_when_disabled,
 )
 from .resources import (
@@ -1506,6 +1508,35 @@ def krforest_dust_sync(context: AssetExecutionContext) -> dict[str, object]:
 
 
 @asset(
+    name="krforest_wildfire_sync",
+    required_resource_keys={"krforest_client", "weather_repository"},
+    description="시군구별 산불위험예보의 지금 분석과 약 나흘치 예보를 publish한다.",
+)
+@retries_transient_network
+@skips_live_overlap
+def krforest_wildfire_sync(context: AssetExecutionContext) -> dict[str, object]:
+    runtime = WeatherSettings()
+    skipped = skipped_when_disabled(KRFOREST_PROVIDER, runtime)
+    if skipped is not None:
+        context.add_output_metadata(skipped)
+        return skipped
+    repository = _run_repository(context)
+    result = run_krforest_wildfire_sync(
+        repository=repository,
+        api_key=context.resources.krforest_client.api_key(
+            settings=runtime, repository=repository
+        ),
+        timeout=runtime.provider_http_timeout_seconds,
+        settings=runtime,
+    )
+    if result.get("request_failures"):
+        # 받지 못한 시군구는 이전 값으로 남았다. 보충 회차가 다시 받게 한다.
+        _record_collection_outcome(context, "partial")
+    context.add_output_metadata(result)
+    return result
+
+
+@asset(
     name="krex_restarea_sync",
     required_resource_keys={"krex_client", "weather_repository"},
     description="한국도로공사 고속도로 휴게소 기상 관측값을 publish한다.",
@@ -1567,7 +1598,7 @@ REGIONAL_RUN_GROUP = "regional_weather"
 class RegionalCollection:
     """지역 원천 하나 — asset·job·schedule이 한 벌씩 붙는다.
 
-    네 원천은 한 job(``regional_weather_job``)의 네 step이었다. export 승격은 run 전체가
+    처음 네 원천은 한 job(``regional_weather_job``)의 네 step이었다. export 승격은 run 전체가
     SUCCESS일 때만 일어나므로(W-EXP-SPLIT-01과 같은 규칙, step 단위 승격 없음) 한 원천의
     실패가 나머지 셋의 승격까지 막았다 — 2026-11-22 20:30Z krex DNS 오류 하나로 해수욕장·
     산악·청정넷이 성공했는데도 24시간 공개되지 못했다. 그래서 외부 provider처럼 run을 나눈다.
@@ -1577,7 +1608,7 @@ class RegionalCollection:
     나눈 네 job은 각자 run이라, 그대로 두면 05·17시대에 실측 최대 시간 기준으로 둘~셋이
     겹치고(산악 :30 최대 1110초가 :40·:45 시작과 겹침) 일시 네트워크 오류 재시도 대기
     (``transient_retry``, 시도마다 30~240초) 동안에도 run이 STARTED로 슬롯을 쥔다. 이 창은
-    KMA 단기예보(:15)·AirKorea(:35)·매 정시 초단기예보·외부 sweep과 겹친다. 그래서 네 job에
+    KMA 단기예보(:15)·AirKorea(:35)·매 정시 초단기예보·외부 sweep과 겹친다. 그래서 모든 지역 job에
     같은 run group(``REGIONAL_RUN_GROUP``)을 달아 instance가 한 번에 하나만 돌린다. 슬롯 점유는
     분리 전과 같은 1개이고, 원천별 run SUCCESS(=승격 단위)는 그대로 독립이다. 상한에 걸린
     run은 QUEUED로 기다릴 뿐 슬롯을 잡지 않으며 다른 job의 dequeue를 막지 않는다.
@@ -1586,10 +1617,12 @@ class RegionalCollection:
     asset: Any
     provider_key: str
     dataset_key: str
-    #: 정규·보충 tick의 분. 네 원천의 시작을 흩어 CPU가 포화된 호스트에 한꺼번에 몰리지
+    #: 정규·보충 tick의 분. 원천들의 시작을 흩어 CPU가 포화된 호스트에 한꺼번에 몰리지
     #: 않게 한다. 실측(2026-11-09..23) step p50/최대: 산악 646/1110초, 청정넷 345/478초,
     #: 휴게소 371/599초, 해수욕장 129/221초 — 가장 긴 산악을 먼저 띄운다.
     minute: int
+    #: 새로 더한 일정은 꺼진 채 나온다. 배포가 끝난 뒤 사람이 켠다(odroid-deploy-drain.md).
+    default_status: DefaultScheduleStatus = DefaultScheduleStatus.RUNNING
 
     @property
     def slug(self) -> str:
@@ -1628,6 +1661,10 @@ REGIONAL_COLLECTIONS = (
     RegionalCollection(khoa_beach_index_sync, KHOA_PROVIDER, KHOA_BEACH_INDEX_DATASET, minute=40),
     RegionalCollection(krex_restarea_sync, KREX_PROVIDER, KREX_RESTAREA_DATASET, minute=45),
     RegionalCollection(krforest_dust_sync, KRFOREST_PROVIDER, KRFOREST_DUST_DATASET, minute=50),
+    RegionalCollection(
+        krforest_wildfire_sync, KRFOREST_PROVIDER, KRFOREST_WILDFIRE_DATASET, minute=54,
+        default_status=DefaultScheduleStatus.STOPPED,
+    ),
 )
 _REGIONAL_COLLECTIONS_BY_JOB = {
     collection.job_name: collection for collection in REGIONAL_COLLECTIONS
@@ -1957,6 +1994,7 @@ _ASSETS = [
     khoa_beach_index_sync,
     krforest_mountain_sync,
     krforest_dust_sync,
+    krforest_wildfire_sync,
     krex_restarea_sync,
     weather_retention_purge,
 ]
@@ -2179,7 +2217,7 @@ external_weather_schedules = [
 ]
 
 
-# Twice a day.  These three sources publish a few times a day at most; asking
+# Twice a day.  These sources publish a few times a day at most; asking
 # hourly would multiply an already 3M-fact-per-day pipeline for readings that
 # have not changed.  Each source is its own job (see ``RegionalCollection``):
 # one source's failure no longer holds back the others' promotion.  The
@@ -2192,7 +2230,7 @@ regional_weather_schedules = [
         job=regional_weather_jobs[collection.job_name],
         should_execute=_regional_catch_up_gate(collection),
         execution_timezone="Asia/Seoul",
-        default_status=DefaultScheduleStatus.RUNNING,
+        default_status=collection.default_status,
     )
     for collection in REGIONAL_COLLECTIONS
 ]

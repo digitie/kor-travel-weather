@@ -1,3 +1,7 @@
+## 2027-01-02 — 산불위험예보 후속
+
+- [ ] `W-AREA-SYNC-EVENT-20270102` — 구역 예보와 특보 게시가 `sync.finished` 성공 이벤트를 남기게 한다. `area_forecast_store._publish`와 `alert_event_store`는 게시와 성공 기록을 한 transaction에 쓰느라 `finish_sync_run`을 거치지 않아 지표만 남긴다.
+
 ## 2026-12-26 — 기상특보 구조 바꾸기
 
 - [ ] `W-ALERT-AREAS-20261226` — 기상특보를 위치마다 복제하지 않고 특보구역마다 한 벌로 저장한다. [설계](design/2026-12-26-weather-alert-areas.md)에 따라 지도 화면과 함께 구현했다. 현재 매시 복제 작업도 유지한다.

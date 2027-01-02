@@ -197,6 +197,7 @@ SCHEDULED_DATASETS: Final[tuple[ScheduledDataset, ...]] = (
     ScheduledDataset(KHOA, "khoa_beach_index", 12 * _HOUR),
     ScheduledDataset(KREX, "krex_restarea_weather", 12 * _HOUR),
     ScheduledDataset(KRFOREST, "krforest_dust", 12 * _HOUR),
+    ScheduledDataset(KRFOREST, "krforest_wildfire_risk", 12 * _HOUR),
 )
 
 #: 의도된 건너뜀의 이유. Dagster가 ``record_sync_skip``에 넘기는 값이고 metric label이 된다

@@ -3720,6 +3720,23 @@
         "title": "Envelope[ResolvedWeatherOut]",
         "type": "object"
       },
+      "Envelope_WildfireRiskOut_": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/WildfireRiskOut"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/Meta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[WildfireRiskOut]",
+        "type": "object"
+      },
       "Envelope_list_AuditEventRecord__": {
         "additionalProperties": false,
         "properties": {
@@ -11832,6 +11849,36 @@
         "title": "ResolvedWeatherOut",
         "type": "object"
       },
+      "RiskClassPercentOut": {
+        "additionalProperties": false,
+        "description": "시군구 안에서 각 등급이 차지하는 비율(%). 낮음, 다소높음, 높음, 매우높음 순서다.",
+        "properties": {
+          "high": {
+            "title": "High",
+            "type": "number"
+          },
+          "low": {
+            "title": "Low",
+            "type": "number"
+          },
+          "somewhat_high": {
+            "title": "Somewhat High",
+            "type": "number"
+          },
+          "very_high": {
+            "title": "Very High",
+            "type": "number"
+          }
+        },
+        "required": [
+          "low",
+          "somewhat_high",
+          "high",
+          "very_high"
+        ],
+        "title": "RiskClassPercentOut",
+        "type": "object"
+      },
       "ScopedAlertEventOut": {
         "additionalProperties": false,
         "properties": {
@@ -12010,6 +12057,36 @@
           "bjd_prefixes"
         ],
         "title": "ScopedAlertEventOut",
+        "type": "object"
+      },
+      "SourceOut": {
+        "additionalProperties": false,
+        "description": "화면에 함께 적을 출처와 이용 조건.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "terms": {
+            "title": "Terms",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "name",
+          "url",
+          "terms"
+        ],
+        "title": "SourceOut",
         "type": "object"
       },
       "SourceRecordSummary": {
@@ -12741,6 +12818,220 @@
           "source_record_key"
         ],
         "title": "WeatherValueOut",
+        "type": "object"
+      },
+      "WildfireRegionOut": {
+        "additionalProperties": false,
+        "properties": {
+          "match": {
+            "description": "parent_city는 일반구를 시 전체의 값에 이은 것",
+            "enum": [
+              "exact",
+              "parent_city"
+            ],
+            "title": "Match",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "sido_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sido Name"
+          },
+          "sigungu_code": {
+            "title": "Sigungu Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sigungu_code",
+          "name",
+          "sido_name",
+          "match"
+        ],
+        "title": "WildfireRegionOut",
+        "type": "object"
+      },
+      "WildfireRiskEntryOut": {
+        "additionalProperties": false,
+        "properties": {
+          "class_percent": {
+            "$ref": "#/components/schemas/RiskClassPercentOut"
+          },
+          "is_forecast": {
+            "description": "false면 그 시각의 분석, true면 예보",
+            "title": "Is Forecast",
+            "type": "boolean"
+          },
+          "leading_class": {
+            "description": "비율이 가장 큰 등급. 비율이 같으면 더 위험한 쪽이다",
+            "enum": [
+              "low",
+              "somewhat_high",
+              "high",
+              "very_high"
+            ],
+            "title": "Leading Class",
+            "type": "string"
+          },
+          "maximum": {
+            "description": "산불위험예보지수 최댓값",
+            "title": "Maximum",
+            "type": "number"
+          },
+          "mean": {
+            "description": "산불위험예보지수 평균",
+            "title": "Mean",
+            "type": "number"
+          },
+          "minimum": {
+            "description": "산불위험예보지수 최솟값",
+            "title": "Minimum",
+            "type": "number"
+          },
+          "standard_deviation": {
+            "title": "Standard Deviation",
+            "type": "number"
+          },
+          "target_at": {
+            "description": "이 값이 말하는 시각",
+            "format": "date-time",
+            "title": "Target At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_at",
+          "is_forecast",
+          "mean",
+          "maximum",
+          "minimum",
+          "standard_deviation",
+          "class_percent",
+          "leading_class"
+        ],
+        "title": "WildfireRiskEntryOut",
+        "type": "object"
+      },
+      "WildfireRiskOut": {
+        "additionalProperties": false,
+        "properties": {
+          "analysis_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "이 시군구의 분석 기준 시각. 분석이 오지 않았으면 null",
+            "title": "Analysis At"
+          },
+          "bjd_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "찾는 데 쓴 법정동 코드. 위치를 주소의 시군구 이름으로 이었으면 null",
+            "title": "Bjd Code"
+          },
+          "collected_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collected At"
+          },
+          "current": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WildfireRiskEntryOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "forecast": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/WildfireRiskEntryOut"
+            },
+            "title": "Forecast",
+            "type": "array"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WildfireRegionOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/SourceOut",
+            "default": {
+              "name": "산불위험예보정보",
+              "provider": "산림청 국립산림과학원",
+              "terms": "이용허락범위 제한 없음",
+              "url": "https://www.data.go.kr/data/15084817/openapi.do"
+            }
+          },
+          "source_record_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Record Key"
+          },
+          "stale": {
+            "default": true,
+            "description": "분석 기준 시각이 오래됐거나 값이 없다",
+            "title": "Stale",
+            "type": "boolean"
+          },
+          "status": {
+            "enum": [
+              "known",
+              "unknown_region",
+              "address_unknown",
+              "not_collected"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "bjd_code"
+        ],
+        "title": "WildfireRiskOut",
         "type": "object"
       }
     },
@@ -19459,6 +19750,133 @@
           }
         ],
         "summary": "Resolve Weather",
+        "tags": [
+          "weather"
+        ]
+      }
+    },
+    "/v1/weather/wildfire-risk": {
+      "get": {
+        "description": "법정동 코드(bjd_code) 또는 위치(location_id) 하나로 그 시군구의 산불위험예보를 읽는다. current는 지금 시각의 값, forecast는 앞으로 약 나흘의 예보다. 예보는 바뀔 수 있다. 값이 없거나 낮다고 입산이 허용된다는 뜻은 아니며, 입산통제 정보는 담지 않는다.",
+        "operationId": "wildfire_risk_v1_weather_wildfire_risk_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "bjd_code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 10,
+                  "pattern": "^(?:[0-9]{5}|[0-9]{10})$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Bjd Code"
+            }
+          },
+          {
+            "in": "query",
+            "name": "location_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 120,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Location Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_WildfireRiskOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Scope or site denied"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Rate limit exceeded"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Temporarily unavailable"
+          }
+        },
+        "security": [
+          {
+            "WeatherExternalKey": []
+          },
+          {
+            "WeatherBrowserKey": []
+          },
+          {
+            "ServiceReadToken": []
+          },
+          {
+            "AdminProxySecret": []
+          },
+          {
+            "AdminToken": []
+          }
+        ],
+        "summary": "시군구 산불위험예보 조회",
         "tags": [
           "weather"
         ]
