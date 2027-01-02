@@ -166,7 +166,10 @@ def purge_alert_events(session: Session, *, cutoff: datetime) -> int:
 def _open_partial_areas(
     session: Session, bjd_code: str, verified: list[str], now: datetime
 ) -> int:
-    """기본 응답에서 빠지는 일부 구역 가운데 특보가 끝나지 않은 구역 수."""
+    """기본 응답에서 빠지는 일부 구역 가운데 특보가 끝나지 않은 구역 수.
+
+    발표 시각이 없거나 대응표보다 일러 범위를 확인하지 못한 상태도 센다.
+    """
     codes = set(candidate_areas(bjd_code, include_partial=True)) - set(verified)
     if not codes:
         return 0
@@ -176,7 +179,6 @@ def _open_partial_areas(
     return len({
         row.area_code for row in states
         if scope_at(row.area_code, now, include_partial=True)
-        and scope_at(row.area_code, row.last_issued_at, include_partial=True)
         and alert_state_at(row, now) != "released"
     })
 

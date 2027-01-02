@@ -155,7 +155,7 @@ def _unverified(repo, client, tmp_path, bjd="1213010100"):
     return data, flag, list(shown)
 
 
-@pytest.mark.parametrize("bjd", ["1213010100", "12130", "46130"])
+@pytest.mark.parametrize("bjd", ["1213010100", "1213000000", "12130", "46130", "12"])
 @pytest.mark.parametrize("starts_in_days", [0, 1])
 def test_open_partial_alert_is_not_reported_as_empty(
     stack, tmp_path, bjd, starts_in_days,  # noqa: F811
@@ -206,18 +206,41 @@ def test_open_partial_alert_survives_outside_the_history_window(stack, command):
     assert data["events"] == [] and not data["events_complete"]
 
 
-def test_verified_alert_is_delivered_next_to_an_open_partial_alert(stack, tmp_path):  # noqa: F811
+def test_undated_row_does_not_hide_an_open_partial_alert(stack, tmp_path):  # noqa: F811
     repo, client = stack
-    publish(repo, [
-        raw(areaCode="L1022500", areaName="강릉"),
-        raw(areaCode=_mountain(), areaName="강릉산지", warnVar="1"),
-    ])
+    publish(repo, [raw(areaCode=YEOSU), raw(areaCode=YEOSU, tmFc="", tmSeq="2")])
+    _link(repo, code=YEOSU, scope="partial")
+    data, flag, shown = _unverified(repo, client, tmp_path)
+    assert data["events"] == [] and not data["events_complete"]
+    assert flag and shown == []
+
+
+def _link_gangneung(repo):
     _link(repo, code="L1022500")
     with repo._session_factory.begin() as session:
         session.add(WeatherLocationAlertAreaRow(
             location_id="a", area_code=_mountain(), scope="partial", evidence="test",
             mapping_version=area_mapping()["version"],
         ))
+
+
+def test_scheduled_verified_alert_keeps_the_flag_on_a_split_district(stack, tmp_path):  # noqa: F811
+    repo, client = stack
+    tomorrow = (kst_now() + timedelta(days=1)).strftime("%Y%m%d%H%M")
+    publish(repo, [raw(areaCode="L1022500", areaName="강릉", startTime=tomorrow)])
+    _link_gangneung(repo)
+    data, flag, shown = _unverified(repo, client, tmp_path, "51150")
+    assert len(data["events"]) == 1 and data["events_complete"]
+    assert flag and shown == []
+
+
+def test_verified_alert_is_delivered_next_to_an_open_partial_alert(stack, tmp_path):  # noqa: F811
+    repo, client = stack
+    publish(repo, [
+        raw(areaCode="L1022500", areaName="강릉"),
+        raw(areaCode=_mountain(), areaName="강릉산지", warnVar="1"),
+    ])
+    _link_gangneung(repo)
     data, flag, shown = _unverified(repo, client, tmp_path, "51150")
     # 불완전으로 답하면 소비자가 확인된 시 전체 특보까지 버린다.
     assert [e["area_code"] for e in data["events"]] == ["L1022500"]

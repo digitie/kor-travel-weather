@@ -41,8 +41,8 @@ class AlertProjection:
     items: list[dict[str, Any]]
     extended: bool = True
     has_other_providers: bool = False
-    # 일부 구역에 끝나지 않은 특보가 있다. 기본 응답은 그 행을 빼므로 이 표시로만 알린다.
-    partial_alerts: bool = False
+    # 일부 구역의 특보나 응답에서 뺀 특보가 끝나지 않았다. 기본 응답은 이 표시로만 알린다.
+    open_unconfirmed: bool = False
 
     @property
     def public_context(self) -> AlertContext | None:
@@ -53,7 +53,7 @@ class AlertProjection:
         return (
             self.context.mapping_status == "unknown"
             or self.context.collection_status != "fresh"
-            or self.partial_alerts
+            or (self.context.mapping_status == "partial" and self.open_unconfirmed)
         )
 
 
@@ -115,7 +115,7 @@ def read_alerts(
         groups, true(),
     ).outerjoin(state, state.area_code == groups.c.area_code)
     scopes: dict[str, set[str]] = defaultdict(set)
-    partial_alerts: set[str] = set()
+    open_unconfirmed: set[str] = set()
     values: dict[str, list[dict[str, Any]]] = defaultdict(list)
     with repo._session_factory() as session:
         records = session.execute(statement).all()
@@ -137,14 +137,14 @@ def read_alerts(
             scopes[loc].add(scope)
         if row is None:
             continue
-        if scope_at(code, row.last_issued_at, include_partial=True) is None:
-            continue
         display = alert_state_at(row, now)
         if display == "released":
             continue
-        if scope != "exact":
-            partial_alerts.update(ids)
-        if not include_partial and (scope != "exact" or display != "active"):
+        dated = scope_at(code, row.last_issued_at, include_partial=True) is not None
+        shown = dated and (include_partial or (scope == "exact" and display == "active"))
+        if scope != "exact" or not shown:
+            open_unconfirmed.update(ids)
+        if not shown:
             continue
         issue = alert_issue_at(row, now)
         area_info = scope_at(code, issue.issued_at, include_partial=True)
@@ -175,6 +175,6 @@ def read_alerts(
         )
         result[loc] = AlertProjection(
             context, items[:limit], has_other_providers=has_other,
-            partial_alerts=loc in partial_alerts,
+            open_unconfirmed=loc in open_unconfirmed,
         )
     return result

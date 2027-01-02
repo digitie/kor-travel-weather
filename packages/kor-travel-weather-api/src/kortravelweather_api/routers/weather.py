@@ -666,7 +666,8 @@ def _area_alerts(
                 for field in AlertFields.model_fields:
                     item.pop(field, None)
         areas[key] = AlertProjection(
-            context, rows, extended=include_partial, partial_alerts=projection.partial_alerts,
+            context, rows, extended=include_partial,
+            open_unconfirmed=projection.open_unconfirmed,
         )
     return areas
 
