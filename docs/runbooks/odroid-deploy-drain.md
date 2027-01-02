@@ -321,6 +321,7 @@ migration 0059와 `ktdctl ops-monitor verify`를 확인한 뒤 호스트 프로�
 1. 새 API는 세지 못해도 마지막 수를 계속 낸다. 그래서 관리 저장소의 경보 사본 `KorTravelWeatherLocationsUnknown`도 이 저장소의 식(센 때를 보는 식)으로 함께 바꾼다. 예전 식은 새 API에서 거의 울리지 않아, 세지 못하는 것을 놓친다.
 2. 순서는 API가 먼저, 규칙이 나중이다. 이전 API에는 센 때가 없어 새 규칙을 먼저 켜면 30분 뒤 울린다. 이전 release로 되돌릴 때는 규칙부터 되돌린다.
 3. 교체하고 몇 분 뒤 `/metrics`에서 `ktw_collection_locations_counted_timestamp_seconds`가 모두 0이 아닌지 본다.
+4. 지표가 더는 끊기지 않으므로, 전에는 끊길 때마다 처음부터 다시 재던 `KorTravelWeatherLocationsLost`가 교체 한 시간 뒤 울릴 수 있다. 새로 생긴 일이 아니라 이미 수집되지 않던 지점이 드러난 것이다. 교체 전에 운영 화면에서 그런 지점이 있는지 먼저 본다.
 
 시군구가 정해지는 위치
 

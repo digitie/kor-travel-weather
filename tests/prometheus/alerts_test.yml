@@ -1096,14 +1096,16 @@ tests:
         alertname: KorTravelWeatherLocationsUnknown
         exp_alerts:
           - exp_labels: {severity: "warning", provider: "p", dataset: "never"}
-            exp_annotations: &never
+            exp_annotations:
               summary: "The location counts of a weather source are out of date"
               description: "The API has not counted locations of p/never for over 15 minutes (a blank source means it reports no counts at all). It keeps exposing the last counts, so KorTravelWeatherLocationsShrunk and KorTravelWeatherLocationsLost may be judging old numbers. See ktw_metrics_errors_total{operation=\"collection_locations\"} and docs/runbooks/location-alerts.md."
       - eval_time: 56m
         alertname: KorTravelWeatherLocationsUnknown
         exp_alerts:
           - exp_labels: {severity: "warning", provider: "p", dataset: "never"}
-            exp_annotations: *never
+            exp_annotations:
+              summary: "The location counts of a weather source are out of date"
+              description: "The API has not counted locations of p/never for over 15 minutes (a blank source means it reports no counts at all). It keeps exposing the last counts, so KorTravelWeatherLocationsShrunk and KorTravelWeatherLocationsLost may be judging old numbers. See ktw_metrics_errors_total{operation=\"collection_locations\"} and docs/runbooks/location-alerts.md."
           - exp_labels: {severity: "warning", provider: "p", dataset: "old"}
             exp_annotations:
               summary: "The location counts of a weather source are out of date"
