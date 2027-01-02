@@ -26,7 +26,7 @@ def _all_scopes() -> tuple[SourceKey, ...]:
         )
         for provider in PROVIDER_CATALOG
         for dataset in provider.datasets
-        if dataset.key != "airkorea_station_catalog"
+        if dataset.key != "airkorea_station_catalog" and dataset.location_values
     ))
 
 

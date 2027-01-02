@@ -1001,7 +1001,7 @@ requires-dist = [
     { name = "python-khoa-api", git = "https://github.com/digitie/python-khoa-api.git?rev=008f65ef3b9bf9bcee254c99f5227d85b1a0505d" },
     { name = "python-kma-api", git = "https://github.com/digitie/python-kma-api.git?rev=77927181fa2460d488a4454a3a743bc01e1c8547" },
     { name = "python-krex-api", git = "https://github.com/digitie/python-krex-api.git?rev=9ef46801ecff3009082bbddf4037130820a1ab94" },
-    { name = "python-krforest-api", git = "https://github.com/digitie/python-krforest-api.git?rev=d88a87b76b7530db91698eed15042163dd540367" },
+    { name = "python-krforest-api", git = "https://github.com/digitie/python-krforest-api.git?rev=79c595814b708b22f62791f7daaf6e8d0588c7df" },
     { name = "python-vworld-api", git = "https://github.com/digitie/python-vworld-api?rev=f38411a5ef5e7ad72090d3bc74ef04d34f56cc20" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6" },
     { name = "redis", specifier = ">=7.1,<8" },
@@ -1862,7 +1862,7 @@ dependencies = [
 [[package]]
 name = "python-krforest-api"
 version = "0.2.0"
-source = { git = "https://github.com/digitie/python-krforest-api.git?rev=d88a87b76b7530db91698eed15042163dd540367#d88a87b76b7530db91698eed15042163dd540367" }
+source = { git = "https://github.com/digitie/python-krforest-api.git?rev=79c595814b708b22f62791f7daaf6e8d0588c7df#79c595814b708b22f62791f7daaf6e8d0588c7df" }
 dependencies = [
     { name = "httpx" },
     { name = "pydantic" },

@@ -609,6 +609,7 @@ _KNOWN_DATASETS = frozenset(
         "khoa_beach_index",
         "krforest_mountain_weather",
         "krforest_dust",
+        "krforest_wildfire_risk",
         "krex_restarea_weather",
     }
 )
@@ -624,6 +625,7 @@ _FIXED_ROUTES = frozenset(
         "/v1/service/exports/daily-summaries",
         "/v1/weather/locations",
         "/v1/weather/alert-events",
+        "/v1/weather/wildfire-risk",
         "/v1/weather/nearby",
         "/v1/weather/resolve",
         "/v1/weather/markers",

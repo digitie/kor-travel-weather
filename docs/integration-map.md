@@ -45,7 +45,7 @@ identity를 소유하지 않지만 weather alerts를 KMA `alerts` bundle로 소�
 | 관리 웹 | `/api/weather/`가 세션과 계정 권한, 변경 요청의 출처를 확인한다. 서버가 관리자 프록시 헤더·역할·계정을 구성한다. 조회는 viewer 이상, 키 목록·발급·변경·폐기·사용량은 admin만 가능하다. |
 | 기타 | 로컬 Geo·Forest·Transport·Concierge·Manager의 Python·TypeScript 소스에서 `/v1/weather/` 직접 호출을 찾지 못했다. Weather 자체 MCP 경로는 없다. 동적 URL·사설 호출자나 운영 트래픽은 미확인이다. |
 
-`/v1/weather/` 아래 **GET·HEAD** 중 `regions`, `locations`, `locations/{location_id}`, 해당 위치의 `latest`·`forecast`, `nearby`, `resolve`, `markers`, `alert-events`만 대상으로 한다. 기존 공개 응답 필드와 필터를 유지한다. 내부 경로, 쓰기, 임의의 접두사 일치, 접속 IP 예외는 허용하지 않는다.
+`/v1/weather/` 아래 **GET·HEAD** 중 `regions`, `locations`, `locations/{location_id}`, 해당 위치의 `latest`·`forecast`, `nearby`, `resolve`, `markers`, `alert-events`, `wildfire-risk`만 대상으로 한다. 기존 공개 응답 필드와 필터를 유지한다. 내부 경로, 쓰기, 임의의 접두사 일치, 접속 IP 예외는 허용하지 않는다.
 
 - 서버·앱은 `X-KTW-API-Key` 헤더를 한 번 보낸다. 브라우저 지도는 발급 때 사이트를 등록하고 `?key=`를 쓸 수 있다. 헤더와 주소 혼용·중복은 거부한다. 사이트가 등록된 키는 헤더로 보내도 Origin(없으면 Referer)의 스킴·호스트·포트가 맞아야 한다. 주소에 쓰는 키는 사용자에게 보인다. 사이트는 브라우저 밖에서 위조 가능하므로 공개 자료 읽기만 허용한다. 교차 출처는 `KOR_TRAVEL_WEATHER_CORS_ORIGINS`와 사이트 설정을 각각 확인한다.
 - 내부 서버는 `X-Kor-Travel-Weather-Service-Token` 한 개를 보낸다. 기존 `KOR_TRAVEL_WEATHER_SERVICE_READ_TOKEN`과 교체용 `_NEXT`를 함께 인식한다. 상세 조회까지 신뢰하는 서버에만 준다. 잘못된 내부 인증을 외부 키로 보완하지 않는다.

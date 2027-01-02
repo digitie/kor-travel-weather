@@ -17,17 +17,23 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from functools import wraps
 from typing import Any
 
+from kortravelweather.area_forecast_store import (
+    publish_wildfire_risk,
+    stored_wildfire_regions,
+    wildfire_location_coverage,
+)
 from kortravelweather.metrics import (
     initialize_schema_drift,
     observe_schema_drift,
     provider_request,
 )
-from kortravelweather.models import WeatherLocation, WeatherValue
+from kortravelweather.models import WeatherLocation, WeatherValue, kst_now
 from kortravelweather.providers import is_schema_drift, redact_secrets
 from kortravelweather.providers.khoa import (
     KHOA_BEACH_INDEX_DATASET,
@@ -68,6 +74,12 @@ from kortravelweather.providers.krforest_dust import (
 from kortravelweather.providers.krforest_dust import (
     station_location as dust_station_location,
 )
+from kortravelweather.providers.krforest_wildfire import (
+    KRFOREST_WILDFIRE_DATASET,
+    fetch_wildfire_risk,
+    wildfire_regions,
+    wildfire_source_record,
+)
 from kortravelweather.repository import WeatherRepository
 from kortravelweather.settings import WeatherSettings
 from kortravelweather.sync_catalog import WEATHER_CAUSES
@@ -85,6 +97,7 @@ initialize_schema_drift(
         (KREX_PROVIDER, KREX_RESTAREA_DATASET),
         (KRFOREST_PROVIDER, KRFOREST_MOUNTAIN_DATASET),
         (KRFOREST_PROVIDER, KRFOREST_DUST_DATASET),
+        (KRFOREST_PROVIDER, KRFOREST_WILDFIRE_DATASET),
     )
 )
 
@@ -122,15 +135,18 @@ def _record_fetch_failure(
         )
 
 
-def _regional_source_attempt(provider: str, dataset: str):
+def _regional_source_attempt(provider: str, dataset: str, *, location_values: bool = True):
     """W4 opt-in일 때 bulk fetch 실패도 원래 native 수집 시도로 남긴다.
 
     라이브러리 형식 변경(``*SchemaDriftError``, krex ``ENVELOPE_DRIFT`` 포함)으로 실패하면
     ``ktw_provider_schema_drift_total``도 센다. 라이브러리 검사는 weather의
     ``report_schema_drift``를 거치지 않아 이 자리에서 세지 않으면 경보가 울리지 않는다.
+
+    ``location_values=False``는 구역·지점 표에만 저장하는 자료다. 위치별 내보내기에 들어가지
+    않으므로 상태·내보내기용 run을 미리 만들지 않는다.
     """
     def decorate(function):
-        attempt = _attempt(function, provider, dataset)
+        attempt = _attempt(function, provider, dataset, location_values)
 
         @wraps(function)
         def execute(*args, **kwargs):
@@ -144,7 +160,7 @@ def _regional_source_attempt(provider: str, dataset: str):
     return decorate
 
 
-def _attempt(function, provider: str, dataset: str):
+def _attempt(function, provider: str, dataset: str, location_values: bool):
     """수집 시도 본체: run 행을 만들고, 실패하면 failed로 닫는다."""
     def execute(*args, **kwargs):
         repository = kwargs["repository"]
@@ -153,7 +169,8 @@ def _attempt(function, provider: str, dataset: str):
         # 실제 repository의 명시 opt-in만 사용한다. 기본 OFF 시험/호출에서
         # duck-typed repository의 __getattr__까지 호출하지 않는다.
         if (
-            not isinstance(repository, WeatherRepository)
+            not location_values
+            or not isinstance(repository, WeatherRepository)
             or not (repository.export_status_enabled or exports)
             or provider not in settings.enabled_providers
         ):
@@ -592,6 +609,79 @@ def run_krforest_dust_sync(
         # 청정넷 client는 형식 검사를 warn으로 두므로, 아무것도 게시하지 못한 run은 실패로 닫는다.
         fail_if_nothing=True,
     )
+
+
+@contextmanager
+def _area_run(repository: WeatherRepository, provider: str, dataset: str) -> Iterator[str]:
+    """게시할 run. 게시가 실패하면 failed로 닫고, 같은 실패를 한 번 더 적지 않게 표시한다."""
+    run = repository.start_sync_run(provider=provider, dataset_key=dataset)
+    try:
+        yield run.run_id
+    except Exception as exc:
+        repository.finish_sync_run(run.run_id, status="failed", error=_failed_run_error(exc))
+        exc.weather_sync_run_recorded = True  # type: ignore[attr-defined]
+        raise
+
+
+@_regional_source_attempt(KRFOREST_PROVIDER, KRFOREST_WILDFIRE_DATASET, location_values=False)
+def run_krforest_wildfire_sync(
+    *,
+    repository: WeatherRepository,
+    api_key: str,
+    timeout: float | None = None,
+    settings: WeatherSettings | None = None,
+) -> dict[str, Any]:
+    """산불위험예보 전체를 받아 시군구 표를 한 번에 바꾼다. 위치는 만들지 않는다."""
+    skipped = skipped_when_disabled(KRFOREST_PROVIDER, settings or WeatherSettings())
+    if skipped is not None:
+        return skipped
+    with provider_request(KRFOREST_PROVIDER, KRFOREST_WILDFIRE_DATASET):
+        fetched = fetch_wildfire_risk(api_key=api_key, timeout=timeout)
+    collected_at = kst_now()
+    regions = wildfire_regions(
+        fetched.rows, fetched.analyses, now=collected_at,
+        stored=stored_wildfire_regions(repository, now=collected_at),
+    )
+    unanalyzed = [region.sigungu_code for region in regions.regions if region.analysis_at is None]
+    note = "; ".join(
+        f"{what} {len(codes)}곳: {', '.join(codes[:20])}"
+        for what, codes in (
+            ("뺀 시군구", [f"{key} {why}" for key, why in regions.regions_rejected.items()]),
+            ("오지 않은 시군구", regions.regions_absent),
+            ("옛 줄만 온 시군구", regions.regions_stopped),
+            ("분석이 없는 시군구", unanalyzed),
+        )
+        if codes
+    ) or None
+    if note:
+        logger.warning("regional_area_incomplete dataset=%s %s", KRFOREST_WILDFIRE_DATASET, note)
+    with _area_run(repository, KRFOREST_PROVIDER, KRFOREST_WILDFIRE_DATASET) as run_id:
+        loaded, _ = publish_wildfire_risk(
+            repository, run_id=run_id, regions=regions,
+            source_record=wildfire_source_record(fetched, fetched_at=collected_at),
+            requests=fetched.requests, collected_at=collected_at, note=note,
+        )
+    return {
+        "provider": KRFOREST_PROVIDER,
+        "dataset_key": KRFOREST_WILDFIRE_DATASET,
+        "records_fetched": len(fetched.rows),
+        "requests_fetched": fetched.requests,
+        "values_loaded": loaded,
+        "regions_loaded": len(regions.regions),
+        "analysis_at": max(
+            (region.analysis_at.isoformat() for region in regions.regions if region.analysis_at),
+            default=None,
+        ),
+        "rows_outdated": regions.rows_outdated,
+        "regions_outdated": ", ".join(regions.regions_outdated),
+        "rows_conflicting": regions.rows_conflicting,
+        "regions_rejected": len(regions.regions_rejected),
+        "regions_absent": len(regions.regions_absent),
+        "regions_stopped": len(regions.regions_stopped),
+        "regions_without_analysis": len(unanalyzed),
+        **({"request_failures": note} if note else {}),
+        **wildfire_location_coverage(repository),
+    }
 
 
 @_regional_source_attempt(KREX_PROVIDER, KREX_RESTAREA_DATASET)

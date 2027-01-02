@@ -312,7 +312,7 @@ code server가 잠깐 닿지 않는 경우와는 다르다 — 그때는 Dagster
   정규 run이 3시간 상한 근처까지 가 다음 정규 tick이 합쳐진 경우도 +1시간에 보충한다. 정규 tick마다
   run은 여전히 하나이므로 부하는 정규 주기와 같다.
 - 실패·취소 run도 실행한 것이다. 실패 재시도는 기존 경로(op 일시 네트워크 오류 재시도·인프라
-  재시도 sensor)의 몫이다. 지역 원천 네 schedule의 보충 tick은 이와 달리 SUCCESS 기준이라
+  재시도 sensor)의 몫이다. 지역 원천 schedule의 보충 tick은 이와 달리 SUCCESS 기준이라
   실패도 다시 돌린다(`_regional_catch_up_gate`) — 그 schedule도 pause로 빠진 정규 tick을 3시간
   안에 보충한다.
 - 진행·대기 중인 같은 job run이 있으면 그 전에 coalescing이 합친다.

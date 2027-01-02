@@ -86,6 +86,7 @@ from .response import Problem, ProblemError, request_id
 from .routers.admin_settings import settings_router as admin_settings_router
 from .routers.alert_events import router as alert_event_router
 from .routers.alert_schema import add_alert_schemas
+from .routers.forest_forecasts import router as forest_forecast_router
 from .routers.public_api_keys import router as public_key_router
 from .routers.region_boundary import router as region_boundary_router
 from .routers.service_exports import router as service_export_router
@@ -673,6 +674,7 @@ def create_app(
     api.include_router(service_export_router)
     api.include_router(service_weather_router)
     api.include_router(alert_event_router, dependencies=[Depends(require_weather_read)])
+    api.include_router(forest_forecast_router, dependencies=[Depends(require_weather_read)])
     rest = install_ops_rest(api, runtime_settings, locations)
 
     return api
