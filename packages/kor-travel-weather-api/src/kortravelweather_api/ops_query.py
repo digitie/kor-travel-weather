@@ -200,12 +200,13 @@ def _dataset_locations(
 ) -> OpsDatasetLocations | None:
     if entry.dataset in UNLOCATED_DATASETS:
         return None
-    if sample.counts is None:
+    pair = (entry.provider, entry.dataset)
+    if (status := sample.status(pair)) != "ok":
         return OpsDatasetLocations(
-            status="counting" if sample.status == "counting" else "unknown",
+            status=status,
             total=None, delayed=None, lost=None, unsupplied=None, received=None, shrunk=None,
         )
-    found = sample.counts.get((entry.provider, entry.dataset)) or LocationCounts()
+    found = sample.counts.get(pair) or LocationCounts()
     return OpsDatasetLocations(
         status="ok", total=found.total, delayed=found.delayed, lost=found.lost,
         unsupplied=found.unsupplied, received=found.received, shrunk=found.shrunk,

@@ -152,21 +152,23 @@ export type WeatherDataset = Omit<OpsDatasetItem, "actual" | "policy" | "flags" 
 };
 
 export type WeatherDatasets = WeatherItems<WeatherDataset> & {
-  /** 지점 수를 마지막으로 센 때. 경보와 같은 표본이고, 이전 API에는 없다. */
+  /** 보이는 지점 수 가운데 가장 먼저 센 때. 자료마다 따로 세고 경보와 같은 값이다. 이전 API에는 없다. */
   locations_counted_at?: string | null;
 };
 
-const countStatus = ({ items }: WeatherDatasets) => items.find(({ locations }) => locations)?.locations?.status;
-/** 센 값이 아직 없어 서버가 세는 중인가. */
-export const countingLocations = (data: WeatherDatasets) => countStatus(data) === "counting";
+const countStatuses = ({ items }: WeatherDatasets) => new Set(items.flatMap(({ locations }) => locations ? [locations.status] : []));
+/** 센 값이 아직 없는 자료를 서버가 세는 중인가. */
+export const countingLocations = (data: WeatherDatasets) => countStatuses(data).has("counting");
 
 /** 지점 수가 언제 센 값인지. 세지 못했거나 세는 중이면 그것을 먼저 말한다. 이전 API면 null이다. */
 export function locationCountText(data: WeatherDatasets): string | null {
-  const status = countStatus(data);
-  if (status === undefined || data.locations_counted_at === undefined) return null;
+  const statuses = countStatuses(data);
+  if (statuses.size === 0 || data.locations_counted_at === undefined) return null;
   const at = formatKst(data.locations_counted_at);
-  if (status === "ok") return at && `지점 수는 ${at}에 센 값입니다.`;
-  return (status === "counting" ? "지점 수를 세는 중입니다." : "지점 수를 세지 못했습니다.")
+  if (statuses.has("ok") && !statuses.has("counting")) {
+    return at && `지점 수는 ${at} 이후에 센 값입니다.` + (statuses.has("unknown") ? " \"모름\"인 자료는 최근에 세지 못했습니다." : "");
+  }
+  return (statuses.has("counting") ? "지점 수를 세는 중입니다." : "지점 수를 세지 못했습니다.")
     + (at ? ` 마지막으로 센 때는 ${at}입니다.` : "");
 }
 

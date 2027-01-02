@@ -252,7 +252,7 @@ FROM latest JOIN weather_source_records r USING (source_record_key)
 #: 최근 실행을 새것부터. 같은 응답은 한 번만 저장하고 ``fetched_at``을 고치지 않으므로, 같은 응답을
 #: 되풀이하는 원천에서 "마지막으로 응답을 받은 때"는 그 응답을 인용한 마지막 실행이다.
 _RECENT_RUNS = text("""
-SELECT run_id, started_at FROM weather_sync_runs
+SELECT run_id, started_at, finished_at FROM weather_sync_runs
 WHERE provider = :provider AND dataset_key = :dataset
   AND started_at >= CAST(:since AS timestamptz)
 ORDER BY started_at DESC, run_id DESC
@@ -319,39 +319,69 @@ _MISSING_CHECKS = {
 }
 
 
+#: 이미 끝난 실행에서 찾은 위치의 응답. 없었으면 ``None``이다. ``{run_id: {위치: 응답}}``.
+ResponseMemory = dict[str, dict[str, Mapping | None]]
+
+
 def _repeated_responses(
     connection, provider: str, dataset: str, kind: str, asked: Collection[str],
-    now: datetime, before_statement: Callable[[], None],
+    now: datetime, before_statement: Callable[[], None], memory: ResponseMemory | None = None,
 ) -> Iterator[tuple[str, datetime, Mapping]]:
     """위치마다 마지막으로 응답을 받은 실행의 시작 시각과 그 응답.
 
     한 실행이 관측망 전체를 요청하므로 거의 다 마지막 실행에서 찾는다. 도는 중이거나 실패했거나 일부
     묶음만 받은 실행에는 없을 수 있어, 거기 없던 위치는 앞선 실행에서 찾는다.
+
+    끝난 실행의 응답은 바뀌지 않는다. ``memory``를 주면 한 번 본 실행은 다시 읽지 않아, 새 실행이
+    끝났을 때만 그 실행을 읽는다. 도중에 시간 상한에 걸려도 본 데까지는 남아 다음에 이어 간다.
     """
+    memory = {} if memory is None else memory
     before_statement()
     runs = connection.execute(_RECENT_RUNS, {
         "provider": provider, "dataset": dataset, "since": now - RECENT_RESPONSES,
     }).all()
+    started = {run.run_id: run.started_at for run in runs}
+    finished = {run.run_id for run in runs if run.finished_at is not None}
+    for run_id in memory.keys() - finished:
+        del memory[run_id]
     waiting = set(asked)
     # 최신 실행만 먼저 읽는다. 빠진 측정소 때문에 이전 실행마다 왕복하지 않도록
     # 이후에는 여덟 실행씩 묶고 측정소별 최신 실행에 속한 응답만 받는다.
-    started = dict(runs)
     run_ids = list(started)
     offset = 0
     while waiting and offset < len(run_ids):
-        size = 1 if offset == 0 else _HISTORY_BATCH
-        before_statement()
-        for run_id, entity, payload in connection.execute(_RUN_RESPONSES, {
-            "runs": run_ids[offset:offset + size], "type": kind, "entities": sorted(waiting),
-        }).all():
-            waiting.discard(entity)
-            yield entity, started[run_id], payload
-        offset += size
+        batch = run_ids[offset:offset + (1 if offset == 0 else _HISTORY_BATCH)]
+        # 이미 본 더 새 실행에 응답이 있는 위치는 그보다 앞선 실행에서 찾지 않는다.
+        pending, unread = set(waiting), {}
+        for run_id in batch:
+            known = memory.get(run_id, {})
+            unread[run_id] = pending - known.keys()
+            pending -= {entity for entity in pending if known.get(entity) is not None}
+        found: dict[str, dict[str, Mapping]] = {}
+        if any(unread.values()):
+            before_statement()
+            for run_id, entity, payload in connection.execute(_RUN_RESPONSES, {
+                "runs": [run_id for run_id in batch if unread[run_id]], "type": kind,
+                "entities": sorted(set().union(*unread.values())),
+            }).all():
+                found.setdefault(run_id, {})[entity] = payload
+        for run_id in batch:
+            answers = memory.setdefault(run_id, {}) if run_id in finished else {}
+            # 더 새 실행에서 찾은 위치는 이 실행에 있었는지 모르므로 남은 위치만 적는다.
+            answers |= {
+                entity: found.get(run_id, {}).get(entity) for entity in unread[run_id] & waiting
+            }
+            for entity in sorted(waiting & answers.keys()):
+                if (payload := answers[entity]) is not None:
+                    waiting.discard(entity)
+                    yield entity, started[run_id], payload
+        offset += len(batch)
 
 
 def _missing_values(
     connection, provider: str, dataset: str, rows, now: datetime,
     before_statement: Callable[[], None] = lambda: None,
+    memory: ResponseMemory | None = None,
 ) -> dict[str, bool]:
     """만료했지만 응답은 최근에도 온 지점마다, 그 응답에 새 필수 값이 없는지.
 
@@ -375,7 +405,7 @@ def _missing_values(
     entities = sorted(asked)[:MAX_MISSING_CHECKS]
     if kind == "airkorea_station":
         responses = _repeated_responses(
-            connection, provider, dataset, kind, entities, now, before_statement,
+            connection, provider, dataset, kind, entities, now, before_statement, memory,
         )
     else:
         # 격자 응답에는 발표 시각이 들어 있어 회차마다 새로 저장된다.
@@ -415,10 +445,12 @@ def _rotations(targets: dict) -> dict[tuple[str, str], CohortRotation]:
 def read_location_counts(
     connection, metadata, expected: Collection[tuple[str, str]], *, now: datetime | None = None,
     before_statement: Callable[[], None] = lambda: None,
+    memories: dict[tuple[str, str], ResponseMemory] | None = None,
 ) -> dict[tuple[str, str], LocationCounts]:
     """``(provider, dataset_key)``별 지점 수. 승인이 없는 원천과 꺼진 위치는 뺀다.
 
     ``before_statement``는 조회마다 먼저 부른다. 호출부가 남은 시간을 상한으로 걸 수 있다.
+    되풀이해 세는 호출부는 ``memories``를 이어 넘겨 이미 본 실행의 응답을 다시 읽지 않는다.
     """
     if not expected:
         return {}
@@ -445,6 +477,7 @@ def read_location_counts(
     })
     rotations = _rotations(targets)
     counts = {}
+    memories = {} if memories is None else memories
     for key, found in rows.items():
         dataset, rotation = key[1], rotations.get(key)
         late = [row for row in found if row.location_id is not None]
@@ -456,7 +489,9 @@ def read_location_counts(
                 or source_max_age(dataset),
             ) for row in late},
             targets=targets.get(key), rotation=rotation,
-            missing=_missing_values(connection, *key, late, now, before_statement),
+            missing=_missing_values(
+                connection, *key, late, now, before_statement, memories.setdefault(key, {}),
+            ),
             names={row.location_id: row.name for row in late},
         )
     return counts

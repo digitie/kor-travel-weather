@@ -416,13 +416,12 @@ def install_catalog(router: APIRouter, ops: WeatherOpsRest) -> None:
     async def dataset_list(
         request: Request,
         refresh: Annotated[bool, Query(description=(
-            "지점 수를 지금 다시 세고 기다린다. 없으면 경보 지표와 함께 쓰는 마지막 값을 준다"
+            "지점 수를 지금 다시 세고 몇 초까지 기다린다. 그 안에 세지 못한 자료와 이 값이 없을 "
+            "때는 경보 지표와 함께 쓰는 마지막 값을 준다"
         ))] = False,
     ) -> dict[str, Any]:
         query = ops.query(request)
-        counted = (
-            await ops.locations.fresh(force=True) if refresh else ops.locations.screen()
-        )
+        counted = await ops.locations.refresh() if refresh else ops.locations.latest()
         async with query.snapshot(ops.engine) as conn:
             data = await datasets(conn, ops.settings, locations=counted)
         return query.response(OpsDatasets(items=data, locations_counted_at=counted.counted_at))

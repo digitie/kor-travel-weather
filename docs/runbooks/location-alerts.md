@@ -6,7 +6,7 @@
 |---|---|
 | `KorTravelWeatherLocationsShrunk` | 제때 받은 지점이 받은 적 있는 지점의 70%보다 적다 |
 | `KorTravelWeatherLocationsLost` | 만료해 값을 내지 않는 지점이 있다 |
-| `KorTravelWeatherLocationsUnknown` | 지점 수를 읽지 못해 위 둘을 판정하지 못한다 |
+| `KorTravelWeatherLocationsUnknown` | 지점 수를 오래 세지 못했다. 위 둘이 옛 수로 판정하고 있을 수 있다 |
 
 ## 1. 어느 지점인지 본다
 
@@ -62,5 +62,8 @@ ORDER BY u.started_at DESC LIMIT 3;
 
 ## `KorTravelWeatherLocationsUnknown`
 
-API가 떠 있는지 먼저 본다. 떠 있으면 `ktw_metrics_errors_total{operation="collection_locations"}`가 느는지와 API 로그를
-본다. 이전 이미지로 되돌린 뒤라면 그 이미지에 지표가 없는 것이므로 규칙을 끈다.
+API는 세지 못해도 마지막 수를 계속 낸다. 그 수가 언제 것인지는
+`time() - ktw_collection_locations_counted_timestamp_seconds`로 본다. 경보의 `provider`와 `dataset`이 비어 있으면 API가
+지점 수를 아예 내지 않는 것이므로 API가 떠 있는지 먼저 본다. 원천 이름이 있으면 그 원천만 세지 못하는 것이다.
+`ktw_metrics_errors_total{operation="collection_locations"}`가 느는지와 API 로그의 `collection location count failed`에서 멈춘
+문장을 본다. 이전 이미지로 되돌린 뒤라면 그 이미지에 센 때가 없는 것이므로 규칙을 끈다.

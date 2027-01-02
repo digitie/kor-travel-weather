@@ -407,7 +407,7 @@ def test_the_measured_hour_is_read_as_korean_time(value, expected):
 
 
 def test_counting_stops_when_its_whole_budget_is_spent(repository, monkeypatch):
-    """상한은 문장마다가 아니라 전체에 건다. 넘으면 이 지표만 빠지고 나머지 scrape는 남는다."""
+    """상한은 문장마다가 아니라 한 번 세는 전체에 건다."""
     from kortravelweather import repository as module
 
     assert repository.location_counts([SOURCE]) == {}
@@ -450,3 +450,72 @@ def test_station_history_batches_only_the_unanswered_stations(repository, asked,
         expected.append(("b", NOW - timedelta(minutes=2), {"index": 2}))
     assert sorted(rows) == expected
     assert len(checks) == statements
+
+
+def test_a_finished_run_is_read_only_once(repository):
+    """끝난 실행의 응답은 바뀌지 않는다. 도는 실행과 새로 끝난 실행만 다시 읽는다."""
+    from kortravelweather.export_location_times import _repeated_responses
+    from kortravelweather.repository import SourceRecordRow, SyncRunRow, SyncRunSourceRow
+
+    provider, dataset = "python-airkorea-api", "airkorea_realtime_measurement"
+    memory = {}
+
+    def run(connection, age, stations, *, finished=True):
+        started = NOW - timedelta(minutes=age)
+        connection.execute(insert(SyncRunRow).values(
+            run_id=f"r{age}", provider=provider, dataset_key=dataset, started_at=started,
+            status="success" if finished else "running",
+            finished_at=started if finished else None,
+        ))
+        for station in stations:
+            connection.execute(insert(SourceRecordRow).values(
+                source_record_key=f"{station}{age}", provider=provider, dataset_key=dataset,
+                source_entity_type="airkorea_station", source_entity_id=station,
+                raw_payload_hash=f"{age:064}", fetched_at=started, imported_at=NOW,
+                payload={"age": age},
+            ))
+            connection.execute(insert(SyncRunSourceRow).values(
+                run_id=f"r{age}", source_record_key=f"{station}{age}", recorded_at=started,
+            ))
+
+    with repository.engine.begin() as connection:
+        run(connection, 30, ["a"])
+        run(connection, 20, ["b"])
+
+        def read(asked=("a", "b", "gone"), *, limit=99):
+            checks = []
+
+            def before():
+                checks.append(True)
+                if len(checks) > limit:
+                    raise TimeoutError
+
+            found = {
+                entity: payload["age"] for entity, _, payload in _repeated_responses(
+                    connection, provider, dataset, "airkorea_station", asked, NOW, before, memory,
+                )
+            }
+            return found, len(checks)
+
+        # 첫 실행만 읽고 시간이 다 돼도 본 데까지는 남는다.
+        with pytest.raises(TimeoutError):
+            read(limit=2)
+        assert read() == ({"a": 30, "b": 20}, 2)
+        # 실행 목록만 읽는다. 어디에도 없는 측정소도 앞선 실행을 다시 뒤지지 않는다.
+        assert read() == ({"a": 30, "b": 20}, 1)
+        # 새로 찾는 측정소만 읽는다.
+        assert read(("a", "b", "gone", "new")) == ({"a": 30, "b": 20}, 3)
+        # 도는 실행은 끝날 때까지 매번 읽는다.
+        run(connection, 10, [], finished=False)
+        assert read() == ({"a": 30, "b": 20}, 2)
+        assert read() == ({"a": 30, "b": 20}, 2)
+        assert "r10" not in memory
+        run(connection, 5, ["a", "gone"])
+        assert read() == ({"a": 5, "b": 20, "gone": 5}, 3)
+        assert read() == ({"a": 5, "b": 20, "gone": 5}, 2)
+        # 오래된 실행은 기억에서도 지운다.
+        connection.execute(update(SyncRunRow).where(SyncRunRow.run_id == "r30").values(
+            started_at=NOW - timedelta(hours=9),
+        ))
+        read()
+        assert "r30" not in memory
