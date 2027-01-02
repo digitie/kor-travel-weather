@@ -56,11 +56,18 @@ describe("데이터셋의 지연 지점", () => {
       items: [{ ...row, locations: null }, { ...row, locations: { ...empty, status } }], locations_counted_at: counted,
     });
     const stamp = "2026-12-26T14:05:12+09:00";
-    expect(locationCountText(at("ok", stamp))).toMatch(/^지점 수는 .*14:05.*에 센 값입니다\.$/);
+    expect(locationCountText(at("ok", stamp))).toMatch(/^지점 수는 .*14:05.*이후에 센 값입니다\.$/);
     expect(locationCountText(at("counting", null))).toBe("지점 수를 세는 중입니다.");
     expect(locationCountText(at("unknown", null))).toBe("지점 수를 세지 못했습니다.");
     expect(locationCountText(at("unknown", stamp))).toMatch(/^지점 수를 세지 못했습니다\. 마지막으로 센 때는 .*14:05/);
     expect(locationCountText({ items: [row] })).toBeNull();
+    // 자료마다 따로 센다. 첫 자료만 보고 모두 센 것처럼 말하지 않는다.
+    const mixed = (status: "counting" | "unknown") => ({
+      ...at("ok", stamp), items: [...at("ok", stamp).items, { ...row, locations: { ...empty, status } }],
+    });
+    expect(locationCountText(mixed("unknown"))).toMatch(/이후에 센 값입니다\. "모름"인 자료는 최근에 세지 못했습니다\.$/);
+    expect(locationCountText(mixed("counting"))).toMatch(/^지점 수를 세는 중입니다\./);
+    expect(countingLocations(mixed("counting"))).toBe(true);
     expect([at("counting", null), at("ok", stamp), at("unknown", null)].map(countingLocations)).toEqual([true, false, false]);
     expect(delayed({ ...empty, status: "counting" })?.[0]?.value).toBe("세는 중");
   });

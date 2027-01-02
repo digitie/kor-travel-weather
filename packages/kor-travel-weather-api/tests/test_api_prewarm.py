@@ -184,6 +184,8 @@ def test_prewarm_reads_admin_map_paths_once_within_statement_cap(
     try:
         with TestClient(app) as client:
             body = _wait_ready(client)
+            # /metrics는 지점 수를 뒤에서 세느라 연결 하나를 빌리므로, 남긴 연결은 그 전에 센다.
+            pooled = repository.engine.pool.checkedin()
             # /metrics의 catalog 읽기는 warmup 밖이라 기록에서 뺀다.
             event.remove(repository.engine, "before_cursor_execute", record)
             metrics = client.get("/metrics").text
@@ -225,7 +227,7 @@ def test_prewarm_reads_admin_map_paths_once_within_statement_cap(
     assert auth_slots == [1]
     assert marker_slots == [1] * 8
     # 연결 여러 개를 pool에 남겼다.
-    assert repository.engine.pool.checkedin() >= prewarm.PREWARM_CONNECTIONS
+    assert pooled >= prewarm.PREWARM_CONNECTIONS
     assert re.search(
         r'^ktw_api_prewarm_step_duration_seconds_count\{(?=[^}]*step="markers")'
         r'(?=[^}]*outcome="ok")[^}]*\} [1-9]',

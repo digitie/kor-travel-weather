@@ -134,16 +134,19 @@ rule·알람을 새 이름으로 함께 전환한다.
   울리고, 성공하면 풀린다. 조회 실패로 이 sample과 `ktw_sync_state_pairs`가 빠지면
   `KorTravelWeatherSyncStateUnknown`(30분, `ktw_metrics_errors_total{operation="sync_state"}`). 예전 규칙
   (`ktw_sync_runs_finished_total` 15분 증가)은 매시 실패마다 울렸다 풀렸다 했다.
-- `ktw_collection_locations{provider,dataset,state}`(API, 최대 60초마다 승인표에서 계산) — 원천마다의 지점 수.
-  데이터셋 신선도 화면(`/v1/ops/datasets`)도 이 표본을 쓴다(`location_sample.py`). 180초보다 오래된 표본은 쓰지 않고 다시 센다.
-  마지막 계산이 실패하면 지표는 표본을 내지 않고 화면은 "모름"이다.
+- `ktw_collection_locations{provider,dataset,state}`·`ktw_collection_locations_counted_timestamp_seconds{provider,dataset}`(API,
+  승인표에서 계산) — 원천마다의 지점 수와 그 수를 센 때(Unix 초, 센 적이 없으면 0).
+  scrape는 세지 않고 마지막 값을 읽는다. API가 뒤에서 원천 하나씩 5분 간격으로 세고, 세지 못한 원천은 마지막 수와 센 때를
+  그대로 둔 채 1분 뒤 다시 센다(`location_sample.py`). 잇달아 세 번 세지 못하면 DB가 바쁜 것으로 보고 1분 쉰 뒤 남은 원천부터 잇는다. 대기질 측정소의 마지막 응답을 찾을 때 이미 끝난 수집 실행은 한 번만 읽는다.
+  데이터셋 신선도 화면(`/v1/ops/datasets`)도 같은 값을 쓰고, 센 지 15분이 지난 원천은 "모름"으로 보인다.
   run이 성공해도 받은 지점이 크게 줄거나 일부만 끊긴 것을 드러낸다. `state`는 `expected`(받은 적이 있는 켜진 지점),
   `received`(제때 받은 지점. 한 응답에 관측망을 다 주는 원천은 가장 최근 회차에 있던 지점), `delayed`(상한을 넘었지만
   아직 값을 냄), `lost`(만료해 값을 내지 않음), `unsupplied`(원천 미제공)이다. 원천 미제공은 원천이 더는 주지 않거나
   결측만 주는 지점과, 다른 지점은 오는데 만료의 세 배보다 오래 받지 못한 지점이다. 결측만 주는지는 만료한
-  초단기실황 격자와 대기질 측정소의 마지막 응답으로 확인한다. 경보는 `KorTravelWeatherLocationsShrunk`(`received`가
+  초단기실황 격자와 대기질 측정소의 마지막 응답으로 확인한다. 격자를 지정해 물었는데 기상청이 빈 응답(`PROVIDER_NO_DATA`)을 준 것도
+  원천 미제공이다. 경보는 `KorTravelWeatherLocationsShrunk`(`received`가
   `expected`의 70% 미만, `expected`가 10곳 이상일 때), `KorTravelWeatherLocationsLost`(`lost`가 있음),
-  `KorTravelWeatherLocationsUnknown`(표본 없음)이다. 운영 콘솔의 데이터셋 화면이 같은 함수
+  `KorTravelWeatherLocationsUnknown`(센 지 15분이 넘은 원천이 30분 이어지거나 센 때가 아예 없음)이다. 운영 콘솔의 데이터셋 화면이 같은 함수
   (`export_location_times.read_location_counts`)로 센다. 대응은
   [location-alerts.md](../runbooks/location-alerts.md)를 따른다
 - `ktw_sync_last_success_age_seconds{provider,dataset}`·`ktw_sync_stall_threshold_seconds{provider,dataset}`(API,
@@ -210,7 +213,7 @@ rule·알람을 새 이름으로 함께 전환한다.
   대상이 있는 batch만 배타 guard 안에서 다시 판정해 지운다. 배타 guard를 잡은 호출 뒤에는 그
   호출 시간 이상 쉬어 배타 점유가 GC 시간의 절반을 넘지 않는다. publisher sensor는 승격·일별
   집계만 하고(fresh 승격은 매 tick, sweep·일별 집계는 5분마다 — 실패했거나 일이 남았으면 다음
-  tick에 바로 다시 돈다; tick 메시지의 `idle=`이 쉰 단계다), 단계 실패가 3 tick 연속이거나 DB 장애로 후보 처리가 멈추면 tick이 실패로
+  tick에 바로 다시 돈다; tick 메시지의 `idle=`이 쉰 단계다. 밀리면 현재 날씨와 대기질을 예보보다 먼저 게시하되, 예보도 기다리고 있으면 네 건에 한 건은 예보를 게시한다(`FreshTurns`). 특보는 수집할 때 바로 공개하므로 이 줄에 서지 않는다), 단계 실패가 3 tick 연속이거나 DB 장애로 후보 처리가 멈추면 tick이 실패로
   끝난다(한 번의 일시 문장 초과는 skip 사유에 분류만 남긴다). 실패 tick의 cursor는 Dagster가
   저장하지 않으므로 sweep 위치는 sensor process 메모리에서 다음 tick이 잇는다. 현재 head·승인 inventory·
   공개 전 receipt·승격 pin·유효하거나 최근인 frozen snapshot·일별 집계가 아직 읽지 않은 세대·

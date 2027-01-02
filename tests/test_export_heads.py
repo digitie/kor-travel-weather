@@ -804,3 +804,82 @@ def test_promotion_rejects_receipt_clock_different_from_bound_source(repository,
     with pytest.raises(ExportArtifactError):
         heads.promote(identity, capture.artifacts)
     assert _head(heads, descriptor) is None
+
+
+def _changed(field, value):
+    return lambda points: [{**points[0], field: value}, *points[1:]]
+
+
+@pytest.mark.parametrize(("tamper", "reason"), [
+    (_changed("provider", "other"), "해석 정책"),
+    (_changed("dataset_key", "kma_short_forecast"), "해석 정책"),
+    (_changed("forecast_style", "short"), "해석 정책"),
+    (lambda points: [*points, points[0]], "중복"),
+    (lambda points: points[:-1], "전체 집합"),
+    (lambda points: [], "전체 집합"),
+    (_changed("location_id", "elsewhere"), "전체 집합"),
+    (_changed("value_number", "1.0001"), "합집합"),
+    (_changed("value_number", None), "합집합"),
+    (_changed("value_text", "x"), "합집합"),
+    (_changed("unit", "K"), "합집합"),
+    (_changed("metric_key", "HUMIDITY"), "합집합"),
+    (_changed("weather_domain", "ocean"), "합집합"),
+    (_changed("quality_flag", "suspect"), "합집합"),
+    (_changed("target_at", "2026-01-01T00:00:00+00:00"), "합집합"),
+    (_changed("observed_at", "2026-01-01T00:00:00+00:00"), "합집합"),
+    (_changed("unknown_field", "x"), "합집합"),
+])
+def test_promotion_refuses_every_changed_point(repository, tmp_path, monkeypatch, tamper, reason):
+    """승격 직전에 파일에서 읽은 값이 검증한 원천과 하나라도 다르면 공개하지 않는다."""
+    descriptor = _descriptor(repository)
+    heads, identity, capture, *_ = _candidate(repository, tmp_path, descriptor)
+    original = capture.artifacts.read
+    with monkeypatch.context() as patch:
+        patch.setattr(capture.artifacts, "read", lambda *args, **kwargs: iter(
+            tamper([dict(point) for point in original(*args, **kwargs)])
+        ))
+        with pytest.raises(ExportArtifactError, match=reason):
+            heads.promote(identity, capture.artifacts)
+    assert _head(heads, descriptor) is None
+    assert heads.promote(identity, capture.artifacts) == "PUBLISHED"
+
+
+def test_reading_without_copies_gives_the_same_points_and_checks(repository, tmp_path):
+    from kortravelweather.export_database_artifacts import DatabaseExportArtifactStore
+
+    for store in (ExportArtifactStore(tmp_path), DatabaseExportArtifactStore(repository)):
+        heads, identity, *_ = _candidate(
+            repository, tmp_path, _descriptor(repository), artifacts=store,
+        )
+        chunks = heads.lifecycle.chunks
+        with repository.engine.connect() as connection:
+            chunk = connection.execute(select(chunks).where(
+                chunks.c.attempt_id == identity.attempt_id,
+            )).mappings().one()
+        sizes = {"byte_count": chunk["byte_count"], "point_count": chunk["point_count"]}
+        digest = chunk["artifact_digest"]
+        assert list(store.read(digest, **sizes, copied=False)) == list(
+            store.read(digest, **sizes)
+        )
+        for wrong in ({"byte_count": sizes["byte_count"] - 1}, {"point_count": 99}):
+            for copied in (True, False):
+                with pytest.raises(ExportArtifactError):
+                    list(store.read(digest, **{**sizes, **wrong}, copied=copied))
+
+
+def test_logical_key_equals_exactly_when_its_json_does():
+    from itertools import combinations_with_replacement
+
+    from kortravelweather.export_heads import _LOGICAL_KEY_FIELDS, _digest, _logical_key
+
+    base = dict.fromkeys(_LOGICAL_KEY_FIELDS, "a")
+    points = [
+        {**base, field: value}
+        for field in ("location_id", "target_at")
+        for value in ("a", "", "1", "None", None, 1, 1.0, True, 0, False, [1], ["a"], {"a": 1})
+    ] + [{key: value for key, value in base.items() if key != "metric_key"}, {}]
+    for left, right in combinations_with_replacement(points, 2):
+        same_json = _digest([left.get(key) for key in _LOGICAL_KEY_FIELDS]) == _digest(
+            [right.get(key) for key in _LOGICAL_KEY_FIELDS]
+        )
+        assert (_logical_key(left) == _logical_key(right)) is same_json

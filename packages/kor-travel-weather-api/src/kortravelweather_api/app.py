@@ -618,10 +618,11 @@ def create_app(
             forward_sample += await collect_scrape_group(read_sync, on_error=sync_error) or b""
 
         if callable(getattr(runtime_repository, "location_counts", None)):
-            # 실패하면 앞의 표본을 이어 내지 않는다. 표본이 없다는 경보가 말한다.
-            sample = await locations.fresh()
-            if sample.counts is not None:
-                forward_sample += collection_locations_exposition(sample.counts)
+            # 여기서 세지 않는다. 마지막 값과 센 때를 함께 내고, 너무 오래되면 경보가 말한다.
+            sample = locations.latest()
+            forward_sample += collection_locations_exposition(
+                sample.counts, {pair: sample.counted.get(pair) for pair in sample.pairs},
+            )
 
         provider_keys = getattr(api.state, "provider_keys", None)
 

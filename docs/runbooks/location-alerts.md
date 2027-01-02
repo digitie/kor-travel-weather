@@ -6,7 +6,7 @@
 |---|---|
 | `KorTravelWeatherLocationsShrunk` | 제때 받은 지점이 받은 적 있는 지점의 70%보다 적다 |
 | `KorTravelWeatherLocationsLost` | 만료해 값을 내지 않는 지점이 있다 |
-| `KorTravelWeatherLocationsUnknown` | 지점 수를 읽지 못해 위 둘을 판정하지 못한다 |
+| `KorTravelWeatherLocationsUnknown` | 지점 수를 오래 세지 못했다. 위 둘이 옛 수로 판정하고 있을 수 있다 |
 
 ## 1. 어느 지점인지 본다
 
@@ -48,6 +48,7 @@ ORDER BY u.started_at DESC LIMIT 3;
 | 본 것 | 할 일 |
 |---|---|
 | 최근 응답이 있고 값이 결측이다 | 원천의 점검이나 통신 장애다. "원천 미제공"으로 옮겨지고 `Lost`는 저절로 풀린다 |
+| 기상청이 그 격자에 빈 응답을 준다(실행 기록의 `KMA_GRID_DEFERRED {"PROVIDER_NO_DATA":…}`) | 원천에 자료가 없는 것이다. "원천 미제공"으로 센다. 다음 차례에 값을 주면 저절로 돌아온다. 되풀이되면 기상청에 문의한다 |
 | 최근 응답이 없고 원천의 목록에서도 사라졌다 | 없어진 지점이다. "위치 카탈로그"에서 그 위치를 끈다 |
 | 최근 응답이 없고 한 회차만 빠졌다 | 다음 회차까지 기다린다. 나눠 도는 격자는 한 바퀴 뒤에 차례가 온다 |
 | 최근 응답에 값이 있다 | 우리 쪽에서 끊긴 것이다. "수집 실행"에서 그 데이터셋의 오류를 보고, API와 수집 로그의 `weather_export_rejected`를 찾는다 |
@@ -62,5 +63,8 @@ ORDER BY u.started_at DESC LIMIT 3;
 
 ## `KorTravelWeatherLocationsUnknown`
 
-API가 떠 있는지 먼저 본다. 떠 있으면 `ktw_metrics_errors_total{operation="collection_locations"}`가 느는지와 API 로그를
-본다. 이전 이미지로 되돌린 뒤라면 그 이미지에 지표가 없는 것이므로 규칙을 끈다.
+API는 세지 못해도 마지막 수를 계속 낸다. 그 수가 언제 것인지는
+`time() - ktw_collection_locations_counted_timestamp_seconds`로 본다. 경보의 `provider`와 `dataset`이 비어 있으면 API가
+지점 수를 아예 내지 않는 것이므로 API가 떠 있는지 먼저 본다. 원천 이름이 있으면 그 원천만 세지 못하는 것이다.
+`ktw_metrics_errors_total{operation="collection_locations"}`가 느는지와 API 로그의 `collection location count failed`에서 멈춘
+문장을 본다. 이전 이미지로 되돌린 뒤라면 그 이미지에 센 때가 없는 것이므로 규칙을 끈다.

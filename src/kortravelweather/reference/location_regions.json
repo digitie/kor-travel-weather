@@ -1,0 +1,33 @@
+{
+  "note": "좌표가 물 위나 산속이라 주소를 찾지 못하고 원천 자료에도 주소가 없는 위치의 시군구. 사람이 이름과 좌표를 지명과 대조해 적는다. 가까운 주소로 짐작하지 않는다. 좌표가 여기 적힌 것과 달라지면 쓰지 않는다.",
+  "locations": [
+    {"location_id": "khoa-243f5ba7ed9a", "name": "상주해수욕장", "latitude": 34.72, "longitude": 127.988, "district_code": "48840", "district": "경상남도 남해군", "place": "남해군 상주면"},
+    {"location_id": "khoa-687074a48f9e", "name": "표선해비치해수욕장", "latitude": 33.327, "longitude": 126.837, "district_code": "50130", "district": "제주특별자치도 서귀포시", "place": "서귀포시 표선면"},
+    {"location_id": "khoa-979bca09685d", "name": "중문색달해수욕장", "latitude": 33.245, "longitude": 126.411, "district_code": "50130", "district": "제주특별자치도 서귀포시", "place": "서귀포시 색달동"},
+    {"location_id": "khoa-BCH001", "name": "해운대해수욕장", "latitude": 35.158, "longitude": 129.159, "district_code": "26350", "district": "부산광역시 해운대구", "place": "해운대구 중동"},
+    {"location_id": "khoa-BCH006", "name": "진하해수욕장", "latitude": 35.381, "longitude": 129.345, "district_code": "31710", "district": "울산광역시 울주군", "place": "울주군 서생면"},
+    {"location_id": "khoa-BCH010", "name": "송정해수욕장", "latitude": 35.178, "longitude": 129.199, "district_code": "26350", "district": "부산광역시 해운대구", "place": "해운대구 송정동"},
+    {"location_id": "khoa-BCH013", "name": "다대포해수욕장", "latitude": 35.046, "longitude": 128.965, "district_code": "26380", "district": "부산광역시 사하구", "place": "사하구 다대동"},
+    {"location_id": "khoa-BCH014", "name": "대천해수욕장", "latitude": 36.3056, "longitude": 126.516, "district_code": "44180", "district": "충청남도 보령시", "place": "보령시 신흑동"},
+    {"location_id": "khoa-BCH015", "name": "꽃지해수욕장", "latitude": 36.497, "longitude": 126.336, "district_code": "44825", "district": "충청남도 태안군", "place": "태안군 안면읍"},
+    {"location_id": "khoa-BCH020", "name": "협재해수욕장", "latitude": 33.394, "longitude": 126.239, "district_code": "50110", "district": "제주특별자치도 제주시", "place": "제주시 한림읍"},
+    {"location_id": "khoa-BCH022", "name": "이호테우해수욕장", "latitude": 33.497, "longitude": 126.451, "district_code": "50110", "district": "제주특별자치도 제주시", "place": "제주시 이호일동"},
+    {"location_id": "khoa-BCH032", "name": "을왕리해수욕장", "latitude": 37.446, "longitude": 126.372, "district_code": "28155", "district": "인천광역시 영종구", "place": "영종구 을왕동"},
+    {"location_id": "khoa-BCH033", "name": "만리포해수욕장", "latitude": 36.784, "longitude": 126.14, "district_code": "44825", "district": "충청남도 태안군", "place": "태안군 소원면"},
+    {"location_id": "khoa-BCH044", "name": "영일대해수욕장", "latitude": 36.055, "longitude": 129.378, "district_code": "47113", "district": "경상북도 포항시북구", "place": "포항시 북구 두호동"},
+    {"location_id": "khoa-BCH054", "name": "신두리해수욕장", "latitude": 36.84, "longitude": 126.189, "district_code": "44825", "district": "충청남도 태안군", "place": "태안군 원북면"},
+    {"location_id": "khoa-BCH056", "name": "연포해수욕장", "latitude": 36.6942, "longitude": 126.2104, "district_code": "44825", "district": "충청남도 태안군", "place": "태안군 근흥면"},
+    {"location_id": "khoa-BCH066", "name": "구조라해수욕장", "latitude": 34.8088, "longitude": 128.6906, "district_code": "48310", "district": "경상남도 거제시", "place": "거제시 일운면"},
+    {"location_id": "khoa-BCH080", "name": "화진포해수욕장", "latitude": 38.478, "longitude": 128.439, "district_code": "51820", "district": "강원특별자치도 고성군", "place": "고성군 거진읍·현내면"},
+    {"location_id": "khoa-BCH172", "name": "임랑해수욕장", "latitude": 35.3185, "longitude": 129.2641, "district_code": "26710", "district": "부산광역시 기장군", "place": "기장군 장안읍"},
+    {"location_id": "khoa-BCH195", "name": "만성리해수욕장", "latitude": 34.778, "longitude": 127.745, "district_code": "12130", "district": "전남광주통합특별시 여수시", "place": "여수시 만흥동"},
+    {"location_id": "khoa-BCH223", "name": "송호해수욕장", "latitude": 34.315, "longitude": 126.518, "district_code": "12790", "district": "전남광주통합특별시 해남군", "place": "해남군 송지면"},
+    {"location_id": "khoa-BCH226", "name": "가계해수욕장", "latitude": 34.434, "longitude": 126.354, "district_code": "12860", "district": "전남광주통합특별시 진도군", "place": "진도군 고군면"},
+    {"location_id": "khoa-BCH245", "name": "구시포해수욕장", "latitude": 35.445, "longitude": 126.435, "district_code": "52790", "district": "전북특별자치도 고창군", "place": "고창군 상하면"},
+    {"location_id": "khoa-BCH252", "name": "선유도해수욕장", "latitude": 35.816, "longitude": 126.411, "district_code": "52130", "district": "전북특별자치도 군산시", "place": "군산시 옥도면"},
+    {"location_id": "khoa-BCH263", "name": "어은돌해수욕장", "latitude": 36.7527, "longitude": 126.1295, "district_code": "44825", "district": "충청남도 태안군", "place": "태안군 소원면"},
+    {"location_id": "khoa-f604c46bd22c", "name": "명사십리해수욕장", "latitude": 34.3269, "longitude": 126.8087, "district_code": "12850", "district": "전남광주통합특별시 완도군", "place": "완도군 신지면"},
+    {"location_id": "krex-106", "name": "행담도휴게소(목포)", "latitude": 36.9436, "longitude": 126.803, "district_code": "44270", "district": "충청남도 당진시", "place": "당진시 신평면"},
+    {"location_id": "krforest-2065", "name": "인제 명당산", "latitude": 38.18, "longitude": 128.26, "district_code": "51810", "district": "강원특별자치도 인제군", "place": "인제군 북면(좌표가 이 면 안)"}
+  ]
+}

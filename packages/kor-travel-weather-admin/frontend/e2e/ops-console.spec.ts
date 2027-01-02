@@ -445,14 +445,14 @@ test("지점 수를 센 때를 보이고, 세는 중이면 곧 다시 읽고, �
   await expect(page.getByText("지점 수를 세는 중입니다.")).toBeVisible();
   // 세는 동안에도 나머지 표는 보인다.
   await expect(page.getByText("단기예보").first()).toBeVisible();
-  await expect(page.getByText(/지점 수는 .*14:05.*에 센 값입니다/)).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText(/지점 수는 .*14:05.*이후에 센 값입니다/)).toBeVisible({ timeout: 10_000 });
   await expect(page.getByText(/지연\s3/)).toBeVisible();
   const refresh = page.locator('[data-slot="refresh-button"]');
   await refresh.click();
   await expect(refresh).toHaveAttribute("data-busy", "true");
   await expect(page.getByText(/지연\s3/)).toBeVisible();
   release();
-  await expect(page.getByText(/지점 수는 .*14:09.*에 센 값입니다/)).toBeVisible();
+  await expect(page.getByText(/지점 수는 .*14:09.*이후에 센 값입니다/)).toBeVisible();
   await expect(page.getByText(/지연\s7/)).toBeVisible();
   expect(asked.filter((search) => search === "?refresh=true")).toHaveLength(1);
 });

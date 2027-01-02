@@ -674,6 +674,12 @@ class WeatherApiProvider(HttpWeatherProvider):
         )
 
 
+#: OpenWeatherMap은 영하의 눈·안개에서 상대습도를 101~102%로 주기도 한다(얼음 기준 과포화).
+#: 이 값까지는 100%로 적는다. 시간대 하나 때문에 그 위치의 예보 전체를 버리지 않게 한다. 넘으면
+#: 잘못된 값이다.
+OPENWEATHERMAP_MAX_HUMIDITY = 105
+
+
 class OpenWeatherMapProvider(HttpWeatherProvider):
     provider_key = "openweathermap"
     default_base_url = "https://api.openweathermap.org/data/2.5"
@@ -754,6 +760,11 @@ class OpenWeatherMapProvider(HttpWeatherProvider):
                     value = current
                 except (KeyError, TypeError):
                     value = None
+            if (
+                metric == HUMIDITY and isinstance(value, (int, float))
+                and 100 < value <= OPENWEATHERMAP_MAX_HUMIDITY
+            ):
+                value = 100
             resolved.append((row, metric, value, unit, target, source))
         return self._finish(
             location,

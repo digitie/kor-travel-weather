@@ -1019,6 +1019,8 @@ tests:
         values: '1x90 0x30'
       - series: 'ktw_collection_locations{job="kor-travel-weather-api",provider="p",dataset="edge",state="lost"}'
         values: '0x120'
+      - series: 'ktw_collection_locations_counted_timestamp_seconds{job="kor-travel-weather-api",provider="p",dataset="low"}'
+        values: '0+60x120'
     alert_rule_test:
       - eval_time: 59m
         alertname: KorTravelWeatherLocationsShrunk
@@ -1071,5 +1073,40 @@ tests:
         exp_alerts:
           - exp_labels: {severity: "warning", job: "kor-travel-weather-api"}
             exp_annotations:
-              summary: "The API has not reported weather location counts"
-              description: "The API omits ktw_collection_locations when its read fails (see ktw_metrics_errors_total{operation=\"collection_locations\"}), which would silence KorTravelWeatherLocationsShrunk and KorTravelWeatherLocationsLost."
+              summary: "The location counts of a weather source are out of date"
+              description: "The API has not counted locations of / for over 15 minutes (a blank source means it reports no counts at all). It keeps exposing the last counts, so KorTravelWeatherLocationsShrunk and KorTravelWeatherLocationsLost may be judging old numbers. See ktw_metrics_errors_total{operation=\"collection_locations\"} and docs/runbooks/location-alerts.md."
+
+  # 마지막 수는 계속 나오지만 센 때가 멈춘 원천(old)과 센 적이 없는 원천(never)만 울린다.
+  - interval: 1m
+    input_series:
+      - series: 'ktw_collection_locations{job="kor-travel-weather-api",provider="p",dataset="old",state="expected"}'
+        values: '100x70'
+      - series: 'ktw_collection_locations_counted_timestamp_seconds{job="kor-travel-weather-api",provider="p",dataset="old"}'
+        values: '0+60x10 600x60'
+      - series: 'ktw_collection_locations_counted_timestamp_seconds{job="kor-travel-weather-api",provider="p",dataset="new"}'
+        values: '0+60x70'
+      - series: 'ktw_collection_locations_counted_timestamp_seconds{job="kor-travel-weather-api",provider="p",dataset="never"}'
+        values: '0x70'
+    alert_rule_test:
+      # never는 16분에 15분을 넘고 30분 뒤 울린다. old는 10분에 멈춰 26분에 넘는다.
+      - eval_time: 45m
+        alertname: KorTravelWeatherLocationsUnknown
+        exp_alerts: []
+      - eval_time: 46m
+        alertname: KorTravelWeatherLocationsUnknown
+        exp_alerts:
+          - exp_labels: {severity: "warning", provider: "p", dataset: "never"}
+            exp_annotations:
+              summary: "The location counts of a weather source are out of date"
+              description: "The API has not counted locations of p/never for over 15 minutes (a blank source means it reports no counts at all). It keeps exposing the last counts, so KorTravelWeatherLocationsShrunk and KorTravelWeatherLocationsLost may be judging old numbers. See ktw_metrics_errors_total{operation=\"collection_locations\"} and docs/runbooks/location-alerts.md."
+      - eval_time: 56m
+        alertname: KorTravelWeatherLocationsUnknown
+        exp_alerts:
+          - exp_labels: {severity: "warning", provider: "p", dataset: "never"}
+            exp_annotations:
+              summary: "The location counts of a weather source are out of date"
+              description: "The API has not counted locations of p/never for over 15 minutes (a blank source means it reports no counts at all). It keeps exposing the last counts, so KorTravelWeatherLocationsShrunk and KorTravelWeatherLocationsLost may be judging old numbers. See ktw_metrics_errors_total{operation=\"collection_locations\"} and docs/runbooks/location-alerts.md."
+          - exp_labels: {severity: "warning", provider: "p", dataset: "old"}
+            exp_annotations:
+              summary: "The location counts of a weather source are out of date"
+              description: "The API has not counted locations of p/old for over 15 minutes (a blank source means it reports no counts at all). It keeps exposing the last counts, so KorTravelWeatherLocationsShrunk and KorTravelWeatherLocationsLost may be judging old numbers. See ktw_metrics_errors_total{operation=\"collection_locations\"} and docs/runbooks/location-alerts.md."

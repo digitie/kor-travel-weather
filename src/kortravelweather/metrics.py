@@ -1059,12 +1059,18 @@ COLLECTION_LOCATIONS_METRIC = "ktw_collection_locations"
 COLLECTION_LOCATION_STATES = ("expected", "received", "delayed", "lost", "unsupplied")
 
 
+#: 위 수를 센 때(Unix 초). 세지 못한 동안에도 마지막 수를 내므로, 지금 값인지는 이것으로 가린다.
+COLLECTION_LOCATIONS_COUNTED_METRIC = "ktw_collection_locations_counted_timestamp_seconds"
+
+
 def collection_locations_exposition(
     counts: Mapping[tuple[str, str], LocationCounts],
+    counted: Mapping[tuple[str, str], datetime | None],
 ) -> bytes:
-    """원천마다의 지점 수. 실행이 성공해도 받은 지점이 줄거나 일부만 끊긴 것을 드러낸다.
+    """원천마다의 지점 수와 센 때. 실행이 성공해도 받은 지점이 줄거나 일부만 끊긴 것을 드러낸다.
 
     ``sync_failing_exposition``처럼 API가 scrape마다 만든다. 지점 이름은 라벨로 내지 않는다.
+    ``counted``에는 세어야 하는 원천을 모두 넣는다. 센 적이 없으면 0을 내 경보가 알게 한다.
     """
     registry = CollectorRegistry(auto_describe=False)
 
@@ -1081,6 +1087,17 @@ def collection_locations_exposition(
                         (provider_label(provider), dataset_label(dataset), state),
                         getattr(found, state),
                     )
+            yield family
+            family = GaugeMetricFamily(
+                COLLECTION_LOCATIONS_COUNTED_METRIC,
+                "When the location counts of each source were last read (0 = never).",
+                labels=("provider", "dataset"),
+            )
+            for (provider, dataset), at in sorted(counted.items()):
+                family.add_metric(
+                    (provider_label(provider), dataset_label(dataset)),
+                    at.timestamp() if at is not None else 0,
+                )
             yield family
 
     registry.register(_CollectionLocations())

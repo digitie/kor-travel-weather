@@ -360,9 +360,10 @@ class DatabaseExportArtifactStore:
         except ExportArtifactError:
             return False
 
-    def read(self, digest, *, byte_count, point_count):
+    def read(self, digest, *, byte_count, point_count, copied=True):
+        """``copied=False``면 기억해 둔 point를 그대로 준다. 검산은 같고, 고치면 안 된다."""
         payload = self._payload(digest, byte_count=byte_count, point_count=point_count)
-        yield from self._decoded_points(digest, payload, byte_count)
+        yield from self._decoded_points(digest, payload, byte_count, copied=copied)
 
     @staticmethod
     def _parse_points(payload, fields):
@@ -375,7 +376,7 @@ class DatabaseExportArtifactStore:
                 raise ExportArtifactError("DB export artifact point 형식이 다릅니다.")
             yield item if fields is None else {k: item[k] for k in fields if k in item}
 
-    def _decoded_points(self, digest, payload, byte_count, *, fields=None):
+    def _decoded_points(self, digest, payload, byte_count, *, fields=None, copied=True):
         from .export_artifacts import _DECODED_ARTIFACT_BYTES, _DECODED_ARTIFACT_ENTRIES
 
         fields = None if fields is None else tuple(fields)
@@ -416,6 +417,9 @@ class DatabaseExportArtifactStore:
                                              or len(cache.entries) > _DECODED_ARTIFACT_ENTRIES):
                         _, removed = cache.entries.popitem(last=False)
                         cache.bytes -= removed[2]
+        if not copied:
+            yield from entry[0]
+            return
         for item, nested_keys in zip(entry[0], entry[1], strict=True):
             # 반환 순서·mutable 격리를 유지한다.
             # payload SHA/bytes/count는 cache hit도 앞서 검산한다.

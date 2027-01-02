@@ -365,6 +365,34 @@ def test_cooperative_deadline_starts_no_second_batch_and_keeps_resume_cursor(
     assert json.loads(result.cursor)["after"] == resume
 
 
+def test_only_ticks_with_something_to_report_leave_a_log_file(
+    publisher_repository, tmp_path, monkeypatch,
+):
+    """매분 도는 tick이라 정상일 때 로그 파일을 남기면 상태 볼륨에 하루 천 개 넘게 쌓인다."""
+    failing = [False]
+
+    def fresh(*args, **kwargs):
+        if failing[0]:
+            raise RuntimeError("sample")
+        return _progress()
+
+    monkeypatch.setattr(module, "publish_fresh_exports", fresh)
+    monkeypatch.setattr(module, "publish_pending_exports", lambda *a, **k: _progress())
+    monkeypatch.setattr(module, "refresh_publisher_daily", lambda *a, **k: {"processed": 0})
+    sensor, _ = build(publisher_repository, tmp_path)
+    with DagsterInstance.ephemeral() as instance:
+        for failing[0] in (False, True):
+            with build_sensor_context(
+                instance=instance, resources={
+                    "weather_repository": SimpleNamespace(database_url=""),
+                },
+            ) as context:
+                result = sensor.evaluate_tick(context)
+                # Dagster는 ``context.log``를 처음 쓸 때 로그 파일을 만든다.
+                assert (context._logger is not None) is failing[0]
+            assert "total:" in result.skip_message
+
+
 def test_daily_budget_is_reserved_until_the_hard_tick_deadline(
     publisher_repository, tmp_path, monkeypatch,
 ):

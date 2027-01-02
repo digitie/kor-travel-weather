@@ -1215,7 +1215,9 @@ def test_event_page_checks_signed_cursor_length_before_returning_it(scoped_clien
 def test_datasets_count_delayed_locations(ops_client, repository, tmp_path, monkeypatch):
     from datetime import timedelta
 
+    from kortravelweather_api import location_sample
     from sqlalchemy import text, update
+    from sqlalchemy.exc import OperationalError
     from test_frozen_service_exports import _collect
 
     from kortravelweather import export_location_times
@@ -1279,8 +1281,12 @@ def test_datasets_count_delayed_locations(ops_client, repository, tmp_path, monk
         before_statement()
         connection.execute(text("SELECT pg_sleep(3)"))
 
-    # 읽지 못해도 나머지 화면은 그대로 보이고, 0곳이 아니라 모름이다.
-    unknown = dict.fromkeys(before["kma_short_forecast"]) | {"status": "unknown", "groups": []}
-    for failure in (over_limit, slow):
+    for failure, error in ((slow, OperationalError), (over_limit, ExportArtifactError)):
         monkeypatch.setattr(export_location_times, "read_location_counts", failure)
-        assert locations() == {key: None if key in unlocated else unknown for key in before}
+        with pytest.raises(error):
+            repository.location_counts([("python-kma-api", "kma_ultra_short_nowcast")])
+    # 세지 못해도 나머지 화면은 그대로 보인다. 마지막 수가 오래되면 0곳이 아니라 모름이다.
+    assert locations()["kma_ultra_short_nowcast"] == counts(total, lost=1)
+    monkeypatch.setattr(location_sample, "STALE_SECONDS", -1)
+    unknown = dict.fromkeys(before["kma_short_forecast"]) | {"status": "unknown", "groups": []}
+    assert locations() == {key: None if key in unlocated else unknown for key in before}

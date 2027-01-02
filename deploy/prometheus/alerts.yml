@@ -147,7 +147,7 @@ groups:
           description: "{{ $labels.provider }}/{{ $labels.dataset }} has had no success or partial sync run start, and no intended skip, for {{ $value | humanizeDuration }} (or since it was enabled), past its stall threshold of three regular schedule intervals (at least 90 minutes). Check the Dagster schedule, daemon and code-server, then weather_sync_runs for that dataset."
 
       # 실행은 성공했는데 받은 지점이 크게 준 것. 원천이 응답은 하지만 지점 대부분을 빠뜨리면 run
-      # 상태로는 보이지 않는다. ktw_collection_locations(API, 승인표에서 최대 60초마다)의
+      # 상태로는 보이지 않는다. ktw_collection_locations(API, 승인표에서 원천마다 5분 간격)의
       # received는 제때 받은 지점(한 응답에 다 주는 원천은 최근 회차에 있던 지점)이고 expected는 받은
       # 적이 있는 켜진 지점 모두다. 비율과 하한은 운영 화면의 shrunk 판정과 같다(시험이 대조한다).
       # 대응은 docs/runbooks/location-alerts.md. 원천이 관측소를 없앤 것이면 그 위치를 끄면 풀린다.
@@ -178,15 +178,19 @@ groups:
           summary: "Some weather locations have expired while still being collected"
           description: "{{ $value }} locations of {{ $labels.provider }}/{{ $labels.dataset }} have not been collected within the source expiry and serve no value. The operations console datasets screen lists the locations. Follow docs/runbooks/location-alerts.md; if the source removed a station, disable that location."
 
+      # API는 세지 못해도 마지막 수를 계속 낸다. 위 두 경보가 옛 수로 판정하지 않도록 센 때를 본다.
+      # 15분은 운영 화면이 "모름"으로 바꾸는 때와 같다(시험이 대조한다). 센 적이 없는 원천은 0이다.
       - alert: KorTravelWeatherLocationsUnknown
         expr: |
-          absent(ktw_collection_locations{job="kor-travel-weather-api"})
+          absent(ktw_collection_locations_counted_timestamp_seconds{job="kor-travel-weather-api"})
+          or
+          time() - max by (provider, dataset) (ktw_collection_locations_counted_timestamp_seconds{job="kor-travel-weather-api"}) > 900
         for: 30m
         labels:
           severity: warning
         annotations:
-          summary: "The API has not reported weather location counts"
-          description: "The API omits ktw_collection_locations when its read fails (see ktw_metrics_errors_total{operation=\"collection_locations\"}), which would silence KorTravelWeatherLocationsShrunk and KorTravelWeatherLocationsLost."
+          summary: "The location counts of a weather source are out of date"
+          description: "The API has not counted locations of {{ $labels.provider }}/{{ $labels.dataset }} for over 15 minutes (a blank source means it reports no counts at all). It keeps exposing the last counts, so KorTravelWeatherLocationsShrunk and KorTravelWeatherLocationsLost may be judging old numbers. See ktw_metrics_errors_total{operation=\"collection_locations\"} and docs/runbooks/location-alerts.md."
 
       # 켠(ENABLED_PROVIDERS) 정규 수집이 credential이 없어 run 없이 건너뛰는 상태가 24시간 이어졌다.
       # 수집 정지 경보는 의도된 건너뜀을 살아 있음으로 세므로(compose 기본값이 key 없이 외부 provider를

@@ -2,7 +2,8 @@
 
 한 tick의 순서는 다음과 같다. 이미 처리한 진행(cursor)은 보존한다.
 
-1. 가장 최근에 SUCCESS로 끝난 run의 현재 소유 attempt부터 승격(fresh phase) — 매 tick
+1. SUCCESS로 끝난 run의 현재 소유 attempt 승격(fresh phase) — 매 tick. 밀리면 현재 값이 예보보다
+   먼저지만, 예보도 정해진 몫만큼 사이에 나간다(``FreshTurns``)
 2. 남은 예산으로 attempt_id keyset sweep(재시도·죽은 worker 복구·나머지 후보)
 3. 일별 집계(별도 예산)
 
@@ -52,6 +53,7 @@ from sqlalchemy import text
 
 from kortravelweather.export_collector import (
     DAILY_PRUNE_WORST_SECONDS,
+    FreshTurns,
     PublisherTally,
     TickStatusProbe,
     dagster_status_lookup,
@@ -71,6 +73,8 @@ MINIMUM_INTERVAL_SECONDS = 60
 MAX_TICK_ATTEMPTS = 4096
 #: 후보 조회 한 번에 가져오는 행 수. 처리는 한 후보씩 하므로 RAM 상한과 무관하다.
 CANDIDATE_PAGE = 128
+#: fresh는 데이터셋마다 줄을 세워 번갈아 게시하므로 한 줄에서는 조금씩 읽는다.
+FRESH_PAGE = 32
 #: source 예산 중 fresh phase가 먼저 쓸 수 있는 비율. 나머지는 sweep 몫이다.
 FRESH_SHARE = 0.75
 #: tick 전체의 상한(초). source 예산(기본·상한 30초) + daily 5초 + 일별 정리 한 문장 5초다.
@@ -160,7 +164,11 @@ def dagster_status_batch(instance) -> Callable[[Sequence[str]], Mapping[str, str
 
 
 class _Tick:
-    """한 tick의 진행과 결과. 메시지에는 분류된 사유만 남긴다."""
+    """한 tick의 진행과 결과. 메시지에는 분류된 사유만 남긴다.
+
+    ``context.log``에 한 번이라도 쓰면 Dagster가 그 회차의 로그 파일을 남긴다. 매분 도는 tick이라
+    미룬 일이나 실패가 있을 때만 쓰고, 걸린 시간은 tick 메시지에 적는다.
+    """
 
     def __init__(self, context, after: str | None):
         self.context = context
@@ -172,6 +180,7 @@ class _Tick:
         self.sweep_ok = True
         self.daily: Mapping[str, Any] = {"processed": 0}
         self.stages: dict[str, float] = {}
+        self.total = 0.0
         #: 이번 tick에 주기가 아니라 건너뛴 느린 단계(sweep·daily).
         self.idle: list[str] = []
         #: 이번 tick에 돌았고, 실패하지도 일이 남지도 않은 느린 단계 — 다음 실행은 주기 뒤다.
@@ -211,7 +220,9 @@ class _Tick:
             ))
         if self.stages:
             detail.append("stages=" + ",".join(
-                f"{name}:{seconds:.1f}" for name, seconds in self.stages.items()
+                f"{name}:{seconds:.1f}" for name, seconds in (self.stages | {
+                    "total": self.total,
+                }).items()
             ))
         if self.idle:
             detail.append("idle=" + ",".join(self.idle))
@@ -224,6 +235,7 @@ class _Tick:
 
 def _run_tick(
     tick: _Tick, repository, root, settings, *, due: frozenset[str] = frozenset({"sweep", "daily"}),
+    turns: FreshTurns | None = None,
 ) -> None:
     """tick 전체를 ``TICK_DEADLINE_SECONDS`` 안에 둔다.
 
@@ -252,8 +264,8 @@ def _run_tick(
             try:
                 tick.fresh = publish_fresh_exports(
                     repository, root, budget_seconds=min(fresh_budget, 60),
-                    dagster_status=probe, limit=CANDIDATE_PAGE,
-                    max_candidates=MAX_TICK_ATTEMPTS, tally=tick.tally,
+                    dagster_status=probe, limit=FRESH_PAGE,
+                    max_candidates=MAX_TICK_ATTEMPTS, tally=tick.tally, turns=turns,
                 ).processed
             except Exception as exc:
                 tick.defer("fresh", failure_reason(exc))
@@ -304,10 +316,7 @@ def _run_tick(
                 tick.settled.append("daily")
         else:
             tick.stage_reasons["daily:tick_deadline"] += 1
-    tick.context.log.info(
-        f"weather_export_publisher_tick total={time.monotonic() - started:.1f}s "
-        + " ".join(f"{name}={seconds:.1f}s" for name, seconds in tick.stages.items())
-    )
+    tick.total = time.monotonic() - started
 
 
 def _verdict(tick: _Tick) -> str | None:
@@ -348,6 +357,8 @@ def build_export_publisher_sensor(
     unsaved: list[tuple[str | None, str | None] | None] = [None]
     # 느린 단계가 마지막으로 한 바퀴를 끝낸(실패·남은 일 없이) monotonic 시각.
     settled_at: dict[str, float] = {}
+    # 밀린 회차가 이어져도 fresh의 차례가 처음으로 돌아가지 않게 회차마다 이어 쓴다.
+    turns = FreshTurns()
 
     def due_stages() -> frozenset[str]:
         now = time.monotonic()
@@ -391,7 +402,7 @@ def build_export_publisher_sensor(
                 if not leased:
                     return SkipReason("다른 publisher가 실행 중이거나 lease가 불명확합니다.")
                 tick = _Tick(context, after)
-                _run_tick(tick, repository, root, settings, due=due_stages())
+                _run_tick(tick, repository, root, settings, due=due_stages(), turns=turns)
             finished = time.monotonic()
             for name in ("sweep", "daily"):
                 if name in tick.settled:

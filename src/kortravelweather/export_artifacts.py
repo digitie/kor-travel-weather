@@ -496,7 +496,10 @@ class ExportArtifactStore:
         """
         self._lines(digest, byte_count=byte_count, point_count=point_count)
 
-    def read(self, digest: str, *, byte_count: int, point_count: int) -> Iterator[dict[str, Any]]:
+    def read(
+        self, digest: str, *, byte_count: int, point_count: int, copied: bool = True,
+    ) -> Iterator[dict[str, Any]]:
+        """``copied=False``면 기억해 둔 point를 그대로 준다. 검산은 같고, 고치면 안 된다."""
         if not 0 <= byte_count <= MAX_CHUNK_BYTES or not 0 <= point_count <= MAX_CHUNK_POINTS:
             raise ExportArtifactError("export receipt 상한이 올바르지 않습니다.")
         key = (digest, byte_count, point_count)
@@ -506,6 +509,9 @@ class ExportArtifactStore:
         else:
             observe_export_artifact_cache("hit")
             items, flat, _identity, _verified_at = remembered
+        if not copied:
+            yield from items
+            return
         # 호출자가 중첩 dict/list를 수정해도 다음 응답이나 다른 reader에는 전파하지 않는다.
         for item in items:
             yield dict(item) if flat else deepcopy(item)

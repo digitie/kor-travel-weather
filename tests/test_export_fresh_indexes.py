@@ -24,7 +24,7 @@ from alembic.operations import Operations
 from sqlalchemy import create_engine, text
 
 from kortravelweather import guc
-from kortravelweather.export_collector import _fresh_run_window, _publisher_heads
+from kortravelweather.export_collector import _fresh_runs, _publisher_heads
 from kortravelweather.repository import Base, WeatherRepository
 
 FRESH = "ix_weather_export_attempts_fresh"
@@ -149,22 +149,24 @@ def _nodes(node: dict[str, Any]) -> list[dict[str, Any]]:
     return [node] + [child for item in node.get("Plans", []) for child in _nodes(item)]
 
 
-def test_fresh_run_window_reads_two_partial_indexes_without_a_seq_scan(repository) -> None:
+def test_fresh_runs_read_the_pending_index_and_the_primary_key_without_a_seq_scan(
+    repository,
+) -> None:
     with repository.engine.begin() as connection:
         connection.execute(text(f"DROP INDEX {FRESH}"))  # 현재 모델(0056) 색인만 둔다.
     expected = _seed(repository)
     heads = _publisher_heads(repository)
-    query = _fresh_run_window(heads, after=None, size=2)
+    query = _fresh_runs(heads)
     with repository.engine.connect() as connection:
         rows = connection.execute(query).all()
-    assert [(row.finished_at, row.run_id) for row in rows] == expected[:2]
+    assert [(row.run_id, row.provider, row.dataset_key) for row in rows] == [
+        (run_id, "kma", "fresh-index") for _, run_id in expected
+    ]
     plan = _plan(repository, query)
     nodes = _nodes(plan)
     assert not [node for node in nodes if node["Node Type"] == "Seq Scan"], nodes
     used = {node.get("Index Name") for node in nodes}
-    # run 쪽은 추정에 따라 최신 순 색인을 걷거나(운영 추정: 후보 run 수백 개) 후보 run마다
-    # PK로 찾는다(추정이 정확할 때). 어느 쪽도 seq scan은 아니다.
-    assert FRESH_KEYS in used and used & {RECENT, "weather_sync_runs_pkey"}, used
+    assert FRESH_KEYS in used and "weather_sync_runs_pkey" in used, used
     # attempt heap(운영 1 GB)을 훑지 않는다: 미결 색인이 준 행(미결 attempt, 운영 약 400행)만
     # heap에서 ``status``·``plan_closed_at``을 본다(0057). 시험 자료의 미결 행은 62개다.
     fresh = [node for node in nodes if node.get("Index Name") == FRESH_KEYS]
@@ -173,13 +175,6 @@ def test_fresh_run_window_reads_two_partial_indexes_without_a_seq_scan(repositor
         and node["Actual Rows"] * node["Actual Loops"] <= 62
         for node in fresh
     ), fresh
-    # 다음 묶음(keyset)도 같은 길로 나머지를 준다.
-    after = (rows[-1].finished_at, rows[-1].run_id)
-    query = _fresh_run_window(heads, after=after, size=2)
-    with repository.engine.connect() as connection:
-        rest = connection.execute(query).all()
-    assert [(row.finished_at, row.run_id) for row in rest] == expected[2:4]
-    assert not [n for n in _nodes(_plan(repository, query)) if n["Node Type"] == "Seq Scan"]
 
 
 def test_revision_chain() -> None:

@@ -313,3 +313,33 @@ migration 0059와 `ktdctl ops-monitor verify`를 확인한 뒤 호스트 프로�
 1. 공용 Dagster에서 `twice_daily_krforest_wildfire`를 끄고, 도는 `krforest_wildfire_job`이 끝나기를 기다린다. 다른 수집과 조회는 이 표를 쓰지 않아 그대로 둔다. 끈 동안에는 수집 정지 경보가 울린다.
 2. **고친 release를 앞으로 배포한다.** 일정 이름과 `0074`는 남긴다. 일정을 꺼 두었으므로 `pause`에 `--expect-stopped twice_daily_krforest_wildfire`를 더한다. 주지 않으면 앞 배포의 멈춤이 남은 것으로 보고 거절한다. 배포한 뒤 위의 4번과 5번을 다시 한다.
 3. 이전 release로 되돌리지 않는다. 이전 버전에는 이 일정과 `0074`가 없어서 Manager의 `apply-core-candidate`로 내릴 수 없고, 켠 적이 있는 일정이 사라지면 `restore`도 끝나지 않는다.
+
+## 지점 수 지표와 상태 볼륨 (migration 없음)
+
+지점 수 경보
+
+1. 새 API는 세지 못해도 마지막 수를 계속 낸다. 그래서 관리 저장소의 경보 사본 `KorTravelWeatherLocationsUnknown`도 이 저장소의 식(센 때를 보는 식)으로 함께 바꾼다. 예전 식은 새 API에서 거의 울리지 않아, 세지 못하는 것을 놓친다.
+2. 순서는 API가 먼저, 규칙이 나중이다. 이전 API에는 센 때가 없어 새 규칙을 먼저 켜면 30분 뒤 울린다. 이전 release로 되돌릴 때는 규칙부터 되돌린다.
+3. 교체하고 몇 분 뒤 `/metrics`에서 `ktw_collection_locations_counted_timestamp_seconds`가 모두 0이 아닌지 본 다음 규칙을 바꾼다. 그 뒤 `ktw_metrics_errors_total{operation="collection_locations"}`가 계속 느는지 본다. 늘면 세는 일이 시간 상한에 걸리는 것이다.
+4. 지표가 더는 끊기지 않으므로, 전에는 끊길 때마다 처음부터 다시 재던 `KorTravelWeatherLocationsLost`가 교체 한 시간 뒤 울릴 수 있다. 새로 생긴 일이 아니라 이미 수집되지 않던 지점이 드러난 것이다. 교체 전에 운영 화면에서 그런 지점이 있는지 먼저 본다.
+
+시군구가 정해지는 위치
+
+- 따로 할 일은 없다. 교체 뒤 첫 특보 수집이 대응이 달라진 위치만 다시 잇는다. 다른 위치의 특보는 그동안에도 그대로 보인다.
+
+상태 볼륨으로 옮기기
+
+관리 저장소가 weather의 볼륨을 아직 허용하지 않아 **지금은 쓸 수 없다**. 관리 저장소의 허용 목록에 들어간 뒤에 한다. 첫 전환의 자세한 절차는 관리 저장소의 [첫 전환](https://github.com/digitie/kor-travel-docker-manager/blob/main/docs/service-current-release.md#첫-전환)이 정본이다.
+
+1. code server의 `/opt/dagster/state`(실행 로그와 결과물)를 전용 볼륨 `kor-travel-weather-dagster-state`로 옮긴다. 이미지는 바뀌지 않는다. 배포 compose의 마운트와 관리 저장소의 전환 기능이 한다. 전환이 끝나면 배포할 때마다 상태 파일을 세고 옮기지 않는다.
+2. 운영에 깔린 관리 저장소가 weather의 볼륨 전환을 지원하는 버전인지 먼저 확인한다. 아니면 예전 방식으로 배포하고 볼륨은 다음에 옮긴다.
+3. 일정을 멈추고 도는 run이 없을 때 이전 상태를 보관본으로 뜨고, 볼륨에 복사해 내용을 대조한다. 그다음 마운트를 더해 교체한다.
+4. 일정을 되살린 뒤에는 새 로그가 볼륨에만 있다. 이미지를 바꾸더라도 같은 볼륨을 쓴다. 컨테이너 안에 두던 방식으로 돌아가지 않는다.
+5. 전환이 도중에 실패하면 보관본과 볼륨을 둘 다 남긴다. 어느 쪽도 지우거나 다시 만들지 않는다. 지금 떠 있는 컨테이너와 그 마운트를 먼저 확인한다. 새 마운트로 한 번이라도 떴으면 옛 이미지로 되돌리더라도 같은 볼륨을 붙인다. 마운트 없이 되돌리면 그 사이의 로그가 보이지 않는다.
+
+실행 로그 정리
+
+- `python -I -m kortravelweather.compute_log_retention --dry-run`은 끝난 지 7일이 지난 weather 실행의 로그 파일을 세기만 한다. `--apply`를 주어야 지운다. 실행 기록은 지우지 않는다. 상태가 전용 볼륨에 있지 않으면 지우지 않고 실패한다.
+- 지우는 것은 소유자가 승인한 뒤 관리 저장소의 정리 실행기로 한다. 등록해도 먼저 `--dry-run` 결과를 본다.
+- 남겨야 하는 실행에는 `kortravelweather/compute-log-retention-hold` 태그를 단다.
+- 감지기와 일정의 회차 로그(`compute_logs/__repository__`)와 실행 결과물(`artifacts/storage`)은 이 명령이 지우지 않는다. 게시 감지기는 미룬 일이나 실패가 있을 때만 회차 로그를 남긴다.

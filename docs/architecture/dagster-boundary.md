@@ -34,7 +34,7 @@ targets)` 한 줄을 남긴다.
 
 **순환 수집과 예산.** `KMA_STATION_FILL_MAX_GRIDS` 기본값은 300이며 명시 target을 포함한 전체는 여전히 `MAX_GRIDS_PER_RUN`(기본 300)을 넘지 않는다. 명시 target과 같은 격자의 측정소는 추가 호출 없이 매번 함께 받는다. 나머지는 격자 중심 좌표의 전체 공간 분산 순서에서 `start = slot × min(잔여예산, 격자수) % 격자수`부터 잔여예산만큼 순환 선택한다. 정규·보충 실행은 최초 run의 Dagster 예약 시각을 쓰며, 예약 태그가 없는 수동 실행은 최초 생성 시각을 쓴다. 큐 대기·재시도에도 구간을 유지한다. 관측·초단기예보는 1시간 슬롯, 단기예보는 3시간 슬롯이다. 단기예보 슬롯 경계는 발표 시각(KST 02·05·…·23시)이라 정규 tick(:15)과 그 보충 tick(+1·+2시간)이 같은 슬롯이다 — 2026-12-12까지는 UTC 00·03·…시 경계여서 보충 run이 다음 정규 run과 같은 구간을 걷고 자기 구간은 건너뛰었다. 같은 구간을 다시 수집하려면 관리자 Dagster 실행 tag `kortravelweather/kma_rotation_slot`에 12자리 이하 비음수 정수를 지정한다. 이 값은 수집 대상 선택만 바꾸며 KMA 발표 시각·과거 데이터 조회 시각을 바꾸지 않는다. 재시도에서는 root의 tag를 유지한다.
 
-**격자별 실패 처리.** python-kma-api의 재시도 후에도 남은 격자별 오류(`PROVIDER_NO_DATA`·`PROVIDER_SERVER`·`PROVIDER_NETWORK`·`PROVIDER_PARSE`·`PROVIDER_SCHEMA_DRIFT`)와 단일 격자 게시 중 잠금 경합(`DB_LOCK_CONTENTION`)은 해당 격자만 다음 수집으로 미룬다. 앱에서 다시 요청하지 않는다. 준비한 export 시도는 미수집이면 `NOT_INGESTED`, 정규화한 값이 하나도 없으면 `NO_NORMALIZED_POINTS`로 거절하고 이전 승인을 유지한다.
+**격자별 실패 처리.** python-kma-api의 재시도 후에도 남은 격자별 오류(`PROVIDER_NO_DATA`·`PROVIDER_SERVER`·`PROVIDER_NETWORK`·`PROVIDER_PARSE`·`PROVIDER_SCHEMA_DRIFT`)와 단일 격자 게시 중 잠금 경합(`DB_LOCK_CONTENTION`)은 해당 격자만 다음 수집으로 미룬다. 앱에서 다시 요청하지 않는다. 준비한 export 시도는 미수집이면 `NOT_INGESTED`(원천이 빈 응답을 줬으면 `NOT_INGESTED:PROVIDER_NO_DATA`), 정규화한 값이 하나도 없으면 `NO_NORMALIZED_POINTS`로 거절하고 이전 승인을 유지한다.
 
 수집이 부분 완료되면 `weather_sync_runs.status`와 Dagster 결과·태그 모두 `partial`이다. 단일 KMA 격자 데이터셋에서 유효한 값이 있는 격자를 끝낸 경우에만 종결과 함께 `allow_partial_grid_export`를 기록한다(0062). 공개 시점에 격자별 계획과 정규화 결과를 확인하고 Dagster 실행이면 최종 SUCCESS도 확인한다([ADR-104](../adr/104-export-success-snapshot-promotion.md)). 실황의 필수 8개 값이나 예보의 필수 시간대별 값이 정규화에서 빠지면 그 격자만 이전 승인을 유지한다. 원본과 유효한 fact는 남는다.
 

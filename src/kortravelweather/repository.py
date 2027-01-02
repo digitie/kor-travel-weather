@@ -227,7 +227,7 @@ external_cohort_table(Base.metadata)
 export_inventory_table(Base.metadata)
 
 if TYPE_CHECKING:
-    from .export_location_times import LocationCounts
+    from .export_location_times import LocationCounts, ResponseMemory
 
 logger = logging.getLogger(__name__)
 
@@ -658,7 +658,7 @@ class WeatherValueRow(Base):
 SYNC_STATE_WINDOW_HOURS = 48
 #: ``sync_state_snapshot``의 문장 전부를 합친 상한(초). Prometheus scrape timeout(10초) 안이다.
 SYNC_STATE_BUDGET_SECONDS = 5.0
-#: 지점 수 조회 전체의 상한. 위 조회와 합쳐도 scrape timeout(10초)에 닿지 않는다.
+#: 지점 수를 한 번 세는 조회 전체의 상한. API는 scrape 밖에서 원천 하나씩 센다.
 LOCATION_COUNTS_BUDGET_SECONDS = 2.0
 
 
@@ -2011,6 +2011,8 @@ class WeatherRepository:
     ) -> None:
         self.orchestrator_run_id: str | None = None
         self._ops_sync_events = ops_sync_events
+        # 지점 수를 셀 때 이미 본 수집 실행의 응답. 최근 실행 것만 남는다.
+        self._location_memories: dict[tuple[str, str], ResponseMemory] = {}
         self.export_status_enabled = export_status_enabled
         if not database_url.startswith(("postgresql://", "postgresql+psycopg://")):
             raise ValueError("WeatherRepository는 PostgreSQL DSN만 지원합니다.")
@@ -7017,7 +7019,7 @@ class WeatherRepository:
 
             return read_location_counts(connection, Base.metadata, {
                 pair for pair in pairs if pair[1] not in UNLOCATED_DATASETS
-            }, before_statement=bound)
+            }, before_statement=bound, memories=self._location_memories)
 
     def sync_state_snapshot(
         self,

@@ -278,9 +278,10 @@ def test_stopped_daily_summary_is_delayed_although_the_source_is_fresh(
 
     # 새벽 실행에도 미래 관측이나 일별 요약에서 제외되는 23~05시 표본을 만들지 않는다.
     # 모의 KMA 요청과 Valkey 갱신, API의 지연 판정은 같은 KST 기준 시각을 쓴다.
-    now = (datetime.now(KST) - timedelta(days=1)).replace(
-        hour=14, minute=45, second=0, microsecond=0,
-    )
+    # 원천이 만료되지 않도록 지난 14:45 가운데 가장 가까운 때를 쓴다(만 하루를 넘지 않는다).
+    now = datetime.now(KST).replace(hour=14, minute=45, second=0, microsecond=0)
+    if now > datetime.now(KST):
+        now -= timedelta(days=1)
 
     class Fixed(datetime):
         @classmethod

@@ -1,7 +1,7 @@
-"""지점 수 표본 하나를 경보 지표(``/metrics``)와 데이터셋 신선도 화면이 함께 쓴다.
+"""원천마다 미리 세어 둔 지점 수. 경보 지표(``/metrics``)와 데이터셋 신선도 화면이 함께 읽는다.
 
-둘이 따로 세면 같은 때에도 수가 다를 수 있고 같은 조회를 두 번 한다. 화면은 표본을 센 시각을 함께
-보인다.
+둘 다 세는 일을 기다리지 않는다. 원천 하나씩 차례로 세므로, 하나가 느리거나 실패해도 나머지는 새
+값을 얻고 실패한 원천은 마지막 값과 그 값을 센 때를 그대로 둔다. 오래된 값인지는 센 때로 가린다.
 """
 
 from __future__ import annotations
@@ -10,13 +10,13 @@ import asyncio
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Literal
 
 from starlette.concurrency import run_in_threadpool
 
-from kortravelweather.export_location_times import LocationCounts
+from kortravelweather.export_location_times import UNLOCATED_DATASETS, LocationCounts
 from kortravelweather.metrics import observe_metric_error
 
 logger = logging.getLogger(__name__)
@@ -24,75 +24,115 @@ logger = logging.getLogger(__name__)
 Pair = tuple[str, str]
 Counts = Mapping[Pair, LocationCounts]
 
-#: 경보 지표가 표본을 다시 세는 간격. 몇 분 단위로만 바뀌므로 scrape마다 DB를 읽지 않는다.
-SAMPLE_SECONDS = 60
-#: 화면이 그대로 쓰는 가장 오래된 표본. scrape가 이어지면 표본은 이보다 늘 새것이다. scrape가 멈춰
-#: 이보다 오래되면 화면이 직접 센다.
-SCREEN_SECONDS = 180
+#: 센 원천을 다시 세기까지. 가장 잦은 수집이 몇 분 간격이고 경보는 한 시간을 지켜본다.
+SAMPLE_SECONDS = 300
+#: 세지 못한 원천을 다시 시도하기까지. DB가 느린 동안 scrape마다 되풀이하지 않는다.
+RETRY_SECONDS = 60
+#: 잇달아 이만큼 세지 못하면 DB가 바쁜 것으로 보고 ``RETRY_SECONDS`` 동안 아무것도 세지 않는다.
+#: 원천마다 시간 상한을 다 쓰며 바쁜 DB에 짐을 더하지 않는다. 남은 원천부터 이어서 센다.
+MAX_CONSECUTIVE_FAILURES = 3
+#: 이보다 오래된 수는 지금 상태로 보지 않는다. 화면은 "모름"이고 경보
+#: ``KorTravelWeatherLocationsUnknown``이 같은 값을 쓴다(시험이 대조한다).
+STALE_SECONDS = 900
+#: "새로고침"이 기다리는 시간. 넘으면 그때까지 센 것을 주고 나머지는 뒤에서 마저 센다.
+REFRESH_WAIT_SECONDS = 5.0
 
 
 @dataclass(frozen=True, slots=True)
 class LocationSample:
-    """``ok``일 때만 ``counts``가 있다. ``counted_at``은 마지막으로 세는 데 성공한 때다."""
+    """원천마다 마지막으로 센 수와 그때. 센 적이 없는 원천은 둘 다에 없다."""
 
-    status: Literal["ok", "counting", "unknown"]
-    counts: Counts | None = None
-    counted_at: datetime | None = None
+    pairs: tuple[Pair, ...]
+    counts: Counts
+    counted: Mapping[Pair, datetime]
+    #: 센 적이 없고 마지막 시도가 실패한 원천.
+    failed: frozenset[Pair]
+
+    def status(self, pair: Pair) -> Literal["ok", "counting", "unknown"]:
+        at = self.counted.get(pair)
+        if at is not None:
+            fresh = datetime.now(UTC) - at <= timedelta(seconds=STALE_SECONDS)
+            return "ok" if fresh else "unknown"
+        return "unknown" if pair in self.failed else "counting"
+
+    @property
+    def counted_at(self) -> datetime | None:
+        """화면에 보이는 수 가운데 가장 먼저 센 때. 보이는 수가 없으면 마지막으로 센 때다."""
+        shown = [at for pair, at in self.counted.items() if self.status(pair) == "ok"]
+        return min(shown) if shown else max(self.counted.values(), default=None)
 
 
 class LocationSampler:
-    """지점 수를 세고 마지막 결과를 프로세스에 하나 둔다. 겹친 요청은 한 번만 센다."""
+    """읽을 때가 된 원천을 뒤에서 하나씩 센다. 한 번에 하나만 세고 겹친 요청은 합친다."""
 
     def __init__(self, read: Callable[[Sequence[Pair]], Counts], pairs: Sequence[Pair]) -> None:
         self._read = read
-        self._pairs = list(pairs)
-        self._last: LocationSample | None = None
-        self._ended = 0.0
-        self._task: asyncio.Task[LocationSample] | None = None
+        self._pairs = tuple(pair for pair in pairs if pair[1] not in UNLOCATED_DATASETS)
+        self._counts: dict[Pair, LocationCounts] = {}
+        self._counted: dict[Pair, datetime] = {}
+        self._failed: set[Pair] = set()
+        self._due: dict[Pair, float] = {}
+        self._paused_until = 0.0
+        # 셀 차례를 기다리는 원천(넣은 순서)과 지금 세는 원천.
+        self._waiting: dict[Pair, None] = {}
+        self._current: Pair | None = None
+        self._task: asyncio.Task[None] | None = None
 
-    async def fresh(self, *, force: bool = False) -> LocationSample:
-        """``SAMPLE_SECONDS``보다 오래됐거나 ``force``면 다시 세고 기다린다.
+    def latest(self) -> LocationSample:
+        """기다리지 않고 마지막 값을 준다. 셀 때가 된 원천이 있으면 뒤에서 세기 시작한다."""
+        now = monotonic()
+        self._start([pair for pair in self._pairs if self._due.get(pair, now) <= now])
+        return LocationSample(
+            self._pairs, dict(self._counts), dict(self._counted),
+            frozenset(self._failed - self._counted.keys()),
+        )
 
-        실패도 같은 간격 동안 그대로 준다. DB가 느린 동안 되풀이해 읽지 않는다.
+    async def refresh(self) -> LocationSample:
+        """모두 다시 세고 ``REFRESH_WAIT_SECONDS``까지 기다린다. 요청이 끊겨도 마저 센다.
+
+        쉬는 동안에는 기다리지 않고 마지막 값을 준다.
         """
-        if not force and self._last is not None and self._age() <= SAMPLE_SECONDS:
-            return self._last
-        # 기다리던 요청이 끊겨도 세던 것은 끝내 다음 요청이 쓴다.
-        return await asyncio.shield(self._count())
+        task = self._start(self._pairs)
+        if task is not None:
+            await asyncio.wait({task}, timeout=REFRESH_WAIT_SECONDS)
+        return self.latest()
 
-    def screen(self) -> LocationSample:
-        """기다리지 않고 지금 표본을 준다. 없거나 오래됐으면 세기 시작하고 ``counting``이다.
-
-        마지막 세기가 실패했으면 앞의 수를 이어 보이지 않고 ``unknown``이다. 경보 지표도 그때는
-        표본을 내지 않는다.
-        """
-        last = self._last
-        limit = SCREEN_SECONDS if last is not None and last.status == "ok" else SAMPLE_SECONDS
-        if last is not None and self._age() <= limit:
-            return last
-        self._count()
-        return LocationSample("counting", counted_at=last.counted_at if last else None)
-
-    def _age(self) -> float:
-        return monotonic() - self._ended
-
-    def _count(self) -> asyncio.Task[LocationSample]:
+    def _start(self, pairs: Sequence[Pair]) -> asyncio.Task[None] | None:
         task = self._task
         if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
-            self._task = task = asyncio.create_task(self._sample(), name="weather-location-counts")
+            self._current = task = None
+        self._waiting |= {pair: None for pair in pairs if pair != self._current}
+        if task is None and self._waiting and monotonic() >= self._paused_until:
+            self._task = task = asyncio.create_task(self._run(), name="weather-location-counts")
         return task
 
-    async def _sample(self) -> LocationSample:
+    async def _run(self) -> None:
+        failures = 0
+        while self._waiting and failures < MAX_CONSECUTIVE_FAILURES:
+            pair = self._current = next(iter(self._waiting))
+            del self._waiting[pair]
+            failures = 0 if await self._count(pair) else failures + 1
+            self._current = None
+        if failures >= MAX_CONSECUTIVE_FAILURES:
+            self._paused_until = monotonic() + RETRY_SECONDS
+
+    async def _count(self, pair: Pair) -> bool:
         counted_at = datetime.now(UTC)
         try:
-            counts = await run_in_threadpool(self._read, self._pairs)
+            found = (await run_in_threadpool(self._read, [pair])).get(pair)
         except Exception:
             observe_metric_error("collection_locations")
-            logger.warning("collection location count failed", exc_info=True)
-            sample = LocationSample(
-                "unknown", counted_at=self._last.counted_at if self._last else None,
+            logger.warning(
+                "collection location count failed provider=%s dataset=%s", *pair, exc_info=True,
             )
-        else:
-            sample = LocationSample("ok", counts, counted_at)
-        self._last, self._ended = sample, monotonic()
-        return sample
+            self._failed.add(pair)
+            self._due[pair] = monotonic() + RETRY_SECONDS
+            return False
+        # 승인이 하나도 없는 원천은 센 때만 남는다.
+        self._counts.pop(pair, None)
+        if found is not None:
+            self._counts[pair] = found
+        self._counted[pair] = counted_at
+        self._failed.discard(pair)
+        self._due[pair] = monotonic() + SAMPLE_SECONDS
+        return True

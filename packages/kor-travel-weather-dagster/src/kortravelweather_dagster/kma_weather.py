@@ -1182,6 +1182,7 @@ async def _stage_and_publish_weather(
     grid_failures: Counter[str] = Counter()
     nowcast_base = NowcastBase()
     deferred_grid_ids: list[str] = []
+    grid_failure_codes: dict[str, str] = {}
     completed_grid_with_values = False
     authoritative_count_required = False
     last_progress_log = time.monotonic()
@@ -1753,6 +1754,7 @@ async def _stage_and_publish_weather(
                     if isinstance(frame, GridFetchFailure):
                         grid_failures[frame.code] += 1
                         deferred_grid_ids.append(frame.source_entity_id)
+                        grid_failure_codes[frame.source_entity_id] = frame.code
                         # 준비된 export attempt는 finally가 실패로 닫는다. 이전 head를
                         # 빈 값으로 덮거나 불완전 cohort를 최신으로 승격하지 않는다.
                         del frame
@@ -1810,7 +1812,9 @@ async def _stage_and_publish_weather(
         finally:
             # 소비 실패·취소로 ingest하지 못한 준비 attempt는 다음 claim까지 preparing으로
             # 남아 publisher가 계속 재시도한다. 남은 것만 실패로 닫는다(best-effort).
-            leftovers = [item for item in prepared_exports.values() if item is not None]
+            leftovers = [
+                (key, item) for key, item in prepared_exports.items() if item is not None
+            ]
             prepared_exports.clear()
             if export_collector is not None and leftovers:
                 collector = export_collector
@@ -1818,14 +1822,18 @@ async def _stage_and_publish_weather(
                 def reject_leftovers() -> None:
                     # DB 장애로 실패가 길어지면 남은 것은 다음 claim/publisher에 맡긴다.
                     deadline = time.monotonic() + LEFTOVER_REJECT_SECONDS
-                    for index, item in enumerate(leftovers):
+                    for index, (key, item) in enumerate(leftovers):
                         if time.monotonic() > deadline:
                             logger.warning(
                                 "kma_export_leftover_reject_deferred run_id=%s remaining=%d",
                                 run.run_id, len(leftovers) - index,
                             )
                             return
-                        collector._reject(item.identity, "NOT_INGESTED")
+                        # 원천이 빈 응답을 준 격자는 까닭을 남긴다. 지점 수가 수집이 끊긴 것과
+                        # 가른다(``export_location_times``).
+                        collector._reject(
+                            item.identity, "NOT_INGESTED", reason=grid_failure_codes.get(key),
+                        )
 
                 await asyncio.to_thread(reject_leftovers)
         if nowcast_base.published and nowcast_hours:
