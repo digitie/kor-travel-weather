@@ -1,4 +1,4 @@
-"""산에 갈 때 보는 구역 예보. 위치마다의 날씨와 달리 시군구로 찾는다."""
+"""산에 갈 때 보는 예보. 위치마다의 날씨와 달리 시군구나 산악 지점으로 찾는다."""
 
 from datetime import datetime
 from typing import Annotated, Literal
@@ -6,7 +6,12 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from kortravelweather.area_forecast_store import location_bjd_code, read_wildfire_risk
+from kortravelweather.area_forecast_store import (
+    list_mountain_forecasts,
+    location_bjd_code,
+    read_mountain_forecast,
+    read_wildfire_risk,
+)
 from kortravelweather.repository import WeatherRepository
 
 from ..public_response import PublicRequest, Rendered, render, respond
@@ -121,6 +126,122 @@ async def wildfire_risk(
         )
         return render(
             public, WildfireRiskResponse, WildfireRiskOut.model_validate(data), public.meta()
+        )
+
+    return await respond(build)
+
+
+MOUNTAIN_SOURCE = SourceOut(
+    provider="기상청",
+    name="산악예보",
+    url="https://www.data.go.kr/data/15139481/openapi.do",
+    terms="공공누리 제1유형(출처표시)",
+)
+
+
+class MountainPointOut(_Out):
+    mountain_num: int = Field(description="기상청 산악예보 지점번호")
+    name: str
+    latitude: float
+    longitude: float
+    altitude_m: float
+    base_at: datetime | None = Field(description="예보 발표 시각. 받은 적이 없으면 null")
+    collected_at: datetime | None
+    stale: bool = Field(description="마지막 수집이 오래됐거나 값이 없다")
+
+
+class MountainPointListItemOut(MountainPointOut):
+    distance_km: float | None = Field(description="요청한 좌표에서의 수평 거리")
+
+
+class MountainPointsOut(_Out):
+    points: list[MountainPointListItemOut]
+    source: SourceOut = MOUNTAIN_SOURCE
+
+
+class MountainHourOut(_Out):
+    target_at: datetime
+    temperature: float | None = Field(description="기온(℃)")
+    apparent_temperature: float | None = Field(description="체감온도(℃). 원천이 줄 때만 있다")
+    humidity: float | None = Field(description="습도(%)")
+    precipitation_probability: float | None = Field(description="강수확률(%)")
+    precipitation: str | None = Field(
+        description="강수량 범주(예: 1.0mm 미만)나 세기(예: 약한 비). 숫자로 바꾸지 않는다"
+    )
+    snow: str | None = Field(description="눈의 양 범주나 세기")
+    sky: str | None = Field(description="맑음, 구름많음, 흐림")
+    wind_speed: float | None = Field(
+        description="풍속(m/s). 뒤쪽 3시간 간격 예보에는 없고 wind_strength만 있다"
+    )
+    wind_strength: str | None = Field(description="약한 바람, 약간 강한 바람, 강한 바람")
+    wind_direction: float | None = Field(description="풍향(도)")
+
+
+class MountainForecastOut(MountainPointOut):
+    status: Literal["known", "not_collected"]
+    hours: list[MountainHourOut]
+    source_record_key: str | None
+    source: SourceOut = MOUNTAIN_SOURCE
+
+
+MountainPointsResponse = Envelope[MountainPointsOut]
+MountainForecastResponse = Envelope[MountainForecastOut]
+
+
+@router.head("/mountain-forecasts", include_in_schema=False)
+@router.get(
+    "/mountain-forecasts",
+    response_model=MountainPointsResponse,
+    summary="산악예보 지점 목록",
+    description=(
+        "기상청 산악예보 153개 지점. lat과 lon을 함께 주면 가까운 순서다. "
+        "거리는 수평 거리라 높이가 다를 수 있으니 altitude_m을 함께 본다."
+    ),
+)
+async def mountain_points(
+    request: Request,
+    repo: Annotated[WeatherRepository, Depends(repository)],
+    lat: Annotated[float | None, Query(ge=33, le=43)] = None,
+    lon: Annotated[float | None, Query(ge=124, le=132)] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 200,
+) -> Response:
+    public = PublicRequest.of(request)
+    if (lat is None) != (lon is None):
+        raise HTTPException(422, detail="lat과 lon을 함께 보냅니다.")
+
+    def build() -> Rendered:
+        near = None if lat is None or lon is None else (lat, lon)
+        points = list_mountain_forecasts(repo, near=near, limit=limit)
+        body = MountainPointsOut.model_validate({"points": points})
+        return render(public, MountainPointsResponse, body, public.meta())
+
+    return await respond(build)
+
+
+@router.head("/mountain-forecasts/{mountain_num}", include_in_schema=False)
+@router.get(
+    "/mountain-forecasts/{mountain_num}",
+    response_model=MountainForecastResponse,
+    summary="산악예보 지점의 시간별 예보",
+    description=(
+        "지금부터의 예보를 시각 순서로 준다. 앞쪽은 1시간, 뒤쪽은 3시간 간격이고 예보는 바뀔 수 "
+        "있다. 입산통제 정보는 담지 않는다."
+    ),
+)
+async def mountain_forecast(
+    request: Request,
+    repo: Annotated[WeatherRepository, Depends(repository)],
+    mountain_num: int,
+) -> Response:
+    public = PublicRequest.of(request)
+
+    def build() -> Rendered:
+        data = read_mountain_forecast(repo, mountain_num)
+        if data is None:
+            raise HTTPException(404, detail="산악예보 지점을 찾을 수 없습니다.")
+        return render(
+            public, MountainForecastResponse, MountainForecastOut.model_validate(data),
+            public.meta(),
         )
 
     return await respond(build)

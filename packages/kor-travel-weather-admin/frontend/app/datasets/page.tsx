@@ -34,6 +34,9 @@ const LOCATION_CATALOG_PROVIDERS = new Set([
   "python-airkorea-api",
 ]);
 
+// 위치가 아니라 산악 지점 표에 저장한다. 위치 카탈로그에도 날씨 지도에도 나오지 않는다.
+const WITHOUT_MAP_PROVIDERS = new Set(["kma-apihub"]);
+
 function detailHref(providerKey: string) {
   return LOCATION_CATALOG_PROVIDERS.has(providerKey) ? "/locations" : "/weather";
 }

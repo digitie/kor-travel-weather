@@ -251,6 +251,18 @@ class KrforestResource(ConfigurableResource):
         )
 
 
+class KmaApiHubResource(ConfigurableResource):
+    """기상청 API허브 키. 키가 없으면 ``None``이고 수집이 건너뜀으로 남긴다."""
+
+    def api_key(
+        self,
+        *,
+        settings: WeatherSettings | None = None,
+        repository: WeatherRepository | None = None,
+    ) -> str | None:
+        return _stored_or_environment("kma-apihub", settings or WeatherSettings(), repository)
+
+
 class ExternalWeatherProviderResource(ConfigurableResource):
     """환경 설정으로 생성되는 Open-Meteo/유료 provider resource."""
 

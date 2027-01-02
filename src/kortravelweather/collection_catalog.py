@@ -57,6 +57,7 @@ DEFAULT_CRONS: Final[Mapping[str, str]] = {
     "twice_daily_krex_restarea": "45 5,6,8,17,18,20 * * *",
     "twice_daily_krforest_dust": "50 5,6,8,17,18,20 * * *",
     "twice_daily_krforest_wildfire": "54 5,6,8,17,18,20 * * *",
+    "twice_daily_kma_mountain_forecast": "56 5,6,8,17,18,20 * * *",
     "weather_detail_state_current": "26,41 * * * *",
     "weather_detail_state_forecast": "28 * * * *",
     "daily_weather_retention": "45 1 * * *",
@@ -226,6 +227,19 @@ def _public_specs() -> tuple[CollectionSpec, ...]:
                 "시군구별 산불위험예보지수의 지금 분석과 약 나흘치 예보",
                 "한 번에 나흘치가 오고 여덟 번만 부른다", page=15084817,
                 **{**forest, "update": "3시간마다 분석(02시부터), 1시간 뒤 제공"}),
+        CollectionSpec(
+            schedule="twice_daily_kma_mountain_forecast", label="산악예보", kind="forecast",
+            provides="산 정상과 고개 153곳의 시간별 예보",
+            recommended=Recommendation(
+                cron=DEFAULT_CRONS["twice_daily_kma_mountain_forecast"], text=forest["text"],
+                reason="지점마다 한 번씩 153번 부르고 한 번에 며칠치가 온다",
+            ),
+            source="기상청 API허브", source_update="3시간마다 발표(02시부터)",
+            terms=_BY_ATTRIBUTION, quota=Quota(daily_limit=20_000),
+            apply_url="https://apihub.kma.go.kr/apiList.do?seqApi=971&seqApiSub=987",
+            docs_url="https://apihub.kma.go.kr/apiList.do?seqApi=971&seqApiSub=987",
+            edit=_WITH_RETRY, regular_cron=_regular_cron("twice_daily_kma_mountain_forecast"),
+        ),
         CollectionSpec(
             schedule="twice_daily_krex_restarea", label="휴게소 날씨", kind="weather",
             provides="고속도로 휴게소의 기온과 날씨",

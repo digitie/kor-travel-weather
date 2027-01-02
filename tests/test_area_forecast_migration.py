@@ -9,7 +9,7 @@ from alembic import command
 from kortravelweather.repository import Base
 from kortravelweather.settings import get_settings
 
-TABLES = {"weather_wildfire_risks"}
+TABLES = {"weather_wildfire_risks", "weather_mountain_forecasts"}
 
 
 def test_migration_builds_the_declared_tables(monkeypatch, weather_test_database_url):

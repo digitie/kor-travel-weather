@@ -162,6 +162,7 @@ AIRKOREA = "python-airkorea-api"
 KHOA = "python-khoa-api"
 KRFOREST = "python-krforest-api"
 KREX = "python-krex-api"
+KMA_APIHUB = "kma-apihub"
 
 
 def _external(provider: str, interval: int) -> tuple[ScheduledDataset, ...]:
@@ -198,13 +199,18 @@ SCHEDULED_DATASETS: Final[tuple[ScheduledDataset, ...]] = (
     ScheduledDataset(KREX, "krex_restarea_weather", 12 * _HOUR),
     ScheduledDataset(KRFOREST, "krforest_dust", 12 * _HOUR),
     ScheduledDataset(KRFOREST, "krforest_wildfire_risk", 12 * _HOUR),
+    ScheduledDataset(KMA_APIHUB, "kma_mountain_forecast", 12 * _HOUR),
 )
 
 #: 의도된 건너뜀의 이유. Dagster가 ``record_sync_skip``에 넘기는 값이고 metric label이 된다
 #: (``skipping_reason(row, reasons=SKIP_REASONS)`` — 등록 밖 이유는 ``other``).
 SKIP_CREDENTIAL_MISSING: Final = "credential_missing"
 SKIP_MID_TARGETS_MISSING: Final = "mid_targets_missing"
-SKIP_REASONS: Final[frozenset[str]] = frozenset({SKIP_CREDENTIAL_MISSING, SKIP_MID_TARGETS_MISSING})
+#: 키는 있지만 그 자료의 활용신청을 하지 않았다.
+SKIP_APPLICATION_REQUIRED: Final = "application_required"
+SKIP_REASONS: Final[frozenset[str]] = frozenset(
+    {SKIP_CREDENTIAL_MISSING, SKIP_MID_TARGETS_MISSING, SKIP_APPLICATION_REQUIRED}
+)
 
 
 __all__ = [
@@ -213,9 +219,11 @@ __all__ = [
     "FIRST_RUN_WINDOW_HOURS",
     "KHOA",
     "KMA",
+    "KMA_APIHUB",
     "KREX",
     "KRFOREST",
     "SCHEDULED_DATASETS",
+    "SKIP_APPLICATION_REQUIRED",
     "SKIP_CREDENTIAL_MISSING",
     "SKIP_MID_TARGETS_MISSING",
     "SKIP_REASONS",

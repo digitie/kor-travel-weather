@@ -576,6 +576,7 @@ _KNOWN_PROVIDERS = frozenset(
         "python-khoa-api",
         "python-krforest-api",
         "python-krex-api",
+        "kma-apihub",
     }
 )
 _KNOWN_DATASETS = frozenset(
@@ -610,6 +611,7 @@ _KNOWN_DATASETS = frozenset(
         "krforest_mountain_weather",
         "krforest_dust",
         "krforest_wildfire_risk",
+        "kma_mountain_forecast",
         "krex_restarea_weather",
     }
 )
@@ -626,6 +628,7 @@ _FIXED_ROUTES = frozenset(
         "/v1/weather/locations",
         "/v1/weather/alert-events",
         "/v1/weather/wildfire-risk",
+        "/v1/weather/mountain-forecasts",
         "/v1/weather/nearby",
         "/v1/weather/resolve",
         "/v1/weather/markers",

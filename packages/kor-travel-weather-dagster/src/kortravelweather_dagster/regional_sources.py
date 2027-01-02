@@ -24,6 +24,7 @@ from functools import wraps
 from typing import Any
 
 from kortravelweather.area_forecast_store import (
+    publish_mountain_forecasts,
     publish_wildfire_risk,
     wildfire_location_coverage,
 )
@@ -41,6 +42,12 @@ from kortravelweather.providers.khoa import (
     beach_index_to_weather_values,
     beach_location,
     fetch_beach_index,
+)
+from kortravelweather.providers.kma_mountain import (
+    KMA_APIHUB_PROVIDER,
+    KMA_MOUNTAIN_DATASET,
+    MountainForecastNotApproved,
+    fetch_mountain_forecasts,
 )
 from kortravelweather.providers.krex import (
     KREX_PROVIDER,
@@ -97,6 +104,7 @@ initialize_schema_drift(
         (KRFOREST_PROVIDER, KRFOREST_MOUNTAIN_DATASET),
         (KRFOREST_PROVIDER, KRFOREST_DUST_DATASET),
         (KRFOREST_PROVIDER, KRFOREST_WILDFIRE_DATASET),
+        (KMA_APIHUB_PROVIDER, KMA_MOUNTAIN_DATASET),
     )
 )
 
@@ -655,6 +663,49 @@ def run_krforest_wildfire_sync(
         "rows_outdated": regions.rows_outdated,
         "regions_outdated": ", ".join(regions.regions_outdated),
         **wildfire_location_coverage(repository),
+    }
+
+
+@_regional_source_attempt(KMA_APIHUB_PROVIDER, KMA_MOUNTAIN_DATASET, location_values=False)
+def run_kma_mountain_forecast_sync(
+    *,
+    repository: WeatherRepository,
+    api_key: str,
+    timeout: float,
+    retries: int,
+    settings: WeatherSettings | None = None,
+) -> dict[str, Any]:
+    """산악예보 지점을 모두 받아 지점 표를 바꾼다. 활용신청 전이면 실패가 아니라 건너뛴다."""
+    skipped = skipped_when_disabled(KMA_APIHUB_PROVIDER, settings or WeatherSettings())
+    if skipped is not None:
+        return skipped
+    with provider_request(KMA_APIHUB_PROVIDER, KMA_MOUNTAIN_DATASET):
+        try:
+            fetched = fetch_mountain_forecasts(api_key=api_key, timeout=timeout, retries=retries)
+        except MountainForecastNotApproved as exc:
+            return {
+                "provider": KMA_APIHUB_PROVIDER,
+                "dataset_key": KMA_MOUNTAIN_DATASET,
+                "skipped": True,
+                "reason": str(exc),
+                "records_fetched": 0,
+                "values_loaded": 0,
+            }
+    with _area_run(repository, KMA_APIHUB_PROVIDER, KMA_MOUNTAIN_DATASET) as run_id:
+        loaded, _ = publish_mountain_forecasts(
+            repository, run_id=run_id, fetched=fetched, collected_at=kst_now(),
+        )
+    return {
+        "provider": KMA_APIHUB_PROVIDER,
+        "dataset_key": KMA_MOUNTAIN_DATASET,
+        "records_fetched": sum(len(forecast.items) for forecast in fetched.forecasts),
+        "requests_fetched": fetched.requests,
+        "values_loaded": loaded,
+        "points_loaded": len(fetched.forecasts),
+        "base_at": fetched.forecasts[0].base_at.isoformat(),
+        "request_failures": ", ".join(
+            f"{number}: {reason}" for number, reason in fetched.failures.items()
+        )[:1000] or None,
     }
 
 

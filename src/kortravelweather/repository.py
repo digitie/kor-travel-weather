@@ -491,6 +491,24 @@ class WildfireRiskRow(Base):
     )
 
 
+class MountainForecastRow(Base):
+    """산악예보 지점의 최신 발표. 지점 이름과 좌표는 ``kma.MOUNTAIN_FORECAST_POINTS``에 있다."""
+
+    __tablename__ = "weather_mountain_forecasts"
+
+    mountain_num: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    base_at: Mapped[datetime] = mapped_column(AwareDateTime(), nullable=False)
+    collected_at: Mapped[datetime] = mapped_column(AwareDateTime(), nullable=False)
+    #: 예보 시각 순서의 [{target_at, temperature, …}].
+    hours: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False)
+    source_record_key: Mapped[str] = mapped_column(
+        String(255),
+        ForeignKey("weather_source_records.source_record_key", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+
 #: Observed and nowcast rows describe now; forecast rows describe later.  A
 #: bundle's ``latest`` wants the former first, and the index that serves that
 #: ordering must spell the expression exactly as the query does.  The query

@@ -52,6 +52,7 @@ from kortravelweather.providers import (
 )
 from kortravelweather.providers.khoa import KHOA_BEACH_INDEX_DATASET, KHOA_PROVIDER
 from kortravelweather.providers.krex import KREX_PROVIDER, KREX_RESTAREA_DATASET, UpstreamBlocked
+from kortravelweather.providers.kma_mountain import KMA_APIHUB_PROVIDER, KMA_MOUNTAIN_DATASET
 from kortravelweather.providers.krforest import KRFOREST_MOUNTAIN_DATASET, KRFOREST_PROVIDER
 from kortravelweather.providers.krforest_dust import KRFOREST_DUST_DATASET
 from kortravelweather.providers.krforest_wildfire import KRFOREST_WILDFIRE_DATASET
@@ -62,7 +63,11 @@ from kortravelweather.repository import (
     WeatherRepository,
 )
 from kortravelweather.settings import CREDENTIAL_KEY_ENV, WeatherSettings
-from kortravelweather.sync_catalog import SKIP_CREDENTIAL_MISSING, SKIP_MID_TARGETS_MISSING
+from kortravelweather.sync_catalog import (
+    SKIP_APPLICATION_REQUIRED,
+    SKIP_CREDENTIAL_MISSING,
+    SKIP_MID_TARGETS_MISSING,
+)
 
 from .address_refresh import address_refresh_job, address_refresh_sensor
 from .airkorea_weather import run_airkorea_weather_sync
@@ -107,6 +112,7 @@ from .recovery import optional_recovery_sensors
 from .regional_sources import (
     run_khoa_beach_index_sync,
     run_krex_restarea_sync,
+    run_kma_mountain_forecast_sync,
     run_krforest_dust_sync,
     run_krforest_mountain_sync,
     run_krforest_wildfire_sync,
@@ -116,6 +122,7 @@ from .resources import (
     AirKoreaResource,
     ExternalWeatherProviderResource,
     KhoaResource,
+    KmaApiHubResource,
     KmaClientResource,
     KrexResource,
     KrforestResource,
@@ -852,6 +859,7 @@ _DEDICATED_PROVIDER_KEYS = frozenset(
         "python-khoa-api",
         "python-krforest-api",
         "python-krex-api",
+        "kma-apihub",
     }
 )
 
@@ -1534,6 +1542,46 @@ def krforest_wildfire_sync(context: AssetExecutionContext) -> dict[str, object]:
 
 
 @asset(
+    name="kma_mountain_forecast_sync",
+    required_resource_keys={"kma_apihub_client", "weather_repository"},
+    description="기상청 API허브 산악예보 153개 지점의 시간별 예보를 publish한다.",
+)
+@retries_transient_network
+@skips_live_overlap
+def kma_mountain_forecast_sync(context: AssetExecutionContext) -> dict[str, object]:
+    runtime = WeatherSettings()
+    skipped = skipped_when_disabled(KMA_APIHUB_PROVIDER, runtime)
+    if skipped is not None:
+        context.add_output_metadata(skipped)
+        return skipped
+    repository = _run_repository(context)
+    api_key = context.resources.kma_apihub_client.api_key(settings=runtime, repository=repository)
+    if api_key:
+        result = run_kma_mountain_forecast_sync(
+            repository=repository, api_key=api_key,
+            timeout=runtime.provider_http_timeout_seconds, retries=runtime.provider_retries,
+            settings=runtime,
+        )
+    else:
+        result = {
+            "provider": KMA_APIHUB_PROVIDER, "dataset_key": KMA_MOUNTAIN_DATASET,
+            "skipped": True, "reason": "기상청 API허브 키가 없습니다.",
+            "records_fetched": 0, "values_loaded": 0,
+        }
+    if result.get("skipped"):
+        # 신청이나 키를 기다리는 상태다. 실패로 쌓지 않고 왜 건너뛰었는지 남긴다.
+        context.log.warning("산악예보 수집을 건너뜁니다: %s", result["reason"])
+        _record_sync_skip(
+            context, repository, KMA_APIHUB_PROVIDER, (KMA_MOUNTAIN_DATASET,),
+            SKIP_APPLICATION_REQUIRED if api_key else SKIP_CREDENTIAL_MISSING,
+        )
+    elif result.get("request_failures"):
+        _record_collection_outcome(context, "partial")
+    context.add_output_metadata(result)
+    return result
+
+
+@asset(
     name="krex_restarea_sync",
     required_resource_keys={"krex_client", "weather_repository"},
     description="한국도로공사 고속도로 휴게소 기상 관측값을 publish한다.",
@@ -1658,6 +1706,9 @@ REGIONAL_COLLECTIONS = (
     RegionalCollection(krforest_dust_sync, KRFOREST_PROVIDER, KRFOREST_DUST_DATASET, minute=50),
     RegionalCollection(
         krforest_wildfire_sync, KRFOREST_PROVIDER, KRFOREST_WILDFIRE_DATASET, minute=54
+    ),
+    RegionalCollection(
+        kma_mountain_forecast_sync, KMA_APIHUB_PROVIDER, KMA_MOUNTAIN_DATASET, minute=56
     ),
 )
 _REGIONAL_COLLECTIONS_BY_JOB = {
@@ -1989,6 +2040,7 @@ _ASSETS = [
     krforest_mountain_sync,
     krforest_dust_sync,
     krforest_wildfire_sync,
+    kma_mountain_forecast_sync,
     krex_restarea_sync,
     weather_retention_purge,
 ]
@@ -2049,6 +2101,7 @@ _resources = {
     "kma_client": KmaClientResource(),
     "khoa_client": KhoaResource(),
     "krex_client": KrexResource(),
+    "kma_apihub_client": KmaApiHubResource(),
     "krforest_client": KrforestResource(),
     "weather_repository": WeatherRepositoryResource(),
     "airkorea_client": AirKoreaResource(),

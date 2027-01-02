@@ -1,14 +1,21 @@
-"""산불위험예보 공개 조회."""
+"""산불위험예보와 산악예보 공개 조회."""
 
 from datetime import timedelta
 
 import pytest
+from kma.mountain import parse_mountain_forecast
 from kortravelweather_api.app import create_app
 from krforest.parser import parse_wildfire_risk_forecast
 from weather_reader import reader_client
 
-from kortravelweather.area_forecast_store import publish_wildfire_risk
+from kortravelweather.area_forecast_store import publish_mountain_forecasts, publish_wildfire_risk
 from kortravelweather.models import KST, WeatherLocation, kst_now
+from kortravelweather.providers.kma_mountain import (
+    KMA_APIHUB_PROVIDER,
+    KMA_MOUNTAIN_DATASET,
+    MountainFetchResult,
+    MountainForecast,
+)
 from kortravelweather.providers.krforest_wildfire import (
     KRFOREST_PROVIDER,
     KRFOREST_WILDFIRE_DATASET,
@@ -89,3 +96,38 @@ def test_missing_values_are_not_an_empty_success(stack):
     assert get().status_code == 422
     assert get(bjd_code="48120", location_id="no-address").status_code == 422
     assert get(bjd_code="481").status_code == 422
+
+
+def test_mountain_points_and_hours(stack):
+    repo, client = stack
+    base = kst_now().replace(minute=0, second=0, microsecond=0) - timedelta(hours=2)
+    at = base + timedelta(hours=3)
+    items = parse_mountain_forecast([
+        {
+            "baseDate": base.strftime("%Y%m%d"), "bastTime": base.strftime("%H%M"),
+            "category": category, "fcstBase": at.strftime("%Y%m%d"),
+            "fcstTime": at.strftime("%H%M"), "fcstValue": value,
+        }
+        for category, value in (("TMP", "-3"), ("PCP", "강수없음"), ("SKY", "1"))
+    ], mountain_num=5)
+    run = repo.start_sync_run(provider=KMA_APIHUB_PROVIDER, dataset_key=KMA_MOUNTAIN_DATASET)
+    publish_mountain_forecasts(
+        repo, run_id=run.run_id, collected_at=kst_now(),
+        fetched=MountainFetchResult([MountainForecast(5, base, items)], requests=1),
+    )
+
+    path = "/v1/weather/mountain-forecasts"
+    listed = client.get(path).json()["data"]
+    assert len(listed["points"]) == 153 and listed["source"]["provider"] == "기상청"
+    near = client.get(path, params={"lat": 37.36, "lon": 128.05, "limit": 1}).json()["data"]
+    [point] = near["points"]
+    assert (point["mountain_num"], point["stale"]) == (5, False)
+    assert client.get(path, params={"lat": 37.36}).status_code == 422
+
+    data = client.get(f"{path}/5").json()["data"]
+    assert (data["status"], data["name"], data["altitude_m"]) == ("known", "치악산(정상)", 1288)
+    [hour] = data["hours"]
+    assert (hour["temperature"], hour["precipitation"], hour["sky"]) == (-3, "강수없음", "맑음")
+    empty = client.get(f"{path}/1").json()["data"]
+    assert (empty["status"], empty["stale"], empty["hours"]) == ("not_collected", True, [])
+    assert client.get(f"{path}/41").status_code == 404

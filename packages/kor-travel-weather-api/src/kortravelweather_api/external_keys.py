@@ -32,6 +32,8 @@ POLICY = ExternalReadPolicy("weather", frozenset({
     "/v1/weather/markers",
     "/v1/weather/alert-events",
     "/v1/weather/wildfire-risk",
+    "/v1/weather/mountain-forecasts",
+    "/v1/weather/mountain-forecasts/{mountain_num}",
 }))
 
 _ADMIN_HEADERS = (

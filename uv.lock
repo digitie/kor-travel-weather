@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.14"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
@@ -149,7 +149,7 @@ name = "cffi"
 version = "2.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pycparser", marker = "implementation_name != 'PyPy'" },
+    { name = "pycparser", marker = "implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/9e/ef/008a1939e372c06329a3fce4279c02f328488f3526744906eeec3da7ad5f/cffi-2.1.1.tar.gz", hash = "sha256:dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be", size = 530807, upload-time = "2026-08-03T21:21:18.939Z" }
 wheels = [
@@ -999,7 +999,7 @@ requires-dist = [
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.23" },
     { name = "python-airkorea-api", git = "https://github.com/digitie/python-airkorea-api.git?rev=62f9b316c68060ead7ba6ee30f53d04ef6d25aef" },
     { name = "python-khoa-api", git = "https://github.com/digitie/python-khoa-api.git?rev=008f65ef3b9bf9bcee254c99f5227d85b1a0505d" },
-    { name = "python-kma-api", git = "https://github.com/digitie/python-kma-api.git?rev=77927181fa2460d488a4454a3a743bc01e1c8547" },
+    { name = "python-kma-api", git = "https://github.com/digitie/python-kma-api.git?rev=4f0b66e5f3a913858b5a58e309acbe07bc14b367" },
     { name = "python-krex-api", git = "https://github.com/digitie/python-krex-api.git?rev=9ef46801ecff3009082bbddf4037130820a1ab94" },
     { name = "python-krforest-api", git = "https://github.com/digitie/python-krforest-api.git?rev=d88a87b76b7530db91698eed15042163dd540367" },
     { name = "python-vworld-api", git = "https://github.com/digitie/python-vworld-api?rev=f38411a5ef5e7ad72090d3bc74ef04d34f56cc20" },
@@ -1016,7 +1016,7 @@ name = "librt"
 version = "0.17.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "mypy-extensions" },
+    { name = "mypy-extensions", marker = "platform_python_implementation != 'PyPy'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/ed/82/9b31a8cd0fe33fde43132f43d2dab766976afc0d3d0763ea6082c4385b22/librt-0.17.0.tar.gz", hash = "sha256:fd18d1f708f78577556a7d76505048b9e3ad6ff61b8d9c91616a5a3f1e6c770b", size = 240190, upload-time = "2026-11-19T14:10:49.327Z" }
 wheels = [
@@ -1844,7 +1844,7 @@ dependencies = [
 [[package]]
 name = "python-kma-api"
 version = "0.1.0"
-source = { git = "https://github.com/digitie/python-kma-api.git?rev=77927181fa2460d488a4454a3a743bc01e1c8547#77927181fa2460d488a4454a3a743bc01e1c8547" }
+source = { git = "https://github.com/digitie/python-kma-api.git?rev=4f0b66e5f3a913858b5a58e309acbe07bc14b367#4f0b66e5f3a913858b5a58e309acbe07bc14b367" }
 dependencies = [
     { name = "httpx" },
     { name = "pydantic" },

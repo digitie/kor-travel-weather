@@ -41,6 +41,7 @@ SUPPORTED_PROVIDER_KEYS = {
     "python-khoa-api",
     "python-krforest-api",
     "python-krex-api",
+    "kma-apihub",
     "weatherapi",
     "openweathermap",
     "open_meteo",
@@ -289,6 +290,10 @@ class WeatherSettings(BaseSettings):
             "KEX_EX_API_KEY",
         ),
     )
+    # 기상청 API허브 키. data.go.kr 키와 다른 키라 공유 키로 대신하지 않는다.
+    kma_apihub_auth_key: SecretStr | None = Field(
+        default=None, validation_alias="KOR_TRAVEL_WEATHER_KMA_APIHUB_AUTH_KEY"
+    )
     weatherapi_api_key: SecretStr | None = Field(
         default=None,
         validation_alias=AliasChoices(
@@ -358,6 +363,7 @@ class WeatherSettings(BaseSettings):
             # enabling it buys a failing schedule twice a day.  The adapter is
             # tested; add it to KOR_TRAVEL_WEATHER_ENABLED_PROVIDERS with the
             # key to turn it on.
+            # kma-apihub도 꺼 둔다. 키 발급과 산악예보 활용신청이 먼저다.
             "open_meteo",
             "weatherapi",
             "openweathermap",
@@ -796,6 +802,7 @@ class WeatherSettings(BaseSettings):
         "data_go_kr_service_key",
         "airkorea_api_key",
         "krex_api_key",
+        "kma_apihub_auth_key",
         "weatherapi_api_key",
         "openweathermap_api_key",
         "visual_crossing_api_key",
@@ -936,6 +943,7 @@ class WeatherSettings(BaseSettings):
             "python-khoa-api": "data_go_kr_service_key",
             "python-krforest-api": "data_go_kr_service_key",
             "python-krex-api": "krex_api_key",
+            "kma-apihub": "kma_apihub_auth_key",
             "weatherapi": "weatherapi_api_key",
             "openweathermap": "openweathermap_api_key",
             "visual_crossing": "visual_crossing_api_key",

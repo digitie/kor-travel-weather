@@ -122,6 +122,24 @@ PROVIDER_CATALOG: tuple[ProviderSpec, ...] = (
         ),
     ),
     ProviderSpec(
+        "kma-apihub",
+        "기상청 API허브",
+        True,
+        "kma_apihub_auth_key",
+        "https://apihub.kma.go.kr/api",
+        (
+            DatasetSpec(
+                "kma_mountain_forecast",
+                "산악예보",
+                "산 정상과 고개 153곳의 시간별 기온·바람·강수·하늘상태 예보",
+                "/typ08/getMountainWeather",
+                "하루 8회 발표",
+                forecast=True,
+                location_values=False,
+            ),
+        ),
+    ),
+    ProviderSpec(
         "python-krex-api",
         "한국도로공사 휴게소",
         True,
