@@ -313,3 +313,29 @@ migration 0059와 `ktdctl ops-monitor verify`를 확인한 뒤 호스트 프로�
 1. 공용 Dagster에서 `twice_daily_krforest_wildfire`를 끄고, 도는 `krforest_wildfire_job`이 끝나기를 기다린다. 다른 수집과 조회는 이 표를 쓰지 않아 그대로 둔다. 끈 동안에는 수집 정지 경보가 울린다.
 2. **고친 release를 앞으로 배포한다.** 일정 이름과 `0074`는 남긴다. 일정을 꺼 두었으므로 `pause`에 `--expect-stopped twice_daily_krforest_wildfire`를 더한다. 주지 않으면 앞 배포의 멈춤이 남은 것으로 보고 거절한다. 배포한 뒤 위의 4번과 5번을 다시 한다.
 3. 이전 release로 되돌리지 않는다. 이전 버전에는 이 일정과 `0074`가 없어서 Manager의 `apply-core-candidate`로 내릴 수 없고, 켠 적이 있는 일정이 사라지면 `restore`도 끝나지 않는다.
+
+## 지점 수 지표와 상태 볼륨 (migration 없음)
+
+지점 수 경보
+
+1. 새 API는 세지 못해도 마지막 수를 계속 낸다. 그래서 관리 저장소의 경보 사본 `KorTravelWeatherLocationsUnknown`도 이 저장소의 식(센 때를 보는 식)으로 함께 바꾼다. 예전 식은 새 API에서 거의 울리지 않아, 세지 못하는 것을 놓친다.
+2. 순서는 API가 먼저, 규칙이 나중이다. 이전 API에는 센 때가 없어 새 규칙을 먼저 켜면 30분 뒤 울린다. 이전 release로 되돌릴 때는 규칙부터 되돌린다.
+3. 교체하고 몇 분 뒤 `/metrics`에서 `ktw_collection_locations_counted_timestamp_seconds`가 모두 0이 아닌지 본다.
+
+시군구가 정해지는 위치
+
+- 따로 할 일은 없다. 교체 뒤 첫 특보 수집이 대응이 달라진 위치만 다시 잇는다. 다른 위치의 특보는 그동안에도 그대로 보인다.
+
+상태 볼륨으로 옮기기
+
+1. code server의 `/opt/dagster/state`(실행 로그와 결과물)를 전용 볼륨 `kor-travel-weather-dagster-state`로 옮긴다. 이미지는 바뀌지 않는다. 배포 compose의 마운트와 관리 저장소의 전환 기능이 한다. 전환이 끝나면 배포할 때마다 상태 파일을 세고 옮기지 않는다.
+2. 관리 저장소가 weather의 볼륨 전환을 지원하는 버전인지 먼저 확인한다. 아니면 예전 방식으로 배포하고 볼륨은 다음에 옮긴다.
+3. 일정을 멈추고 도는 run이 없을 때 이전 상태를 보관본으로 뜨고, 볼륨에 복사해 내용을 대조한다. 그다음 마운트를 더해 교체한다.
+4. 일정을 되살린 뒤에는 새 로그가 볼륨에만 있다. 이미지를 바꾸더라도 같은 볼륨을 쓴다. 컨테이너 안에 두던 방식으로 돌아가지 않는다.
+
+실행 로그 정리
+
+- `python -I -m kortravelweather.compute_log_retention --dry-run`은 끝난 지 7일이 지난 weather 실행의 로그 파일을 세기만 한다. `--apply`를 주어야 지운다. 실행 기록은 지우지 않는다. 상태가 전용 볼륨에 있지 않으면 지우지 않고 실패한다.
+- 지우는 것은 소유자가 승인한 뒤 관리 저장소의 정리 실행기로 한다. 등록해도 먼저 `--dry-run` 결과를 본다.
+- 남겨야 하는 실행에는 `kortravelweather/compute-log-retention-hold` 태그를 단다.
+- 감지기와 일정의 회차 로그(`compute_logs/__repository__`)와 실행 결과물(`artifacts/storage`)은 이 명령이 지우지 않는다. 게시 감지기는 미룬 일이나 실패가 있을 때만 회차 로그를 남긴다.

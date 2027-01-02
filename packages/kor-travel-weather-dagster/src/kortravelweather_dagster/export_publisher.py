@@ -160,7 +160,11 @@ def dagster_status_batch(instance) -> Callable[[Sequence[str]], Mapping[str, str
 
 
 class _Tick:
-    """한 tick의 진행과 결과. 메시지에는 분류된 사유만 남긴다."""
+    """한 tick의 진행과 결과. 메시지에는 분류된 사유만 남긴다.
+
+    ``context.log``에 한 번이라도 쓰면 Dagster가 그 회차의 로그 파일을 남긴다. 매분 도는 tick이라
+    미룬 일이나 실패가 있을 때만 쓰고, 걸린 시간은 tick 메시지에 적는다.
+    """
 
     def __init__(self, context, after: str | None):
         self.context = context
@@ -172,6 +176,7 @@ class _Tick:
         self.sweep_ok = True
         self.daily: Mapping[str, Any] = {"processed": 0}
         self.stages: dict[str, float] = {}
+        self.total = 0.0
         #: 이번 tick에 주기가 아니라 건너뛴 느린 단계(sweep·daily).
         self.idle: list[str] = []
         #: 이번 tick에 돌았고, 실패하지도 일이 남지도 않은 느린 단계 — 다음 실행은 주기 뒤다.
@@ -211,7 +216,9 @@ class _Tick:
             ))
         if self.stages:
             detail.append("stages=" + ",".join(
-                f"{name}:{seconds:.1f}" for name, seconds in self.stages.items()
+                f"{name}:{seconds:.1f}" for name, seconds in (self.stages | {
+                    "total": self.total,
+                }).items()
             ))
         if self.idle:
             detail.append("idle=" + ",".join(self.idle))
@@ -304,10 +311,7 @@ def _run_tick(
                 tick.settled.append("daily")
         else:
             tick.stage_reasons["daily:tick_deadline"] += 1
-    tick.context.log.info(
-        f"weather_export_publisher_tick total={time.monotonic() - started:.1f}s "
-        + " ".join(f"{name}={seconds:.1f}s" for name, seconds in tick.stages.items())
-    )
+    tick.total = time.monotonic() - started
 
 
 def _verdict(tick: _Tick) -> str | None:
