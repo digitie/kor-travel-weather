@@ -189,6 +189,12 @@ def _district_names() -> dict[tuple[str, str], frozenset[str]]:
     return {key: frozenset(codes) for key, codes in found.items()}
 
 
+def district_codes(sido: str | None, sigungu: str | None) -> frozenset[str]:
+    """시도와 시군구 이름이 가리키는 5자리 코드. 일반구를 둔 시는 시 이름에 모든 구가 나온다."""
+    key = ("".join((sido or "").split()), "".join((sigungu or "").split()))
+    return _district_names().get(key, frozenset())
+
+
 def location_areas(
     bjd_code: str | None,
     *,
@@ -209,8 +215,7 @@ def location_areas(
         evidence = "kr_bjd"
     else:
         whole = True
-        key = ("".join((sido or "").split()), "".join((sigungu or "").split()))
-        districts = set(_district_names().get(key, ()))
+        districts = set(district_codes(sido, sigungu))
         evidence = "sido_sigungu"
     # 읍면동을 모르면 상위 구역만 이어져 하위 구역의 특보를 놓친다. 그럴 때는 모름으로 둔다.
     if not districts or (whole and any(d[:5] in _split_districts() for d in districts)):

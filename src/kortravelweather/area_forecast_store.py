@@ -20,6 +20,7 @@ from sqlalchemy import and_, delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from .location_regions import location_region
 from .metrics import observe_sync_finished
 from .models import KST, SyncRun, kst_now
 from .providers.krforest_wildfire import (
@@ -183,7 +184,7 @@ def match_region_name(
 
 
 def _located_addresses() -> Any:
-    """켜진 위치마다 좌표와 저장된 주소의 법정동 코드, 시도와 시군구 이름."""
+    """켜진 위치마다 좌표와 원천 주소, 저장된 주소의 법정동 코드, 시도와 시군구 이름."""
     entries = Base.metadata.tables["reverse_address_entries"]
     payload = entries.c.payload
     return (
@@ -191,6 +192,8 @@ def _located_addresses() -> Any:
             WeatherLocationRow.location_id,
             WeatherLocationRow.longitude,
             WeatherLocationRow.latitude,
+            WeatherLocationRow.metadata_json["measurement_point"]["address"].as_string()
+            .label("source_address"),
             entries.c.coordinate_key,
             payload["address"]["legal_dong_code"].as_string().label("bjd"),
             payload["region"]["sido"].as_string().label("sido"),
@@ -213,6 +216,8 @@ class _Address:
     bjd_code: str | None
     sido: str | None
     sigungu: str | None
+    #: 좌표로 찾은 주소가 아니라 원천 주소나 확인된 표에서 온 시군구인가.
+    from_region: bool = False
 
     def match(self, names: RegionNames) -> tuple[str, RegionMatch] | None:
         if self.bjd_code:
@@ -221,15 +226,21 @@ class _Address:
 
 
 def _address_of(row: Any) -> _Address | None:
-    """저장된 주소. 좌표를 옮긴 뒤 아직 다시 받지 않은 위치는 옛 주소를 쓰지 않는다.
+    """저장된 주소. 없으면 원천 주소나 확인된 표의 시군구다.
+
+    좌표를 옮긴 뒤 아직 다시 받지 않은 위치는 옛 주소를 쓰지 않는다.
 
     도로명 주소가 있으면 법정동 코드 칸에 7자리 도로명 코드가 들어 있다. 10자리일 때만 코드로 쓴다.
     """
     target = AddressTarget(row.location_id, row.longitude, row.latitude)
-    if row.coordinate_key != target.coordinate_key:
-        return None
-    code = row.bjd if re.fullmatch(r"[0-9]{10}", row.bjd or "") else None
-    return _Address(code, row.sido, row.sigungu) if code or row.sido else None
+    if row.coordinate_key == target.coordinate_key:
+        code = row.bjd if re.fullmatch(r"[0-9]{10}", row.bjd or "") else None
+        if code or row.sido:
+            return _Address(code, row.sido, row.sigungu)
+    region = location_region(
+        row.location_id, float(row.latitude), float(row.longitude), row.source_address
+    )
+    return _Address(region.bjd_code, None, None, from_region=True) if region else None
 
 
 def wildfire_location_coverage(repo: WeatherRepository) -> dict[str, int]:
@@ -243,11 +254,14 @@ def wildfire_location_coverage(repo: WeatherRepository) -> dict[str, int]:
                 counts["no_address"] += 1
             elif address.match(names) is None:
                 counts["no_region"] += 1
+            elif address.from_region:
+                counts["by_region"] += 1
             else:
                 counts["by_code" if address.bjd_code else "by_name"] += 1
     return {
-        "locations_matched": counts["by_code"] + counts["by_name"],
+        "locations_matched": counts["by_code"] + counts["by_name"] + counts["by_region"],
         "locations_matched_by_name": counts["by_name"],
+        "locations_matched_by_region": counts["by_region"],
         "locations_without_address": counts["no_address"],
         "locations_without_region": counts["no_region"],
     }

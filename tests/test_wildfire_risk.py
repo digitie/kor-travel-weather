@@ -372,6 +372,11 @@ def test_collection_replaces_regions_and_reports_the_rest(repo, monkeypatch):
     # 도로명 주소가 있는 위치에는 법정동 코드 대신 7자리 도로명 코드가 들어 있다.
     _locate(repo, "road", "4111012", region={"sido": "강원특별자치도", "sigungu": "영월군"})
     _locate(repo, "road-only", "4111012")
+    # 좌표로 주소를 찾지 못했어도 원천 주소가 있으면 그 시군구로 잇는다.
+    repo.upsert_location(WeatherLocation(
+        location_id="harbour", name="harbour", latitude=37.18, longitude=128.46,
+        metadata={"measurement_point": {"address": "강원특별자치도 영월군 영월읍"}},
+    ))
 
     result = _collect(repo, monkeypatch, *others, *yeongwol, *suwon, ULLEUNG_OLD)
     assert (result["values_loaded"], result["regions_loaded"]) == (44, 22)
@@ -379,13 +384,16 @@ def test_collection_replaces_regions_and_reports_the_rest(repo, monkeypatch):
     assert (result["regions_rejected"], result["rows_conflicting"]) == (0, 0)
     assert result["analysis_at"][:13] == times[0].replace(" ", "T")
     assert "request_failures" not in result
-    assert (result["locations_matched"], result["locations_matched_by_name"]) == (2, 1)
+    assert (result["locations_matched"], result["locations_matched_by_name"]) == (3, 1)
+    assert result["locations_matched_by_region"] == 1
     assert result["locations_without_address"] == 2
     assert result["locations_without_region"] == 1
     for location_id in ("moved", "road-only"):
         assert read_wildfire_risk(repo, location_id=location_id)["status"] == "address_unknown"
     assert read_wildfire_risk(repo, location_id="elsewhere")["status"] == "unknown_region"
     assert read_wildfire_risk(repo, location_id="nowhere") is None
+    harbour = read_wildfire_risk(repo, location_id="harbour")
+    assert (harbour["status"], harbour["bjd_code"]) == ("known", "5175000000")
     by_name = read_wildfire_risk(repo, location_id="road")
     assert (by_name["bjd_code"], by_name["region"]["sigungu_code"]) == (None, "51750")
 

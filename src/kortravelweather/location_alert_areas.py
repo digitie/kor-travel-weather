@@ -4,15 +4,17 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Sequence
+from datetime import datetime
 from functools import cache
 from itertools import batched
 
 from kortravelcommon.address_providers import VworldKakaoAddressResolver
 from kortravelcommon.reverse_address import AddressTarget
-from sqlalchemy import Connection, and_, delete, insert, or_, select, text, update
+from sqlalchemy import Connection, Row, Select, and_, delete, insert, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from .alert_area_mapping import AreaMatch, area_mapping, location_areas
+from .location_regions import location_region
 from .models import kst_now
 from .repository import Base
 
@@ -107,10 +109,74 @@ def drop_area_tracking(connection: Connection) -> None:
     Base.metadata.tables["weather_alert_area_pending"].drop(connection, checkfirst=True)
 
 
+def _located() -> Select:
+    """켜진 위치의 좌표와 원천 주소, 마지막 성공 주소(없으면 비어 있다)."""
+    loc = Base.metadata.tables["weather_locations"]
+    addr = Base.metadata.tables["reverse_address_entries"]
+    return (
+        select(
+            loc.c.location_id,
+            loc.c.longitude,
+            loc.c.latitude,
+            loc.c.metadata["measurement_point"]["address"].as_string().label("source_address"),
+            addr.c.coordinate_key,
+            addr.c.payload["address"]["legal_dong_code"].as_string().label("bjd"),
+            addr.c.payload["region"]["sido"].as_string().label("sido"),
+            addr.c.payload["region"]["sigungu"].as_string().label("sigungu"),
+        )
+        .outerjoin(
+            addr,
+            and_(
+                addr.c.provider_id == VworldKakaoAddressResolver.provider_id,
+                addr.c.target_key == loc.c.location_id,
+                addr.c.status.in_(["ok", "error"]),
+            ),
+        )
+        .where(loc.c.enabled.is_(True))
+    )
+
+
+def _unaddressed_areas(row: Row, now: datetime) -> set[AreaMatch]:
+    """주소를 찾지 못한 위치는 원천 주소나 확인된 표의 시군구로 잇는다."""
+    region = location_region(
+        row.location_id, float(row.latitude), float(row.longitude), row.source_address
+    )
+    if region is None:
+        return set()
+    return {
+        AreaMatch(m.area_code, m.scope, f"{region.evidence}:{m.evidence.partition(':')[2]}")
+        for m in location_areas(region.bjd_code, at=now)
+    }
+
+
+def _changed_without_address(session: Session, now: datetime) -> list[str]:
+    """주소를 찾지 못한 위치 가운데 지금 대응이 저장된 것과 다른 것.
+
+    원천 주소나 확인된 표가 바뀌어도 대기 표에는 남지 않는다. 몇 곳뿐이라 갱신할 때마다 견준다.
+    """
+    target = Base.metadata.tables["weather_location_alert_areas"]
+    addr = Base.metadata.tables["reverse_address_entries"]
+    desired = {
+        row.location_id: _unaddressed_areas(row, now)
+        for row in session.execute(_located().where(addr.c.target_key.is_(None)))
+    }
+    existing: dict[str, set[AreaMatch]] = defaultdict(set)
+    if desired:
+        for link in session.execute(
+            select(target.c.location_id, target.c.area_code, target.c.scope, target.c.evidence)
+            .where(target.c.location_id.in_(desired))
+        ):
+            existing[link.location_id].add(AreaMatch(link.area_code, link.scope, link.evidence))
+    return [key for key, areas in desired.items() if areas != existing.get(key, set())]
+
+
 def refresh_location_alert_areas(
     session: Session, *, location_ids: Sequence[str] | None = None, rebuild: bool = False
 ) -> int:
-    """같은 좌표의 마지막 성공 주소만 허용한다. 누락·비활성은 기존 대응도 지운다."""
+    """같은 좌표의 마지막 성공 주소를 쓰고, 없으면 원천 주소나 확인된 표의 시군구를 쓴다.
+
+    어느 것도 없거나 비활성인 위치는 기존 대응도 지운다.
+    """
     if location_ids is not None and not location_ids:
         return 0
     # 발표와 수동 재구축 사이에 서로 다른 판의 행을 섞지 않는다.
@@ -118,9 +184,8 @@ def refresh_location_alert_areas(
     session.flush()
     tables = Base.metadata.tables
     target = tables["weather_location_alert_areas"]
-    loc = tables["weather_locations"]
-    addr = tables["reverse_address_entries"]
     version = area_mapping()["version"]
+    now = kst_now()
     pending = tables["weather_alert_area_pending"]
     work = select(pending.c.location_id).order_by(pending.c.location_id).with_for_update()
     if location_ids is not None:
@@ -128,11 +193,13 @@ def refresh_location_alert_areas(
     elif not rebuild:
         # IS DISTINCT FROM 대신 세 인덱스 범위로 NULL과 구판만 가져온다.
         v = pending.c.mapping_version
-        work = work.where(or_(v.is_(None), v < version, v > version))
+        work = work.where(or_(
+            v.is_(None), v < version, v > version,
+            pending.c.location_id.in_(_changed_without_address(session, now)),
+        ))
     keys_to_process = session.scalars(work).all()
     if not keys_to_process:
         return 0
-    now = kst_now()
 
     @cache
     def matches(code: str | None, sido: str | None, sigungu: str | None) -> tuple[AreaMatch, ...]:
@@ -145,26 +212,7 @@ def refresh_location_alert_areas(
         target.c.evidence,
         target.c.mapping_version,
     )
-    addresses = (
-        select(
-            loc.c.location_id,
-            loc.c.longitude,
-            loc.c.latitude,
-            addr.c.coordinate_key,
-            addr.c.payload["address"]["legal_dong_code"].as_string().label("bjd"),
-            addr.c.payload["region"]["sido"].as_string().label("sido"),
-            addr.c.payload["region"]["sigungu"].as_string().label("sigungu"),
-        )
-        .join(
-            addr,
-            and_(
-                addr.c.provider_id == VworldKakaoAddressResolver.provider_id,
-                addr.c.target_key == loc.c.location_id,
-                addr.c.status.in_(["ok", "error"]),
-            ),
-        )
-        .where(loc.c.enabled.is_(True))
-    )
+    addresses, location_id = _located(), tables["weather_locations"].c.location_id
     count = 0
     for batch in batched(keys_to_process, 2000, strict=False):
         existing: dict[str, set[AreaMatch]] = defaultdict(set)
@@ -174,12 +222,13 @@ def refresh_location_alert_areas(
             if link.mapping_version != version:
                 changed.add(link.location_id)
         replacements: list[dict[str, object]] = []
-        for row in session.execute(addresses.where(loc.c.location_id.in_(batch))):
+        for row in session.execute(addresses.where(location_id.in_(batch))):
             key = row.location_id
-            if AddressTarget(key, row.longitude, row.latitude).coordinate_key != row.coordinate_key:
-                continue
-            desired = matches(row.bjd, row.sido, row.sigungu)
-            if existing.pop(key, set()) == set(desired) and key not in changed:
+            if AddressTarget(key, row.longitude, row.latitude).coordinate_key == row.coordinate_key:
+                desired = set(matches(row.bjd, row.sido, row.sigungu))
+            else:
+                desired = _unaddressed_areas(row, now)
+            if existing.pop(key, set()) == desired and key not in changed:
                 continue
             changed.add(key)
             replacements.extend(
