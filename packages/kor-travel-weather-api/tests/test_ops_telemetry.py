@@ -149,7 +149,10 @@ def test_active_sinks_persist_correlated_error_and_provider_call(
             parameters,
         ).one()
         logged = connection.execute(
-            text("SELECT message FROM ops_console.ops_log WHERE request_id=:rid"),
+            # 시험 기계가 느리면 같은 요청에 느린 요청 경고(WARNING)가 더 남는다.
+            text(
+                "SELECT message FROM ops_console.ops_log WHERE request_id=:rid AND level='ERROR'"
+            ),
             parameters,
         ).scalar_one()
     assert tuple(request) == (500, "INTERNAL_ERROR")
