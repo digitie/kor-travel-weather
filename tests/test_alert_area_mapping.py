@@ -320,6 +320,7 @@ def test_split_junggu_is_resolved_by_dong():
     assert "L1110110" in candidate_areas("2811014700")
     assert "L1110120" not in candidate_areas("2811014700")
     assert {"L1110110", "L1110120"} <= set(candidate_areas("28110"))
+    assert candidate_areas("2811000000") == candidate_areas("28110")
     assert "2811014700" in area_index()["L1110110"]["bjd_prefixes"]
 
 

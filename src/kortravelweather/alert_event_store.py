@@ -249,7 +249,8 @@ def read_alert_events(
                     "scope_status": scope["scope_status"],
                     **({"scope": "partial" if scope["scope_status"] == "partial" else "exact"}
                        if include_partial else {}),
-                    "bjd_prefixes": scope["bjd_prefixes"],
+                    # 응답 계약은 시도와 시군구까지다. 읍면동은 조회한 코드로 이미 가렸다.
+                    "bjd_prefixes": list(dict.fromkeys(p[:5] for p in scope["bjd_prefixes"])),
                 }
             )
         return {

@@ -156,6 +156,13 @@ def test_unknown_partial_area_never_becomes_whole_district_alert(repo):
     assert not unknown["fresh"] and unknown["mapping_coverage"] == "partial"
 
 
+def test_split_old_junggu_response_keeps_district_prefixes(repo):
+    publish(repo, [source([raw_row(areaCode="L1110110", areaName="인천영종")])])
+    event, = read(repo, "2811014700")["events"]
+    assert event["bjd_prefixes"] == ["28110", "28155"]
+    assert read(repo, "2811010100")["events"] == []
+
+
 def test_events_are_immutable_and_keep_source_alive_during_gc(repo):
     publish(repo, [source([raw_row()])])
     event = read(repo)["events"][0]

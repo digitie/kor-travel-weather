@@ -261,15 +261,12 @@ def test_explicit_future_release_is_evaluated_at_read_time(stack):  # noqa: F811
     assert after["a"].items == []
 
 
-@pytest.mark.parametrize("district", ["41480", "41830", "47940"])
-def test_province_announcement_is_exact_but_district_coverage_unknown(stack, district):  # noqa: F811
-    from kortravelweather.alert_area_mapping import location_areas
-
+@pytest.mark.parametrize("province", ["L1010000", "L1070000"])
+def test_province_announcement_is_exact_but_district_coverage_unknown(stack, province):  # noqa: F811
     repo, client = stack
-    province, = [match for match in location_areas(district) if match.scope == "exact"
-                 and area_index()[match.area_code]["bjd_prefixes"] == [district[:2]]]
-    publish(repo, [raw(areaCode=province.area_code)])
-    _link(repo, code=province.area_code)
+    assert all(len(prefix) == 2 for prefix in area_index()[province]["bjd_prefixes"])
+    publish(repo, [raw(areaCode=province)])
+    _link(repo, code=province)
     for path in (MARKERS, LATEST, RESOLVE, NEARBY):
         plain, parent = _read(client, path)
         assert len(plain) == 1 and parent["alert_scope_unverified"]
