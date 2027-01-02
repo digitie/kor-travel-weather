@@ -178,14 +178,18 @@ def test_open_partial_alert_is_not_reported_as_empty(
         assert row["alert_state"] == ("scheduled" if starts_in_days else "active")
 
 
-@pytest.mark.parametrize("rows", [
-    [],
-    [raw(areaCode=YEOSU, command="2")],
-    [raw(areaCode="L1182400", areaName="무안")],
-])
-def test_partial_mapping_without_open_alert_is_plainly_empty(stack, tmp_path, rows):  # noqa: F811
+@pytest.mark.parametrize("case", ["none", "released", "elsewhere"])
+def test_partial_mapping_without_open_alert_is_plainly_empty(stack, tmp_path, case):  # noqa: F811
     repo, client = stack
-    publish(repo, rows)
+    issued, ended = ((kst_now() - timedelta(minutes=m)).strftime("%Y%m%d%H%M") for m in (30, 5))
+    publish(repo, {
+        "none": [],
+        "released": [
+            raw(areaCode=YEOSU, tmFc=issued, startTime=issued),
+            raw(areaCode=YEOSU, tmFc=ended, command="2", endTime=ended),
+        ],
+        "elsewhere": [raw(areaCode="L1182400", areaName="무안")],
+    }[case])
     _link(repo, code=YEOSU, scope="partial")
     data, flag, shown = _unverified(repo, client, tmp_path)
     assert data["events"] == [] and data["events_complete"]
@@ -193,9 +197,11 @@ def test_partial_mapping_without_open_alert_is_plainly_empty(stack, tmp_path, ro
     assert not flag and shown == []
 
 
-def test_open_partial_alert_survives_outside_the_history_window(stack):  # noqa: F811
+@pytest.mark.parametrize("command", ["1", "2"])
+def test_open_partial_alert_survives_outside_the_history_window(stack, command):  # noqa: F811
+    """조회 기간 밖에서 발표했거나 종료 시각을 모르는 해제도 끝난 특보로 보지 않는다."""
     repo, client = stack
-    publish(repo, [raw(areaCode=YEOSU)])
+    publish(repo, [raw(areaCode=YEOSU, command=command)])
     data = get(client, "12130", since=kst_now().isoformat()).json()["data"]
     assert data["events"] == [] and not data["events_complete"]
 
