@@ -56,6 +56,7 @@ DEFAULT_CRONS: Final[Mapping[str, str]] = {
     "twice_daily_khoa_beach_index": "40 5,6,8,17,18,20 * * *",
     "twice_daily_krex_restarea": "45 5,6,8,17,18,20 * * *",
     "twice_daily_krforest_dust": "50 5,6,8,17,18,20 * * *",
+    "twice_daily_krforest_wildfire": "54 5,6,8,17,18,20 * * *",
     "weather_detail_state_current": "26,41 * * * *",
     "weather_detail_state_forecast": "28 * * * *",
     "daily_weather_retention": "45 1 * * *",
@@ -221,6 +222,10 @@ def _public_specs() -> tuple[CollectionSpec, ...]:
         _public("twice_daily_krforest_dust", "산림 청정넷", "weather",
                 "산림 측정소의 미세먼지", "하루 두 번이면 충분하고 짧게 끝난다",
                 page=15078005, **forest),
+        _public("twice_daily_krforest_wildfire", "산불위험예보", "forecast",
+                "시군구별 산불위험예보지수의 지금 분석과 약 나흘치 예보",
+                "한 번에 나흘치가 오고 여덟 번만 부른다", page=15084817,
+                **{**forest, "update": "3시간마다 분석(02시부터), 1시간 뒤 제공"}),
         CollectionSpec(
             schedule="twice_daily_krex_restarea", label="휴게소 날씨", kind="weather",
             provides="고속도로 휴게소의 기온과 날씨",

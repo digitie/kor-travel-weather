@@ -56,6 +56,7 @@ def _blocked() -> UpstreamBlocked:
 def test_each_regional_source_is_its_own_single_asset_job() -> None:
     assert {collection.job_name for collection in REGIONAL_COLLECTIONS} == {
         "krforest_mountain_job", "khoa_beach_index_job", "krex_restarea_job", "krforest_dust_job",
+        "krforest_wildfire_job",
     }
     repository = defs.get_repository_def()
     for collection in REGIONAL_COLLECTIONS:
@@ -129,6 +130,10 @@ def test_regional_status_scopes_name_only_their_own_dataset(monkeypatch) -> None
     )
     for collection in REGIONAL_COLLECTIONS:
         scopes = schedule_status_sources(collection.job_name, settings)
+        if collection.dataset_key == "krforest_wildfire_risk":
+            # 위치마다의 값이 아니라 시군구 표라 내보내기 상태에 나오지 않는다.
+            assert scopes == ()
+            continue
         assert [(key.provider, key.dataset_key) for key in scopes] == [
             (collection.provider_key, collection.dataset_key)
         ]

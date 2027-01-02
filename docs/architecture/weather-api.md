@@ -34,6 +34,8 @@ and KMA advisories from that point.
 - `GET /v1/weather/locations/{location_id}`
 - `GET /v1/weather/locations/{location_id}/latest?limit=`
 - `GET /v1/weather/locations/{location_id}/forecast?from=&to=&dataset_key=&metric_key=&history=&limit=`
+- `GET /v1/weather/wildfire-risk?bjd_code=` 또는 `?location_id=` (시군구 산불위험예보. 아래
+  [산불위험예보](#산불위험예보))
 - `GET /v1/weather/nearby?lat=&lon=&radius_km=&limit=` (각 결과에 측정소,
   `latest`, `forecast`, `alerts` 포함)
 - `GET /v1/weather/resolve?lat=&lon=&radius_km=` (가장 가까운 AirKorea 측정소의
@@ -330,14 +332,28 @@ export snapshot은 만들 때의 상한을 manifest의 격자마다 담아 같�
 지점별로 세지 않는 자료(특보, 측정소 목록)는 `locations`가 null이고 화면에 "—"로 보인다. 1초 안에 읽지 못하면
 `status`가 `unknown`이고 "모름"으로 보인다. 나머지 화면은 그대로 보인다.
 
+## 산불위험예보
+
+산림청 국립산림과학원 산불위험예보정보([15084817](https://www.data.go.kr/data/15084817/openapi.do), 이용허락범위 제한 없음)를
+시군구로 조회한다. 법정동 코드(5·10자리)나 위치 ID 중 하나를 보낸다.
+
+- `status`: `known`, `unknown_region`(예보에 없는 시군구), `address_unknown`(위치의 주소를 아직 모름),
+  `not_collected`(한 번도 받지 않음). `known`이 아니면 값이 없다.
+- `current`는 지금 시각에 맞는 값이다. `is_forecast=false`면 그 시각의 분석이고 `true`면 예보다. 지금에서 6시간 안의 값이
+  없으면 `null`이다. `forecast`는 앞으로 약 나흘을 3시간 간격으로 준다.
+- `class_percent`는 시군구 안에서 네 등급이 차지하는 비율(%)이다. `leading_class`는 그중 가장 큰 등급이고, 비율이 같으면
+  더 위험한 쪽이다. 지수로 등급을 다시 계산하지 않는다.
+- `analysis_at`, `collected_at`, `source`를 화면에 함께 적는다. 18시간 넘게 새로 받지 못하면 `stale=true`다.
+- 입산통제 정보는 담지 않는다. 값이 없거나 낮다고 입산이 허용된다는 뜻이 아니다.
+
 ## Regional observation networks
 
 Collected twice a day (05·17시 Asia/Seoul), one job and schedule per source so one
 source's failure does not hold back the others' promotion: `twice_daily_krforest_mountain`
 (:30), `twice_daily_khoa_beach_index` (:40), `twice_daily_krex_restarea` (:45),
-`twice_daily_krforest_dust` (:50). Each schedule also ticks 1 and 3 hours later, and those
+`twice_daily_krforest_dust` (:50), `twice_daily_krforest_wildfire` (:54). Each schedule also ticks 1 and 3 hours later, and those
 catch-up ticks run only when the regular tick left no successful run. DNS·connection·timeout
-errors are retried in the same run (up to 3 times, 60–240 s with jitter). The four jobs share
+errors are retried in the same run (up to 3 times, 60–240 s with jitter). The five jobs share
 the `kortravelweather/run_group=regional_weather` tag, which the Dagster instance caps at one
 run, so they still take one weather run slot at a time like the old bundled job.
 
@@ -346,6 +362,7 @@ run, so they still take one weather run slot at a time like the old bundled job.
 | `python-khoa-api` | `khoa_beach_index` | 해수욕장별 파고·수온·기온·풍속 일별 **예보** |
 | `python-krforest-api` | `krforest_mountain_weather` | 산악관측소 기온·습도·기압·강수·지면온도·풍향풍속 |
 | `python-krforest-api` | `krforest_dust` | 청정넷(AICAN) PM10·PM2.5·PM1.0과 기온·습도·풍향풍속 |
+| `python-krforest-api` | `krforest_wildfire_risk` | 시군구별 산불위험예보지수의 지금 분석과 약 나흘치 **예보** (위치를 만들지 않음) |
 | `python-krex-api` | `krex_restarea_weather` | 고속도로 휴게소 기온·습도·풍속·강수·적설·이슬점 |
 
 They differ from the hourly providers in shape: one call returns every station

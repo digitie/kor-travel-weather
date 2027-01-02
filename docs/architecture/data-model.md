@@ -1,5 +1,12 @@
 # Data model
 
+## 산불위험예보 (`0074_wildfire_risks`)
+
+- `weather_wildfire_risks`는 시군구 코드마다 한 행이다. 최근에 받은 지금 분석과 약 나흘치 예보를 대상 시각 순서로 `forecasts`에 담는다. 위치 좌표가 없는 자료라 `weather_locations`와 `weather_values`에는 넣지 않는다.
+- 원문, 표, 수집 성공 기록은 한 transaction이다. 줄 수가 `totalCount`와 다르거나 값이 명세와 다르면 통째로 거절하고 이전 값을 둔다. 원문은 `weather_source_records`에 회차당 한 건으로 남긴다.
+- 원천이 몇 달 전 줄을 섞어 보낸다(2027-01 울릉군). 12시간 넘게 지난 대상 시각은 저장하지 않는다. 이번에 빠진 시군구는 이전 행을 5일까지 두고, 수집 시각으로 오래된 값임을 알 수 있다.
+- 위치는 저장된 주소의 법정동 코드로 잇는다. 예보가 시 하나로 주는 일반구는 그 시에 잇고, 이웃 군의 코드에는 잇지 않는다. 이은 수와 못 이은 수는 수집 run의 metadata에 남는다.
+
 ## 외부 읽기 키 (`0073_public_api_keys`)
 
 - [0073](../../alembic/versions/0073_public_api_keys.py)이 공용 저장소의 표 세 개를 만든다. `weather_public_api_keys`는 UUID, 지문·끝자리, 공개 권한, 만료·한도·사이트, 발급·폐기 이력을 저장한다. 발급 원문은 저장하지 않는다. 기상 공급자 키와 별개다.

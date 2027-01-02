@@ -17,6 +17,8 @@ class DatasetSpec:
     endpoint: str
     cadence: str
     forecast: bool = False
+    #: 위치마다의 값(``weather_values``)으로 내보내는 자료인가. 구역·지점 표에만 있으면 False다.
+    location_values: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +109,15 @@ PROVIDER_CATALOG: tuple[ProviderSpec, ...] = (
                 "산림 청정넷(AICAN) PM10·PM2.5·PM1.0과 기온·습도·풍향풍속",
                 "/AicanDustData/dustData",
                 "10분마다 갱신",
+            ),
+            DatasetSpec(
+                "krforest_wildfire_risk",
+                "산불위험예보",
+                "시군구별 산불위험예보지수와 등급 비율의 지금 분석과 약 나흘치 예보",
+                "/forestPointV2/forestPointListSigunguSearchV2",
+                "3시간마다 갱신",
+                forecast=True,
+                location_values=False,
             ),
         ),
     ),

@@ -33,6 +33,7 @@ from .models import KST
 #: 지점별 승인을 남기지 않는 수집. 특보는 구역으로, 측정소 목록은 한 묶음으로 받는다.
 UNLOCATED_DATASETS = frozenset({
     "kma_weather_alerts", "kma_regional_alert_events", "airkorea_station_catalog",
+    "krforest_wildfire_risk",
 })
 
 

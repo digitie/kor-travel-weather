@@ -54,6 +54,7 @@ from kortravelweather.providers.khoa import KHOA_BEACH_INDEX_DATASET, KHOA_PROVI
 from kortravelweather.providers.krex import KREX_PROVIDER, KREX_RESTAREA_DATASET, UpstreamBlocked
 from kortravelweather.providers.krforest import KRFOREST_MOUNTAIN_DATASET, KRFOREST_PROVIDER
 from kortravelweather.providers.krforest_dust import KRFOREST_DUST_DATASET
+from kortravelweather.providers.krforest_wildfire import KRFOREST_WILDFIRE_DATASET
 from kortravelweather.providers.sampling import spatially_even_subset
 from kortravelweather.repository import (
     COLLECTION_LOAD_TABLES,
@@ -108,6 +109,7 @@ from .regional_sources import (
     run_krex_restarea_sync,
     run_krforest_dust_sync,
     run_krforest_mountain_sync,
+    run_krforest_wildfire_sync,
     skipped_when_disabled,
 )
 from .resources import (
@@ -1506,6 +1508,32 @@ def krforest_dust_sync(context: AssetExecutionContext) -> dict[str, object]:
 
 
 @asset(
+    name="krforest_wildfire_sync",
+    required_resource_keys={"krforest_client", "weather_repository"},
+    description="시군구별 산불위험예보의 지금 분석과 약 나흘치 예보를 publish한다.",
+)
+@retries_transient_network
+@skips_live_overlap
+def krforest_wildfire_sync(context: AssetExecutionContext) -> dict[str, object]:
+    runtime = WeatherSettings()
+    skipped = skipped_when_disabled(KRFOREST_PROVIDER, runtime)
+    if skipped is not None:
+        context.add_output_metadata(skipped)
+        return skipped
+    repository = _run_repository(context)
+    result = run_krforest_wildfire_sync(
+        repository=repository,
+        api_key=context.resources.krforest_client.api_key(
+            settings=runtime, repository=repository
+        ),
+        timeout=runtime.provider_http_timeout_seconds,
+        settings=runtime,
+    )
+    context.add_output_metadata(result)
+    return result
+
+
+@asset(
     name="krex_restarea_sync",
     required_resource_keys={"krex_client", "weather_repository"},
     description="한국도로공사 고속도로 휴게소 기상 관측값을 publish한다.",
@@ -1628,6 +1656,9 @@ REGIONAL_COLLECTIONS = (
     RegionalCollection(khoa_beach_index_sync, KHOA_PROVIDER, KHOA_BEACH_INDEX_DATASET, minute=40),
     RegionalCollection(krex_restarea_sync, KREX_PROVIDER, KREX_RESTAREA_DATASET, minute=45),
     RegionalCollection(krforest_dust_sync, KRFOREST_PROVIDER, KRFOREST_DUST_DATASET, minute=50),
+    RegionalCollection(
+        krforest_wildfire_sync, KRFOREST_PROVIDER, KRFOREST_WILDFIRE_DATASET, minute=54
+    ),
 )
 _REGIONAL_COLLECTIONS_BY_JOB = {
     collection.job_name: collection for collection in REGIONAL_COLLECTIONS
@@ -1957,6 +1988,7 @@ _ASSETS = [
     khoa_beach_index_sync,
     krforest_mountain_sync,
     krforest_dust_sync,
+    krforest_wildfire_sync,
     krex_restarea_sync,
     weather_retention_purge,
 ]
