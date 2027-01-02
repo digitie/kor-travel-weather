@@ -320,7 +320,7 @@ migration 0059와 `ktdctl ops-monitor verify`를 확인한 뒤 호스트 프로�
 
 1. 새 API는 세지 못해도 마지막 수를 계속 낸다. 그래서 관리 저장소의 경보 사본 `KorTravelWeatherLocationsUnknown`도 이 저장소의 식(센 때를 보는 식)으로 함께 바꾼다. 예전 식은 새 API에서 거의 울리지 않아, 세지 못하는 것을 놓친다.
 2. 순서는 API가 먼저, 규칙이 나중이다. 이전 API에는 센 때가 없어 새 규칙을 먼저 켜면 30분 뒤 울린다. 이전 release로 되돌릴 때는 규칙부터 되돌린다.
-3. 교체하고 몇 분 뒤 `/metrics`에서 `ktw_collection_locations_counted_timestamp_seconds`가 모두 0이 아닌지 본다.
+3. 교체하고 몇 분 뒤 `/metrics`에서 `ktw_collection_locations_counted_timestamp_seconds`가 모두 0이 아닌지 본 다음 규칙을 바꾼다. 그 뒤 `ktw_metrics_errors_total{operation="collection_locations"}`가 계속 느는지 본다. 늘면 세는 일이 시간 상한에 걸리는 것이다.
 4. 지표가 더는 끊기지 않으므로, 전에는 끊길 때마다 처음부터 다시 재던 `KorTravelWeatherLocationsLost`가 교체 한 시간 뒤 울릴 수 있다. 새로 생긴 일이 아니라 이미 수집되지 않던 지점이 드러난 것이다. 교체 전에 운영 화면에서 그런 지점이 있는지 먼저 본다.
 
 시군구가 정해지는 위치
@@ -329,10 +329,13 @@ migration 0059와 `ktdctl ops-monitor verify`를 확인한 뒤 호스트 프로�
 
 상태 볼륨으로 옮기기
 
+관리 저장소가 weather의 볼륨을 아직 허용하지 않아 **지금은 쓸 수 없다**. 관리 저장소의 허용 목록에 들어간 뒤에 한다. 첫 전환의 자세한 절차는 관리 저장소의 [첫 전환](https://github.com/digitie/kor-travel-docker-manager/blob/main/docs/service-current-release.md#첫-전환)이 정본이다.
+
 1. code server의 `/opt/dagster/state`(실행 로그와 결과물)를 전용 볼륨 `kor-travel-weather-dagster-state`로 옮긴다. 이미지는 바뀌지 않는다. 배포 compose의 마운트와 관리 저장소의 전환 기능이 한다. 전환이 끝나면 배포할 때마다 상태 파일을 세고 옮기지 않는다.
-2. 관리 저장소가 weather의 볼륨 전환을 지원하는 버전인지 먼저 확인한다. 아니면 예전 방식으로 배포하고 볼륨은 다음에 옮긴다.
+2. 운영에 깔린 관리 저장소가 weather의 볼륨 전환을 지원하는 버전인지 먼저 확인한다. 아니면 예전 방식으로 배포하고 볼륨은 다음에 옮긴다.
 3. 일정을 멈추고 도는 run이 없을 때 이전 상태를 보관본으로 뜨고, 볼륨에 복사해 내용을 대조한다. 그다음 마운트를 더해 교체한다.
 4. 일정을 되살린 뒤에는 새 로그가 볼륨에만 있다. 이미지를 바꾸더라도 같은 볼륨을 쓴다. 컨테이너 안에 두던 방식으로 돌아가지 않는다.
+5. 전환이 도중에 실패하면 보관본과 볼륨을 둘 다 남긴다. 어느 쪽도 지우거나 다시 만들지 않는다. 지금 떠 있는 컨테이너와 그 마운트를 먼저 확인한다. 새 마운트로 한 번이라도 떴으면 옛 이미지로 되돌리더라도 같은 볼륨을 붙인다. 마운트 없이 되돌리면 그 사이의 로그가 보이지 않는다.
 
 실행 로그 정리
 

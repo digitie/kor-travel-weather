@@ -10,7 +10,19 @@ from itertools import batched
 
 from kortravelcommon.address_providers import VworldKakaoAddressResolver
 from kortravelcommon.reverse_address import AddressTarget
-from sqlalchemy import Connection, Row, Select, and_, delete, insert, or_, select, text, update
+from sqlalchemy import (
+    Connection,
+    Row,
+    Select,
+    and_,
+    delete,
+    func,
+    insert,
+    or_,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.orm import Session
 
 from .alert_area_mapping import AreaMatch, area_mapping, location_areas
@@ -136,6 +148,13 @@ def _located() -> Select:
     )
 
 
+def _has_address(row: Row) -> bool:
+    """좌표로 찾은 주소가 있는가. 조회가 오류로 끝나면 내용이 빈 행만 남을 수 있다."""
+    return bool(row.bjd or row.sido) and row.coordinate_key == AddressTarget(
+        row.location_id, row.longitude, row.latitude,
+    ).coordinate_key
+
+
 def _unaddressed_areas(row: Row, now: datetime) -> set[AreaMatch]:
     """주소를 찾지 못한 위치는 원천 주소나 확인된 표의 시군구로 잇는다."""
     region = location_region(
@@ -156,9 +175,15 @@ def _changed_without_address(session: Session, now: datetime) -> list[str]:
     """
     target = Base.metadata.tables["weather_location_alert_areas"]
     addr = Base.metadata.tables["reverse_address_entries"]
+    blank = [
+        func.coalesce(addr.c.payload[group][key].as_string(), "") == ""
+        for group, key in (("address", "legal_dong_code"), ("region", "sido"))
+    ]
     desired = {
         row.location_id: _unaddressed_areas(row, now)
-        for row in session.execute(_located().where(addr.c.target_key.is_(None)))
+        for row in session.execute(
+            _located().where(or_(addr.c.target_key.is_(None), and_(*blank)))
+        )
     }
     existing: dict[str, set[AreaMatch]] = defaultdict(set)
     if desired:
@@ -224,7 +249,7 @@ def refresh_location_alert_areas(
         replacements: list[dict[str, object]] = []
         for row in session.execute(addresses.where(location_id.in_(batch))):
             key = row.location_id
-            if AddressTarget(key, row.longitude, row.latitude).coordinate_key == row.coordinate_key:
+            if _has_address(row):
                 desired = set(matches(row.bjd, row.sido, row.sigungu))
             else:
                 desired = _unaddressed_areas(row, now)

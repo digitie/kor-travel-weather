@@ -25,7 +25,7 @@ attempts = heads.lifecycle.attempts
 runs = heads.metadata.tables["weather_sync_runs"]
 
 queries = {}
-queries["fresh_run_window"] = ec._fresh_run_window(heads, after=None, size=2)
+queries["fresh_runs"] = ec._fresh_runs(heads)
 queries["fresh_candidates"] = (
     select(*ec._candidate_columns(heads))
     .select_from(attempts.join(runs, runs.c.run_id == attempts.c.run_id)

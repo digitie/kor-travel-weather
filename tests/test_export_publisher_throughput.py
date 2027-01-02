@@ -260,11 +260,11 @@ def test_fresh_phase_only_picks_untried_current_owners_of_successful_runs(
     assert superseded and running
 
 
-def test_fresh_window_moves_to_older_runs_when_the_newest_has_no_current_owner(
+def test_fresh_moves_to_older_runs_when_the_newest_has_no_current_owner(
     publisher_repository, tmp_path, monkeypatch,
 ):
-    """fresh는 run 묶음(``run_window``)마다 후보를 본다. 가장 최근에 끝난 run의 후보가
-    모두 현재 소유자가 아니면(더 새 attempt가 scope를 가져감) 더 오래된 묶음으로 넘어간다.
+    """가장 최근에 끝난 run의 후보가 모두 현재 소유자가 아니면(더 새 attempt가 scope를 가져감)
+    더 오래된 run으로 넘어간다.
     """
     from test_export_heads import _descriptor
 
@@ -290,16 +290,88 @@ def test_fresh_window_moves_to_older_runs_when_the_newest_has_no_current_owner(
         return original(heads_, artifacts, row, dagster_status, **kwargs)
 
     monkeypatch.setattr(export_collector, "_process_candidate", spy)
-    result = publish_fresh_exports(repo, tmp_path, budget_seconds=30, run_window=1)
+    result = publish_fresh_exports(repo, tmp_path, budget_seconds=30)
     assert seen == [latest.attempt_id]
     assert result.results == {"PUBLISHED": 1}
     assert state(repo, heads, superseded)[0]["published_at"] is None
 
 
-@pytest.mark.parametrize("window", [0, export_collector.MAX_FRESH_RUN_WINDOW + 1])
-def test_fresh_window_size_is_bounded(publisher_repository, tmp_path, window):
-    with pytest.raises(ValueError):
-        publish_fresh_exports(publisher_repository, tmp_path, budget_seconds=30, run_window=window)
+def _finish_as(repo, identity, dataset, *, minutes_ago):
+    """후보의 run을 그 데이터셋의 수집으로 적고 끝난 때를 정한다."""
+    runs = ExportHeads(repo).metadata.tables["weather_sync_runs"]
+    attempts = ExportHeads(repo).lifecycle.attempts
+    with repo.engine.begin() as connection:
+        connection.execute(runs.update().where(runs.c.run_id == select(
+            attempts.c.run_id
+        ).where(attempts.c.attempt_id == identity.attempt_id).scalar_subquery()).values(
+            dataset_key=dataset, finished_at=datetime.now(UTC) - timedelta(minutes=minutes_ago),
+        ))
+
+
+def test_current_values_go_first_and_forecasts_keep_their_share(
+    publisher_repository, tmp_path, monkeypatch,
+):
+    """예보가 더 늦게 끝났어도 현재 값이 먼저다. 현재 값이 남아 있어도 네 건에 한 건은 예보다."""
+    repo = publisher_repository
+    made = {}
+    for number, dataset in enumerate([
+        *["kma_ultra_short_nowcast"] * 4, *["airkorea_realtime_measurement"] * 4,
+        "kma_short_forecast", "openweathermap_forecast",
+    ]):
+        _, identity, *_ = candidate(repo, tmp_path, monkeypatch)
+        _finish_as(repo, identity, dataset, minutes_ago=60 - number)
+        made[identity.attempt_id] = dataset
+    order = []
+    original = export_collector._process_candidate
+
+    def spy(heads, artifacts, row, dagster_status, **kwargs):
+        order.append(made[row.attempt_id])
+        return original(heads, artifacts, row, dagster_status, **kwargs)
+
+    monkeypatch.setattr(export_collector, "_process_candidate", spy)
+    turns = export_collector.FreshTurns()
+    # 한 회차에 한 건밖에 못 하는 서버다. 차례는 회차를 넘어 이어진다.
+    for left in reversed(range(len(made))):
+        progress = publish_fresh_exports(
+            repo, tmp_path, budget_seconds=30, max_candidates=1, turns=turns,
+        )
+        assert progress.results == {"PUBLISHED": 1}
+        assert progress.has_more or not left
+    air, kma = "airkorea_realtime_measurement", "kma_ultra_short_nowcast"
+    assert order == [
+        air, kma, air, "kma_short_forecast", kma, air, kma, "openweathermap_forecast", air, kma,
+    ]
+
+
+def test_endless_current_values_never_stop_any_forecast():
+    currents = [("k", "kma_ultra_short_nowcast"), ("a", "airkorea_realtime_measurement")]
+    forecasts = [("k", "kma_short_forecast"), ("k", "kma_ultra_short_forecast"),
+                 ("o", "openweathermap_forecast"), ("b", "khoa_beach_index")]
+    turns = export_collector.FreshTurns()
+    picked = [turns.pick([*currents, *forecasts]) for _ in range(400)]
+    longest = (export_collector.CURRENTS_PER_FORECAST + 1) * len(forecasts)
+    for pair in forecasts:
+        at = [index for index, item in enumerate(picked) if item == pair]
+        assert at[0] < longest
+        assert max(b - a for a, b in zip(at, at[1:], strict=False)) == longest
+    assert sum(item in currents for item in picked) == 300
+    assert picked.count(currents[0]) == picked.count(currents[1]) == 150
+    # 예보가 없거나 현재 값이 없으면 기다리지 않고 남은 것을 게시한다.
+    assert {turns.pick(currents) for _ in range(8)} == set(currents)
+    assert {turns.pick(forecasts) for _ in range(8)} == set(forecasts)
+
+
+def test_alerts_are_not_published_through_this_queue():
+    """특보는 수집 transaction이 바로 공개한다. 밀린 게시를 기다리지 않는다."""
+    from kortravelweather.export_location_times import UNLOCATED_DATASETS
+    from kortravelweather.export_source_registry import CURRENT_DATASETS, FORECASTS
+
+    queued = CURRENT_DATASETS | {
+        dataset for style in FORECASTS.values() for datasets in style.values()
+        for dataset in datasets
+    }
+    assert {"kma_weather_alerts", "kma_regional_alert_events"} <= UNLOCATED_DATASETS
+    assert not queued & UNLOCATED_DATASETS
 
 
 def test_fresh_shortcut_rechecks_ownership_inside_promotion(

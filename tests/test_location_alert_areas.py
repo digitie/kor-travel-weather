@@ -1,6 +1,7 @@
+import pytest
 from kortravelcommon.address_providers import VworldKakaoAddressResolver
 from kortravelcommon.reverse_address import AddressTarget
-from sqlalchemy import insert, select, update
+from sqlalchemy import delete, insert, select, update
 from sqlalchemy.orm import Session
 
 from kortravelweather.location_alert_areas import refresh_location_alert_areas
@@ -378,6 +379,53 @@ def test_locations_without_an_address_use_the_source_address_then_the_reviewed_t
             assert {evidence.split(":")[0] for _, evidence in links(session)["island"]} == {
                 "kr_bjd"
             }
+            session.rollback()
+    finally:
+        repo.engine.dispose()
+
+
+@pytest.mark.parametrize("first", ["not_found", "error"])
+def test_a_failed_address_lookup_does_not_drop_the_source_address(
+    weather_test_database_url, first,
+):
+    """조회가 오류로 끝나면 좌표가 같은 빈 주소가 남는다. 주소를 찾은 것으로 보지 않는다."""
+    repo = WeatherRepository(weather_test_database_url)
+    repo.create_schema()
+    tables = Base.metadata.tables
+    target, entries = tables["weather_location_alert_areas"], tables["reverse_address_entries"]
+    evidence = select(target.c.evidence).distinct()
+
+    def lookup(session, status, payload):
+        session.execute(update(entries).values(status=status, payload=payload))
+        refresh_location_alert_areas(session)
+        return {value.partition(":")[0] for value in session.scalars(evidence)}
+
+    try:
+        with Session(repo.engine) as session:
+            _unaddressed(
+                session, "island", address="인천 옹진군 덕적면 울도리 85번지", status=first,
+            )
+            assert refresh_location_alert_areas(session) == 1
+            kept = session.execute(select(target.c.area_code).order_by(target.c.area_code)).all()
+            assert kept
+            assert lookup(session, "error", {}) == {"source_address"}
+            assert lookup(session, "error", {"address": {"legal_dong_code": None}}) == {
+                "source_address"
+            }
+            assert session.execute(
+                select(target.c.area_code).order_by(target.c.area_code)
+            ).all() == kept
+            # 앞선 수집이 대응을 비워 둔 채 처리를 마쳤어도 다음 수집이 되살린다.
+            session.execute(delete(target))
+            assert refresh_location_alert_areas(session) == 1
+            assert session.execute(
+                select(target.c.area_code).order_by(target.c.area_code)
+            ).all() == kept
+            assert refresh_location_alert_areas(session) == 0
+            # 다시 찾으면 그 주소를 쓰고, 그 뒤의 오류는 마지막으로 찾은 주소를 지킨다.
+            found = {"address": {"legal_dong_code": "5115000000"}}
+            assert lookup(session, "ok", found) == {"kr_bjd"}
+            assert lookup(session, "error", found) == {"kr_bjd"}
             session.rollback()
     finally:
         repo.engine.dispose()

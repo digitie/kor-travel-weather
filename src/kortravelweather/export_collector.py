@@ -9,8 +9,8 @@ import logging
 import random
 import threading
 import time
-from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections import Counter, defaultdict, deque
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -19,7 +19,7 @@ from typing import Any
 
 from kortravelcommon.deadline import call_with_deadline
 from kortravelcommon.pg_errors import original_sqlstate
-from sqlalchemy import and_, func, literal_column, select, text, tuple_, update
+from sqlalchemy import and_, any_, func, literal_column, select, text, update
 from sqlalchemy.exc import DBAPIError, OperationalError
 
 from .export_artifacts import ExportArtifactError
@@ -27,6 +27,7 @@ from .export_database_artifacts import export_artifact_store
 from .export_heads import ExportHeads, ScopeDescriptor
 from .export_lifecycle import normalization_input_digest, publication_status
 from .export_receipts import ExportAttempt, ExportCapture
+from .export_source_registry import CURRENT_DATASETS
 from .models import WeatherValue
 from .partitions import is_lock_conflict
 
@@ -445,10 +446,8 @@ MAX_CONSECUTIVE_CANDIDATE_ERRORS = 3
 _PER_CANDIDATE_SQLSTATES = frozenset({"55P03", "57014", "40P01", "40001"})
 #: 후보 조회 한 번의 행 수 상한. 작은 식별 열만 읽으므로 RAM과 무관하다.
 MAX_CANDIDATE_PAGE = 256
-#: fresh가 한 번에 후보를 보는 run 수(``_fresh_run_window``). 소유권 판정은 이 run들의
-#: pending 행에만 걸린다. 한 run은 위치 수만큼(최대 약 700) attempt를 낸다.
-FRESH_RUN_WINDOW = 2
-MAX_FRESH_RUN_WINDOW = 16
+#: 현재 값과 예보가 함께 밀려 있을 때 현재 값 이만큼마다 예보 한 건을 게시한다(``FreshTurns``).
+CURRENTS_PER_FORECAST = 3
 #: publisher transaction의 행 잠금 대기 상한(ms). 승격은 배타 artifact guard를 잡은 채
 #: transaction을 이어 가므로 원본 ingest의 3초(3×deadlock_timeout)씩 기다리지 않는다.
 #: 넘기면 그 후보만 lock_timeout으로 미뤄지고 다음 tick에 다시 본다.
@@ -979,36 +978,116 @@ def publish_pending_exports(
     )
 
 
-def _fresh_run_window(heads, *, after, size):
-    """승격 후보가 남은 가장 최근 SUCCESS run ``size``개(finished_at, run_id 내림차순).
+def _fresh_runs(heads):
+    """승격 후보가 남은 SUCCESS run 전부(최신 순)와 그 run의 데이터셋.
 
     후보 조회의 소유권 판정(JSON)은 행마다 비싸다. pending 전체(수천 행)에 그 판정을 걸면
     CPU가 포화된 호스트에서 5초 head 상한을 넘겨 fresh가 한 번도 돌지 못했다(2026-11-02
     odroid, pending 5.5천 행에 6~12초). 먼저 싼 열(상태·계획 닫힘)만으로 run을 고르고,
-    판정은 그 run의 행에만 건다.
+    판정은 한 run의 행에만 건다.
 
-    미결 색인 전체(운영 약 1천 행)를 읽고 heap에서 상태·계획 닫힘을 거른다(0057). 상한이 미결
-    수라 후보가 없는 tick(run 사이의 흔한 상태)도 같은 비용이다. 성공 run 최신 순 색인을 걸으며
-    run마다 미결 색인을 찾는 LATERAL은 후보가 있을 때 9 블록이지만 없을 때 성공 run 전체(로컬
-    1.6만 run, 3.3만 블록·18.7 ms)를 걷는다. 상태·계획 닫힘을 색인 predicate에 넣으면 계획
-    닫기·봉인이 다시 HOT이 될 수 없다.
+    미결 색인 전체(운영 약 1천 행)를 읽고 heap에서 상태·계획 닫힘을 거른다(0057). run 수는 미결
+    attempt 수를 넘지 않는다. run은 배열로 모아 PK로만 찾는다 — join으로 두면 미결 수를 크게
+    어림한 planner가 run 이력 전체를 읽을 수 있다.
     """
     attempts = heads.lifecycle.attempts
     runs = heads.metadata.tables["weather_sync_runs"]
     pending_attempts = attempts.alias("fresh_pending_attempts")
-    pending_runs = select(pending_attempts.c.run_id).where(
+    pending_runs = select(pending_attempts.c.run_id).distinct().where(
         *_pending(pending_attempts),
         pending_attempts.c.status == literal_column("'preparing'"),
         pending_attempts.c.plan_closed_at.is_not(None),
     )
-    query = select(runs.c.run_id, runs.c.finished_at).where(
+    return select(runs.c.run_id, runs.c.provider, runs.c.dataset_key).where(
         publication_status(runs) == "success",
         runs.c.finished_at.is_not(None),
-        runs.c.run_id.in_(pending_runs),
-    )
-    if after is not None:
-        query = query.where(tuple_(runs.c.finished_at, runs.c.run_id) < tuple_(*after))
-    return query.order_by(runs.c.finished_at.desc(), runs.c.run_id.desc()).limit(size)
+        runs.c.run_id == any_(func.array(pending_runs.scalar_subquery())),
+    ).order_by(runs.c.finished_at.desc(), runs.c.run_id.desc())
+
+
+class FreshTurns:
+    """밀렸을 때 어느 데이터셋의 후보를 다음에 게시할지 정한다.
+
+    현재 값(관측·실황)이 먼저다. 다만 예보도 기다리고 있으면 현재 값 ``CURRENTS_PER_FORECAST``건마다
+    예보 한 건을 넣는다. 현재 값이 끊임없이 들어와도 예보가 멈추지 않는다. 같은 종류 안에서는 가장
+    오래전에 차례였던 데이터셋이 먼저다. 그래서 예보 데이터셋이 n개면 어느 것이든
+    ``(CURRENTS_PER_FORECAST + 1) * n``건 안에 차례가 온다.
+
+    publisher sensor가 한 객체를 회차마다 이어 쓴다. 한 회차에 몇 건밖에 못 해도 차례가 처음으로
+    돌아가지 않는다. 특보는 이 길로 게시하지 않는다(수집 transaction이 바로 공개한다).
+    """
+
+    def __init__(self) -> None:
+        self._currents = 0
+        self._served: dict[tuple[str, str], int] = {}
+        self._count = 0
+
+    def pick(self, waiting: Collection[tuple[str, str]]) -> tuple[str, str]:
+        currents = [pair for pair in waiting if pair[1] in CURRENT_DATASETS]
+        forecasts = [pair for pair in waiting if pair[1] not in CURRENT_DATASETS]
+        if currents and (not forecasts or self._currents < CURRENTS_PER_FORECAST):
+            pool = currents
+            self._currents += bool(forecasts)
+        else:
+            pool = forecasts
+            self._currents = 0
+        pair = min(pool, key=lambda item: (self._served.get(item, 0), item))
+        self._count += 1
+        self._served[pair] = self._count
+        return pair
+
+
+class _FreshQueue:
+    """한 데이터셋의 승격 후보. 최신 run부터, run 안에서는 attempt_id 내림차순이다.
+
+    run 하나의 fresh 색인 ``(run_id, attempt_id)``를 attempt_id 내림차순으로 걸어 ``limit``개를
+    채우면 멈춘다. run에 후보가 많아도 쓸 만큼만 판정하고 정렬한다.
+    """
+
+    def __init__(self) -> None:
+        self.runs: deque[str] = deque()
+        self.rows: deque[Any] = deque()
+        self._after: str | None = None
+
+    def fill(self, heads, limit: int, dagster_status, deadline: float) -> bool:
+        """기다리는 후보가 없으면 다음 쪽을 읽는다. 남은 후보가 없으면 False."""
+        attempts = heads.lifecycle.attempts
+        runs = heads.metadata.tables["weather_sync_runs"]
+        while not self.rows and self.runs and time.monotonic() < deadline:
+            query = (
+                select(*_candidate_columns(heads))
+                .select_from(
+                    attempts.join(runs, runs.c.run_id == attempts.c.run_id)
+                    .join(heads.plans, heads.plans.c.attempt_id == attempts.c.attempt_id)
+                )
+                .where(
+                    attempts.c.run_id == self.runs[0],
+                    *_pending(attempts),
+                    attempts.c.status == literal_column("'preparing'"),
+                    attempts.c.plan_closed_at.is_not(None),
+                    publication_status(runs) == "success",
+                    runs.c.finished_at.is_not(None),
+                    _no_generation(heads),
+                    _CURRENT_OWNERSHIP,
+                )
+            )
+            if self._after is not None:
+                query = query.where(attempts.c.attempt_id < self._after)
+            with heads._transaction() as session:
+                rows = session.execute(
+                    query.order_by(attempts.c.attempt_id.desc()).limit(limit)
+                ).all()
+            self.rows.extend(rows)
+            if len(rows) < limit:
+                # 이 run의 후보가 다했다(빈 조회를 한 번 더 하지 않는다). run끼리 행이 겹치지
+                # 않으므로 keyset은 run마다 처음부터다.
+                self.runs.popleft()
+                self._after = None
+            else:
+                self._after = rows[-1].attempt_id
+            if rows:
+                _prefetch(dagster_status, rows)
+        return bool(self.rows or self.runs)
 
 
 def publish_fresh_exports(
@@ -1020,91 +1099,53 @@ def publish_fresh_exports(
     limit: int = 32,
     max_candidates: int = 1024,
     tally: PublisherTally | None = None,
-    run_window: int = FRESH_RUN_WINDOW,
+    turns: FreshTurns | None = None,
 ) -> ExportPublisherProgress:
-    """가장 최근에 공개를 허용한 run의, 아직 시도하지 않은 현재 소유 attempt부터 승격한다.
+    """최근에 공개를 허용한 run의, 아직 시도하지 않은 현재 소유 attempt부터 승격한다.
 
     run이 끝난 뒤 몇 분 안에 새 회차가 공개되도록 sweep보다 먼저 돈다. 대상은 계획이 닫혔고
     원본 run이 공개를 허용하며 모든 claim scope의 현재 owner(같은 scope의 최신 attempt)인
     ``preparing`` attempt다. 한 번 승격을 시도해 ``sealed``가 된 후보(증명 실패·CONFLICT
-    등)는 여기서 다시 고르지 않고 sweep이 이어서 본다. 같은 tick 안에서는
-    (run, attempt_id) 키셋으로 한 번씩만 본다. cursor는 남기지 않는다.
+    등)는 여기서 다시 고르지 않고 sweep이 이어서 본다. cursor는 남기지 않는다.
 
-    run은 ``run_window``개씩 고르고(``_fresh_run_window``) 그 안에서 한 run씩 본다. 후보 조회는
-    run 하나의 fresh 색인 ``(run_id, attempt_id)``를 attempt_id 내림차순으로 걸어 ``limit``개를
-    채우면 멈춘다. 예전에는 묶음(run 2개)의 후보 전체에 소유권 판정을 걸고 (finished_at,
-    attempt_id)로 정렬한 뒤 앞 ``limit``개만 썼다 — 운영(2026-12-11 odroid) 최근 run 2개의 후보
-    634행을 tick마다 판정·정렬해 128행을 썼고, 그 문장이 26,396번 × 평균 937 ms였다. 순서(최신 run
-    먼저, run 안에서 attempt_id 내림차순)는 finished_at이 같은 두 run의 행이 섞이지 않는 것 말고는
-    같다. 그 순서는 승격 우선순위일 뿐이고 무엇을 승격하는지는 바꾸지 않는다.
+    데이터셋마다 줄을 세우고(``_FreshQueue``) 한 건씩 ``turns``가 정한 차례로 게시한다. 차례는 승격
+    우선순위일 뿐이고 무엇을 승격하는지는 바꾸지 않는다. ``limit``은 줄 하나가 한 번에 읽는
+    후보 수다.
     """
     if not 1 <= limit <= MAX_CANDIDATE_PAGE or not 0 < budget_seconds <= 60 or max_candidates < 1:
         raise ValueError("publisher 실행 예산이 올바르지 않습니다.")
-    if not 1 <= run_window <= MAX_FRESH_RUN_WINDOW:
-        raise ValueError("fresh run 묶음 크기가 올바르지 않습니다.")
     deadline = time.monotonic() + budget_seconds
     heads = _publisher_heads(repository)
     artifacts = export_artifact_store(repository, artifact_root)
-    attempts = heads.lifecycle.attempts
-    runs = heads.metadata.tables["weather_sync_runs"]
     own = tally is None
     tally = tally or PublisherTally()
+    turns = turns or FreshTurns()
     before_results, before_reasons = Counter(tally.results), Counter(tally.reasons)
-    total, after, more = 0, None, False
-    window, window_after, position = None, None, 0
-    while total < max_candidates and not tally.stopped and time.monotonic() < deadline:
-        with heads._transaction() as session:
-            if window is None:
-                window = session.execute(
-                    _fresh_run_window(heads, after=window_after, size=run_window)
-                ).all()
-                if not window:
-                    break
-                position = 0
-            query = (
-                select(*_candidate_columns(heads))
-                .select_from(
-                    attempts.join(runs, runs.c.run_id == attempts.c.run_id)
-                    .join(heads.plans, heads.plans.c.attempt_id == attempts.c.attempt_id)
-                )
-                .where(
-                    attempts.c.run_id == window[position].run_id,
-                    *_pending(attempts),
-                    attempts.c.status == literal_column("'preparing'"),
-                    attempts.c.plan_closed_at.is_not(None),
-                    publication_status(runs) == "success",
-                    runs.c.finished_at.is_not(None),
-                    _no_generation(heads),
-                    _CURRENT_OWNERSHIP,
-                )
-            )
-            if after is not None:
-                query = query.where(attempts.c.attempt_id < after)
-            page = min(limit, max_candidates - total)
-            rows = session.execute(query.order_by(attempts.c.attempt_id.desc()).limit(page)).all()
-        if rows:
-            _prefetch(dagster_status, rows)
-            processed, last = _drain(
-                heads, artifacts, rows, deadline=deadline,
+    queues: defaultdict[tuple[str, str], _FreshQueue] = defaultdict(_FreshQueue)
+    with heads._transaction() as session:
+        for run in session.execute(_fresh_runs(heads)):
+            queues[run.provider, run.dataset_key].runs.append(run.run_id)
+    total = 0
+    while (
+        queues and total < max_candidates
+        and not tally.stopped and time.monotonic() < deadline
+    ):
+        pair = turns.pick(queues)
+        queue = queues[pair]
+        if not queue.fill(heads, min(limit, max_candidates - total), dagster_status, deadline):
+            del queues[pair]
+            continue
+        if queue.rows:
+            processed, _ = _drain(
+                heads, artifacts, [queue.rows[0]], deadline=deadline,
                 dagster_status=dagster_status, tally=tally, current_owner=True,
             )
-            total += processed
-            if last is not None:
-                after = last.attempt_id
-            if processed < len(rows):
-                more = True
-                break
-        if len(rows) < page:
-            # 이 run의 후보가 다했다(빈 조회를 한 번 더 하지 않는다). 같은 묶음의 다음 run, 묶음이
-            # 끝나면 더 오래된 묶음으로 넘어간다. run끼리 행이 겹치지 않으므로 keyset은 run마다
-            # 처음부터다(같은 tick의 중복은 ``tally.seen``이 막는다).
-            position, after = position + 1, None
-            if position >= len(window):
-                oldest = window[-1]
-                window_after, window = (oldest.finished_at, oldest.run_id), None
+            if processed:
+                queue.rows.popleft()
+                total += processed
     results = tally.results if own else tally.results - before_results
     reasons = tally.reasons if own else tally.reasons - before_reasons
-    return ExportPublisherProgress(total, dict(results), None, more, dict(reasons))
+    return ExportPublisherProgress(total, dict(results), None, bool(queues), dict(reasons))
 
 
 def refresh_publisher_daily(

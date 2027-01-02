@@ -400,7 +400,7 @@ def test_one_empty_grid_keeps_the_runs_other_grids_publishable(repository, tmp_p
 
     2026-12-05~12 odroid 단기예보 50 run 중 10개가 격자 하나의 조회 실패로 native partial이 되어
     publisher가 정상 격자 약 300개의 attempt까지 CONFIRMED_TERMINAL로 버렸다. 수집은 partial로
-    기록하고 정상 격자만 공개하며 빈 격자의 attempt는 NOT_INGESTED로 거절한다.
+    기록하고 정상 격자만 공개하며 빈 격자의 attempt는 NOT_INGESTED와 그 까닭으로 거절한다.
     """
     from kortravelweather.export_collector import publish_fresh_exports, retire_settled_attempts
 
@@ -440,7 +440,7 @@ def test_one_empty_grid_keeps_the_runs_other_grids_publishable(repository, tmp_p
     assert [tuple(row) for row in outcomes] == [
         ("grid:60:127", "sealed", None, True),
         ("grid:61:127", "sealed", None, True),
-        ("grid:62:127", "failed", "NOT_INGESTED", False),
+        ("grid:62:127", "failed", "NOT_INGESTED:PROVIDER_NO_DATA", False),
     ]
     assert approved == ["a", "b", "c"]
 

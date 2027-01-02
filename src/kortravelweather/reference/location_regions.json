@@ -18,7 +18,7 @@
     {"location_id": "khoa-BCH054", "name": "신두리해수욕장", "latitude": 36.84, "longitude": 126.189, "district_code": "44825", "district": "충청남도 태안군", "place": "태안군 원북면"},
     {"location_id": "khoa-BCH056", "name": "연포해수욕장", "latitude": 36.6942, "longitude": 126.2104, "district_code": "44825", "district": "충청남도 태안군", "place": "태안군 근흥면"},
     {"location_id": "khoa-BCH066", "name": "구조라해수욕장", "latitude": 34.8088, "longitude": 128.6906, "district_code": "48310", "district": "경상남도 거제시", "place": "거제시 일운면"},
-    {"location_id": "khoa-BCH080", "name": "화진포해수욕장", "latitude": 38.478, "longitude": 128.439, "district_code": "51820", "district": "강원특별자치도 고성군", "place": "고성군(강원) 거진읍·현내면"},
+    {"location_id": "khoa-BCH080", "name": "화진포해수욕장", "latitude": 38.478, "longitude": 128.439, "district_code": "51820", "district": "강원특별자치도 고성군", "place": "고성군 거진읍·현내면"},
     {"location_id": "khoa-BCH172", "name": "임랑해수욕장", "latitude": 35.3185, "longitude": 129.2641, "district_code": "26710", "district": "부산광역시 기장군", "place": "기장군 장안읍"},
     {"location_id": "khoa-BCH195", "name": "만성리해수욕장", "latitude": 34.778, "longitude": 127.745, "district_code": "12130", "district": "전남광주통합특별시 여수시", "place": "여수시 만흥동"},
     {"location_id": "khoa-BCH223", "name": "송호해수욕장", "latitude": 34.315, "longitude": 126.518, "district_code": "12790", "district": "전남광주통합특별시 해남군", "place": "해남군 송지면"},
@@ -28,6 +28,6 @@
     {"location_id": "khoa-BCH263", "name": "어은돌해수욕장", "latitude": 36.7527, "longitude": 126.1295, "district_code": "44825", "district": "충청남도 태안군", "place": "태안군 소원면"},
     {"location_id": "khoa-f604c46bd22c", "name": "명사십리해수욕장", "latitude": 34.3269, "longitude": 126.8087, "district_code": "12850", "district": "전남광주통합특별시 완도군", "place": "완도군 신지면"},
     {"location_id": "krex-106", "name": "행담도휴게소(목포)", "latitude": 36.9436, "longitude": 126.803, "district_code": "44270", "district": "충청남도 당진시", "place": "당진시 신평면"},
-    {"location_id": "krforest-2065", "name": "인제 명당산", "latitude": 38.18, "longitude": 128.26, "district_code": "51810", "district": "강원특별자치도 인제군", "place": "관측소 이름의 시군구"}
+    {"location_id": "krforest-2065", "name": "인제 명당산", "latitude": 38.18, "longitude": 128.26, "district_code": "51810", "district": "강원특별자치도 인제군", "place": "인제군 북면(좌표가 이 면 안)"}
   ]
 }

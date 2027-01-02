@@ -316,6 +316,23 @@ def test_a_grid_whose_responses_are_all_missing_is_unsupplied(repository, value,
         assert read_location_counts(connection, metadata, {source}, now=now) == {source: counts}
 
 
+def test_a_grid_kma_answers_with_no_data_is_unsupplied(repository, tmp_path):
+    """물었는데 기상청이 빈 응답을 준 격자는 수집이 끊긴 것이 아니다."""
+    _rotate(repository, tmp_path)
+    _age(repository, {"grid-0": timedelta(hours=25)})
+    assert _count(repository) == LocationCounts(GRIDS + 1, lost=1, received=GRIDS)
+    targets = [_target("fixed", 50), _target("grid-0", 60)]
+    _collect_forecast(
+        repository, tmp_path, targets=targets, rotation_runs={"grid-0": GRIDS},
+        no_data_nx=60, expect="partial",
+    )
+    assert _count(repository) == LocationCounts(GRIDS, unsupplied=1, received=GRIDS)
+    # 다음에 값을 받았는데도 승인이 늙어 있으면 우리 쪽에서 끊긴 것이다.
+    _collect_forecast(repository, tmp_path, targets=targets, rotation_runs={"grid-0": GRIDS})
+    _age(repository, {"grid-0": timedelta(hours=25)})
+    assert _count(repository) == LocationCounts(GRIDS + 1, lost=1, received=GRIDS)
+
+
 _EMPTY = {
     "pm10Value": "-", "pm25Value": "-", "o3Value": "-", "o3Flag": "통신장애",
     "no2Value": "-", "so2Value": None, "coValue": "-", "dataTime": None,

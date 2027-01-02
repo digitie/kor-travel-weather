@@ -304,7 +304,7 @@ def test_publish_fresh_walks_runs_newest_first_and_advances_after_a_full_page(
     finally:
         event.remove(repository.engine, "before_cursor_execute", capture)
     # 최신 run: 꽉 찬 페이지 8개 → 같은 run 빈 조회 → 더 오래된 run: 덜 찬 페이지 5개(빈 조회 없음).
-    assert pages == [expected_newer, expected_older]
+    assert [item for page in pages for item in page] == [*expected_newer, *expected_older]
     assert len(statements) == 3
     assert progress.processed == 13 and not progress.has_more
 

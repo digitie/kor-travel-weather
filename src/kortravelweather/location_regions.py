@@ -12,6 +12,8 @@ from functools import cache
 from importlib.resources import files
 from typing import Any, Literal
 
+from kortravelcommon.region_gate import SIDO_ALIASES
+
 from .alert_area_mapping import district_codes
 
 #: 표를 적을 때의 좌표와 이만큼(도, 1km 안팎) 넘게 달라지면 다른 곳으로 본다.
@@ -40,8 +42,39 @@ def reviewed_regions() -> dict[str, dict[str, Any]]:
     return {row["location_id"]: row for row in data["locations"]}
 
 
+@cache
+def _renamed_districts() -> dict[tuple[str, str], dict[str, str]]:
+    """나뉘거나 이름이 바뀐 옛 시군구와 일반구를 둔 시. 읍면동 → 지금 시군구다.
+
+    통째로 한 시군구가 된 곳은 빈 이름에 그 코드를 둔다.
+    """
+    data = json.loads(
+        files("kortravelweather")
+        .joinpath("reference/district_dongs.json")
+        .read_text(encoding="utf-8")
+    )
+    surfaces = {name: names for names in SIDO_ALIASES.values() for name in names}
+    found = {}
+    for full_name, codes in data["districts"].items():
+        sido, _, sigungu = full_name.partition(" ")
+        dongs = {dong: code for code, names in codes.items() for dong in names or [""]}
+        for alias in surfaces.get(sido, (sido,)):
+            found[alias, sigungu] = dongs
+    return found
+
+
 def _address_district(address: str | None) -> str | None:
-    """주소 첫머리의 시도와 시군구가 한 곳만 가리킬 때 그 코드. 구가 빠진 시처럼 여럿이면 모른다."""
+    """주소 첫머리의 시도와 시군구가 한 곳만 가리킬 때 그 코드.
+
+    "화성시 송산면"처럼 구가 빠졌거나 "인천 중구 을왕동"처럼 나뉜 옛 시군구는 읍면동으로 정해질
+    때만 잇는다.
+    """
+    sido, sigungu, dong = (*(address or "").split()[:3], "", "", "")[:3]
+    dongs = _renamed_districts().get((sido, sigungu))
+    if dongs is not None and (code := dongs.get("") or dongs.get(dong)) is not None:
+        return code
+    if dongs is not None and not (dong and district_codes(sido, sigungu + dong)):
+        return None
     sido, *rest = (address or "").split()[:3] or [""]
     for sigungu in ("".join(rest), "".join(rest[:1]), ""):
         if codes := district_codes(sido, sigungu):

@@ -13,6 +13,8 @@ CURRENT = {
     "python-krex-api": ("krex_restarea_weather",),
     **{key: (f"{key}_current",) for key in ADAPTERS},
 }
+#: 지금 상태를 알리는 데이터셋. 게시가 밀리면 예보보다 먼저 내보낸다.
+CURRENT_DATASETS = frozenset(dataset for datasets in CURRENT.values() for dataset in datasets)
 # W5 요약은 기온·습도·풍속·강수만 쓴다. AirKorea 측정값(PM·O3·NO2·SO2·CO·KHAI)은
 # 요약 지표가 없으므로 W5 필수 원천이 아니다. W2 current에는 그대로 남는다.
 DAILY = {key: value for key, value in CURRENT.items() if key != "python-airkorea-api"}

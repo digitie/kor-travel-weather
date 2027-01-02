@@ -10,6 +10,8 @@ import pytest
 from export_clock import install_api_clock
 from test_external_providers import FakeResponse, FixtureTransport
 
+from kortravelweather.export_artifacts import ExportArtifactError
+from kortravelweather.export_external import RetrievalScopeDescriptor, normalize_external_source
 from kortravelweather.export_heads import semantic_point_digest
 from kortravelweather.providers import OpenMeteoProvider, OpenWeatherMapProvider, WeatherApiProvider
 from kortravelweather.providers.base import ProviderError, ProviderLocation
@@ -663,3 +665,32 @@ def test_latest_native_cohort_fence_uses_selective_partial_index(external_reposi
         plan = "\n".join(c.exec_driver_sql("EXPLAIN (ANALYZE, BUFFERS) " + statement).scalars())
         assert "ix_weather_sync_runs_export_cohort" in plan
         assert "Seq Scan" not in plan and c.scalar(query) == key
+
+
+@pytest.mark.parametrize("humidity,kept", [(100, 100), (101, 100), (102.0, 100), (105, 100)])
+def test_openweathermap_supersaturation_is_kept_as_full_humidity(humidity, kept):
+    """영하의 예보에 섞여 오는 101~102% 하나 때문에 그 위치의 예보 전체를 버리지 않는다."""
+    values = normalize_external_source(*_owm_forecast(humidity))
+    found = [v.value_number for v in values if v.metric_key == "HUMIDITY"]
+    assert len(found) == 40 and found[3] == kept and set(found) == {50, kept}
+
+
+@pytest.mark.parametrize("humidity", [-1, 106, 1000, None])
+def test_openweathermap_impossible_humidity_is_still_refused(humidity):
+    with pytest.raises(ExportArtifactError, match="정상값이 누락"):
+        normalize_external_source(*_owm_forecast(humidity))
+
+
+def _owm_forecast(humidity):
+    now = datetime.now(UTC)
+    payload = _external_payload("openweathermap", forecast=True, at=now)
+    row = payload["list"][3]
+    payload["list"][3] = {**row, "main": {**row["main"], "humidity": humidity}}
+    response = OpenWeatherMapProvider(
+        api_key="fixture", transport=FixtureTransport(FakeResponse(payload)),
+    ).fetch(LOCATION, dataset_key="openweathermap_forecast", at=now)
+    return RetrievalScopeDescriptor(
+        provider="openweathermap", dataset_key="openweathermap_forecast", forecast_style="short",
+        entity_id=LOCATION.location_id, location_ids=(LOCATION.location_id,),
+        latitude=37.5, longitude=127, normalizer_revision="openweathermap-v1",
+    ), response.source_record

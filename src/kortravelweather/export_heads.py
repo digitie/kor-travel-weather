@@ -152,6 +152,31 @@ def _utc_isoformat_text(value: str) -> str:
     return _utc_isoformat(datetime.fromisoformat(value))
 
 
+@lru_cache(maxsize=65_536)
+def _canonical_number_text(value: str) -> str:
+    """정규 수 표현. 한 원천의 값은 몇십 가지가 되풀이된다. 잘못된 수의 오류는 기억하지 않는다."""
+    return canonical_export_number(Decimal(value))
+
+
+_LOGICAL_KEY_FIELDS = (
+    "location_id", "provider", "dataset_key", "weather_domain", "forecast_style", "metric_key",
+    "target_at",
+)
+
+
+def _logical_key(point: Mapping[str, Any]) -> tuple[str | None, ...] | str:
+    """한 snapshot 안에서 point 하나를 가리키는 값.
+
+    문자열과 None뿐이면 값 묶음 그대로 견준다. 두 묶음이 같은 것과 그 JSON이 같은 것은 같은 뜻이라
+    hash를 셈하지 않는다. 다른 형이 섞이면 ``1 == True``처럼 JSON과 판정이 갈리므로 예전처럼
+    digest로 견준다.
+    """
+    key = tuple(map(point.get, _LOGICAL_KEY_FIELDS))
+    if all(item is None or type(item) is str for item in key):
+        return key
+    return _digest(list(key))
+
+
 def semantic_point_digest(point: Mapping[str, Any]) -> str:
     result = {
         k: v
@@ -159,7 +184,7 @@ def semantic_point_digest(point: Mapping[str, Any]) -> str:
         if k not in _NON_SEMANTIC_POINT_FIELDS
     }
     if result.get("value_number") is not None:
-        result["value_number"] = canonical_export_number(Decimal(str(result["value_number"])))
+        result["value_number"] = _canonical_number_text(str(result["value_number"]))
     for key in ("issued_at", "valid_at", "valid_from", "valid_until", "observed_at", "target_at"):
         if result.get(key) is not None:
             value = result[key]
@@ -1164,7 +1189,8 @@ class ExportHeads:
         for r in receipts:
             chunk_locations = set()
             for point in artifacts.read(
-                r["artifact_digest"], byte_count=r["byte_count"], point_count=r["point_count"]
+                r["artifact_digest"], byte_count=r["byte_count"], point_count=r["point_count"],
+                copied=False,
             ):
                 if (
                     point.get("provider") != descriptor.provider
@@ -1172,19 +1198,7 @@ class ExportHeads:
                     or point.get("forecast_style") != descriptor.forecast_style
                 ):
                     raise ExportArtifactError("artifact의 해석 정책이 선언과 다릅니다.")
-                logical = [
-                    point.get(k)
-                    for k in (
-                        "location_id",
-                        "provider",
-                        "dataset_key",
-                        "weather_domain",
-                        "forecast_style",
-                        "metric_key",
-                        "target_at",
-                    )
-                ]
-                key = _digest(logical)
+                key = _logical_key(point)
                 if key in seen:
                     raise ExportArtifactError("성공 snapshot의 logical point가 중복됐습니다.")
                 seen.add(key)
@@ -1213,7 +1227,8 @@ class ExportHeads:
             for r in parent_refs:
                 parent_locations = set()
                 for point in artifacts.read(
-                    r["artifact_digest"], byte_count=r["byte_count"], point_count=r["point_count"]
+                    r["artifact_digest"], byte_count=r["byte_count"], point_count=r["point_count"],
+                    copied=False,
                 ):
                     if (
                         point["location_id"] not in descriptor.location_ids

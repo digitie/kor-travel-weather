@@ -2,7 +2,8 @@
 
 한 tick의 순서는 다음과 같다. 이미 처리한 진행(cursor)은 보존한다.
 
-1. 가장 최근에 SUCCESS로 끝난 run의 현재 소유 attempt부터 승격(fresh phase) — 매 tick
+1. SUCCESS로 끝난 run의 현재 소유 attempt 승격(fresh phase) — 매 tick. 밀리면 현재 값이 예보보다
+   먼저지만, 예보도 정해진 몫만큼 사이에 나간다(``FreshTurns``)
 2. 남은 예산으로 attempt_id keyset sweep(재시도·죽은 worker 복구·나머지 후보)
 3. 일별 집계(별도 예산)
 
@@ -52,6 +53,7 @@ from sqlalchemy import text
 
 from kortravelweather.export_collector import (
     DAILY_PRUNE_WORST_SECONDS,
+    FreshTurns,
     PublisherTally,
     TickStatusProbe,
     dagster_status_lookup,
@@ -71,6 +73,8 @@ MINIMUM_INTERVAL_SECONDS = 60
 MAX_TICK_ATTEMPTS = 4096
 #: 후보 조회 한 번에 가져오는 행 수. 처리는 한 후보씩 하므로 RAM 상한과 무관하다.
 CANDIDATE_PAGE = 128
+#: fresh는 데이터셋마다 줄을 세워 번갈아 게시하므로 한 줄에서는 조금씩 읽는다.
+FRESH_PAGE = 32
 #: source 예산 중 fresh phase가 먼저 쓸 수 있는 비율. 나머지는 sweep 몫이다.
 FRESH_SHARE = 0.75
 #: tick 전체의 상한(초). source 예산(기본·상한 30초) + daily 5초 + 일별 정리 한 문장 5초다.
@@ -231,6 +235,7 @@ class _Tick:
 
 def _run_tick(
     tick: _Tick, repository, root, settings, *, due: frozenset[str] = frozenset({"sweep", "daily"}),
+    turns: FreshTurns | None = None,
 ) -> None:
     """tick 전체를 ``TICK_DEADLINE_SECONDS`` 안에 둔다.
 
@@ -259,8 +264,8 @@ def _run_tick(
             try:
                 tick.fresh = publish_fresh_exports(
                     repository, root, budget_seconds=min(fresh_budget, 60),
-                    dagster_status=probe, limit=CANDIDATE_PAGE,
-                    max_candidates=MAX_TICK_ATTEMPTS, tally=tick.tally,
+                    dagster_status=probe, limit=FRESH_PAGE,
+                    max_candidates=MAX_TICK_ATTEMPTS, tally=tick.tally, turns=turns,
                 ).processed
             except Exception as exc:
                 tick.defer("fresh", failure_reason(exc))
@@ -352,6 +357,8 @@ def build_export_publisher_sensor(
     unsaved: list[tuple[str | None, str | None] | None] = [None]
     # 느린 단계가 마지막으로 한 바퀴를 끝낸(실패·남은 일 없이) monotonic 시각.
     settled_at: dict[str, float] = {}
+    # 밀린 회차가 이어져도 fresh의 차례가 처음으로 돌아가지 않게 회차마다 이어 쓴다.
+    turns = FreshTurns()
 
     def due_stages() -> frozenset[str]:
         now = time.monotonic()
@@ -395,7 +402,7 @@ def build_export_publisher_sensor(
                 if not leased:
                     return SkipReason("다른 publisher가 실행 중이거나 lease가 불명확합니다.")
                 tick = _Tick(context, after)
-                _run_tick(tick, repository, root, settings, due=due_stages())
+                _run_tick(tick, repository, root, settings, due=due_stages(), turns=turns)
             finished = time.monotonic()
             for name in ("sweep", "daily"):
                 if name in tick.settled:

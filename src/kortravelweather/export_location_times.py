@@ -27,6 +27,7 @@ from .export_inventory_selection import (
     source_expiry,
     source_max_age,
 )
+from .export_receipts import source_scope_key
 from .export_snapshots import export_snapshot_tables
 from .models import KST
 
@@ -319,6 +320,32 @@ _MISSING_CHECKS = {
 }
 
 
+#: 기상청이 빈 응답을 준 격자의 시도에 남는 까닭(``kma_weather``). 빈 응답은 원천 기록에 없다.
+NO_DATA_ERROR = "NOT_INGESTED:PROVIDER_NO_DATA"
+#: 격자마다 끝난 실행 가운데 마지막 시도의 결과. 격자는 나눠 돌므로 만료 기간만큼 거슬러 본다.
+_LAST_ATTEMPTS = text("""
+SELECT DISTINCT ON (a.planned_sources->>0) a.planned_sources->>0 AS source_scope, a.error_code
+FROM weather_sync_runs r JOIN weather_export_attempts a ON a.run_id = r.run_id
+WHERE r.provider = :provider AND r.dataset_key = :dataset
+  AND r.started_at >= CAST(:since AS timestamptz) AND r.finished_at IS NOT NULL
+  AND a.planned_sources->>0 = ANY(CAST(:scopes AS text[]))
+ORDER BY a.planned_sources->>0, r.started_at DESC, a.created_at DESC
+""")
+
+
+def _refused_grids(connection, provider: str, dataset: str, entities, since: datetime) -> set[str]:
+    """마지막으로 물었을 때 기상청이 빈 응답을 준 격자."""
+    scopes = {
+        source_scope_key(provider, dataset, "weather_response", entity): entity
+        for entity in entities
+    }
+    return {
+        scopes[row.source_scope] for row in connection.execute(_LAST_ATTEMPTS, {
+            "provider": provider, "dataset": dataset, "since": since, "scopes": sorted(scopes),
+        }) if row.error_code == NO_DATA_ERROR
+    }
+
+
 #: 이미 끝난 실행에서 찾은 위치의 응답. 없었으면 ``None``이다. ``{run_id: {위치: 응답}}``.
 ResponseMemory = dict[str, dict[str, Mapping | None]]
 
@@ -386,11 +413,12 @@ def _missing_values(
     """만료했지만 응답은 최근에도 온 지점마다, 그 응답에 새 필수 값이 없는지.
 
     기상청은 일부 섬과 해안 격자에 실황을 만들지 않고 결측 표시만 준다. 에어코리아는 측정소가 통신
-    장애나 점검이면 값 없이 상태만 주거나 마지막 관측을 되풀이한다. 수집이 끊긴 것이 아니다.
+    장애나 점검이면 값 없이 상태만 주거나 마지막 관측을 되풀이한다. 수집이 끊긴 것이 아니다. 격자를
+    지정해 물었는데 기상청이 빈 응답을 준 것도 같다.
     """
-    if dataset not in _MISSING_CHECKS:
+    if dataset not in _MISSING_CHECKS and dataset not in ROTATING_DATASETS:
         return {}
-    kind, is_empty = _MISSING_CHECKS[dataset]
+    kind, is_empty = _MISSING_CHECKS.get(dataset, ("weather_response", None))
     expiry = source_expiry(dataset)
     asked: dict[str, list] = {}
     for row in rows:
@@ -403,6 +431,16 @@ def _missing_values(
     if not asked:
         return {}
     entities = sorted(asked)[:MAX_MISSING_CHECKS]
+    found: dict[str, bool] = {}
+    if dataset in ROTATING_DATASETS:
+        before_statement()
+        found |= {
+            row.location_id: True
+            for entity in _refused_grids(connection, provider, dataset, entities, now - expiry)
+            for row in asked[entity]
+        }
+    if is_empty is None:
+        return found
     if kind == "airkorea_station":
         responses = _repeated_responses(
             connection, provider, dataset, kind, entities, now, before_statement, memory,
@@ -414,7 +452,6 @@ def _missing_values(
             "entities": entities, "provider": provider, "dataset": dataset,
             "type": kind, "since": now - RECENT_RESPONSES,
         })
-    found: dict[str, bool] = {}
     for entity, responded_at, payload in responses:
         empty = is_empty(payload, now - expiry)
         found |= {

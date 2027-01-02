@@ -28,6 +28,9 @@ Counts = Mapping[Pair, LocationCounts]
 SAMPLE_SECONDS = 300
 #: 세지 못한 원천을 다시 시도하기까지. DB가 느린 동안 scrape마다 되풀이하지 않는다.
 RETRY_SECONDS = 60
+#: 잇달아 이만큼 세지 못하면 DB가 바쁜 것으로 보고 ``RETRY_SECONDS`` 동안 아무것도 세지 않는다.
+#: 원천마다 시간 상한을 다 쓰며 바쁜 DB에 짐을 더하지 않는다. 남은 원천부터 이어서 센다.
+MAX_CONSECUTIVE_FAILURES = 3
 #: 이보다 오래된 수는 지금 상태로 보지 않는다. 화면은 "모름"이고 경보
 #: ``KorTravelWeatherLocationsUnknown``이 같은 값을 쓴다(시험이 대조한다).
 STALE_SECONDS = 900
@@ -69,6 +72,7 @@ class LocationSampler:
         self._counted: dict[Pair, datetime] = {}
         self._failed: set[Pair] = set()
         self._due: dict[Pair, float] = {}
+        self._paused_until = 0.0
         # 셀 차례를 기다리는 원천(넣은 순서)과 지금 세는 원천.
         self._waiting: dict[Pair, None] = {}
         self._current: Pair | None = None
@@ -84,7 +88,10 @@ class LocationSampler:
         )
 
     async def refresh(self) -> LocationSample:
-        """모두 다시 세고 ``REFRESH_WAIT_SECONDS``까지 기다린다. 요청이 끊겨도 마저 센다."""
+        """모두 다시 세고 ``REFRESH_WAIT_SECONDS``까지 기다린다. 요청이 끊겨도 마저 센다.
+
+        쉬는 동안에는 기다리지 않고 마지막 값을 준다.
+        """
         task = self._start(self._pairs)
         if task is not None:
             await asyncio.wait({task}, timeout=REFRESH_WAIT_SECONDS)
@@ -95,18 +102,21 @@ class LocationSampler:
         if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
             self._current = task = None
         self._waiting |= {pair: None for pair in pairs if pair != self._current}
-        if task is None and self._waiting:
+        if task is None and self._waiting and monotonic() >= self._paused_until:
             self._task = task = asyncio.create_task(self._run(), name="weather-location-counts")
         return task
 
     async def _run(self) -> None:
-        while self._waiting:
+        failures = 0
+        while self._waiting and failures < MAX_CONSECUTIVE_FAILURES:
             pair = self._current = next(iter(self._waiting))
             del self._waiting[pair]
-            await self._count(pair)
+            failures = 0 if await self._count(pair) else failures + 1
             self._current = None
+        if failures >= MAX_CONSECUTIVE_FAILURES:
+            self._paused_until = monotonic() + RETRY_SECONDS
 
-    async def _count(self, pair: Pair) -> None:
+    async def _count(self, pair: Pair) -> bool:
         counted_at = datetime.now(UTC)
         try:
             found = (await run_in_threadpool(self._read, [pair])).get(pair)
@@ -117,7 +127,7 @@ class LocationSampler:
             )
             self._failed.add(pair)
             self._due[pair] = monotonic() + RETRY_SECONDS
-            return
+            return False
         # 승인이 하나도 없는 원천은 센 때만 남는다.
         self._counts.pop(pair, None)
         if found is not None:
@@ -125,3 +135,4 @@ class LocationSampler:
         self._counted[pair] = counted_at
         self._failed.discard(pair)
         self._due[pair] = monotonic() + SAMPLE_SECONDS
+        return True

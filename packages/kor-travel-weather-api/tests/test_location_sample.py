@@ -156,6 +156,43 @@ async def test_a_source_never_counted_is_unknown_after_a_failure() -> None:
     assert sample.counts == {}
 
 
+async def test_a_busy_database_pauses_the_count_and_the_rest_go_first(monkeypatch) -> None:
+    """모두 시간 상한에 걸려도 한 차례에 셋까지만 쓰고, 쉰 뒤에는 못 센 나머지부터 잇는다."""
+    clock = [0.0]
+    monkeypatch.setattr(location_sample, "monotonic", lambda: 1000 + clock[0])
+    pairs = [("p", f"d{i}") for i in range(7)]
+    order = []
+
+    def count(asked):
+        order.extend(asked)
+        raise RuntimeError("timeout")
+
+    sampler = LocationSampler(count, pairs)
+    await sampler.refresh()
+    assert order == pairs[:3]
+    # 쉬는 동안에는 읽기도 새로고침도 세지 않는다.
+    clock[0] = 59
+    sampler.latest()
+    await sampler.refresh()
+    assert order == pairs[:3]
+    clock[0] = 60
+    sampler.latest()
+    await _settle(sampler)
+    assert order == pairs[:6]
+    clock[0] = 120
+    sampler.latest()
+    await _settle(sampler)
+    assert order == [*pairs, *pairs[:2]]
+
+
+async def test_a_success_between_failures_keeps_counting() -> None:
+    pairs = [("p", f"d{i}") for i in range(7)]
+    count = _Counter({pair: RuntimeError("timeout") for pair in pairs if pair != pairs[2]})
+    sampler = LocationSampler(count, pairs)
+    await sampler.refresh()
+    assert list(count.calls) == pairs[:6]
+
+
 async def test_an_old_count_is_counted_again_in_the_background(monkeypatch) -> None:
     count = _Counter(COUNTS)
     sampler = LocationSampler(count, [KMA])
