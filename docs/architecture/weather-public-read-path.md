@@ -2,7 +2,7 @@
 
 `docs/reports/2026-11-24-map-call-performance-review.md` §5의 B3·B9·B10·B11과 §3.2 끝의 공개 읽기
 `lock_timeout` 권고를 구현한 계약이다. 대상은 공개 조회 `/v1/weather/*`(regions, locations,
-locations/{id}, latest, forecast, nearby, resolve, markers, alert-events)다. 운영에서 측정하지
+locations/{id}, latest, forecast, nearby, resolve, markers, alert-events, wildfire-risk)다. 운영에서 측정하지
 않았다. 아래 숫자는 설정값이고, 시험의 횟수(연결 수·설정 문장 수)는 로컬 PostgreSQL에서 센 구조적
 값이다.
 

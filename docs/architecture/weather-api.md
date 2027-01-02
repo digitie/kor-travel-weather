@@ -343,7 +343,8 @@ export snapshot은 만들 때의 상한을 manifest의 격자마다 담아 같�
   없으면 `null`이다. `forecast`는 앞으로 약 나흘을 3시간 간격으로 준다.
 - `class_percent`는 시군구 안에서 네 등급이 차지하는 비율(%)이다. `leading_class`는 그중 가장 큰 등급이고, 비율이 같으면
   더 위험한 쪽이다. 지수로 등급을 다시 계산하지 않는다.
-- `analysis_at`, `collected_at`, `source`를 화면에 함께 적는다. 18시간 넘게 새로 받지 못하면 `stale=true`다.
+- `analysis_at`, `collected_at`, `source`를 화면에 함께 적는다. `analysis_at`이 18시간 넘게 지났으면 방금 받았어도 `stale=true`다.
+  분석 줄이 오지 않은 시군구는 `analysis_at`이 `null`이고 `stale=true`다.
 - 입산통제 정보는 담지 않는다. 값이 없거나 낮다고 입산이 허용된다는 뜻이 아니다.
 
 ## Regional observation networks
@@ -351,7 +352,7 @@ export snapshot은 만들 때의 상한을 manifest의 격자마다 담아 같�
 Collected twice a day (05·17시 Asia/Seoul), one job and schedule per source so one
 source's failure does not hold back the others' promotion: `twice_daily_krforest_mountain`
 (:30), `twice_daily_khoa_beach_index` (:40), `twice_daily_krex_restarea` (:45),
-`twice_daily_krforest_dust` (:50), `twice_daily_krforest_wildfire` (:54). Each schedule also ticks 1 and 3 hours later, and those
+`twice_daily_krforest_dust` (:50), `twice_daily_krforest_wildfire` (:54, 코드 기본값은 꺼짐). Each schedule also ticks 1 and 3 hours later, and those
 catch-up ticks run only when the regular tick left no successful run. DNS·connection·timeout
 errors are retried in the same run (up to 3 times, 60–240 s with jitter). The five jobs share
 the `kortravelweather/run_group=regional_weather` tag, which the Dagster instance caps at one

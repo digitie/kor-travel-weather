@@ -651,9 +651,14 @@ def run_krforest_wildfire_sync(
         "requests_fetched": fetched.requests,
         "values_loaded": loaded,
         "regions_loaded": len(regions.regions),
-        "analysis_at": regions.analysis_at.isoformat(),
+        "analysis_at": max(region.analysis_at for region in regions.regions).isoformat(),
         "rows_outdated": regions.rows_outdated,
         "regions_outdated": ", ".join(regions.regions_outdated),
+        "rows_conflicting": regions.rows_conflicting,
+        "regions_rejected": len(regions.regions_rejected),
+        "regions_rejected_reasons": ", ".join(
+            f"{code} {reason}" for code, reason in regions.regions_rejected.items()
+        ),
         **wildfire_location_coverage(repository),
     }
 

@@ -2,13 +2,15 @@
 
 산불위험예보는 시군구마다 한 줄이다. ``weather_values``에 넣으면 구역마다 가짜 위치가 생기고
 같은 값이 위치 수만큼 늘어난다. 그래서 최신 수집분만 작은 표에 두고, 읽을 때 법정동 시군구
-코드로 찾는다. 원문은 다른 자료처럼 ``weather_source_records``에 남는다.
+코드나 이름으로 찾는다. 원문은 다른 자료처럼 ``weather_source_records``에 남는다.
 """
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
@@ -35,6 +37,7 @@ from .repository import (
 )
 
 #: 하루 두 번(05·17시) 받고 3시간 뒤까지 다시 시도한다. 한 회차를 통째로 놓치면 오래된 값이다.
+#: 분석의 기준 시각으로 잰다. 방금 받았어도 원천이 멈춰 옛 분석을 주면 오래된 값이다.
 STALE_AFTER = timedelta(hours=18)
 
 #: 분석과 예보는 3~4시간 간격이다. 이보다 지난 값은 지금 값으로 보이지 않는다.
@@ -100,7 +103,7 @@ def publish_wildfire_risk(
                     "sigungu_code": region.sigungu_code,
                     "sigungu_name": region.sigungu_name,
                     "sido_name": region.sido_name,
-                    "analysis_at": regions.analysis_at,
+                    "analysis_at": region.analysis_at,
                     "collected_at": collected_at,
                     "forecasts": region.forecasts,
                     "source_record_key": key,
@@ -121,7 +124,11 @@ def publish_wildfire_risk(
     )
 
 
-def match_region(code: str, names: Mapping[str, str]) -> tuple[str, RegionMatch] | None:
+#: 시군구 코드 → (시도 이름, 시군구 이름).
+RegionNames = Mapping[str, tuple[str | None, str]]
+
+
+def match_region(code: str, names: RegionNames) -> tuple[str, RegionMatch] | None:
     """법정동 코드를 산불위험예보의 시군구에 잇는다.
 
     예보는 일반구를 나누지 않고 시 하나로 준다(수원시 장안구 41111 → 수원시 41110). 이웃 군의
@@ -131,21 +138,41 @@ def match_region(code: str, names: Mapping[str, str]) -> tuple[str, RegionMatch]
     if sigungu in names:
         return sigungu, "exact"
     parent = sigungu[:4] + "0"
-    if names.get(parent, "").endswith("시"):
+    if parent in names and names[parent][1].endswith("시"):
         return parent, "parent_city"
     return None
 
 
-def _located_codes() -> Any:
-    """켜진 위치마다 좌표와 저장된 주소의 법정동 코드."""
+def match_region_name(
+    sido: str | None, sigungu: str | None, names: RegionNames,
+) -> tuple[str, RegionMatch] | None:
+    """주소의 시도와 시군구 이름이 둘 다 같은 곳에만 잇는다(고성군은 강원과 경남에 있다)."""
+    if not sido:
+        return None
+    # 세종시는 시군구가 없고 예보도 시도 이름을 시군구 이름으로 쓴다.
+    name = sigungu or sido
+    codes = {value: code for code, value in names.items()}
+    if (code := codes.get((sido, name))) is not None:
+        return code, "exact"
+    city, _, district = name.partition(" ")
+    if district and city.endswith("시") and (code := codes.get((sido, city))) is not None:
+        return code, "parent_city"
+    return None
+
+
+def _located_addresses() -> Any:
+    """켜진 위치마다 좌표와 저장된 주소의 법정동 코드, 시도와 시군구 이름."""
     entries = Base.metadata.tables["reverse_address_entries"]
+    payload = entries.c.payload
     return (
         select(
             WeatherLocationRow.location_id,
             WeatherLocationRow.longitude,
             WeatherLocationRow.latitude,
             entries.c.coordinate_key,
-            entries.c.payload["address"]["legal_dong_code"].as_string().label("bjd"),
+            payload["address"]["legal_dong_code"].as_string().label("bjd"),
+            payload["region"]["sido"].as_string().label("sido"),
+            payload["region"]["sigungu"].as_string().label("sigungu"),
         )
         .outerjoin(
             entries,
@@ -159,10 +186,28 @@ def _located_codes() -> Any:
     )
 
 
-def _code_of(row: Any) -> str | None:
-    """좌표를 옮긴 뒤 주소를 아직 다시 받지 않은 위치는 옛 주소를 쓰지 않는다."""
+@dataclass(frozen=True, slots=True)
+class _Address:
+    bjd_code: str | None
+    sido: str | None
+    sigungu: str | None
+
+    def match(self, names: RegionNames) -> tuple[str, RegionMatch] | None:
+        if self.bjd_code:
+            return match_region(self.bjd_code, names)
+        return match_region_name(self.sido, self.sigungu, names)
+
+
+def _address_of(row: Any) -> _Address | None:
+    """저장된 주소. 좌표를 옮긴 뒤 아직 다시 받지 않은 위치는 옛 주소를 쓰지 않는다.
+
+    도로명 주소가 있으면 법정동 코드 칸에 7자리 도로명 코드가 들어 있다. 10자리일 때만 코드로 쓴다.
+    """
     target = AddressTarget(row.location_id, row.longitude, row.latitude)
-    return row.bjd if row.coordinate_key == target.coordinate_key else None
+    if row.coordinate_key != target.coordinate_key:
+        return None
+    code = row.bjd if re.fullmatch(r"[0-9]{10}", row.bjd or "") else None
+    return _Address(code, row.sido, row.sigungu) if code or row.sido else None
 
 
 def wildfire_location_coverage(repo: WeatherRepository) -> dict[str, int]:
@@ -170,44 +215,44 @@ def wildfire_location_coverage(repo: WeatherRepository) -> dict[str, int]:
     with repo._session_factory() as session:
         names = _region_names(session)
         counts: Counter[str] = Counter()
-        for row in session.execute(_located_codes()):
-            code = _code_of(row)
-            match = match_region(code, names) if code else None
-            counts[match[1] if match else "no_region" if code else "no_address"] += 1
+        for row in session.execute(_located_addresses()):
+            address = _address_of(row)
+            if address is None:
+                counts["no_address"] += 1
+            elif address.match(names) is None:
+                counts["no_region"] += 1
+            else:
+                counts["by_code" if address.bjd_code else "by_name"] += 1
     return {
-        "locations_matched": counts["exact"] + counts["parent_city"],
-        "locations_without_address_code": counts["no_address"],
+        "locations_matched": counts["by_code"] + counts["by_name"],
+        "locations_matched_by_name": counts["by_name"],
+        "locations_without_address": counts["no_address"],
         "locations_without_region": counts["no_region"],
     }
 
 
-def _region_names(session: Session) -> dict[str, str]:
+def _region_names(session: Session) -> dict[str, tuple[str | None, str]]:
     return {
-        code: name
-        for code, name in session.execute(
-            select(WildfireRiskRow.sigungu_code, WildfireRiskRow.sigungu_name)
+        code: (sido, name)
+        for code, sido, name in session.execute(
+            select(
+                WildfireRiskRow.sigungu_code,
+                WildfireRiskRow.sido_name,
+                WildfireRiskRow.sigungu_name,
+            )
         )
     }
-
-
-def location_bjd_code(repo: WeatherRepository, location_id: str) -> tuple[bool, str | None]:
-    """(공개된 위치인가, 저장된 주소의 법정동 코드)."""
-    with repo._session_factory() as session:
-        row = session.execute(
-            _located_codes().where(WeatherLocationRow.location_id == location_id)
-        ).first()
-    return (False, None) if row is None else (True, _code_of(row))
 
 
 _CLASSES = ("low", "somewhat_high", "high", "very_high")
 
 
-def _risk_entry(entry: Mapping[str, Any], *, analysis_at: datetime) -> dict[str, Any]:
+def _risk_entry(entry: Mapping[str, Any], *, analysis_at: datetime | None) -> dict[str, Any]:
     target = datetime.fromisoformat(entry["target_at"])
     shares = {name: entry[name] for name in _CLASSES}
     return {
         "target_at": target,
-        "is_forecast": target > analysis_at,
+        "is_forecast": analysis_at is None or target > analysis_at,
         **{name: entry[name] for name in ("mean", "maximum", "minimum", "standard_deviation")},
         "class_percent": shares,
         # 비율이 같으면 더 위험한 등급을 고른다.
@@ -216,22 +261,36 @@ def _risk_entry(entry: Mapping[str, Any], *, analysis_at: datetime) -> dict[str,
 
 
 def read_wildfire_risk(
-    repo: WeatherRepository, *, bjd_code: str, now: datetime | None = None,
-) -> dict[str, Any]:
+    repo: WeatherRepository, *, bjd_code: str | None = None, location_id: str | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any] | None:
+    """법정동 코드나 위치 하나의 예보. 공개된 위치가 아니면 ``None``이다."""
     now = now or kst_now()
     with repo._session_factory() as session:
+        address: _Address | None = _Address(bjd_code, None, None)
+        if location_id is not None:
+            located = session.execute(
+                _located_addresses().where(WeatherLocationRow.location_id == location_id)
+            ).first()
+            if located is None:
+                return None
+            address = _address_of(located)
+        if address is None:
+            return {"bjd_code": None, "status": "address_unknown"}
         names = _region_names(session)
-        match = match_region(bjd_code, names)
+        match = address.match(names)
         row = session.get(WildfireRiskRow, match[0]) if match else None
         if row is None or match is None:
             return {
-                "bjd_code": bjd_code,
+                "bjd_code": address.bjd_code,
                 "status": "unknown_region" if names else "not_collected",
             }
-        entries = [_risk_entry(item, analysis_at=row.analysis_at) for item in row.forecasts]
+        # 첫 시각이 받은 때보다 앞날이면 분석 줄이 오지 않은 것이다. 예보를 분석이라고 하지 않는다.
+        analysis_at = row.analysis_at if row.analysis_at <= row.collected_at else None
+        entries = [_risk_entry(item, analysis_at=analysis_at) for item in row.forecasts]
         past = [item for item in entries if now - CURRENT_WITHIN < item["target_at"] <= now]
         return {
-            "bjd_code": bjd_code,
+            "bjd_code": address.bjd_code,
             "status": "known",
             "region": {
                 "sigungu_code": row.sigungu_code,
@@ -239,9 +298,9 @@ def read_wildfire_risk(
                 "sido_name": row.sido_name,
                 "match": match[1],
             },
-            "analysis_at": row.analysis_at.astimezone(KST),
+            "analysis_at": analysis_at.astimezone(KST) if analysis_at else None,
             "collected_at": row.collected_at.astimezone(KST),
-            "stale": now - row.collected_at > STALE_AFTER,
+            "stale": analysis_at is None or now - analysis_at > STALE_AFTER,
             "current": past[-1] if past else None,
             "forecast": [item for item in entries if item["target_at"] > now],
             "source_record_key": row.source_record_key,

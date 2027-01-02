@@ -460,15 +460,20 @@ def test_schedule_runs_inherit_the_runtime_tag() -> None:
 
 
 def test_every_instigator_declares_its_expected_default_state_in_code() -> None:
-    # 새 metadata DB에서도 기존 수집·복구는 RUNNING이다. 새 export publisher만
-    # 파일 저장소와 source 준비 확인 후 명시 start하도록 STOPPED로 등록한다.
+    # 새 metadata DB에서도 기존 수집·복구는 RUNNING이다. 새 export publisher는 파일 저장소와
+    # source 준비 확인 후, 산불위험예보 일정은 배포가 끝난 뒤 명시 start하도록 STOPPED로 등록한다.
     from dagster import DefaultScheduleStatus, DefaultSensorStatus
 
     repository = defs.get_repository_def()
     schedules = list(repository.schedule_defs)
     assert len(schedules) >= 16
     for schedule in schedules:
-        assert schedule.default_status == DefaultScheduleStatus.RUNNING, schedule.name
+        expected = (
+            DefaultScheduleStatus.STOPPED
+            if schedule.name == "twice_daily_krforest_wildfire"
+            else DefaultScheduleStatus.RUNNING
+        )
+        assert schedule.default_status == expected, schedule.name
     for sensor in repository.sensor_defs:
         expected = (
             DefaultSensorStatus.STOPPED

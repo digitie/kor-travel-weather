@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from kortravelweather.area_forecast_store import location_bjd_code, read_wildfire_risk
+from kortravelweather.area_forecast_store import read_wildfire_risk
 from kortravelweather.repository import WeatherRepository
 
 from ..public_response import PublicRequest, Rendered, render, respond
@@ -72,11 +72,15 @@ class WildfireRegionOut(_Out):
 
 class WildfireRiskOut(_Out):
     status: Literal["known", "unknown_region", "address_unknown", "not_collected"]
-    bjd_code: str | None
+    bjd_code: str | None = Field(
+        description="찾는 데 쓴 법정동 코드. 위치를 주소의 시군구 이름으로 이었으면 null"
+    )
     region: WildfireRegionOut | None = None
-    analysis_at: datetime | None = Field(default=None, description="분석 기준 시각")
+    analysis_at: datetime | None = Field(
+        default=None, description="이 시군구의 분석 기준 시각. 분석이 오지 않았으면 null"
+    )
     collected_at: datetime | None = None
-    stale: bool = Field(default=True, description="마지막 수집이 오래됐거나 값이 없다")
+    stale: bool = Field(default=True, description="분석 기준 시각이 오래됐거나 값이 없다")
     current: WildfireRiskEntryOut | None = None
     forecast: list[WildfireRiskEntryOut] = []
     source_record_key: str | None = None
@@ -110,15 +114,9 @@ async def wildfire_risk(
         raise HTTPException(422, detail="bjd_code와 location_id 중 하나만 보냅니다.")
 
     def build() -> Rendered:
-        code = bjd_code
-        if location_id is not None:
-            found, code = location_bjd_code(repo, location_id)
-            if not found:
-                raise HTTPException(404, detail="위치를 찾을 수 없습니다.")
-        data = (
-            read_wildfire_risk(repo, bjd_code=code)
-            if code else {"bjd_code": None, "status": "address_unknown"}
-        )
+        data = read_wildfire_risk(repo, bjd_code=bjd_code, location_id=location_id)
+        if data is None:
+            raise HTTPException(404, detail="위치를 찾을 수 없습니다.")
         return render(
             public, WildfireRiskResponse, WildfireRiskOut.model_validate(data), public.meta()
         )

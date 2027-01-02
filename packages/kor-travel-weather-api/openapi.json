@@ -12935,7 +12935,7 @@
                 "type": "null"
               }
             ],
-            "description": "분석 기준 시각",
+            "description": "이 시군구의 분석 기준 시각. 분석이 오지 않았으면 null",
             "title": "Analysis At"
           },
           "bjd_code": {
@@ -12947,6 +12947,7 @@
                 "type": "null"
               }
             ],
+            "description": "찾는 데 쓴 법정동 코드. 위치를 주소의 시군구 이름으로 이었으면 null",
             "title": "Bjd Code"
           },
           "collected_at": {
@@ -13011,7 +13012,7 @@
           },
           "stale": {
             "default": true,
-            "description": "마지막 수집이 오래됐거나 값이 없다",
+            "description": "분석 기준 시각이 오래됐거나 값이 없다",
             "title": "Stale",
             "type": "boolean"
           },

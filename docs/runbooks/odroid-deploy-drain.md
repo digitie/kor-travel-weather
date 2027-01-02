@@ -294,3 +294,19 @@ migration 0059와 `ktdctl ops-monitor verify`를 확인한 뒤 호스트 프로�
 3. 예약을 복원하기 전 새 버전에서 별도 트랜잭션으로 `rebuild_alert_states(session)`을 호출한다. 이전 게시가 뒤늦게 반영된 경우에도 이 단계로 전체 발표를 다시 접는다. 구역·특보 종류에 따라 마지막 관측 식별자와 상태를 비교한다. 재구성 전후가 다르면 원인을 확인하고, 같은 입력으로 재실행할 때 결과가 같아야 한다.
 4. API와 코드 서버, 관리 화면을 교체한다. 기본·부분 포함 요청에서 발효 범위와 발표 시각, 미확인 위치를 확인하고 원래 일정과 센서만 복원한다. 다음 구역 발표 수집의 성공 여부와 매시 작업 유지 여부를 확인한다.
 5. 되돌릴 때도 두 단계 중지를 지킨다. 새 이미지로 0071로 되돌리면 파생 표와 변경 추적용 표·트리거·함수가 제거된다. 기존 이미지로 교체하고 원래 일정과 센서를 복원한다. 기존 관측이나 복제 행은 지우지 않는다.
+
+## 0074 산불위험예보
+
+배포
+
+1. 표 하나(`weather_wildfire_risks`)만 더한다. 기존 표와 자료는 건드리지 않는다. 0073에서 새 이미지로 `alembic upgrade head`를 실행한다.
+2. 표를 만드는 역할과 실행 역할이 다르면 새 표의 권한을 준다. API는 조회, 수집기는 조회·삽입·변경·삭제다. 공개 역할에는 주지 않는다.
+3. 새 일정 `twice_daily_krforest_wildfire`는 꺼진 채 나온다. `restore`에 `--expect-added twice_daily_krforest_wildfire`를 준다. 도구는 새 일정을 켜지 않는다.
+4. **배포 직후 이 일정을 공용 Dagster에서 켠다.** 켜지 않으면 수집이 멈춘 것으로 보여 경보가 울린다.
+5. `krforest_wildfire_job`을 한 번 실행한다. 성공하고 실행 metadata의 `regions_loaded`와 `locations_matched`가 0이 아닌지, `GET /v1/weather/wildfire-risk?bjd_code=51750`이 `known`을 주는지 본다.
+
+되돌리기
+
+1. §2의 멈추는 순서를 그대로 한다. 산불위험예보 작업도 돌고 있지 않아야 한다.
+2. 이전 이미지로 바꾸기 전에 **새 이미지로** `alembic downgrade 0073_public_api_keys`를 실행한다. 이전 이미지는 `0074`를 몰라 `alembic upgrade head`가 실패하기 때문이다. 표와 저장한 예보가 지워진다. 원문 기록은 남고, 다시 올린 뒤 한 번 수집하면 표가 채워진다.
+3. 이전 이미지로 바꾼 뒤 `restore`에 `--expect-removed twice_daily_krforest_wildfire`를 준다.
