@@ -149,8 +149,8 @@ def test_empty_success_differs_from_missing_or_failed_collection(repo):
 
 
 def test_unknown_partial_area_never_becomes_whole_district_alert(repo):
-    publish(repo, [source([raw_row(areaCode="L1110100", areaName="인천")])])
-    assert read(repo, "28110")["events"] == []
+    publish(repo, [source([raw_row(areaCode="L1010900", areaName="강화")])])
+    assert read(repo, "28710")["events"] == []
     unknown = read(repo, "99999")
     assert unknown["region_status"] == "unknown" and unknown["events"] == []
     assert not unknown["fresh"] and unknown["mapping_coverage"] == "partial"

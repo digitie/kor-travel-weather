@@ -60,7 +60,14 @@ def test_area_refresh_delta_coordinate_and_transaction(weather_test_database_url
             session.execute(
                 update(addr)
                 .where(addr.c.target_key == "b")
-                .values(payload={"region": {"sido": "경기", "sigungu": "광주시"}}, status="error")
+                .values(
+                    # VWorld 도로명 항목이 남긴 7자리 도로명 코드
+                    payload={
+                        "address": {"legal_dong_code": "3185001"},
+                        "region": {"sido": "경기", "sigungu": "광주시"},
+                    },
+                    status="error",
+                )
             )
             assert session.scalar(select(target.c.location_id)) is None
             assert refresh_location_alert_areas(session) == 2
@@ -144,15 +151,17 @@ def test_late_observation_uses_issue_time_for_retired_muan(weather_test_database
         publish(repo, [source(rows)])
         for opt_in in (False, True):
             current = read_alerts(repo, ["muan"], include_partial=opt_in, now=kst_now())
-            assert current["muan"].context.mapping_status == "unknown"
-            assert current["muan"].unverified and not current["muan"].items
+            # 통합 뒤에는 옛 코드도 새 무안 구역에 잇는다. 구역을 나눈 북부와 남부는 일부다.
+            assert current["muan"].context.mapping_status == "partial"
             body = repo.read_alert_events(bjd_code="46840", since=since, include_partial=opt_in)
-            assert body["unverified_scope_count"] == 2
-            assert len(body["events"]) == 1
-            event = body["events"][0]
-            assert event["area_code"] == "L1053400" and event["scope_status"] == "verified"
-            assert event["area_name"] == "무안" and event["bjd_prefixes"] == ["46840"]
-            assert ("scope" in event) == opt_in
+            assert body["unverified_scope_count"] == 1
+            assert sorted((e["area_code"], e["bjd_prefixes"]) for e in body["events"]) == [
+                ("L1053400", ["46840"]),
+                ("L1182400", ["12810", "46840"]),
+            ]
+            for event in body["events"]:
+                assert event["scope_status"] == "verified" and event["area_name"] == "무안"
+                assert ("scope" in event) == opt_in
     finally:
         repo.engine.dispose()
 

@@ -260,7 +260,7 @@ def test_every_land_district_is_linked_except_the_split_old_junggu():
     # 인천 옛 중구는 두 특보구역에 나뉜다.
     assert unlinked == {"28110"}
     assert linked("3017010100") == {("대전", "exact")}
-    assert linked("4794025021") == {("울릉도.독도", "exact")}
+    assert linked("4794025000") == {("경상북도", "exact"), ("울릉도.독도", "exact")}
 
 
 @pytest.mark.parametrize(
