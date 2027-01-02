@@ -111,7 +111,7 @@ def test_inherited_areas_are_traceable_to_previous_mapping():
     assert data["sources"]["previous"]["version"] == "official-260601-juso-202605-v1"
     assert len(area_index()) == len(data["areas"])
     verified = [a for a in data["areas"] if a["scope_status"] == "verified"]
-    assert len(verified) == 153 + 26
+    assert len(verified) == 153 + 31
     for area in verified:
         assert area["parent_code"] in area_index()
         assert area["area_code"].startswith("L")
@@ -219,10 +219,20 @@ def test_ten_digit_code_wins_over_a_conflicting_name():
 @pytest.mark.parametrize(
     "new, old, name, expected",
     [
-        ("1281025021", "4684025021", "무안군", {("무안", "exact"), ("무안북부", "partial"), ("무안남부", "partial")}),
+        (
+            "1281025021",
+            "4684025021",
+            "무안군",
+            {("무안", "exact"), ("무안북부", "partial"), ("무안남부", "partial")},
+        ),
         ("1271025000", "4671025000", "담양군", {("담양", "exact")}),
         ("1213010100", "4613010100", "여수시", {("여수", "partial"), ("거문도.초도", "partial")}),
-        ("1287025000", "4691025000", "신안군", {("신안(흑산면 제외)", "partial"), ("흑산도.홍도", "partial")}),
+        (
+            "1287025000",
+            "4691025000",
+            "신안군",
+            {("신안(흑산면 제외)", "partial"), ("흑산도.홍도", "partial")},
+        ),
         ("1221010100", "2911010100", "동구", {("광주", "exact"), ("광주동부", "exact")}),
         ("1233010100", "2920010100", "광산구", {("광주", "exact"), ("광주서부", "exact")}),
     ],
@@ -241,8 +251,9 @@ def test_every_land_district_is_linked_except_the_split_old_junggu():
         for code in area_mapping()["known_district_codes"]
         if not linked(code + "00000")
     }
-    # 인천 옛 중구는 두 특보구역에 나뉜다. 울릉군은 대응을 확인하지 않았다.
-    assert unlinked == {"28110", "47940"}
+    # 인천 옛 중구는 두 특보구역에 나뉜다.
+    assert unlinked == {"28110"}
+    assert linked("4794025021") == {("울릉도.독도", "exact")}
 
 
 @pytest.mark.parametrize(

@@ -2445,8 +2445,10 @@
     {
       "area_code": "L1072100",
       "area_name": "울릉도.독도",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
+      "scope_status": "verified",
+      "bjd_prefixes": [
+        "47940"
+      ],
       "parent_code": "L1600000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"
@@ -4098,8 +4100,10 @@
     {
       "area_code": "L1600000",
       "area_name": "울릉도.독도",
-      "scope_status": "unknown",
-      "bjd_prefixes": [],
+      "scope_status": "verified",
+      "bjd_prefixes": [
+        "47940"
+      ],
       "parent_code": "L1000000",
       "code_valid_from": "200507010000",
       "code_valid_until": "210012310000"

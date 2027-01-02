@@ -220,6 +220,17 @@ def sejong_areas(annex, names, dongs):
     }
 
 
+def ulleung_areas(annex, names):
+    """울릉도·독도 구역은 울릉군 전체다."""
+    [coverage] = [text for _, _, leaf, text in annex if clean(leaf) == "울릉도.독도"]
+    require(coverage == "경북 울릉군", "울릉 대상 지역 변경")
+    [code] = [c for c, (sido, n) in names.items() if (sido, n) == ("경상북도", "울릉군")]
+    return {
+        "L1600000": ("L1000000", "verified", [code]),
+        "L1072100": ("L1600000", "verified", [code]),
+    }
+
+
 def build(previous, annex, bjd, juso):
     base = json.loads(previous.read_text(encoding="utf-8"))
     require(digest(previous) == PREVIOUS_SHA, "이전 대응표 판 변경")
@@ -251,6 +262,7 @@ def build(previous, annex, bjd, juso):
         ),
         **incheon_areas(rows, old_names, old_dongs, names, dongs),
         **sejong_areas(rows, names, dongs),
+        **ulleung_areas(rows, names),
     }
     for area in base["areas"]:
         if area["area_code"] not in resolved:
