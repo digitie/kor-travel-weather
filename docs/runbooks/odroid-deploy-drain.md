@@ -303,10 +303,13 @@ migration 0059와 `ktdctl ops-monitor verify`를 확인한 뒤 호스트 프로�
 2. 표를 만드는 역할과 실행 역할이 다르면 새 표의 권한을 준다. API는 조회, 수집기는 조회·삽입·변경·삭제다. 공개 역할에는 주지 않는다.
 3. 새 일정 `twice_daily_krforest_wildfire`는 꺼진 채 나온다. `restore`에 `--expect-added twice_daily_krforest_wildfire`를 준다. 도구는 새 일정을 켜지 않는다.
 4. **배포 직후 이 일정을 공용 Dagster에서 켠다.** 켜지 않으면 수집이 멈춘 것으로 보여 경보가 울린다.
-5. `krforest_wildfire_job`을 한 번 실행한다. 성공하고 실행 metadata의 `regions_loaded`와 `locations_matched`가 0이 아닌지, `GET /v1/weather/wildfire-risk?bjd_code=51750`이 `known`을 주는지 본다.
+5. `krforest_wildfire_job`을 한 번 실행하고 실행 metadata를 본다. 첫 수집은 견줄 저장 값이 없어 일부만 온 응답을 스스로 가리지 못한다. 사람이 수를 확인한다.
+   - `regions_loaded`는 229 안팎이어야 한다(2027-01 기준 230곳 가운데 울릉군은 옛 줄만 온다). 200보다 적으면 일정을 끄고 원인을 본다. 행정구역이 바뀌었으면 그 수를 기준으로 삼는다.
+   - `regions_rejected`, `regions_absent`, `regions_without_analysis`는 0이어야 한다. 아니면 `request_failures`에 까닭이 있다.
+   - `locations_matched`가 0이 아니고, `GET /v1/weather/wildfire-risk?bjd_code=51750`이 `known`을 주는지 본다.
 
-되돌리기
+문제가 생겼을 때
 
-1. §2의 멈추는 순서를 그대로 한다. 산불위험예보 작업도 돌고 있지 않아야 한다.
-2. 이전 이미지로 바꾸기 전에 **새 이미지로** `alembic downgrade 0073_public_api_keys`를 실행한다. 이전 이미지는 `0074`를 몰라 `alembic upgrade head`가 실패하기 때문이다. 표와 저장한 예보가 지워진다. 원문 기록은 남고, 다시 올린 뒤 한 번 수집하면 표가 채워진다.
-3. 이전 이미지로 바꾼 뒤 `restore`에 `--expect-removed twice_daily_krforest_wildfire`를 준다.
+1. 공용 Dagster에서 `twice_daily_krforest_wildfire`를 끄고, 도는 `krforest_wildfire_job`이 끝나기를 기다린다. 다른 수집과 조회는 이 표를 쓰지 않아 그대로 둔다. 끈 동안에는 수집 정지 경보가 울린다.
+2. **고친 release를 앞으로 배포한다.** 일정 이름과 `0074`는 남긴다. 배포한 뒤 위의 4번과 5번을 다시 한다.
+3. 이전 release로 되돌리지 않는다. 이전 버전에는 이 일정과 `0074`가 없어서 Manager의 `apply-core-candidate`로 내릴 수 없고, 켠 적이 있는 일정이 사라지면 `restore`도 끝나지 않는다.

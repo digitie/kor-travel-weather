@@ -47,8 +47,8 @@ def publish(repo):
     ]
     run = repo.start_sync_run(provider=KRFOREST_PROVIDER, dataset_key=KRFOREST_WILDFIRE_DATASET)
     publish_wildfire_risk(
-        repo, run_id=run.run_id, regions=wildfire_regions(rows, now=now),
-        source_record=wildfire_source_record(WildfireFetch(rows, 1), fetched_at=now),
+        repo, run_id=run.run_id, regions=wildfire_regions(rows, rows[:1], now=now),
+        source_record=wildfire_source_record(WildfireFetch(rows, rows[:1], 2), fetched_at=now),
         requests=1, collected_at=now,
     )
 

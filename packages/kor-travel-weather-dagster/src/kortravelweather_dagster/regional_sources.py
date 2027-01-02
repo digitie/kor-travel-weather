@@ -25,6 +25,7 @@ from typing import Any
 
 from kortravelweather.area_forecast_store import (
     publish_wildfire_risk,
+    stored_wildfire_regions,
     wildfire_location_coverage,
 )
 from kortravelweather.metrics import (
@@ -637,12 +638,27 @@ def run_krforest_wildfire_sync(
     with provider_request(KRFOREST_PROVIDER, KRFOREST_WILDFIRE_DATASET):
         fetched = fetch_wildfire_risk(api_key=api_key, timeout=timeout)
     collected_at = kst_now()
-    regions = wildfire_regions(fetched.rows, now=collected_at)
+    regions = wildfire_regions(
+        fetched.rows, fetched.analyses, now=collected_at,
+        stored=stored_wildfire_regions(repository, now=collected_at),
+    )
+    unanalyzed = [region.sigungu_code for region in regions.regions if region.analysis_at is None]
+    note = "; ".join(
+        f"{what} {len(codes)}곳: {', '.join(codes[:20])}"
+        for what, codes in (
+            ("뺀 시군구", [f"{key} {why}" for key, why in regions.regions_rejected.items()]),
+            ("오지 않은 시군구", regions.regions_absent),
+            ("분석이 없는 시군구", unanalyzed),
+        )
+        if codes
+    ) or None
+    if note:
+        logger.warning("regional_area_incomplete dataset=%s %s", KRFOREST_WILDFIRE_DATASET, note)
     with _area_run(repository, KRFOREST_PROVIDER, KRFOREST_WILDFIRE_DATASET) as run_id:
         loaded, _ = publish_wildfire_risk(
             repository, run_id=run_id, regions=regions,
             source_record=wildfire_source_record(fetched, fetched_at=collected_at),
-            requests=fetched.requests, collected_at=collected_at,
+            requests=fetched.requests, collected_at=collected_at, note=note,
         )
     return {
         "provider": KRFOREST_PROVIDER,
@@ -651,14 +667,17 @@ def run_krforest_wildfire_sync(
         "requests_fetched": fetched.requests,
         "values_loaded": loaded,
         "regions_loaded": len(regions.regions),
-        "analysis_at": max(region.analysis_at for region in regions.regions).isoformat(),
+        "analysis_at": max(
+            (region.analysis_at.isoformat() for region in regions.regions if region.analysis_at),
+            default=None,
+        ),
         "rows_outdated": regions.rows_outdated,
         "regions_outdated": ", ".join(regions.regions_outdated),
         "rows_conflicting": regions.rows_conflicting,
         "regions_rejected": len(regions.regions_rejected),
-        "regions_rejected_reasons": ", ".join(
-            f"{code} {reason}" for code, reason in regions.regions_rejected.items()
-        ),
+        "regions_absent": len(regions.regions_absent),
+        "regions_without_analysis": len(unanalyzed),
+        **({"request_failures": note} if note else {}),
         **wildfire_location_coverage(repository),
     }
 

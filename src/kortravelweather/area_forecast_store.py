@@ -43,14 +43,21 @@ STALE_AFTER = timedelta(hours=18)
 #: 분석과 예보는 3~4시간 간격이다. 이보다 지난 값은 지금 값으로 보이지 않는다.
 CURRENT_WITHIN = timedelta(hours=6)
 
+#: 이번에 오지 않은 시군구의 옛 행을 두는 기간. 예보가 닿는 가장 먼 날보다 길다.
+KEEP_MISSING = timedelta(days=5)
+
 RegionMatch = Literal["exact", "parent_city"]
 
 
 def _publish(
     repo: WeatherRepository, *, run_id: str, provider: str, dataset_key: str,
     source_record: Mapping[str, Any], requests: int, write: Callable[[Session, str], int],
+    note: str | None = None,
 ) -> tuple[int, SyncRun]:
-    """원문, 표, 성공 기록을 한 transaction에 쓴다. 중간에 실패하면 이전 값이 그대로 남는다."""
+    """원문, 표, 성공 기록을 한 transaction에 쓴다. 중간에 실패하면 이전 값이 그대로 남는다.
+
+    ``note``: 게시했지만 일부를 받지 못했을 때 그 내용. 성공한 run의 ``error``에 남긴다.
+    """
 
     def step() -> tuple[int, SyncRun]:
         with repo._session_factory.begin() as session:
@@ -72,6 +79,7 @@ def _publish(
             run.finished_at = kst_now()
             run.requests_fetched = requests
             run.values_loaded = loaded
+            run.error = note
             return loaded, repo._sync_model(run)
 
     loaded, finished = repo._retry_lock_race(step)
@@ -84,6 +92,7 @@ def _publish(
 def publish_wildfire_risk(
     repo: WeatherRepository, *, run_id: str, regions: WildfireRegions,
     source_record: Mapping[str, Any], requests: int, collected_at: datetime,
+    note: str | None = None,
 ) -> tuple[int, SyncRun]:
     """받은 시군구를 바꿔 쓴다. 이번에 빠진 시군구는 예보 기간이 끝날 때까지 옛 값을 둔다."""
     table = WildfireRiskRow.__table__
@@ -113,15 +122,28 @@ def publish_wildfire_risk(
         )
         session.execute(
             delete(WildfireRiskRow).where(
-                WildfireRiskRow.collected_at < collected_at - timedelta(days=5)
+                WildfireRiskRow.collected_at < collected_at - KEEP_MISSING
             )
         )
         return sum(len(region.forecasts) for region in regions.regions)
 
     return _publish(
         repo, run_id=run_id, provider=KRFOREST_PROVIDER, dataset_key=KRFOREST_WILDFIRE_DATASET,
-        source_record=source_record, requests=requests, write=write,
+        source_record=source_record, requests=requests, write=write, note=note,
     )
+
+
+def stored_wildfire_regions(repo: WeatherRepository, *, now: datetime) -> set[str]:
+    """응답에 있어야 할 시군구. 오래 받지 못한 행은 세지 않는다.
+
+    행정구역이 크게 바뀌면 옛 코드 때문에 전국을 거절하게 된다. 기간이 지나면 저절로 풀린다.
+    """
+    with repo._session_factory() as session:
+        return set(session.scalars(
+            select(WildfireRiskRow.sigungu_code).where(
+                WildfireRiskRow.collected_at >= now - KEEP_MISSING
+            )
+        ))
 
 
 #: 시군구 코드 → (시도 이름, 시군구 이름).
@@ -285,8 +307,7 @@ def read_wildfire_risk(
                 "bjd_code": address.bjd_code,
                 "status": "unknown_region" if names else "not_collected",
             }
-        # 첫 시각이 받은 때보다 앞날이면 분석 줄이 오지 않은 것이다. 예보를 분석이라고 하지 않는다.
-        analysis_at = row.analysis_at if row.analysis_at <= row.collected_at else None
+        analysis_at = row.analysis_at
         entries = [_risk_entry(item, analysis_at=analysis_at) for item in row.forecasts]
         past = [item for item in entries if now - CURRENT_WITHIN < item["target_at"] <= now]
         return {

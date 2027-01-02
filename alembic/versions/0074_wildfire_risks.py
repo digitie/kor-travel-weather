@@ -16,7 +16,7 @@ def upgrade():
         sa.Column("sigungu_code", sa.String(5), primary_key=True),
         sa.Column("sigungu_name", sa.String(64), nullable=False),
         sa.Column("sido_name", sa.String(64)),
-        sa.Column("analysis_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("analysis_at", sa.DateTime(timezone=True)),
         sa.Column("collected_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("forecasts", sa.JSON(), nullable=False),
         sa.Column(

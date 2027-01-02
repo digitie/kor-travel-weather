@@ -479,7 +479,8 @@ class WildfireRiskRow(Base):
     sigungu_code: Mapped[str] = mapped_column(String(5), primary_key=True)
     sigungu_name: Mapped[str] = mapped_column(String(64), nullable=False)
     sido_name: Mapped[str | None] = mapped_column(String(64))
-    analysis_at: Mapped[datetime] = mapped_column(AwareDateTime(), nullable=False)
+    #: 분석 줄의 시각. 어느 줄이 분석인지 모르면 비어 있다.
+    analysis_at: Mapped[datetime | None] = mapped_column(AwareDateTime())
     collected_at: Mapped[datetime] = mapped_column(AwareDateTime(), nullable=False)
     #: 대상 시각 순서의 [{target_at, mean, maximum, …}].
     forecasts: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False)

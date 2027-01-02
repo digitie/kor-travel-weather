@@ -1529,8 +1529,8 @@ def krforest_wildfire_sync(context: AssetExecutionContext) -> dict[str, object]:
         timeout=runtime.provider_http_timeout_seconds,
         settings=runtime,
     )
-    if result.get("regions_rejected"):
-        # 뺀 시군구는 이전 값으로 남았다. 보충 회차가 다시 받게 한다(``_regional_catch_up_gate``).
+    if result.get("request_failures"):
+        # 받지 못한 시군구는 이전 값으로 남았다. 보충 회차가 다시 받게 한다.
         _record_collection_outcome(context, "partial")
     context.add_output_metadata(result)
     return result
