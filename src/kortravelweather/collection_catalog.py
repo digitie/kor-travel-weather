@@ -224,7 +224,7 @@ def _public_specs() -> tuple[CollectionSpec, ...]:
                 page=15078005, **forest),
         _public("twice_daily_krforest_wildfire", "산불위험예보", "forecast",
                 "시군구별 산불위험예보지수의 지금 분석과 약 나흘치 예보",
-                "한 번에 나흘치가 오고 여덟 번만 부른다", page=15084817,
+                "한 번에 나흘치가 오고 아홉 번만 부른다", page=15084817,
                 **{**forest, "update": "3시간마다 분석(02시부터), 1시간 뒤 제공"}),
         CollectionSpec(
             schedule="twice_daily_krex_restarea", label="휴게소 날씨", kind="weather",
