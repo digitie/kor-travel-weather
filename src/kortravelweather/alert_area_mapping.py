@@ -1,4 +1,4 @@
-"""공식 특보 구역과 법정동의 검증된 전체 행정구역 교집합."""
+"""공식 특보 구역과 법정동의 검증된 대응."""
 
 from __future__ import annotations
 
@@ -60,10 +60,19 @@ class AreaMatch:
 
 
 @cache
+def _split_districts() -> frozenset[str]:
+    """구역 경계가 읍면동까지 내려가는 시군구. 5자리만으로는 구역을 고를 수 없다."""
+    return frozenset(p[:5] for a in area_index().values() for p in a["bjd_prefixes"] if len(p) > 5)
+
+
+@cache
 def _partial_prefixes() -> dict[str, list[str]]:
-    """시군 전체를 확인한 부모 아래의 미분류 육상 코드만 일부로 연결한다."""
+    """일부만 걸치는 것을 확인한 구역과, 시군 전체를 확인한 부모 아래의 미분류 육상 코드."""
     result = {}
     for code, area in area_index().items():
+        if "partial_bjd_prefixes" in area:
+            result[code] = area["partial_bjd_prefixes"]
+            continue
         if not code.startswith("L") or area["scope_status"] != "unknown":
             continue
         parent = area_index().get(area.get("parent_code", ""))
@@ -105,8 +114,10 @@ def _historical_index() -> dict[str, dict[str, Any]]:
 def candidate_areas(bjd_code: str, *, include_partial: bool = False) -> list[str]:
     if not known_bjd(bjd_code):
         return []
-    if len(bjd_code) == 10:
-        bjd_code = bjd_code[:2] if bjd_code.endswith("00000000") else bjd_code[:5]
+    if bjd_code.endswith("00000000"):
+        bjd_code = bjd_code[:2]
+    elif bjd_code.endswith("00000") or bjd_code[:5] not in _split_districts():
+        bjd_code = bjd_code[:5]
     # 이력은 최초 관측 시각으로 조회하므로 늦게 수집한 구 발표도 후보에 둔다.
     # 위치 저장에는 현행 _candidates만 쓴다. 실제 발표 시각은 scope_at에서 확인한다.
     codes = list(_candidates(bjd_code, include_partial))
@@ -154,39 +165,29 @@ def scope_at(
         return area
     if not include_partial or area_code not in _partial_prefixes():
         return None
-    parent = area_index().get(area["parent_code"])
+    parent = area_index().get(area.get("parent_code", ""))
     if not parent or not _valid(parent, issued_at):
         return None
     return {**area, "scope_status": "partial", "bjd_prefixes": _partial_prefixes()[area_code]}
 
 
 @cache
-def _district_names() -> dict[tuple[str, str], set[str]]:
-    """확인된 시군 이름만 사용한다. 여러 구를 묶은 권역 이름은 주소가 아니다."""
-    provinces = {
-        "41": "경기",
-        "51": "강원",
-        "43": "충북",
-        "44": "충남",
-        "52": "전북",
-        "47": "경북",
-        "48": "경남",
-        "27": "대구",
-    }
-    names: dict[tuple[str, str], set[str]] = {}
-    for area in area_index().values():
-        for prefix in area["bjd_prefixes"]:
-            if len(prefix) != 5 or prefix[:2] not in provinces:
-                continue
-            if prefix.startswith("27") and area["area_name"] not in {"군위", "달성"}:
-                continue
-            suffix = "군" if int(prefix[2:]) >= 700 else "시"
-            for alias in SIDO_ALIASES[provinces[prefix[:2]]]:
-                names.setdefault((alias, area["area_name"] + suffix), set()).add(prefix)
-    for alias in SIDO_ALIASES["제주"]:
-        names[alias, "제주시"] = {"50110"}
-        names[alias, "서귀포시"] = {"50130"}
-    return names
+def _district_names() -> dict[tuple[str, str], frozenset[str]]:
+    """공식 시군구 이름에서 코드를 찾는다. 일반구를 둔 시는 시 이름에 모든 구를 모은다."""
+    surfaces = {name: names for names in SIDO_ALIASES.values() for name in names}
+    found: dict[tuple[str, str], set[str]] = {}
+    for code, full_name in area_mapping()["district_names"].items():
+        sido, _, sigungu = full_name.partition(" ")
+        names = {"".join(sigungu.split())}
+        if city := re.fullmatch(r"(.+시).+구", next(iter(names))):
+            names.add(city[1])
+        if sido == "세종특별자치시":
+            # 시군구가 없는 시라 제공자마다 비우거나 시 이름을 되풀이한다.
+            names = {"", *SIDO_ALIASES["세종"]}
+        for alias in surfaces.get(sido, (sido,)):
+            for name in names:
+                found.setdefault((alias, name), set()).add(code)
+    return {key: frozenset(codes) for key, codes in found.items()}
 
 
 def location_areas(
@@ -196,23 +197,25 @@ def location_areas(
     sigungu: str | None = None,
     at: datetime | None = None,
 ) -> list[AreaMatch]:
-    """집계 조회와 달리 위치에는 시도 코드만으로 하위 구역을 붙이지 않는다."""
+    """집계 조회와 달리 위치에는 시도 코드만으로 하위 구역을 붙이지 않는다.
+
+    저장된 법정동 자리에는 7자리 도로명 코드도 있다. 10자리 숫자만 코드로 읽고 나머지는 이름을 쓴다.
+    """
     at = at or kst_now()
-    if bjd_code:
-        if not known_bjd(bjd_code) or len(bjd_code) == 2 or bjd_code.endswith("00000000"):
+    if bjd_code and re.fullmatch(r"[0-9]{10}", bjd_code):
+        if not known_bjd(bjd_code) or bjd_code.endswith("00000000"):
             return []
-        districts = {bjd_code[:5]}
+        whole = bjd_code.endswith("00000")
+        districts = {bjd_code if bjd_code[:5] in _split_districts() else bjd_code[:5]}
         evidence = "kr_bjd"
     else:
-        if not sido or not sigungu:
-            return []
-        parts = sigungu.split()
-        if not parts or len(parts) > 2 or (len(parts) == 2 and not parts[1].endswith("구")):
-            return []
-        districts = _district_names().get((sido.strip(), parts[0]), set())
-        if not districts:
-            return []
+        whole = True
+        key = ("".join((sido or "").split()), "".join((sigungu or "").split()))
+        districts = set(_district_names().get(key, ()))
         evidence = "sido_sigungu"
+    # 읍면동을 모르면 상위 구역만 이어져 하위 구역의 특보를 놓친다. 그럴 때는 모름으로 둔다.
+    if not districts or (whole and any(d[:5] in _split_districts() for d in districts)):
+        return []
     # 일반구를 둔 시는 모든 구에 공통인 관계만 쓴다.
     codes = set.intersection(*(set(_candidates(d, True)) for d in districts))
     matches = []

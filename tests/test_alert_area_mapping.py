@@ -1,5 +1,7 @@
 from datetime import UTC, datetime
 
+import pytest
+
 from kortravelweather.alert_area_mapping import (
     area_index,
     area_mapping,
@@ -25,7 +27,7 @@ def test_official_hierarchy_separates_same_named_gwangju_and_goseong():
     assert all(code.startswith("41") for code in areas["L1013400"]["bjd_prefixes"])
     assert areas["L1013400"]["bjd_prefixes"]
     assert "L1130100" not in areas
-    assert areas["L1180100"]["bjd_prefixes"] == []
+    assert all(code[:2] in {"12", "29"} for code in areas["L1180100"]["bjd_prefixes"])
     assert "L1013400" not in candidate_areas("29")
     assert all(code.startswith("51") for code in areas["L1022200"]["bjd_prefixes"])
     assert all(code.startswith("48") for code in areas["L1082300"]["bjd_prefixes"])
@@ -33,7 +35,7 @@ def test_official_hierarchy_separates_same_named_gwangju_and_goseong():
 
 
 def test_partial_or_ambiguous_provincial_coverage_stays_unknown():
-    assert area_index()["L1110100"]["scope_status"] == "unknown"
+    assert area_index()["L1110000"]["scope_status"] == "unknown"
     for area in area_index().values():
         if any(word in area["area_name"] for word in ["산지", "평지"]):
             assert area["scope_status"] == "unknown"
@@ -97,12 +99,10 @@ def test_registry_delta_does_not_guess_replacements_or_parents():
     assert not set(changes["removed"]).intersection(area_index())
     for code in changes["added"] + changes["changed"]:
         area = area_index()[code]
-        assert area["scope_status"] == "unknown"
-        assert not area["bjd_prefixes"]
-        assert "parent_code" not in area
-    assert not location_areas("46710")
-    assert not location_areas("29110")
-    assert not scope_at("L1180200", datetime(2026, 12, 26, tzinfo=KST))
+        if code.startswith("S"):
+            assert area["scope_status"] == "unknown"
+            assert not area["bjd_prefixes"]
+            assert "parent_code" not in area
 
 
 def test_inherited_areas_are_traceable_to_previous_mapping():
@@ -111,7 +111,7 @@ def test_inherited_areas_are_traceable_to_previous_mapping():
     assert data["sources"]["previous"]["version"] == "official-260601-juso-202605-v1"
     assert len(area_index()) == len(data["areas"])
     verified = [a for a in data["areas"] if a["scope_status"] == "verified"]
-    assert len(verified) == 153
+    assert len(verified) == 153 + 26
     for area in verified:
         assert area["parent_code"] in area_index()
         assert area["area_code"].startswith("L")
@@ -127,7 +127,7 @@ def test_subarea_requires_opt_in_and_valid_parent():
     assert scope_at(mountain, at, include_partial=True)["scope_status"] == "partial"
     assert scope_at(mountain, datetime(2020, 1, 1, tzinfo=KST), include_partial=True) is None
     assert area_index()[mountain]["scope_status"] == "unknown"
-    assert {m.area_code for m in location_areas("51150", at=at) if m.scope == "partial"} == {
+    assert {m.area_code for m in location_areas("5115000000", at=at) if m.scope == "partial"} == {
         mountain,
         areas["강릉평지"],
     }
@@ -138,7 +138,7 @@ def test_location_never_expands_a_province_or_a_bad_suffix():
         assert location_areas(code) == []
     assert location_areas(None, sigungu="고성군") == []
     assert location_areas("2635099999", sido="강원", sigungu="고성군") == []
-    assert location_areas("2635010100") == location_areas("26350")
+    assert location_areas("2635010100") == location_areas("2635000000") != []
 
 
 def test_name_fallback_is_scoped_to_province():
@@ -157,7 +157,7 @@ def test_island_and_elevation_are_partial_and_no_sea_is_assigned():
     def partial(district):
         return {
             area_index()[m.area_code]["area_name"]
-            for m in location_areas(district)
+            for m in location_areas(district + "00000")
             if m.scope == "partial"
         }
 
@@ -167,7 +167,7 @@ def test_island_and_elevation_are_partial_and_no_sea_is_assigned():
     assert "군산어청도" in partial("52130")
     assert "추자도" not in partial("50130")
     for district in area_mapping()["known_district_codes"]:
-        assert all(m.area_code.startswith("L") for m in location_areas(district))
+        assert all(m.area_code.startswith("L") for m in location_areas(district + "00000"))
 
 
 def test_retired_verified_history_is_half_open_and_never_a_current_location():
@@ -190,17 +190,134 @@ def test_retired_verified_history_is_half_open_and_never_a_current_location():
         for prefix in old["bjd_prefixes"]:
             assert code in candidate_areas(prefix)
             assert code in candidate_areas(prefix.ljust(10, "0"), include_partial=True)
-            assert not location_areas(prefix, at=end)
+            links = location_areas(prefix.ljust(10, "0"), at=end)
+            assert code not in {m.area_code for m in links}
     assert "L1130100" in candidate_areas("29")
     assert "L1130100" not in candidate_areas("41610")
 
 
-def test_new_muan_does_not_inherit_a_same_name_match():
-    assert not location_areas("46840")
-    assert not location_areas(None, sido="전남", sigungu="무안군")
-    assert "L1053400" in candidate_areas("46840")
-    for code, area in area_index().items():
-        if code.startswith("L118"):
-            assert "parent_code" not in area and not area["bjd_prefixes"]
-            assert not scope_at(code, datetime(2026, 12, 26, tzinfo=KST), include_partial=True)
-            assert code not in candidate_areas("46840", include_partial=True)
+def linked(code=None, sido=None, sigungu=None):
+    at = datetime(2027, 1, 2, tzinfo=KST)
+    return {
+        (area_index()[m.area_code]["area_name"], m.scope)
+        for m in location_areas(code, sido=sido, sigungu=sigungu, at=at)
+    }
+
+
+@pytest.mark.parametrize("code", ["2220001", "L1022500", "51150", "", "511501010", "51150101001"])
+def test_only_ten_digits_are_a_legal_dong_code(code):
+    # VWorld 도로명 항목의 level4LC는 7자리 도로명 코드다. 시군구 이름으로 잇는다.
+    by_name = linked(code, "강원특별자치도", "강릉시")
+    assert by_name == linked("5115010100") != set()
+    assert not linked(code)
+
+
+def test_ten_digit_code_wins_over_a_conflicting_name():
+    assert linked("2635010100", "강원", "강릉시") == linked("2635010100")
+
+
+@pytest.mark.parametrize(
+    "new, old, name, expected",
+    [
+        ("1281025021", "4684025021", "무안군", {("무안", "exact"), ("무안북부", "partial"), ("무안남부", "partial")}),
+        ("1271025000", "4671025000", "담양군", {("담양", "exact")}),
+        ("1213010100", "4613010100", "여수시", {("여수", "partial"), ("거문도.초도", "partial")}),
+        ("1287025000", "4691025000", "신안군", {("신안(흑산면 제외)", "partial"), ("흑산도.홍도", "partial")}),
+        ("1221010100", "2911010100", "동구", {("광주", "exact"), ("광주동부", "exact")}),
+        ("1233010100", "2920010100", "광산구", {("광주", "exact"), ("광주서부", "exact")}),
+    ],
+)
+def test_merged_jeonnam_gwangju_accepts_new_and_old_codes(new, old, name, expected):
+    expected = expected | {("전남광주통합시", "exact")}
+    assert linked(new) == expected
+    assert linked(None, "전남광주통합특별시", name) == expected
+    assert linked("2220001", "광주광역시" if old.startswith("29") else "전남", name) == expected
+    assert linked(old[:5] + "00000") == expected
+
+
+def test_every_land_district_is_linked_except_the_split_old_junggu():
+    unlinked = {
+        code
+        for code in area_mapping()["known_district_codes"]
+        if not linked(code + "00000")
+    }
+    # 인천 옛 중구는 두 특보구역에 나뉜다. 울릉군은 대응을 확인하지 않았다.
+    assert unlinked == {"28110", "47940"}
+
+
+@pytest.mark.parametrize(
+    "code, area",
+    [
+        ("2812510100", "인천남부"),
+        ("2814010100", "인천남부"),
+        ("2817710100", "인천남부"),
+        ("2818510100", "인천남부"),
+        ("2820010100", "인천남부"),
+        ("2811010100", "인천남부"),
+        ("2811014700", "인천영종"),
+        ("2815510100", "인천영종"),
+        ("2823710100", "인천북부"),
+        ("2824510100", "인천북부"),
+        ("2826010100", "인천북부"),
+        ("2827510100", "인천북부"),
+        ("2829010100", "인천북부"),
+    ],
+)
+def test_incheon_new_and_existing_districts(code, area):
+    links = location_areas(code, at=datetime(2027, 1, 2, tzinfo=KST))
+    assert {m.area_code for m in links if m.scope == "exact"} == {
+        "L1110100",
+        next(k for k, v in area_index().items() if v["area_name"] == area),
+    }
+    # L1110000은 강화·옹진까지 묶은 상위 구역이다.
+    assert {m.area_code for m in links if m.scope == "partial"} == {"L1110000"}
+
+
+def test_incheon_names_and_islands():
+    assert linked("3152001", "인천광역시", "서해구") == linked("2827510100")
+    assert linked(None, "인천", "남동구") == linked("2820010100")
+    assert linked("3152001", "인천광역시", "중구") == set()
+    assert linked("2871025021") == {("인천", "partial"), ("강화", "partial")}
+    assert linked("2872031021") == {
+        (name, "partial") for name in ("인천", "옹진", "서해5도", "백령도.대청도", "연평도.우도")
+    }
+
+
+def test_split_junggu_is_not_exact_for_the_whole_district():
+    assert "L1110110" in candidate_areas("2811014700")
+    assert "L1110120" not in candidate_areas("2811014700")
+    assert {"L1110110", "L1110120"} <= set(candidate_areas("28110"))
+    assert "2811014700" in area_index()["L1110110"]["bjd_prefixes"]
+
+
+@pytest.mark.parametrize("sigungu", [None, "", "세종시", "세종특별자치시"])
+def test_sejong_is_whole_city_with_two_partial_areas(sigungu):
+    expected = {("세종", "exact"), ("세종북부", "partial"), ("세종남부", "partial")}
+    assert linked("3611010100") == expected
+    assert linked("3258001", "세종특별자치시", sigungu) == expected
+    assert not linked(None, "경기도", sigungu)
+
+
+def test_goseong_in_two_provinces_and_dongs_without_road_addresses():
+    gangwon = linked("3350001", "강원특별자치도", "고성군")
+    gyeongnam = linked("4338001", "경상남도", "고성군")
+    assert gangwon == linked("5182025021") and gyeongnam == linked("4882025021")
+    assert ("고성산지", "partial") in gangwon and ("고성", "exact") in gyeongnam
+    assert not gangwon & gyeongnam - {("고성", "exact")}
+    # 도로명주소가 없는 간성읍 진부리와, 리를 뺀 읍면 코드도 공식 법정동이다.
+    assert linked("5182025034") == linked("5182033000") == gangwon
+
+
+def test_city_with_general_districts_uses_the_named_district_or_common_areas():
+    whole = linked("4146110100")
+    assert ("용인", "exact") in whole
+    for name in ("용인시 처인구", "용인시처인구", "용인시"):
+        assert linked("3196001", "경기도", name) == whole
+    assert ("청주", "exact") in linked("3200001", "충청북도", "청주시 상당구")
+    assert not linked("3196001", "경기도", "용인시 없는구")
+
+
+def test_metropolitan_district_names_stay_in_their_city():
+    assert linked("3000001", "부산광역시", "강서구") == linked("2644010100")
+    assert linked("3000001", "서울특별시", "강서구") == linked("1150010100")
+    assert linked("3000001", "부산", "강서구") != linked("3000001", "서울", "강서구")
